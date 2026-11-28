@@ -64,7 +64,9 @@ def test_contact_native_word_retains_only_current_rows_and_physical_schema(tmp_p
     text += "\n" + "\n".join(
         cell.text for table in rendered.tables for row in table.rows for cell in row.cells)
     assert "OTHER CLIENT" not in text
-    assert "ORGANIZATIONAL CHART" in text
+    expected_title = "ORGANIZATION CONTACTS" if contact_count else "ORGANIZATIONAL CHART"
+    assert expected_title in text
+    assert ("ORGANIZATIONAL CHART" in text) == (contact_count == 0)
     for row in rows:
         assert text.count(row[2]) == 1
     assert "Synthetic Person 41" not in text
@@ -106,17 +108,19 @@ def test_contact_native_pdf_has_no_old_rows_and_preserves_every_current_person(
         normalized_pages = [re.sub(r"\s+", " ", value) for value in pages]
         joined = " ".join(normalized_pages)
         assert "OTHER CLIENT" not in joined
-        assert "ORGANIZATIONAL CHART" in joined
+        expected_title = "ORGANIZATION CONTACTS" if contact_count else "ORGANIZATIONAL CHART"
+        assert expected_title in joined
+        assert ("ORGANIZATIONAL CHART" in joined) == (contact_count == 0)
         assert "Synthetic Person 41" not in joined
         for row in rows:
             assert joined.count(row[2]) == 1
         if rows:
             heading_page = next(i for i, text in enumerate(normalized_pages)
-                                if "ORGANIZATIONAL CHART" in text)
+                                if expected_title in text)
             first_person_page = next(i for i, text in enumerate(normalized_pages)
                                      if "Synthetic Person 01" in text)
             assert first_person_page == heading_page, (
-                "The native contact header must not be orphaned below the chart heading.")
+                "The native contact header must not be orphaned below its current section heading.")
         for i, page in enumerate(doc):
             for block in page.get_text("blocks"):
                 if block[6] == 0 and block[4].strip():
