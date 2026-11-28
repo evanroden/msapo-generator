@@ -412,7 +412,9 @@ def _text(element, *, exclude=(), displayed=True) -> str:
 
 
 _SECTION_TERMS = {
-    "organization": ("organizationalchart", "organizationalstructure"),
+    "organization": ("organizationalchart", "organizationalstructure",
+                     "organizationandoutageprocedures", "outageprocedures", "organizationcontacts",
+                     "organizationandcontacts"),
     "activity": ("monthlyactivitysummary", "activitysummary"),
     "scorecards": ("monthlyscorecards",), "mbcx": ("mbcxreports",),
     "maintenance": ("maintenanceschedule", "inhousemaintenance"),
