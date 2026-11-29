@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -132,3 +133,56 @@ def _fresh_native_preview_caches():
     from app import monthly_report_native_layout as layout
     art.clear_physical_cache()
     layout.clear_view_image_digests()
+
+
+def _workflow_escape(value: str, *, property_value: bool = False) -> str:
+    value = value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    if property_value:
+        value = value.replace(":", "%3A").replace(",", "%2C")
+    return value
+
+
+def github_failure_annotation(path: str, line: int | None, title: str, message: str) -> str:
+    """One GitHub Actions ``::error`` command for a failed test or collection.
+
+    Coding agents that cannot run this suite locally read pull-request results
+    through the checks API. An annotation carries the test id, file, line and
+    the failure's last line there, without downloading the job log.
+    """
+    raw = [text.rstrip() for text in str(message or "").splitlines() if text.strip()]
+    errors = [re.sub(r"^E\s+", "", text) for text in raw if re.match(r"^E\s", text)]
+    summary = ("\n".join(errors[:8]) if errors else (raw[-1].strip() if raw else "failed"))[:900]
+    return (f"::error file={_workflow_escape(path, property_value=True)},line={max(int(line or 0), 0) + 1},"
+            f"title={_workflow_escape(title[:240], property_value=True)}::{_workflow_escape(summary)}")
+
+
+class _GithubFailureAnnotations:
+    """Print one annotation per failure when the suite runs on GitHub Actions."""
+
+    def __init__(self, config):
+        self.config = config
+
+    def _emit(self, text):
+        reporter = self.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            # Workflow commands must start a line; -q progress dots do not end one.
+            reporter.write("\n" + text + "\n")
+        else:
+            print(text, flush=True)
+
+    def pytest_runtest_logreport(self, report):
+        if report.failed:
+            path, line, _ = report.location
+            self._emit(github_failure_annotation(path, line, f"{report.nodeid} ({report.when})",
+                                                 report.longreprtext))
+
+    def pytest_collectreport(self, report):
+        if report.failed:
+            path = report.nodeid.split("::", 1)[0] or "tests"
+            self._emit(github_failure_annotation(path, 0, f"collection error: {report.nodeid or path}",
+                                                 report.longreprtext))
+
+
+def pytest_configure(config):
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        config.pluginmanager.register(_GithubFailureAnnotations(config), "github-failure-annotations")
