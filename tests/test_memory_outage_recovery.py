@@ -45,3 +45,56 @@ def test_transient_connection_failure_recovers_without_restart_or_cross_account_
         contact_name='TEST CONTACT',contact_email='test@example.invalid',context_id='test-event')==1
     assert memory.remembered_vendor_contact('TEST ACCOUNT','TEST VENDOR')==('TEST CONTACT','test@example.invalid')
     assert memory.remembered_vendor_contact('OTHER ACCOUNT','TEST VENDOR')==('','')
+
+
+def test_saved_contact_and_po_history_operations_fail_empty_during_outage(monkeypatch, tmp_path):
+    """An outage after successful reads must not disclose or mutate either account."""
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    first, second = "Synthetic Account A", "Synthetic Account B"
+    vendor = "Fixture Supplier"
+    for account, name, email in (
+        (first, "Fixture Contact A", "a@example.invalid"),
+        (second, "Fixture Contact B", "b@example.invalid"),
+    ):
+        assert memory.record_vendor_contact(
+            contract=account, vendor=vendor, contact_name=name,
+            contact_email=email, context_id="fixture-package",
+        ) == 1
+        assert memory.record_po_history(
+            contract=account, context_id="fixture-package", vendor=vendor,
+            total="", quote_filename=account + ".pdf",
+        )
+
+    contacts_before = {account: memory.saved_vendor_contacts(account)
+                       for account in (first, second)}
+    history_before = {account: memory.po_history(account)
+                      for account in (first, second)}
+    assert contacts_before[first][0]["email"] == "a@example.invalid"
+    assert contacts_before[second][0]["email"] == "b@example.invalid"
+    assert history_before[first][0]["quote_filename"] == first + ".pdf"
+    assert history_before[second][0]["quote_filename"] == second + ".pdf"
+    row = contacts_before[first][0]
+
+    def unavailable(*args, **kwargs):
+        raise sqlite3.OperationalError("synthetic connection outage")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(memory.sqlite3, "connect", unavailable)
+        assert memory.contracts_with_saved_contacts() == []
+        for account in (first, second, "Unknown Fixture Account"):
+            assert memory.saved_vendor_contacts(account) == []
+            assert memory.po_history(account) == []
+        assert not memory.correct_vendor_contact(
+            first, row["vendor"], row["name"], row["email"],
+            new_name="Fixture Replacement", new_email="replacement@example.invalid",
+        )
+        assert not memory.delete_vendor_contact(
+            first, row["vendor"], row["name"], row["email"],
+        )
+
+    assert memory.contracts_with_saved_contacts() == sorted([first, second])
+    for account in (first, second):
+        assert memory.saved_vendor_contacts(account) == contacts_before[account]
+        assert memory.po_history(account) == history_before[account]
+    assert memory.saved_vendor_contacts("Unknown Fixture Account") == []
+    assert memory.po_history("Unknown Fixture Account") == []
