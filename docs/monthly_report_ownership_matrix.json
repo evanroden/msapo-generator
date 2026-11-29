@@ -154,6 +154,61 @@
       "open_choices": []
     },
     {
+      "id": "section_design",
+      "label": "Exact design of each section (installed design version)",
+      "scope": "organization",
+      "decision": "existing_implementation",
+      "default": "eligible_standing_defaults",
+      "promotion": "decision_required",
+      "next_month": "retain_pinned",
+      "source": "The installed design version, pinned by digest for a report.",
+      "notes": "Company-level layout is distinct from contract procedure artwork. A single report may not deviate from the installed design until Q4 is decided; new reports pin the current installed design.",
+      "report_override": "Each report pins its installed design digest; no per-report design variant mechanism exists, and whether a single report may deviate is open.",
+      "version_conflict": "standing_cas",
+      "current_mechanism": {
+        "summary": "The installed design version is pinned by digest for a report: state and render_profile_for resolve the installed design, _digest and _metadata verify the digest and identity against the recorded source and companion hashes, and a digest mismatch fails closed. Company-level layout is distinct from contract procedure artwork.",
+        "anchors": [
+          {
+            "path": "app/monthly_report_designs.py",
+            "symbols": [
+              "state",
+              "render_profile_for",
+              "_digest",
+              "_metadata"
+            ]
+          }
+        ],
+        "tests": [
+          {
+            "path": "tests/test_monthly_report_contents_review.py",
+            "symbols": [
+              "test_selected_design_version_controls_notice_not_latest_master"
+            ]
+          },
+          {
+            "path": "tests/test_monthly_master_readonly.py",
+            "symbols": [
+              "test_installed_master_download_is_exact_and_read_only"
+            ]
+          }
+        ],
+        "limitations": [
+          "No per-report design variant mechanism exists; whether a single report may deviate from the installed design is open (Q4).",
+          "Installing a new design version is a separate release action; who approves it is open (Q4)."
+        ]
+      },
+      "decision_sources": [
+        {
+          "url": "https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7246991453",
+          "kind": "owner_intake",
+          "supports": "Owner decision 28 November 2026: exact design of each section is reusable across all reports for all contracts."
+        }
+      ],
+      "open_choices": [
+        "May a single report deviate from the installed design, and what action installs a new design version, and who approves it?"
+      ]
+    },
+    {
       "id": "cover_photo",
       "label": "Report cover photograph",
       "scope": "report",
@@ -331,6 +386,54 @@
       "open_choices": []
     },
     {
+      "id": "section_selection",
+      "label": "Which sections should be selected (contract section set)",
+      "scope": "contract",
+      "decision": "existing_implementation",
+      "default": "eligible_standing_defaults",
+      "promotion": "decision_required",
+      "next_month": "retain_pinned",
+      "source": "The contract's selected section set, expressed as a library-profile override of the default skeleton.",
+      "notes": "New reports in the contract start with the contract's selected sections. A report-level omission does not change the contract set.",
+      "report_override": "A single report may omit or include a section for that report; report omissions are protected and do not feed back into the contract set until Q3 is decided.",
+      "version_conflict": "report_cas",
+      "current_mechanism": {
+        "summary": "A report draft's sections are seeded from default_sections, the complete skeleton, and library profiles override those definitions; included_sections filters the draft's own sections for output. A report-level omission is protected and does not change the contract set.",
+        "anchors": [
+          {
+            "path": "app/monthly_report_model.py",
+            "symbols": [
+              "default_sections",
+              "included_sections"
+            ]
+          }
+        ],
+        "tests": [
+          {
+            "path": "tests/test_monthly_report.py",
+            "symbols": [
+              "test_skeleton_order_and_renumbering"
+            ]
+          }
+        ],
+        "limitations": [
+          "Whether a change to the contract's section set reaches already-saved or carried reports is open (Q3).",
+          "Who may change the contract set, and whether a contract profile revision exists, is open (Q3)."
+        ]
+      },
+      "decision_sources": [
+        {
+          "url": "https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7246991453",
+          "kind": "owner_intake",
+          "supports": "Owner decision 28 November 2026: which sections should be selected is reusable across all reports for the entire contract."
+        }
+      ],
+      "open_choices": [
+        "Does changing the contract's section set affect already-saved or carried reports, or only new reports?",
+        "Who may change the contract set, and by which action? Is there a contract profile revision, and how is it checked?"
+      ]
+    },
+    {
       "id": "org_chart",
       "label": "Organizational chart / site structure",
       "scope": "contract_site",
@@ -442,13 +545,13 @@
     {
       "id": "thermal_capacity",
       "label": "Thermal capacity: site, plant and service values",
-      "scope": "unresolved",
-      "decision": "open_decision",
+      "scope": "contract",
+      "decision": "explicit_requirement",
       "default": "review_before_reuse",
-      "promotion": "decision_required",
+      "promotion": "approved_shared_save",
       "next_month": "retain_pinned",
       "source": "Current contract capacity history contains source-bound rows with explicit site_keys.",
-      "notes": "The unresolved decision concerns broader capacity-sharing authority, not a new prohibition on existing safe first fill. Preserve site, plant/service, units, NR, blanks and zero.",
+      "notes": "Thermal capacity is reusable across all reports for the entire contract (owner decision 28 November 2026). Values stay site-keyed: every report shows all sites' numbers, with the relevant row or rows highlighted. Preserve site, plant/service, units, NR, blanks and zero.",
       "report_override": "Existing manual/Omit report blocks stay pinned; an empty non-Omit block or unchanged pinned copy can refresh after a shared update.",
       "version_conflict": "standing_cas",
       "current_mechanism": {
@@ -489,7 +592,7 @@
         ],
         "limitations": [
           "This record does not authorize copying A1 numerical assumptions to A2 or changing current first-fill/correction behavior.",
-          "The default/promotion policy cells describe the unresolved broader sharing decision; the current-mechanism paragraph states what the existing UI actually does."
+          "The broader sharing decision is resolved by the owner's 28 November 2026 decision; the current-mechanism paragraph states what the existing UI actually does. Displaying all sites' numbers with the relevant row or rows highlighted is the decided presentation; values remain site-keyed."
         ]
       },
       "decision_sources": [
@@ -502,11 +605,19 @@
           "url": "https://github.com/evanroden/msapo-generator/issues/287",
           "kind": "owner_intake",
           "supports": "Explicitly permits unambiguous first fill at its proper scope, with conflict-aware updates and zero browsing/layout writes."
+        },
+        {
+          "url": "https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7246991453",
+          "kind": "owner_intake",
+          "supports": "Owner decision 28 November 2026: thermal capacity is reusable across all reports for the entire contract."
+        },
+        {
+          "url": "https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7247095482",
+          "kind": "owner_intake",
+          "supports": "Owner answer 28 November 2026 (Q1): each site has its own relevant numbers; every report shows all sites' numbers, with the relevant row or rows highlighted."
         }
       ],
-      "open_choices": [
-        "For each contract, decide whether any capacity assumption may apply to multiple sites and who can approve that applicability; retain current exact site partitions until resolved."
-      ]
+      "open_choices": []
     },
     {
       "id": "subcontractor_contacts",
@@ -1448,16 +1559,16 @@
         "Review a later A1 correction and an intervening A2 shared revision, using the existing explicit correction/conflict path."
       ],
       "expected": [
-        "Safe A1 first fill may persist automatically at its proper scope; it does not assign A1 numbers to A2.",
+        "Safe A1 first fill may persist automatically at its proper scope; it does not assign A1 numbers to A2. Every report shows all sites' numbers, with the relevant row or rows highlighted.",
         "A1 corrections must preserve other sites and fail on stale/shared conflicts; manual or omitted report copies remain distinct.",
         "B1/B2 cannot receive A capacity. Historical snapshots and original source values/units remain unchanged."
       ],
       "current_expected": [
         "The current store, first-fill guards, selected-site filtering and revision checks implement the narrow mechanism.",
-        "Broader shared assumptions across sites remain an open business decision; this example does not implement one."
+        "Owner decision 28 November 2026: thermal capacity is reusable across all reports for the entire contract; values stay site-keyed, and every report shows all sites' numbers with the relevant row or rows highlighted."
       ],
       "pending_or_decisions": [
-        "Define any allowed cross-site capacity assumption and its approval authority per contract before broadening current scope."
+        "No broader cross-site value assumption is authorized; any change to which capacity rows a report shows needs a new owner decision."
       ],
       "anchors": [
         {
@@ -1630,5 +1741,21 @@
     "standing_cas",
     "proposed_standing_cas",
     "immutable_sha256"
-  ]
+  ],
+  "decision_update": {
+    "date": "2026-11-28",
+    "owner_decision": "https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7246991453",
+    "owner_decision_summary": "Branding and exact design of each section are reusable across all reports for all contracts; thermal capacity, workflow diagrams, org charts and section selection are reusable across all reports for the entire contract; the contact matrix table is reusable within its report; training, work summaries, pictures of activities and improvements, subcontractor reports, work order reports, declined/accepted subcontractor quotes, measurement and MBCx data, and chemical reports are updated each month.",
+    "q1_answer": "Each site has its own relevant numbers, and every report shows all of the numbers for all of the sites, with the relevant row for the relevant site highlighted (or rows, if the report includes multiple sites).",
+    "new_row_anchors_verified_against": "4b74c799ac97df4dceda3e68ff7f4654ebb9edd4",
+    "open_questions_carried": [
+      "Q2",
+      "Q3",
+      "Q4",
+      "Q5",
+      "Q6",
+      "Q7",
+      "Q8"
+    ]
+  }
 }
