@@ -95,3 +95,25 @@ def test_1904_dates_use_their_own_epoch():
     cell = directory.DirectoryCell(1, 1, "0", number_format="yyyy-mm-dd")
     assert directory.formatted_value(cell, date1904=True) == "1904-01-01"
     assert directory.formatted_value(directory.DirectoryCell(1, 1, "1", number_format="yyyy-mm-dd")) == "1900-01-01"
+
+
+@pytest.mark.parametrize("code", ["mmmm d, yyyy", "ddd, mmm d, yyyy", "yyyy.mm.dd"])
+@pytest.mark.parametrize("epoch", [None, CALENDAR_MAC_1904])
+def test_capacity_date_separators_do_not_expose_excel_serials(code, epoch):
+    book = Workbook()
+    if epoch:
+        book.epoch = epoch
+    sheet = book.active
+    sheet.append(["Facility", "Required capacity", "Last tested"])
+    sheet.append(["NH", 1200, datetime.date(2026, 9, 17)])
+    sheet["C2"].number_format = code
+    output = BytesIO()
+    book.save(output)
+    table, = capacity.inspect_capacity(PROFILE, "long-date.xlsx", output.getvalue()).tables
+    assert table.rows == (("NH", "1200", "2026-09-17"),)
+
+
+@pytest.mark.parametrize("code", ["yyyy.mm.dd 0", "mmmm d, yyyy 0%", "h:mm:ss.0"])
+def test_date_separator_support_does_not_accept_mixed_numeric_patterns(code):
+    cell = directory.DirectoryCell(1, 1, "46282.25", number_format=code)
+    assert directory.formatted_value(cell) == "46282.25"
