@@ -187,9 +187,14 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
             # A different-site source deliberately contributes only recognized
             # branding, never its foreign photos/drawings. Keep that existing
             # exclusion semantics distinct from certifying unread same-site art.
+            # A subset source is not foreign: its covered-site content is
+            # admitted through the normal review (contract-wide pictures
+            # once; contact rows site-scoped to the covered sites), while a
+            # disjoint ("other") source stays excluded here.
+            relation = plan.get("source_site_relation")
             foreign_excluded = bool(
                 plan.get("automatic") and plan.get("source_sha256") == inspection.sha256
-                and plan.get("source_site_relation") == "other"
+                and relation == "other"
                 and not any(plan.get(key) for key in ("new_assets", "preserved_assets", "page_layout", "auto_native_diagrams"))
                 and all(items[identity].kind == "image"
                         and items[identity].suggested_slot in ("brand_logo", "client_logo")

@@ -149,6 +149,18 @@ def identity_summary(profile):
     return name + scope + sites
 
 
+def derive_suggested_sites(*, previous_profile=None, entry_sites=(), stored_sites=()):
+    """Site keys suggested from previous reports plus an uploaded reference report.
+
+    Order-preserving union: the previous report's sites first, then the
+    uploaded file's detected sites, then any already-staged upload's sites.
+    Suggestions only: the operator still corrects before saving, and a
+    remembered profile still wins as the seed inside select_sites.
+    """
+    previous_sites = tuple(f.key for f in previous_profile.facilities) if previous_profile is not None else ()
+    return tuple(dict.fromkeys((*previous_sites, *entry_sites, *stored_sites)))
+
+
 def select_sites(contract, profiles, remembered, field, completed=None, *, render_details_action=None,
                  suggested_sites=(), source_digest=""):
     options = site_choices(contract, profiles)

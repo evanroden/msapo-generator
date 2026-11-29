@@ -1464,6 +1464,17 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         from app.monthly_report_start_import import source_sites
         suggested_sites = tuple(s.key for s in source_sites(
             entry_stage[2], site_choices(contract, profiles)))
+    # Previous reports for this contract suggest the site set even without an
+    # entry upload, and a starting report that lands after site selection
+    # re-suggests from its own detected sites (recorded by section setup).
+    # Suggestions only: the operator corrects before saving, and the
+    # remembered profile still wins as the seed inside select_sites.
+    from app.monthly_report_start_ui import derive_suggested_sites
+    stored_sites = tuple(st.session_state.get("monthly_suggested_sites_" + _signature(contract), ()) or ())
+    stored_digest = st.session_state.get("monthly_suggested_sites_digest_" + _signature(contract), "") or ""
+    suggested_sites = derive_suggested_sites(
+        previous_profile=library.latest_saved_profile(contract),
+        entry_sites=suggested_sites, stored_sites=stored_sites)
     initial_sites_open = st.session_state.setdefault(
         "report_sites_initially_open_" + _signature(contract),
         not returning and not bool(suggested_sites))
@@ -1476,7 +1487,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             render_details_action=lambda candidate, existing: _render_report_details_action(
                 candidate, existing, period, browser_token),
             suggested_sites=suggested_sites,
-            source_digest=entry_stage[2].sha256 if entry_stage else "")
+            source_digest=entry_stage[2].sha256 if entry_stage else stored_digest)
     # Caption wrapping must not change the space above the next site press.
     # Keep one native keyed container after the chooser, before either early
     # return, with all identity text in normal document flow (no nested scroll).
