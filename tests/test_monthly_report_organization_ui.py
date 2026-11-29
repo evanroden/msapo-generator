@@ -51,7 +51,8 @@ def test_four_current_parts_need_no_keep_or_change_questions():
         "#### After-hours outage procedure", "#### Facility contacts",
     }
     assert not at.text_area and not at.checkbox and not at.radio and not at.selectbox
-    assert len(at.button) == 5  # Four part actions plus direct saved-contact Edit.
+    assert len(at.button) == 6  # Four part actions, direct saved-contact Edit and explicit diagnostic.
+    assert sum(b.label == 'Check contact layout and prepare export' for b in at.button) == 1
     procedures = next(item for item in at.expander if item.label == "Contract outage procedures")
     assert procedures.proto.expanded is False
     assert {item.label for item in procedures.button} == {

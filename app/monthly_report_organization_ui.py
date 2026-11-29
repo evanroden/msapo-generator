@@ -296,7 +296,7 @@ def render_organization(draft, blocks, specs, prefix, assets, field, edit_conten
     from app.monthly_report_visual_ui import edit_contacts, edit_org_chart
 
     if not draft.prepared_by.strip():
-        st.info("[Enter Prepared by](#report-prepared-by) to view or edit saved people and contacts.")
+        st.info("[Enter Prepared by](#report-prepared-by) to view or edit saved people and contacts. Saved contact layout and export have not been checked; your data is unchanged.")
         return blocks
     updated = dict(blocks)
     active_key = prefix + "_organization_change"
@@ -311,10 +311,19 @@ def render_organization(draft, blocks, specs, prefix, assets, field, edit_conten
             updated[key] = block
         st.markdown("#### " + title)
         current_draft = replace(draft, blocks=tuple(updated.values()))
+        if key == 'contact_matrix':
+            from app.monthly_report_contact_export import encode_contacts
+            try:
+                encode_contacts(spec, block)
+            except ValueError:
+                st.warning('A contact cell or note contains invalid text encoding. Normal contact preview, editing and export cannot safely display this saved value. This diagnostic does not repair invalid encoding. Your original data is unchanged; other report sections remain available.')
+                return
         _preview_part(current_draft, spec, block, prefix, assets, title, show_preview=show_preview)
         # A deferred Done must fill the same summary position as a closed rerun.
         contact_summary = st.empty() if key == "contact_matrix" else None
         if contact_summary is not None and st.session_state.get(active_key) != key:
+            from app.monthly_report_contact_export_ui import render_contact_export
+            render_contact_export(current_draft, spec, block, prefix)
             with contact_summary.container():
                 _render_contact_summary_actions(spec, block, prefix, active_key)
         if st.session_state.get(active_key) != key:
@@ -338,7 +347,10 @@ def render_organization(draft, blocks, specs, prefix, assets, field, edit_conten
                 changed = _include_left_out(spec, block, prefix)
                 changed = edit_contacts(current_draft, spec, changed, prefix, assets, field,
                                         show_preview=show_preview, directory_baseline=canonical_before)
-                return _edit_notes(changed, prefix, field, canonical_before=canonical_before)
+                changed = _edit_notes(changed, prefix, field, canonical_before=canonical_before)
+                from app.monthly_report_contact_export_ui import render_contact_export
+                render_contact_export(current_draft, spec, changed, prefix, editing=True)
+                return changed
             if key == "org_chart":
                 # Explicit saved-chart adoption remounts only this chart's
                 # registered fields; old same-node-key values must not replay.
