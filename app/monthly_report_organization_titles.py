@@ -77,3 +77,32 @@ def retitle_native_organization(document, draft, original, positions, section_by
             offset += len(value)
         changed.append(position)
     return tuple(changed)
+
+
+def remove_excluded_organization_heading(document, draft, original, positions, section_by_pos):
+    """Drop only plain, recognized default headings for an excluded organization section.
+
+    When no organization section is included in the draft, the source's
+    default "Organizational Chart" heading describes content that is not in
+    the report, so the heading paragraph itself is removed. Contact pictures
+    and other source content in the region are untouched. An included-but-
+    empty organization section keeps its default heading: this keys on
+    section inclusion state, never on emptiness, and never on the heading
+    being unaccompanied.
+    """
+    if any(section.key == 'organization' and section.included for section in draft.sections):
+        return ()
+    from app.monthly_report_semantic_headings import _plain_heading_text
+    removed = []
+    for position in sorted(positions):
+        if (type(position) is not int or not 1 <= position <= len(original)
+                or section_by_pos.get(position) != 'organization'):
+            continue
+        paragraph = original[position - 1]
+        if paragraph.getparent() is not document.element.body:
+            continue
+        if _DEFAULT_HEADING.fullmatch(_plain_heading_text(paragraph)) is None:
+            continue
+        paragraph.getparent().remove(paragraph)
+        removed.append(position)
+    return tuple(removed)

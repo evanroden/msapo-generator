@@ -5,6 +5,8 @@ from io import BytesIO
 from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.shared import Inches
+from PIL import Image
 import pytest
 
 from app.monthly_report_model import (
@@ -72,6 +74,71 @@ def test_empty_omitted_and_chart_only_keep_default_heading(tmp_path, blocks):
     path = source(tmp_path)
     result = Document(BytesIO(build_native_docx(report(*blocks), path)))
     assert result.paragraphs[0].text == '1. Organizational Chart'
+
+
+def _picture_png(color=(200, 30, 30), size=(240, 160)):
+    data = BytesIO()
+    Image.new('RGB', size, color).save(data, 'PNG')
+    return data.getvalue()
+
+
+def picture_only_contact_source(tmp_path):
+    """Source whose organization region holds only a contact picture.
+
+    Same fixture family as the #1083 hosted picture-only contact-page
+    check: an 'Organizational Chart' heading, one contact picture, no
+    contact table and no org-chart content. Activity keeps a heading and
+    a paragraph so the draft's activity block has a native layout anchor.
+    """
+    document = Document()
+    heading = document.add_heading('1. Organizational Chart', 1)
+    heading.runs[0].bold = True
+    heading.paragraph_format.keep_with_next = True
+    picture = document.add_paragraph()
+    picture.add_run().add_picture(BytesIO(_picture_png()), width=Inches(3))
+    document.add_paragraph('Previous source-only content')
+    document.add_heading('2. Monthly Activity Summary', 1)
+    document.add_paragraph('Previous source-only activity note')
+    path = tmp_path / 'synthetic-picture-only-contact.docx'
+    document.save(path)
+    return path
+
+
+def report_without_organization(*blocks):
+    """Draft whose included sections do not contain 'organization'.
+
+    The organization spec stays in the draft with included=False (a
+    design-level exclusion, as from profile.excluded_sections) and the
+    draft carries no omitted_sections entry, so the report-local omission
+    path (apply_native_section_choices) does not apply. Inclusion state —
+    not block emptiness — is what must decide the heading's fate.
+    """
+    sections = tuple(
+        replace(s, included=False) if s.key == 'organization' else s
+        for s in default_sections()
+        if s.key in ('organization', 'activity')
+    )
+    profile = ReportProfile('Synthetic contract', 'north', 'Synthetic North',
+                            (Facility('north', 'Synthetic North'),))
+    return ReportDraft(profile, ReportPeriod(2026, 11), 'Synthetic Reviewer',
+                       sections, blocks, synthetic=True)
+
+
+def test_picture_only_contact_output_has_no_organization_heading_when_section_not_included(tmp_path):
+    # #1167 S2: a picture-only contact output whose organization section is
+    # NOT included must not retain the source's 'Organizational Chart'
+    # heading. The included-but-empty case intentionally keeps the default
+    # heading (test_empty_omitted_and_chart_only_keep_default_heading);
+    # this test keys on section inclusion state, not emptiness.
+    path = picture_only_contact_source(tmp_path)
+    before = path.read_bytes()
+    draft = report_without_organization(current('activity_summary'))
+    result = Document(BytesIO(build_native_docx(draft, path)))
+    assert path.read_bytes() == before
+    texts = [' '.join(p.text.split()).casefold() for p in result.paragraphs]
+    # The build itself must have run: the included activity section renders.
+    assert any('monthly activity summary' in text for text in texts)
+    assert not any('organizational chart' in text for text in texts)
 
 
 def test_explicit_section_title_prevents_automatic_retitle(tmp_path):
