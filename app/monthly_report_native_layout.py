@@ -1473,7 +1473,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     document = Document(BytesIO(source_view.rendition_bytes if source_view is not None else passive_docx(source_path)))
     from app.monthly_report_native_empty_contacts import redundant_contact_headers
     suppressed_contact_refs, unused_contact_roots = redundant_contact_headers(
-        draft, native_tables, list(document.element.body), source_path)
+        draft, native_tables, list(document.element.body), source_path, source_digest=source_digest,
+        operative_styles=document.styles.element)
     preserved_table_refs = set()
     redacted_table_columns = {}
     supplied_tables_by_position = {}

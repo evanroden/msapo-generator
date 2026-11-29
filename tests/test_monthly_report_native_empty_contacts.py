@@ -198,3 +198,108 @@ def test_live_source_structure_control_with_refreshed_exact_binding(tmp_path, mu
     draft = replace(draft, blocks=(contact,))
     raw = build_native_docx(draft, path)
     assert len(tables(raw)) == 3
+
+
+@pytest.mark.parametrize('mutation', ['bookmark', 'field', 'drawing', 'custom', 'merged', 'repeat', 'styled', 'data', 'attribute'])
+def test_mixed_current_plain_header_cannot_authorize_protected_current_grid(tmp_path, mutation):
+    path, draft, _ = scenario(tmp_path)
+    doc = Document(path)
+    grid = doc.add_table(rows=1, cols=5)
+    for cell, title in zip(grid.rows[0].cells, HEADERS):
+        cell.text = title
+    if mutation == 'data': grid.add_row().cells[0].text = 'Intentional source content'
+    elif mutation == 'styled': grid.style = 'Light Shading Accent 1'
+    elif mutation in ('merged', 'repeat'):
+        tag = 'gridSpan' if mutation == 'merged' else 'tblHeader'
+        props = grid.cell(0, 0)._tc.get_or_add_tcPr() if mutation == 'merged' else grid.rows[0]._tr.get_or_add_trPr()
+        node = OxmlElement('w:' + tag)
+        if mutation == 'merged': node.set(qn('w:val'), '1')
+        props.append(node)
+    elif mutation == 'attribute': grid._tbl.set('{urn:synthetic:unknown}semantic', 'keep')
+    else:
+        tag = {'bookmark':'bookmarkStart','field':'fldSimple','drawing':'drawing','custom':'customXml'}[mutation]
+        node = OxmlElement('w:' + tag)
+        if tag == 'bookmarkStart':
+            node.set(qn('w:id'), '7'); node.set(qn('w:name'), 'Preserved')
+        grid.cell(0, 0).paragraphs[0]._p.append(node)
+    doc.save(path)
+    before = path.read_bytes()
+    inspection = inspect_docx(path)
+    items = [item for item in inspection.items if item.kind == 'table']
+    refs = tuple(f'docx:{inspection.sha256}:{item.id}' for item in items)
+    assert len(refs) == 2
+    old = draft.blocks[0].extra_tables[0].reference
+    contact = replace(draft.blocks[0],
+        extra_tables=(ReportTable(HEADERS, (), old), *(ReportTable(HEADERS, item.rows[1:], ref)
+                     for ref, item in zip(refs, items))),
+        references=(old, *refs))
+    draft = replace(draft, blocks=(contact,))
+    from app.monthly_report_native_empty_contacts import redundant_contact_headers
+    native = dict(zip(refs, items))
+    suppressed, roots = redundant_contact_headers(
+        draft, native, list(Document(path).element.body), path, source_digest=inspection.sha256,
+        operative_styles=Document(path).styles.element)
+    assert suppressed == frozenset((old, refs[0]))
+    assert len(roots) == 1
+    raw = build_native_docx(draft, path)
+    output = tables(raw)
+    from lxml import etree
+    from app.monthly_report_native_package import passive_docx
+    source_grid = Document(BytesIO(passive_docx(path))).tables[1]._tbl
+    protected_xml = etree.tostring(source_grid, method='c14n')
+    if mutation == 'data':
+        # Existing populated-table layout formatting is outside this repair.
+        assert tuple(tuple(c.text for c in r.cells)
+                     for r in Document(BytesIO(passive_docx(path))).tables[1].rows) in output
+    else:
+        assert any(etree.tostring(table._tbl, method='c14n') == protected_xml
+                   for table in Document(BytesIO(raw)).tables)
+    assert len(output) >= 2
+    assert output.count((HEADERS, PERSON)) == 1
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('style_change', ['default-grid', 'grid-border', 'grid-base', 'normal-base', 'grid-unknown', 'normal-unknown'])
+def test_default_table_grid_requires_exact_shipped_style_closure(tmp_path, style_change):
+    path, draft, oldref = scenario(tmp_path)
+    doc = Document(path)
+    doc.tables[0].style = 'Table Grid'
+    grid = doc.styles['Table Grid'].element
+    normal = doc.styles['Normal Table'].element
+    if style_change == 'grid-border':
+        grid.find('.//' + qn('w:top')).set(qn('w:sz'), '99')
+    elif style_change == 'grid-base':
+        grid.find(qn('w:basedOn')).set(qn('w:val'), 'CustomTable')
+    elif style_change == 'normal-base':
+        extra = OxmlElement('w:basedOn'); extra.set(qn('w:val'), 'CustomBase'); normal.append(extra)
+    elif style_change.endswith('unknown'):
+        (grid if style_change.startswith('grid') else normal).append(OxmlElement('w:customXml'))
+    doc.save(path)
+    inspection = inspect_docx(path)
+    item = next(i for i in inspection.items if i.kind == 'table')
+    ref = f'docx:{inspection.sha256}:{item.id}'
+    contact = draft.blocks[0]
+    contact = replace(contact,
+        extra_tables=tuple(replace(t, reference=ref) if t.reference == oldref else t for t in contact.extra_tables),
+        references=tuple(ref if t == oldref else t for t in contact.references))
+    draft = replace(draft, blocks=(contact,))
+    before = path.read_bytes()
+    raw = build_native_docx(draft, path)
+    assert len(tables(raw)) == (1 if style_change == 'default-grid' else 3)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('side', ['raw', 'operative'])
+@pytest.mark.parametrize('style_id', ['TableGrid', 'TableNormal'])
+@pytest.mark.parametrize('mutation', ['definition', 'duplicate', 'missing'])
+def test_default_grid_style_proof_checks_both_roots_and_unique_base(side, style_id, mutation):
+    from copy import deepcopy
+    from app.monthly_report_native_empty_contacts import _default_grid_styles
+    raw = deepcopy(Document().styles.element)
+    operative = deepcopy(raw)
+    target = raw if side == 'raw' else operative
+    style = next(n for n in target.findall(qn('w:style')) if n.get(qn('w:styleId')) == style_id)
+    if mutation == 'definition': style.set(qn('w:customStyle'), '1')
+    elif mutation == 'duplicate': target.append(deepcopy(style))
+    else: target.remove(style)
+    assert not _default_grid_styles(raw, operative)

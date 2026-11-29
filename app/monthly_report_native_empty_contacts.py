@@ -21,7 +21,32 @@ def _plain(root):
         or key == qn('xml:space') for key in n.attrib) for n in root.iter())
 
 
-def redundant_contact_headers(draft, native_tables, original, source_path):
+def _style_signature(node):
+    if node is None:
+        return None
+    return (node.tag, tuple(sorted(node.attrib.items())), (node.text or '').strip(),
+            tuple(_style_signature(child) for child in node))
+
+
+def _default_grid_styles(raw_styles, operative_styles):
+    """Admit only the exact shipped table style and its exact shipped base."""
+    from docx import Document
+    defaults = Document().styles.element
+    for style_id in ('TableGrid', 'TableNormal'):
+        def matches(root):
+            found = [n for n in root.findall(qn('w:style'))
+                     if n.get(qn('w:styleId')) == style_id]
+            expected = [n for n in defaults.findall(qn('w:style'))
+                        if n.get(qn('w:styleId')) == style_id]
+            return (len(found) == len(expected) == 1
+                    and _style_signature(found[0]) == _style_signature(expected[0]))
+        if not matches(raw_styles) or not matches(operative_styles):
+            return False
+    return True
+
+
+def redundant_contact_headers(draft, native_tables, original, source_path, *, source_digest,
+                              operative_styles):
     """Return exact saved entries and physical source roots, without mutating either.
 
     Earlier source hashes are not treated as current source proofs. They qualify
@@ -35,6 +60,8 @@ def redundant_contact_headers(draft, native_tables, original, source_path):
     from app.monthly_report_xml_parser import parse_xml
     with _package(source_path) as archive:
         raw = list(parse_xml(archive.read('word/document.xml')).find(qn('w:body')))
+        raw_styles = parse_xml(archive.read('word/styles.xml'))
+    default_grid = None
     roots = []
     current_refs = set()
     for table in block.extra_tables:
@@ -54,9 +81,15 @@ def redundant_contact_headers(draft, native_tables, original, source_path):
         if (root.tag != qn('w:tbl') or not _plain(root)
                 or len(root.findall(qn('w:tr'))) != 1):
             continue
-        if any(n.get(qn('w:val')) not in ('TableNormal', None)
-               for n in root.iter(qn('w:tblStyle'))):
+        style_ids = [n.get(qn('w:val')) for candidate in (raw[item.position - 1], root)
+                     for n in candidate.iter(qn('w:tblStyle'))]
+        if any(style not in ('TableNormal', 'TableGrid', None) for style in style_ids):
             continue
+        if 'TableGrid' in style_ids:
+            if default_grid is None:
+                default_grid = _default_grid_styles(raw_styles, operative_styles)
+            if not default_grid:
+                continue
         cells = root.findall(qn('w:tr'))[0].findall(qn('w:tc'))
         if len(cells) != 5 or tuple(_text(c).strip() for c in cells) != _HEADERS:
             continue
@@ -66,7 +99,8 @@ def redundant_contact_headers(draft, native_tables, original, source_path):
         return frozenset(), ()
     suppressed = frozenset(t.reference for t in block.extra_tables
         if type(t) is ReportTable and not t.rows and t.columns == _HEADERS
-        and t.reference in block.references and _REFERENCE.fullmatch(t.reference))
+        and t.reference in block.references and _REFERENCE.fullmatch(t.reference)
+        and (t.reference in current_refs or not t.reference.startswith(f'docx:{source_digest}:')))
     return suppressed, tuple(roots)
 
 
