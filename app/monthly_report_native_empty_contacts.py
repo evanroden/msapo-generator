@@ -28,11 +28,19 @@ def _style_signature(node):
             tuple(_style_signature(child) for child in node))
 
 
-def _default_grid_styles(raw_styles, operative_styles):
-    """Admit only the exact shipped table style and its exact shipped base."""
+def _default_table_styles(raw_styles, operative_styles, *, grid=False):
+    """Prove the effective default and, when used, the exact shipped grid."""
     from docx import Document
     defaults = Document().styles.element
-    for style_id in ('TableGrid', 'TableNormal'):
+    for root in (raw_styles, operative_styles):
+        if root is None:
+            return False
+        effective = [n for n in root.findall(qn('w:style'))
+                     if n.get(qn('w:type')) == 'table'
+                     and n.get(qn('w:default'), '').lower() in ('1', 'true', 'on')]
+        if len(effective) != 1 or effective[0].get(qn('w:styleId')) != 'TableNormal':
+            return False
+    for style_id in (('TableGrid', 'TableNormal') if grid else ('TableNormal',)):
         def matches(root):
             found = [n for n in root.findall(qn('w:style'))
                      if n.get(qn('w:styleId')) == style_id]
@@ -43,6 +51,10 @@ def _default_grid_styles(raw_styles, operative_styles):
         if not matches(raw_styles) or not matches(operative_styles):
             return False
     return True
+
+
+def _default_grid_styles(raw_styles, operative_styles):
+    return _default_table_styles(raw_styles, operative_styles, grid=True)
 
 
 def redundant_contact_headers(draft, native_tables, original, source_path, *, source_digest,
@@ -60,7 +72,10 @@ def redundant_contact_headers(draft, native_tables, original, source_path, *, so
     from app.monthly_report_xml_parser import parse_xml
     with _package(source_path) as archive:
         raw = list(parse_xml(archive.read('word/document.xml')).find(qn('w:body')))
-        raw_styles = parse_xml(archive.read('word/styles.xml'))
+        raw_styles = (parse_xml(archive.read('word/styles.xml'))
+                      if 'word/styles.xml' in archive.namelist() else None)
+    if not _default_table_styles(raw_styles, operative_styles):
+        return frozenset(), ()
     default_grid = None
     roots = []
     current_refs = set()

@@ -303,3 +303,72 @@ def test_default_grid_style_proof_checks_both_roots_and_unique_base(side, style_
     elif mutation == 'duplicate': target.append(deepcopy(style))
     else: target.remove(style)
     assert not _default_grid_styles(raw, operative)
+
+
+@pytest.mark.parametrize('explicit', [False, True])
+@pytest.mark.parametrize('mutation', ['normal-customized', 'foreign-default', 'duplicate-default'])
+def test_implicit_and_explicit_normal_style_must_have_proved_default(tmp_path, explicit, mutation):
+    path, draft, oldref = scenario(tmp_path)
+    doc = Document(path)
+    if explicit:
+        style = OxmlElement('w:tblStyle'); style.set(qn('w:val'), 'TableNormal')
+        doc.tables[0]._tbl.tblPr.insert(0, style)
+    normal = doc.styles['Normal Table'].element
+    if mutation == 'normal-customized': normal.set(qn('w:customStyle'), '1')
+    else:
+        foreign = doc.styles['Table Grid'].element
+        foreign.set(qn('w:default'), '1')
+        if mutation == 'foreign-default': normal.attrib.pop(qn('w:default'), None)
+    doc.save(path)
+    inspection = inspect_docx(path); item = next(i for i in inspection.items if i.kind == 'table')
+    ref = f'docx:{inspection.sha256}:{item.id}'
+    contact = draft.blocks[0]
+    draft = replace(draft, blocks=(replace(contact,
+        extra_tables=tuple(replace(t, reference=ref) if t.reference == oldref else t for t in contact.extra_tables),
+        references=tuple(ref if t == oldref else t for t in contact.references)),))
+    assert len(tables(build_native_docx(draft, path))) == 3
+
+
+@pytest.mark.parametrize('extra', [False, True])
+def test_missing_optional_styles_preserves_export_without_suppression(tmp_path, extra):
+    from zipfile import ZIP_DEFLATED
+    from lxml import etree
+    path, draft, oldref = scenario(tmp_path)
+    with ZipFile(path) as z: parts = {n: z.read(n) for n in z.namelist() if n != 'word/styles.xml'}
+    rels = etree.fromstring(parts['word/_rels/document.xml.rels'])
+    for node in list(rels):
+        if node.get('Type', '').endswith('/styles'): rels.remove(node)
+    parts['word/_rels/document.xml.rels'] = etree.tostring(rels)
+    content = etree.fromstring(parts['[Content_Types].xml'])
+    for node in list(content):
+        if node.get('PartName') == '/word/styles.xml': content.remove(node)
+    parts['[Content_Types].xml'] = etree.tostring(content)
+    with ZipFile(path, 'w', ZIP_DEFLATED) as z:
+        for name, data in parts.items(): z.writestr(name, data)
+    inspection = inspect_docx(path); item = next(i for i in inspection.items if i.kind == 'table')
+    ref = f'docx:{inspection.sha256}:{item.id}'
+    contact = draft.blocks[0]
+    draft = replace(draft, blocks=(replace(contact,
+        extra_tables=tuple(replace(t, reference=ref) if t.reference == oldref else t for t in contact.extra_tables) if extra else (),
+        references=tuple(ref if t == oldref else t for t in contact.references) if extra else ()),))
+    before = path.read_bytes()
+    raw = build_native_docx(draft, path)
+    assert len(tables(raw)) == (3 if extra else 1)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('side', ['raw', 'operative'])
+@pytest.mark.parametrize('mutation', ['custom-normal', 'foreign-default', 'duplicate-default', 'no-default'])
+def test_effective_table_default_proof_checks_both_style_parts(side, mutation):
+    from copy import deepcopy
+    from app.monthly_report_native_empty_contacts import _default_table_styles
+    raw = deepcopy(Document().styles.element); operative = deepcopy(raw)
+    target = raw if side == 'raw' else operative
+    normal = next(n for n in target.findall(qn('w:style')) if n.get(qn('w:styleId')) == 'TableNormal')
+    foreign = next(n for n in target.findall(qn('w:style')) if n.get(qn('w:styleId')) == 'TableGrid')
+    if mutation == 'custom-normal': normal.set(qn('w:customStyle'), '1')
+    elif mutation == 'duplicate-default': foreign.set(qn('w:default'), '1')
+    else:
+        normal.attrib.pop(qn('w:default'), None)
+        if mutation == 'foreign-default': foreign.set(qn('w:default'), '1')
+    assert not _default_table_styles(raw, operative)
