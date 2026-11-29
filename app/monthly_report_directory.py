@@ -491,7 +491,12 @@ def formatted_value(cell, *, date1904=False):
     kinds = {kind for kind, _ in parts}
     letters = {value for kind, value in parts if kind == "date"}
     if "date" in kinds:
-        if "number" in kinds or number < 0 or number > 2958465:
+        # Commas and periods are ordinary long-date separators, not a
+        # numeric placeholder. Actual numeric patterns (including fractional
+        # seconds) remain unsupported rather than silently losing precision.
+        numeric_pattern = any(kind == "number" and value not in {",", "."}
+                              for kind, value in parts)
+        if numeric_pattern or number < 0 or number > 2958465:
             return cell.value
         base = datetime(1904, 1, 1) if date1904 else datetime(1899, 12, 31 if number < 60 else 30)
         try:
