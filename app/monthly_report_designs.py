@@ -161,18 +161,37 @@ def render_source_for(profile):
     return working
 
 
-def installed_master_download():
-    """Return the exact manifest-selected Word original without changing stored state.
+def installed_master_download(revision=None):
+    """Return the selected installed Word original without changing stored state.
 
-    The revision and hash travel with the verified bytes, so an installation
-    completing during this read cannot relabel the previous version.
+    Omission selects the current manifest snapshot. An explicit older revision
+    must agree with both the recorded history and its immutable installation
+    record; an unavailable version never falls back to the current master.
+    The revision and hash travel with the verified bytes.
     """
     from types import SimpleNamespace
     from app.monthly_report_import import MAX_DOCX_BYTES
 
     current = master_state()
-    revision = current.get("revision", 0)
-    digest = current.get("default", "")
+    latest = current["revision"]
+    digest = current["default"]
+    if revision is None:
+        revision = latest
+    elif type(revision) is not int or not 0 < revision <= latest:
+        raise ValueError("The selected master version is unavailable.")
+    elif revision != latest:
+        history = current.get("history")
+        if not isinstance(history, list) or len(history) != latest:
+            raise ValueError("The installed master history is unavailable.")
+        entry = history[revision - 1]
+        digest = entry.get("hash") if isinstance(entry, dict) else None
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("The selected master history reference is invalid.")
+        path = library._root() / "designs" / "master" / "history" / f"{revision:08d}.json"
+        record = library._read(path)
+        if (type(record.get("revision")) is not int or record["revision"] != revision
+                or record.get("default") != digest):
+            raise ValueError("The selected master history failed its integrity check.")
     if not digest:
         return None
     profile = SimpleNamespace(contract="", template=MASTER_PREFIX + digest)

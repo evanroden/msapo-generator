@@ -58,7 +58,22 @@ def render_design_settings(actor, prefix):
     if current.get("default"):
         with st.expander("Inspect installed master", expanded=False):
             try:
-                snapshot = designs.installed_master_download()
+                selected = current["revision"]
+                history = current.get("history")
+                if selected > 1:
+                    if isinstance(history, list) and len(history) == selected:
+                        selected = st.selectbox(
+                            "Installed master version",
+                            options=list(range(selected, 0, -1)),
+                            format_func=lambda version: (
+                                f"Version {version} (current)"
+                                if version == current["revision"] else f"Version {version}"
+                            ),
+                            key=prefix + "_native_design_inspect_revision",
+                        )
+                    else:
+                        st.warning("Earlier installed master versions are unavailable.")
+                snapshot = designs.installed_master_download(selected or None)
                 if snapshot is not None:
                     st.caption(
                         f"Version {snapshot['revision']} · "
@@ -70,7 +85,8 @@ def render_design_settings(actor, prefix):
                         data=snapshot["bytes"],
                         file_name=f"ENFRA-master-v{snapshot['revision']}.docx",
                         mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        key=prefix + "_native_design_download_" + snapshot["hash"],
+                        key=prefix + "_native_design_download_" + snapshot["hash"] + f"_{snapshot['revision']}",
+                        on_click="ignore",
                     )
             except (ValueError, OSError) as exc:
                 st.error(str(exc))
