@@ -1,0 +1,200 @@
+"""Source-empty contact grids must not repeat a populated current contact grid."""
+from dataclasses import replace
+from io import BytesIO
+from zipfile import ZipFile
+
+from docx import Document
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+import pytest
+
+from app.monthly_report_import import inspect_docx
+from app.monthly_report_model import (
+    Facility, ReportDraft, ReportPeriod, ReportProfile, ReportTable,
+    ResolvedBlock, default_sections,
+)
+from app.monthly_report_native_layout import build_native_docx
+
+HEADERS = ('Facility', 'Role', 'Name', 'Phone', 'Email')
+PERSON = ('Invented North', 'Engineer', 'Synthetic Person', '555-0100', '')
+
+
+def scenario(tmp_path, *, populated=True, marker=None, headers=HEADERS):
+    doc = Document()
+    doc.add_heading('Organizational Chart', 1)
+    grid = doc.add_table(rows=1, cols=5)
+    for cell, title in zip(grid.rows[0].cells, headers):
+        cell.text = title
+    if marker:
+        node = OxmlElement('w:' + marker)
+        if marker == 'bookmarkStart':
+            node.set(qn('w:id'), '42')
+            node.set(qn('w:name'), 'SyntheticPreserved')
+        grid.cell(0, 0).paragraphs[0]._p.append(node)
+    path = tmp_path / 'synthetic-empty-contact-source.docx'
+    doc.save(path)
+    view = inspect_docx(path)
+    item = next(item for item in view.items if item.kind == 'table')
+    ref = f'docx:{view.sha256}:{item.id}'
+    old = 'docx:' + 'a' * 64 + ':item-0007'
+    contacts = ResolvedBlock('contact_matrix', 'Library', rows=(PERSON,) if populated else (),
+        extra_tables=(ReportTable(headers, (), old), ReportTable(headers, (), ref)),
+        references=(old, ref))
+    profile = ReportProfile('Synthetic contract', 'north', 'Invented North',
+        (Facility('north', 'Invented North'),))
+    draft = ReportDraft(profile, ReportPeriod(2026, 9), 'Synthetic Reviewer',
+        default_sections(), (contacts,), synthetic=True)
+    return path, draft, ref
+
+
+def tables(raw):
+    return [tuple(tuple(c.text for c in row.cells) for row in t.rows)
+            for t in Document(BytesIO(raw)).tables]
+
+
+def test_source_empty_headers_do_not_repeat_populated_contacts(tmp_path):
+    path, draft, _ = scenario(tmp_path)
+    before = path.read_bytes()
+    raw = build_native_docx(draft, path)
+    assert tables(raw) == [(HEADERS, PERSON)]
+    assert path.read_bytes() == before
+    assert len(draft.blocks[0].extra_tables) == 2
+
+
+@pytest.mark.parametrize('preview', [None, 'organization'])
+def test_source_empty_header_suppression_retains_package_and_saved_state(tmp_path, preview):
+    path, draft, _ = scenario(tmp_path)
+    baseline = draft.fingerprint
+    raw = build_native_docx(draft, path, section_key=preview)
+    assert tables(raw) == [(HEADERS, PERSON)]
+    assert draft.fingerprint == baseline
+    with ZipFile(BytesIO(raw)) as z:
+        assert 'word/document.xml' in z.namelist()
+
+
+@pytest.mark.parametrize('marker', ['bookmarkStart', 'fldSimple', 'drawing', 'customXml'])
+def test_unknown_or_referenced_source_grid_is_not_suppressed(tmp_path, marker):
+    path, draft, _ = scenario(tmp_path, marker=marker)
+    assert len(tables(build_native_docx(draft, path))) == 3
+
+
+@pytest.mark.parametrize('change', ['manual-reference', 'missing-reference', 'nonempty', 'different-columns', 'subclass'])
+def test_intentional_or_unproved_extra_tables_remain(tmp_path, change):
+    path, draft, ref = scenario(tmp_path)
+    contact = draft.blocks[0]
+    extra = contact.extra_tables[0]
+    if change == 'manual-reference': extra = replace(extra, reference='synthetic:deliberate-empty-grid')
+    elif change == 'missing-reference': contact = replace(contact, references=(ref,))
+    elif change == 'nonempty': extra = replace(extra, rows=(PERSON,))
+    elif change == 'different-columns': extra = replace(extra, columns=('Site', *HEADERS[1:]))
+    elif change == 'subclass':
+        from app.monthly_report_model import AnchoredTable
+        extra = AnchoredTable(extra.columns, (), extra.reference, anchor='Deliberate caption')
+    contact = replace(contact, extra_tables=(extra,))
+    draft = replace(draft, blocks=(contact,))
+    result = tables(build_native_docx(draft, path))
+    assert len(result) >= 2
+    if change == 'nonempty': assert result.count((HEADERS, PERSON)) == 2
+
+
+def test_header_only_contact_block_keeps_existing_empty_behavior(tmp_path):
+    path, draft, _ = scenario(tmp_path, populated=False)
+    assert len(tables(build_native_docx(draft, path))) == 2
+
+
+def test_unrelated_block_empty_tables_are_not_suppressed(tmp_path):
+    path, draft, ref = scenario(tmp_path)
+    document = Document(path)
+    document.paragraphs[0].text = 'Sub-Contractor Status'
+    document.save(path)
+    block = replace(draft.blocks[0], key='subcontractor_matrix')
+    draft = replace(draft, blocks=(block,))
+    assert len(tables(build_native_docx(draft, path))) == 3
+
+
+@pytest.mark.parametrize('kind', ['missing-current-proof', 'wrong-current-role', 'source-data-row', 'source-merged', 'source-repeat'])
+def test_current_source_proof_is_required(tmp_path, kind):
+    path, draft, ref = scenario(tmp_path)
+    if kind == 'missing-current-proof':
+        contact = replace(draft.blocks[0], extra_tables=(draft.blocks[0].extra_tables[0],))
+        draft = replace(draft, blocks=(contact,))
+    else:
+        doc = Document(path)
+        if kind == 'wrong-current-role': doc.paragraphs[0].text = 'Sub-Contractor Status'
+        elif kind == 'source-data-row':
+            for cell, value in zip(doc.tables[0].add_row().cells, PERSON): cell.text = value
+        elif kind == 'source-merged':
+            doc.tables[0].cell(0, 0)._tc.get_or_add_tcPr().append(OxmlElement('w:gridSpan'))
+        elif kind == 'source-repeat':
+            props = OxmlElement('w:trPr'); props.append(OxmlElement('w:tblHeader'))
+            doc.tables[0].rows[0]._tr.insert(0, props)
+        doc.save(path)
+    if kind == 'wrong-current-role':
+        from app.monthly_report_native_layout import NativeLayoutError
+        with pytest.raises(NativeLayoutError):
+            build_native_docx(draft, path)
+    else:
+        assert len(tables(build_native_docx(draft, path))) >= 2
+
+
+@pytest.mark.parametrize('count', [1, 4, 40])
+def test_real_pdf_keeps_people_once_without_extra_source_headers(tmp_path, monkeypatch, count):
+    import shutil
+    if not shutil.which('libreoffice') and not shutil.which('soffice'):
+        pytest.skip('LibreOffice is not installed')
+    import pymupdf
+    from app import pdf_converter
+    path, draft, _ = scenario(tmp_path)
+    people = tuple((PERSON[0], PERSON[1], f'Synthetic Person {n:02d}', f'555-{1000+n}', '')
+                   for n in range(count))
+    draft = replace(draft, blocks=(replace(draft.blocks[0], rows=people),))
+    source_before = path.read_bytes()
+    output = build_native_docx(draft, path)
+    assert tables(output) == [(HEADERS, *people)]
+    target = tmp_path / 'populated-contact-report.docx'; target.write_bytes(output)
+    monkeypatch.setattr(pdf_converter, 'OUTPUT_DIR', tmp_path)
+    pdf = pymupdf.open(pdf_converter.convert_to_pdf(target))
+    text = ' '.join(' '.join(page.get_text().split()) for page in pdf)
+    for row in people:
+        assert text.count(row[2]) == 1
+    # Every page containing a repeated header must contain a real person.
+    for page in pdf:
+        value = ' '.join(page.get_text().split())
+        if all(label in value for label in HEADERS):
+            assert 'Synthetic Person' in value
+        for b in page.get_text('blocks'):
+            if b[6] == 0 and b[4].strip():
+                assert -1 <= b[0] <= b[2] <= page.rect.width + 1
+                assert -1 <= b[1] <= b[3] <= page.rect.height + 1
+    assert path.read_bytes() == source_before
+
+
+@pytest.mark.parametrize('mutation', ['bookmark', 'field', 'drawing', 'custom', 'merged', 'repeat', 'styled', 'data', 'attribute'])
+def test_live_source_structure_control_with_refreshed_exact_binding(tmp_path, mutation):
+    path, draft, oldref = scenario(tmp_path)
+    doc = Document(path); grid = doc.tables[0]
+    if mutation == 'data': grid.add_row().cells[0].text = 'Intentional source content'
+    elif mutation == 'styled': grid.style = 'Light Shading Accent 1'
+    elif mutation in ('merged', 'repeat'):
+        tag = 'gridSpan' if mutation == 'merged' else 'tblHeader'
+        props = grid.cell(0, 0)._tc.get_or_add_tcPr() if mutation == 'merged' else grid.rows[0]._tr.get_or_add_trPr()
+        node = OxmlElement('w:' + tag)
+        if mutation == 'merged': node.set(qn('w:val'), '1')
+        props.append(node)
+    elif mutation == 'attribute': grid._tbl.set('{urn:synthetic:unknown}semantic', 'keep')
+    else:
+        tag = {'bookmark':'bookmarkStart','field':'fldSimple','drawing':'drawing','custom':'customXml'}[mutation]
+        node = OxmlElement('w:' + tag)
+        if tag == 'bookmarkStart':
+            node.set(qn('w:id'),'7');node.set(qn('w:name'),'Preserved')
+        grid.cell(0, 0).paragraphs[0]._p.append(node)
+    doc.save(path)
+    inspection = inspect_docx(path)
+    item = next(i for i in inspection.items if i.kind == 'table')
+    ref = f'docx:{inspection.sha256}:{item.id}'
+    contact = draft.blocks[0]
+    contact = replace(contact, extra_tables=tuple(replace(t, reference=ref) if t.reference==oldref else t for t in contact.extra_tables),
+                      references=tuple(ref if t==oldref else t for t in contact.references))
+    draft = replace(draft, blocks=(contact,))
+    raw = build_native_docx(draft, path)
+    assert len(tables(raw)) == 3
