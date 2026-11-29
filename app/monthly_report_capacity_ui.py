@@ -78,13 +78,33 @@ def _finish(prefix, profile, context):
         st.session_state[prefix + "_capacity_error"] = str(exc)
 
 
-def _reload_conflict(prefix, profile):
-    if st.session_state.get(prefix + "_capacity_conflict"):
-        if st.button("Reload shared capacity for review", key=prefix + "_capacity_reload"):
-            latest = capacity.load_capacity(profile.contract)
-            st.session_state[prefix + "_capacity_revision"] = latest.revision if latest else 0
-            st.session_state.pop(prefix + "_capacity_conflict", None)
-            st.rerun()
+def _reload_conflict(prefix, profile, tables=()):
+    """Show the current affected rows before accepting a new shared base."""
+    if not st.session_state.get(prefix + "_capacity_conflict"):
+        return
+    latest = capacity.load_capacity(profile.contract)
+    revision = latest.revision if latest else 0
+    affected = {key for table in tables for key in table.site_keys if key}
+    names = {site.key: site.title for site in capacity.contract_facilities(profile)}
+    affected &= names.keys()
+    st.caption(f"Current saved capacity · version {revision}")
+    st.info("Compare the current saved rows with the uploaded values above before reloading. "
+            "Reloading does not approve a correction.")
+    if latest is not None:
+        for table in latest.tables:
+            for site in sorted(affected.intersection(table.site_keys)):
+                rows = [row for row, key in zip(table.rows, table.site_keys) if key == site]
+                if rows:
+                    st.text(f"{names[site]} · {table.title}")
+                    st.dataframe(pd.DataFrame(rows, columns=_columns(table.columns)),
+                                 hide_index=True, width="stretch")
+    if st.button("Reload shared capacity for review",
+                 key=prefix + "_capacity_reload_" + str(revision)):
+        # Bind the reload to the revision actually displayed. A subsequent
+        # publication is still rejected by the existing save CAS.
+        st.session_state[prefix + "_capacity_revision"] = revision
+        st.session_state.pop(prefix + "_capacity_conflict", None)
+        st.rerun()
 
 
 def _has_values(block):
@@ -266,6 +286,7 @@ def _render_capacity_source(draft, block, prefix, field, context, state):
         st.session_state.pop(prefix + "_capacity_inspection", None)
         st.session_state.pop(prefix + "_capacity_error", None)
         st.session_state.pop(prefix + "_capacity_saved", None)
+        st.session_state.pop(prefix + "_capacity_conflict", None)
         try:
             inspection = capacity.inspect_capacity(profile, uploaded.name, raw)
             st.session_state[prefix + "_capacity_inspection"] = inspection
@@ -381,6 +402,9 @@ def _render_capacity_source(draft, block, prefix, field, context, state):
     if st.session_state.get(prefix + "_capacity_saved") == fingerprint:
         st.caption("Reusable capacity is up to date for the matched sites.")
         return draft, block
+    if st.session_state.get(prefix + "_capacity_conflict"):
+        _reload_conflict(prefix, profile, tables)
+        return draft, block
     unresolved = any(not key for table in tables for key in table.site_keys)
     actor = draft.prepared_by.strip()
     unverified_image = inspection.used_reader and any(
@@ -420,6 +444,8 @@ def _render_capacity_source(draft, block, prefix, field, context, state):
             st.warning("Someone changed shared capacity data. Reload it and review the affected sites; "
                        "the uploaded values are still on this page.")
             st.session_state[prefix + "_capacity_conflict"] = True
+            _reload_conflict(prefix, profile, tables)
+            return draft, block
         except (ValueError, OSError):
             st.warning("The capacity data could not be kept for future reports. "
                        "Your uploaded values remain here. Correct any uncertain cells or try again.")
@@ -469,5 +495,5 @@ def _render_capacity_source(draft, block, prefix, field, context, state):
             st.session_state[prefix + "_capacity_conflict"] = True
         except (ValueError, OSError) as exc:
             st.warning(str(exc))
-    _reload_conflict(prefix, profile)
+    _reload_conflict(prefix, profile, tables)
     return draft, block
