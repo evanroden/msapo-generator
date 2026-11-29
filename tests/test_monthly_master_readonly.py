@@ -222,3 +222,84 @@ def test_download_bounds_read_when_source_grows_after_stat(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="limit|too large|exceeds|at most"):
         designs.installed_master_download()
     assert observed["reads"]
+
+
+def test_historical_master_download_keeps_selected_original_and_storage(tmp_path, monkeypatch):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    first_path = master_reference(tmp_path)
+    first_bytes = first_path.read_bytes()
+    first = designs.install_master(first_path, actor="Synthetic Editor", expected_revision=0)
+    second_path = master_reference(tmp_path, "replacement", "Second synthetic master")
+    second_bytes = second_path.read_bytes()
+    second = designs.install_master(second_path, actor="Synthetic Editor", expected_revision=1)
+    assert first != second
+    root = designs.library._root()
+    before = _snapshot(root)
+    assert designs.installed_master_download(1) == {
+        "revision": 1, "hash": first, "source_hash": hashlib.sha256(first_bytes).hexdigest(),
+        "size": len(first_bytes), "bytes": first_bytes,
+    }
+    assert designs.installed_master_download(2) == designs.installed_master_download() == {
+        "revision": 2, "hash": second, "source_hash": hashlib.sha256(second_bytes).hexdigest(),
+        "size": len(second_bytes), "bytes": second_bytes,
+    }
+    for invalid in (0, -1, 3, True, "1"):
+        with pytest.raises(ValueError, match="selected master version"):
+            designs.installed_master_download(invalid)
+    assert _snapshot(root) == before
+
+
+@pytest.mark.parametrize("damage", ["history_reference", "revision_record", "missing_original"])
+def test_damaged_historical_master_refuses_without_current_fallback(tmp_path, monkeypatch, damage):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    first = designs.install_master(master_reference(tmp_path), actor="Synthetic Editor", expected_revision=0)
+    second = designs.install_master(
+        master_reference(tmp_path, "replacement", "Second synthetic master"),
+        actor="Synthetic Editor", expected_revision=1,
+    )
+    root = designs.library._root()
+    directory = root / "designs" / "master"
+    if damage == "history_reference":
+        manifest = directory / "manifest.json"
+        record = json.loads(manifest.read_text())
+        record["history"][0]["hash"] = second
+        manifest.write_text(json.dumps(record))
+    elif damage == "revision_record":
+        path = directory / "history" / "00000001.json"
+        record = json.loads(path.read_text())
+        record["revision"] = True
+        path.write_text(json.dumps(record))
+    else:
+        (directory / (first + ".docx")).unlink()
+    before = _snapshot(root)
+    with pytest.raises(ValueError):
+        designs.installed_master_download(1)
+    assert designs.installed_master_download()["hash"] == second
+    assert _snapshot(root) == before
+
+
+def test_admin_history_selection_is_read_only_and_shows_selected_word_identity(tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    original = master_reference(tmp_path)
+    first_hash = hashlib.sha256(original.read_bytes()).hexdigest()
+    designs.install_master(original, actor="Synthetic Editor", expected_revision=0)
+    replacement = master_reference(tmp_path, "replacement", "Second synthetic master")
+    second_hash = hashlib.sha256(replacement.read_bytes()).hexdigest()
+    designs.install_master(replacement, actor="Synthetic Editor", expected_revision=1)
+    root = designs.library._root()
+    before = _snapshot(root)
+    app = AppTest.from_string(
+        "from app.monthly_report_designs_ui import render_design_settings\n"
+        "render_design_settings('Synthetic Editor', 'test')\n"
+    ).run()
+    assert not app.exception
+    selector = next(item for item in app.selectbox if item.label == "Installed master version")
+    assert selector.value == 2
+    assert any("Version 2" in c.value and second_hash in c.value for c in app.caption)
+    selector.set_value(1).run()
+    assert not app.exception
+    assert any("Version 1" in c.value and first_hash in c.value for c in app.caption)
+    assert not any(second_hash in c.value for c in app.caption)
+    assert _snapshot(root) == before
