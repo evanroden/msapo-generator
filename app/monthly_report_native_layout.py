@@ -1470,6 +1470,11 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         and any(ref.startswith(reference_prefix) for block in draft.blocks for ref in block.references))
     native_tables = {source_ref(item): item for item in inspection.items
                      if item.kind == "table" and item.part == "word/document.xml"}
+    document = Document(BytesIO(source_view.rendition_bytes if source_view is not None else passive_docx(source_path)))
+    from app.monthly_report_native_empty_contacts import redundant_contact_headers
+    suppressed_contact_refs, unused_contact_roots = redundant_contact_headers(
+        draft, native_tables, list(document.element.body), source_path, source_digest=source_digest,
+        operative_styles=document.styles.element)
     preserved_table_refs = set()
     redacted_table_columns = {}
     supplied_tables_by_position = {}
@@ -1480,6 +1485,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         if block.source == "Omit":
             continue
         for table in block.extra_tables:
+            if block.key == "contact_matrix" and table.reference in suppressed_contact_refs:
+                continue
             item = native_tables.get(table.reference)
             if item is not None and item.section == destinations.get(block.key):
                 expected, removed = table_without_prices(item)
@@ -1529,7 +1536,6 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     raw_priority_nodes = raw_priority_prototypes(Path(original_path)) if any(
         b.key == "end_of_life" and b.source != "Omit" and any(t.rows for t in b.extra_tables)
         for b in draft.blocks) else {}
-    document = Document(BytesIO(source_view.rendition_bytes if source_view is not None else passive_docx(source_path)))
     exact_client_nodes, preserved_contents_nodes = set(), set()
     source_node_items = {node:item for node, attr, item in _header_image_occurrences(
         document.part, inspection, elements=document.element.body)}
@@ -2375,7 +2381,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         if block.rows:
             tables.append((tuple(c.title for c in spec.columns), block.rows, ""))
         tables.extend((t.columns, t.rows, t.reference) for t in block.extra_tables
-                      if t.reference not in preserved_table_refs and (t.rows or not master))
+                      if t.reference not in preserved_table_refs and (t.rows or not master)
+                      and not (block.key == "contact_matrix" and t.reference in suppressed_contact_refs))
         if tables:
             anchors = table_prototypes.get(block.key)
             if not anchors:
@@ -2410,7 +2417,15 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 else:
                     anchor, prototype = anchors[min(index, len(anchors) - 1)]
                     from app.monthly_report_native_empty_headers import proved_plain_header
+                    # #1171's proof system governs a contact block with
+                    # populated current rows: it suppresses only the proved
+                    # redundant source-empty headers and keeps the rest
+                    # (manual, unproved, subclass or style-unproved tables).
+                    # This gate only covers the shape #1171 never sees —
+                    # populated contacts delivered as extra tables with no
+                    # current rows on the block.
                     if (not master and not rows and columns in populated_columns
+                            and not (block.key == "contact_matrix" and block.rows)
                             and proved_plain_header(
                                 anchor if index < len(anchors) else prototype, columns)):
                         # A proved-empty repeat of a header already emitted
@@ -2643,6 +2658,9 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
 
     from app.monthly_report_native_empty_capital import remove_unused_priority_prototypes
     remove_unused_priority_prototypes(draft, unused_priority_prototypes, body, page_plan, original, native_tables, context_table_refs)
+
+    from app.monthly_report_native_empty_contacts import remove_unused_contact_headers
+    remove_unused_contact_headers(unused_contact_roots, body, page_plan)
 
     contact = next((block for block in draft.blocks if block.key == "contact_matrix"), None)
     if contact is not None and not contact.rows and not any(table.rows for table in contact.extra_tables):
