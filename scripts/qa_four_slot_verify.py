@@ -4,7 +4,7 @@ from zipfile import ZipFile
 from io import BytesIO
 import json,hashlib
 from lxml import etree
-from PIL import Image
+from app.image_open import open_image
 import pymupdf as fitz
 from docx import Document
 import argparse
@@ -24,7 +24,8 @@ with ZipFile(root/'ordinary-output.docx') as a,ZipFile(fresh/'ordinary-output.do
  ns={'a':'http://schemas.openxmlformats.org/drawingml/2006/main'}
  assert len(xml.findall('.//a:blip',ns))==4
  def pixels(raw):
-  im=Image.open(BytesIO(raw)).convert('RGB');return im.size,hashlib.sha256(im.tobytes()).hexdigest()
+  with open_image(BytesIO(raw), formats=("PNG",)) as source:
+   im=source.convert('RGB');return im.size,hashlib.sha256(im.tobytes()).hexdigest()
  media=[pixels(a.read(n)) for n in a.namelist() if n.startswith('word/media/')]
  with ZipFile(args.sources/second) as z:
   wanted=[pixels(z.read(n)) for n in z.namelist() if n.startswith('word/media/')]
