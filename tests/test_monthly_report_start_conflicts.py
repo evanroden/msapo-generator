@@ -132,15 +132,13 @@ def four_slot_pair():
     return old, replace(old, blocks=tuple(new_blocks))
 
 
-def test_combined_four_slot_picture_labels_and_identical_contact_table_offer_replacement():
+def test_combined_four_slot_labels_cannot_authorize_unshown_org_text_changes():
     old, new = four_slot_pair()
     conflicts = image_conflicts(old, new, None, **context())
-    assert {c.slot for c in conflicts} == set(FOUR_SLOT_LABELS)
-    revised = apply_replacements(old, new, None, {c.slot: c.binding for c in conflicts}, **context())
-    merged = merge_starting_drafts(revised, new)
-    for slot in FOUR_SLOT_LABELS:
-        assert block(merged, slot) == block(new, slot)
-    assert block(merged, "contact_matrix").extra_tables[0].rows == CONTACT_TABLE_ROWS
+    assert {c.slot for c in conflicts} == set(FOUR_SLOT_LABELS) - {"org_chart"}
+    with pytest.raises(ValueError):
+        apply_replacements(old, new, None, {"org_chart": "unreviewed"}, **context())
+    assert block(old, "org_chart").text == ""
 
 
 def test_labels_as_text_on_both_sides_still_offer_replacement():
@@ -155,14 +153,14 @@ def test_labels_as_text_on_both_sides_still_offer_replacement():
     assert {c.slot for c in conflicts} == set(FOUR_SLOT_LABELS)
 
 
-def test_changed_contact_table_still_blocks_only_that_picture_replacement():
+def test_changed_contact_table_and_unshown_org_text_both_block_replacement():
     old, new = four_slot_pair()
     changed_table = replace(block(new, "contact_matrix").extra_tables[0],
                             rows=(("South", "Site lead", "Other Contact", "555-0200", "other@example.test"),))
     changed = replace(block(new, "contact_matrix"), extra_tables=(changed_table,))
     new = replace(new, blocks=tuple(changed if b.key == "contact_matrix" else b for b in new.blocks))
     conflicts = image_conflicts(old, new, None, **context())
-    assert {c.slot for c in conflicts} == set(FOUR_SLOT_LABELS) - {"contact_matrix"}
+    assert {c.slot for c in conflicts} == set(FOUR_SLOT_LABELS) - {"contact_matrix", "org_chart"}
 
 
 def test_one_sided_narrative_beside_picture_labels_still_blocks_replacement():
@@ -547,3 +545,58 @@ def test_real_ui_equal_picture_different_docx_keep_use_save_reopen(monkeypatch, 
     assert not any(b.label=="Use incoming organization chart" for b in reopened.button)
     replayed=save_start(reopened)
     assert block(replayed)==block(saved)
+
+
+@pytest.mark.parametrize("slot", ["org_chart", "contact_matrix", "business_hours_workflow", "after_hours_workflow"])
+@pytest.mark.parametrize("incoming_text", ["Step3\nStep2\nStep1", "Step1\nStep2\nStep3\nStep3"])
+def test_picture_replacement_refuses_reordered_or_repeated_narrative(slot, incoming_text):
+    old, new = pair(slot)
+    old = replace(old, blocks=(replace(block(old, slot), text="Step1\nStep2\nStep3"),))
+    new = replace(new, blocks=(replace(block(new, slot), text=incoming_text),))
+    assert image_conflicts(old, new, None, **context()) == ()
+    assert image_conflicts(new, old, None, **context()) == ()
+    with pytest.raises(ValueError, match="not offered|changed after preview|no longer"):
+        apply_replacements(old, new, None, {slot: "unreviewed"}, **context())
+    assert block(old, slot).text == "Step1\nStep2\nStep3"
+
+
+@pytest.mark.parametrize("slot", ["org_chart", "contact_matrix", "business_hours_workflow", "after_hours_workflow"])
+@pytest.mark.parametrize("text", ["Step1\r\nStep1\r\nStep2", "Caption\nStep1\nCaption"])
+def test_picture_replacement_preserves_identical_full_narrative(slot, text):
+    old, new = pair(slot)
+    old = replace(old, blocks=(replace(block(old, slot), text=text, asset_captions=(" Old picture ",)),))
+    new = replace(new, blocks=(replace(block(new, slot), text=text, asset_captions=("New picture",)),))
+    choice, = image_conflicts(old, new, None, **context())
+    revised = apply_replacements(old, new, None, {slot: choice.binding}, **context())
+    assert block(merge_starting_drafts(revised, new), slot).text == text
+
+
+@pytest.mark.parametrize("slot", ["org_chart", "contact_matrix", "business_hours_workflow", "after_hours_workflow"])
+@pytest.mark.parametrize("before,after", [("Caption\nCaption", "Caption"), ("Step1\nCaption\nCaption\nStep2", "Step1\nStep2"), ("Old picture\nStep1\nStep2", "Step1\nStep2\nNew picture")])
+def test_picture_replacement_refuses_ambiguous_caption_prose_changes(slot, before, after):
+    old, new = pair(slot)
+    old = replace(old, blocks=(replace(block(old, slot), text=before, asset_captions=("Caption",)),))
+    new = replace(new, blocks=(replace(block(new, slot), text=after, asset_captions=("Caption",)),))
+    assert image_conflicts(old, new, None, **context()) == ()
+    assert image_conflicts(new, old, None, **context()) == ()
+
+
+@pytest.mark.parametrize("slot", ["org_chart", "contact_matrix", "business_hours_workflow", "after_hours_workflow"])
+@pytest.mark.parametrize("before,after", [("Caption", ""), ("", "Caption"), ("Old picture", "New picture")])
+def test_picture_replacement_refuses_even_single_caption_equal_prose_changes(slot, before, after):
+    old, new = pair(slot)
+    old = replace(old, blocks=(replace(block(old, slot), text=before, asset_captions=("Caption", "Old picture")[:1]),))
+    new = replace(new, blocks=(replace(block(new, slot), text=after, asset_captions=("Caption",)),))
+    assert image_conflicts(old, new, None, **context()) == ()
+    assert image_conflicts(new, old, None, **context()) == ()
+
+
+@pytest.mark.parametrize("slot", ["business_hours_workflow", "after_hours_workflow"])
+@pytest.mark.parametrize("before,after", [("Other slot caption", ""), ("", "Other slot caption")])
+def test_other_slot_caption_cannot_mask_prose_change(slot, before, after):
+    old, new = pair(slot)
+    sibling = ResolvedBlock("org_chart", "This month", asset_hashes=("other.png",), asset_captions=("Other slot caption",))
+    old = replace(old, blocks=(replace(block(old, slot), text=before), sibling))
+    new = replace(new, blocks=(replace(block(new, slot), text=after), sibling))
+    assert image_conflicts(old, new, None, **context()) == ()
+    assert image_conflicts(new, old, None, **context()) == ()
