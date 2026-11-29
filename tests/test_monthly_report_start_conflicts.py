@@ -547,6 +547,76 @@ def test_real_ui_equal_picture_different_docx_keep_use_save_reopen(monkeypatch, 
     assert block(replayed)==block(saved)
 
 
+def two_picture_source(tmp_path, name, chart_color, daytime_color):
+    """Organization section with a labelled chart and a labelled daytime procedure."""
+    doc = Document()
+    doc.add_heading(synthetic_profiles()[0].facilities[0].title, 0)
+    doc.add_paragraph("September 2026")
+    doc.add_heading("1 Organizational Chart", 1)
+    grid = doc.add_table(rows=2, cols=5)
+    for row, values in zip(grid.rows, (("Facility", "Role", "Name", "Phone", "Email"),
+                                       ("North", "Site lead", "Synthetic Contact", "555-0100", "synthetic@example.test"))):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    for label, color in (("Organization Chart", chart_color),
+                         ("Business Hours Outage Procedure", daytime_color)):
+        image = BytesIO()
+        Image.new("RGB", (240, 160), color).save(image, "PNG")
+        paragraph = doc.add_paragraph()
+        run = paragraph.add_run(label + " ")
+        run.add_picture(BytesIO(image.getvalue()), width=Inches(3))
+    doc.add_heading("2 Monthly Activity Summary", 1)
+    doc.add_paragraph("September 2026 synthetic manual activity.")
+    path = tmp_path / name
+    doc.save(path)
+    return path
+
+
+def test_second_import_offers_both_picture_comparisons_when_labels_share_one_block(monkeypatch, tmp_path):
+    """A second import must offer the chart comparison, not just the daytime one.
+
+    Both picture labels sit in the organization section, so on a saved design
+    the importer used to accumulate both labels into the chart block's text
+    while the saved chart carried its label as a caption. The strict
+    picture-text gate then refused the chart comparison and the occurrence
+    guard refused the save. Single-image slot titles now travel as captions
+    on every design, so both comparisons are offered and the save succeeds.
+    """
+    from app import monthly_report_section_ui as ui
+    first = two_picture_source(tmp_path, "first.docx", "navy", "green")
+    initial = save_start(start_app(monkeypatch, tmp_path, first))
+    library.save_snapshot(initial, expected_revision=0, entered_editor="Synthetic")
+    second = two_picture_source(tmp_path, "second.docx", "navy", "red")
+    real = ui.st.file_uploader
+
+    def upload(label, *args, **kwargs):
+        if label != "Starting report":
+            return real(label, *args, **kwargs)
+        data = BytesIO(second.read_bytes())
+        data.name = second.name
+        data.size = len(data.getvalue())
+        return data
+    monkeypatch.setattr(ui.st, "file_uploader", upload)
+    app = repeat_saved_start()
+    assert not app.exception and not app.error
+    assert button(app, "Continue to this month’s updates").disabled
+    assert {b.label for b in app.button if b.label.startswith("Use incoming")} == {
+        "Use incoming organization chart", "Use incoming daytime outage procedure"}
+    button(app, "Use incoming organization chart").click().run()
+    button(app, "Use incoming daytime outage procedure").click().run()
+    assert not button(app, "Continue to this month’s updates").disabled
+    saved = save_start(app)
+    chart, daytime = block(saved, "org_chart"), block(saved, "business_hours_workflow")
+    assert chart.asset_hashes == block(initial, "org_chart").asset_hashes
+    assert daytime.asset_hashes != block(initial, "business_hours_workflow").asset_hashes
+    assert len(chart.asset_hashes) == len(daytime.asset_hashes) == 1
+    assert chart.text == "" and chart.asset_captions == ("Organization Chart",)
+    assert daytime.text == "" and daytime.asset_captions == ("Business Hours Outage Procedure",)
+    assert pending_asset_indexes(chart) == (0,) and pending_asset_indexes(daytime) == (0,)
+    reopened = repeat_saved_start()
+    assert not any(b.label.startswith("Use incoming") for b in reopened.button)
+
+
 @pytest.mark.parametrize("slot", ["org_chart", "contact_matrix", "business_hours_workflow", "after_hours_workflow"])
 @pytest.mark.parametrize("incoming_text", ["Step3\nStep2\nStep1", "Step1\nStep2\nStep3\nStep3"])
 def test_picture_replacement_refuses_reordered_or_repeated_narrative(slot, incoming_text):

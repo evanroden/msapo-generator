@@ -264,9 +264,27 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
             raise ValueError("A Word diagram contains unread drawings that were not preserved. Prepare its source page or add a replacement in this section.")
         selected = () if plan.get("page_layout") else plan.get("selected", ())
         # A saved ENFRA design keeps each title where the source page put it,
-        # so only the built-in design moves a title onto its picture.
-        picture_titles = (_picture_titles(items, selected, plan.get("texts", {}))
-                          if _builtin_design(profile) else {})
+        # so only the built-in design moves a title onto its picture. The four
+        # single-image slots are the exception: their titles are the pictures'
+        # captions, and leaving a title as block text makes a second import
+        # unresolvable — the picture-text gate refuses the comparison and the
+        # occurrence guard then refuses the save. Pair titles for those slots
+        # on every design; other slots keep the saved-design behavior.
+        picture_titles = _picture_titles(items, selected, plan.get("texts", {}))
+        if not _builtin_design(profile):
+            single_image = ("org_chart", "business_hours_workflow",
+                            "after_hours_workflow", "contact_matrix")
+
+            def _titled_slot(image_id):
+                picture = items[image_id]
+                slot = plan.get("destinations", {}).get(image_id)
+                if not slot:
+                    slot = (picture.suggested_slot
+                            if plan["target"] == picture.section and picture.suggested_slot in known
+                            else default_slot(plan["target"]))
+                return slot
+            picture_titles = {image_id: title for image_id, title in picture_titles.items()
+                              if _titled_slot(image_id) in single_image}
         title_owner = {text_id: image_id for image_id, (text_id, _) in picture_titles.items()}
         # Per slot: the first text line written after the latest picture.
         after_pictures = {}
