@@ -2,6 +2,8 @@
 from dataclasses import asdict, replace
 import json
 
+import pytest
+
 from app import monthly_report_library as library
 from app.monthly_report_followups import seed_followups
 from app.monthly_report_model import (
@@ -83,6 +85,50 @@ def test_edited_and_excluded_source_row_survives_reimport_and_two_rollovers(tmp_
         reopened = library.load_snapshot(following.profile.contract, following.profile.key, month).draft
         assert reopened.follow_ups == following.follow_ups
         assert library.draft_from_dict(json.loads(json.dumps(asdict(reopened)))) == reopened
+
+
+@pytest.mark.parametrize("change", ["scope", "status"])
+def test_changed_source_row_is_flagged_not_duplicated_on_reimport(tmp_path, monkeypatch, change):
+    """#1170 gap (b): a genuinely changed source row on re-import must
+    flag the stale item for review, keep the manual edit, and must not appear
+    as a second row for the same proposal."""
+    from app.monthly_report_followups import confirmation, problems
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "data"))
+    prior = initial_draft()
+    current = new_month_draft(prior, OCTOBER)
+    changed = tuple(
+        replace(item, text=item.text + "; Review note: retain bracket",
+                status="on_hold", evidence_note="Operator confirmed revised status",
+                reviewed_fingerprint=confirmation(item, OCTOBER))
+        if index == 2 else replace(item, reviewed_fingerprint=confirmation(item, OCTOBER))
+        for index, item in enumerate(current.follow_ups)
+    )
+    current = replace(current, follow_ups=changed)
+    library.save_snapshot(current, expected_revision=0)
+    reopened = library.load_snapshot(current.profile.contract, current.profile.key, current.period).draft
+    if change == "scope":
+        changed_row = ("P-3", "Synthetic Airflow", "Replace damper and motor",
+                       "Pending", "$3,333", "$30", "$3,333")
+    else:
+        changed_row = ("P-3", "Synthetic Airflow", "Replace damper",
+                       "Declined", "$3,333", "$30", "$3,333")
+    changed_rows = (ROWS[0], ROWS[1], changed_row, ROWS[3], ROWS[4])
+    changed_block = replace(reopened.blocks[0],
+                            extra_tables=(ReportTable(COLUMNS, changed_rows, reference="synthetic:table"),))
+    following = new_month_draft(replace(reopened, blocks=(changed_block,)), NOVEMBER)
+    # One physical row, one item: the changed row must not duplicate.
+    assert len(following.follow_ups) == len(ROWS)
+    p3 = [item for item in following.follow_ups if "P-3" in item.text]
+    assert len(p3) == 1
+    stale, = p3
+    assert problems(stale, following)
+    assert "Review note: retain bracket" in stale.text
+    assert stale.evidence_note == "Operator confirmed revised status"
+    if change == "scope":
+        # The refreshed wording replaces the stale scope; the old scope must
+        # not print alongside the new one.
+        assert "Replace damper and motor" in stale.text
+        assert "Replace damper; " not in stale.text
 
 
 def test_excluded_proposal_requires_explicit_reinclude_and_fresh_review():
