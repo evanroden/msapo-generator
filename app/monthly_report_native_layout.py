@@ -2396,6 +2396,10 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 anchors = [(append_native(sec, prototype), prototype)]
             last = None
             emitted = set()
+            # Column sets already emitted populated in this block: the repeat
+            # proof for a header-only table. Computed up front so order in
+            # `tables` does not decide whether a repeat is proved.
+            populated_columns = {columns for columns, rows, _ in tables if rows}
             for index, (columns, rows, table_reference) in enumerate(tables):
                 shape = None
                 if master and table_reference.startswith("master-table:"):
@@ -2412,6 +2416,29 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                             raise NativeLayoutError("The edited master table has a different physical column count.")
                 else:
                     anchor, prototype = anchors[min(index, len(anchors) - 1)]
+                    from app.monthly_report_native_empty_headers import proved_plain_header
+                    # #1171's proof system governs a contact block with
+                    # populated current rows: it suppresses only the proved
+                    # redundant source-empty headers and keeps the rest
+                    # (manual, unproved, subclass or style-unproved tables).
+                    # This gate only covers the shape #1171 never sees —
+                    # populated contacts delivered as extra tables with no
+                    # current rows on the block.
+                    if (not master and not rows and columns in populated_columns
+                            and not (block.key == "contact_matrix" and block.rows)
+                            and proved_plain_header(
+                                anchor if index < len(anchors) else prototype, columns)):
+                        # A proved-empty repeat of a header already emitted
+                        # populated in this block: drop it instead of writing
+                        # another header-only table. A real source element is
+                        # removed only when it is not live and carries no
+                        # section boundary; a fresh clone is simply not added.
+                        if index < len(anchors):
+                            if (anchor.getparent() is not None and anchor not in page_plan.live
+                                    and anchor not in page_plan.support and anchor not in page_plan.headings
+                                    and anchor.find(".//" + qn("w:sectPr")) is None):
+                                anchor.getparent().remove(anchor)
+                        continue
                     if index >= len(anchors):
                         anchor = deepcopy(prototype)
                         last.addnext(anchor)
