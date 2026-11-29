@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 from pathlib import Path
+from lxml.etree import XMLSyntaxError
+from zipfile import BadZipFile
 from uuid import uuid4
 
 import streamlit as st
@@ -633,13 +635,29 @@ def edit_contacts(draft, spec, block, prefix, assets, field, *, show_preview=Tru
                     _install(draft, prefix, new)
                 except (ValueError, OSError):
                     st.error("This contact page could not be read. Choose another image; your current pages are retained.")
+        conversion_supported = False
+        try:
+            from app.monthly_report_contact_capability import can_create_contact_fields
+            conversion_supported = can_create_contact_fields(draft)
+        except (ValueError, OSError, XMLSyntaxError, BadZipFile):
+            st.warning("The saved report design could not be verified for editable contacts. Your current contact pages are retained; restore the saved original before converting them.")
+        else:
+            if not conversion_supported:
+                st.info("This uploaded report design has no native table layout for editable contacts. Keep its contact page or use Replacement facility contact page above. Your current pages and saved versions are unchanged.")
         st.caption(
-            "Create editable contact fields, or keep the uploaded contact page. Saved originals remain available in history."
+            "Create editable contact fields when the report design supports them, or keep the uploaded contact page. Saved originals remain available in history."
         )
         ok = not block.asset_hashes or st.checkbox(
             "Replace this contact page with editable fields", key=p + "_replace"
         )
-        if st.button("Create editable contacts", key=p + "_create", disabled=not ok):
+        if st.button("Create editable contacts", key=p + "_create", disabled=not ok or not conversion_supported):
+            from app.monthly_report_contact_capability import can_create_contact_fields
+            try:
+                if not can_create_contact_fields(draft):
+                    raise ValueError("This report design has no native table layout for editable contacts.")
+            except (ValueError, OSError, XMLSyntaxError, BadZipFile) as exc:
+                st.error(str(exc) + " Your contact pages are unchanged.")
+                return block
             from app.monthly_report_directory import CONTACT_SPEC
 
             columns = tuple(c.title for c in CONTACT_SPEC.columns)
