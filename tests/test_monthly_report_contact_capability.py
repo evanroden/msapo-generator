@@ -103,16 +103,20 @@ def test_final_conversion_rechecks_capability(imported, monkeypatch):
     assert app.session_state['contact_draft'] == draft
 
 
-@pytest.mark.parametrize('geometry', ['table', 'nested-table', 'drawing-table', 'no-table', 'malformed'])
+@pytest.mark.parametrize('geometry', ['table', 'nested-table', 'drawing-table', 'rowless-table', 'no-table', 'malformed'])
 def test_only_direct_plain_native_body_table_enables_conversion(imported, monkeypatch, tmp_path, geometry):
     from app import monthly_report_designs as designs
     from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
     from PIL import Image
     from io import BytesIO
     doc = Document()
     if geometry != 'no-table':
         table = doc.add_table(rows=1, cols=5)
-        if geometry == 'nested-table':
+        if geometry == 'rowless-table':
+            for row in list(table._tbl.findall(qn('w:tr'))):
+                table._tbl.remove(row)
+        elif geometry == 'nested-table':
             wrapper = OxmlElement('w:sdt')
             content = OxmlElement('w:sdtContent')
             doc._element.body.insert(0, wrapper)
