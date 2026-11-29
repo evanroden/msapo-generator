@@ -18,12 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "docs/monthly_report_ownership_matrix.json"
 DOCUMENT = ROOT / "docs/monthly_report_ownership_matrix.md"
 EXPECTED = {
-    "enfra_branding", "client_branding", "cover_photo",
-    "workflow_business_hours", "workflow_after_hours", "org_chart",
-    "facility_contacts", "thermal_capacity", "subcontractor_contacts",
-    "subcontractor_status", "capital_renewal", "proposals", "issues",
-    "training_requirements", "training_events", "activity_work_orders",
-    "monthly_attachments", "source_originals",
+    "enfra_branding", "client_branding", "section_design", "cover_photo",
+    "workflow_business_hours", "workflow_after_hours", "section_selection",
+    "org_chart", "facility_contacts", "thermal_capacity",
+    "subcontractor_contacts", "subcontractor_status", "capital_renewal",
+    "proposals", "issues", "training_requirements", "training_events",
+    "activity_work_orders", "monthly_attachments", "source_originals",
 }
 SCENARIOS = {
     "workflows_between_contracts", "report_only_contact_correction",
@@ -258,13 +258,38 @@ def test_narrow_policy_boundaries_do_not_turn_prior_month_facts_into_current_wor
     for name in ("workflow_business_hours", "workflow_after_hours"):
         assert items[name]["scope"] == "contract"
     capacity = items["thermal_capacity"]
-    assert capacity["scope"] == "unresolved" and capacity["decision"] == "open_decision"
+    assert capacity["scope"] == "contract" and capacity["decision"] == "explicit_requirement"
+    assert capacity["promotion"] == "approved_shared_save"
+    assert "site-keyed" in capacity["notes"] and "highlighted" in capacity["notes"]
     for name in ("training_events", "activity_work_orders"):
         assert items[name]["scope"] == "report_month" and items[name]["next_month"] == "reset"
         assert items[name]["default"] == "never_automatic"
     assert items["issues"]["next_month"] == "carry_context"
     assert items["source_originals"]["scope"] == "source_archive"
     assert items["source_originals"]["version_conflict"] == "immutable_sha256"
+
+
+def test_decided_tier1_and_tier2_rows_record_the_november_owner_decision():
+    items = _items(_matrix())
+    design = items["section_design"]
+    assert design["scope"] == "organization"
+    assert design["decision"] == "existing_implementation"
+    assert design["next_month"] == "retain_pinned"
+    assert design["promotion"] == "decision_required"
+    assert any("7246991453" in source["url"] for source in design["decision_sources"])
+    assert design["open_choices"], "Section design deviation/install authority is still open (Q4)"
+    selection = items["section_selection"]
+    assert selection["scope"] == "contract"
+    assert selection["decision"] == "existing_implementation"
+    assert selection["next_month"] == "retain_pinned"
+    assert selection["promotion"] == "decision_required"
+    assert any("7246991453" in source["url"] for source in selection["decision_sources"])
+    assert selection["open_choices"], "Section set propagation is still open (Q3)"
+    capacity = items["thermal_capacity"]
+    assert any("7246991453" in source["url"] for source in capacity["decision_sources"])
+    assert "site-keyed" in capacity["notes"]
+    assert "highlighted" in capacity["notes"]
+    assert not capacity["open_choices"], "Thermal sharing is decided; no open choice may remain on the row"
 
 
 @pytest.mark.parametrize("item_id,decision,source_file,source_symbol", [
