@@ -11,7 +11,7 @@ import pytest
 
 from app import monthly_report_library as library
 from app.monthly_report_asset_review import pending_asset_indexes
-from app.monthly_report_model import ReportDraft, ReportPeriod, ResolvedBlock, default_sections, synthetic_profiles
+from app.monthly_report_model import ReportDraft, ReportPeriod, ReportTable, ResolvedBlock, default_sections, synthetic_profiles
 from app.monthly_report_setup import merge_drafts
 from app.monthly_report_start_conflicts import image_conflicts, apply_replacements, snapshot_guard
 from app.monthly_report_start_replay import merge_starting_drafts
@@ -96,6 +96,82 @@ def test_mixed_or_ambiguous_old_content_is_not_silently_replaced(change):
                       "extra_picture": {"asset_hashes": ("old.png", "another.png")},
                       "omitted": {"source": "Omit"}}[change])
     assert image_conflicts(replace(old, blocks=(b,)), new, None, **context()) == ()
+
+
+FOUR_SLOT_LABELS = {
+    "org_chart": "Organization Chart",
+    "business_hours_workflow": "Business Hours Outage Procedure",
+    "after_hours_workflow": "After Hours Outage Procedure",
+    "contact_matrix": "Facility Contact Matrix",
+}
+CONTACT_TABLE_COLUMNS = ("Facility", "Role", "Name", "Phone", "Email")
+CONTACT_TABLE_ROWS = (("North", "Site lead", "Synthetic Contact", "555-0100", "synthetic@example.test"),)
+
+
+def four_slot_pair():
+    """Both sides change all four pictures; labels travel as captions on the
+    existing side and as accumulated block text on the incoming side, as a
+    saved-design import builds them. The contact table is identical content
+    under a different source reference on each side."""
+    profile = synthetic_profiles()[0]
+    table_old = ReportTable(CONTACT_TABLE_COLUMNS, CONTACT_TABLE_ROWS,
+                            "docx:" + "a" * 64 + ":item-0004")
+    table_new = replace(table_old, reference="docx:" + "b" * 64 + ":item-0004")
+    old_blocks, new_blocks = [], []
+    for slot, label in FOUR_SLOT_LABELS.items():
+        old_blocks.append(ResolvedBlock(slot, "This month", asset_hashes=(f"{slot}-old.png",),
+                                        asset_captions=(label,), references=("human:separate",),
+                                        extra_tables=(table_old,) if slot == "contact_matrix" else ()))
+        new_blocks.append(ResolvedBlock(slot, "This month",
+                                        text="\n\n".join(FOUR_SLOT_LABELS.values()) if slot == "org_chart" else "",
+                                        asset_hashes=(f"{slot}-new.png",),
+                                        references=("docx:" + "a" * 64 + ":item-0004",),
+                                        asset_provenance=((f"{slot}-new.png", ("docx:" + "a" * 64 + ":item-0004",)),),
+                                        extra_tables=(table_new,) if slot == "contact_matrix" else ()))
+    old = ReportDraft(profile, PERIOD, "Synthetic", default_sections(), tuple(old_blocks))
+    return old, replace(old, blocks=tuple(new_blocks))
+
+
+def test_combined_four_slot_picture_labels_and_identical_contact_table_offer_replacement():
+    old, new = four_slot_pair()
+    conflicts = image_conflicts(old, new, None, **context())
+    assert {c.slot for c in conflicts} == set(FOUR_SLOT_LABELS)
+    revised = apply_replacements(old, new, None, {c.slot: c.binding for c in conflicts}, **context())
+    merged = merge_starting_drafts(revised, new)
+    for slot in FOUR_SLOT_LABELS:
+        assert block(merged, slot) == block(new, slot)
+    assert block(merged, "contact_matrix").extra_tables[0].rows == CONTACT_TABLE_ROWS
+
+
+def test_labels_as_text_on_both_sides_still_offer_replacement():
+    """Saved-design imports keep picture titles as block text on both sides."""
+    old, new = four_slot_pair()
+    labels = "\n\n".join(FOUR_SLOT_LABELS.values())
+    old = replace(old, blocks=tuple(
+        replace(b, asset_captions=(), text=labels if b.key == "org_chart" else "")
+        for b in old.blocks))
+    new = replace(new, blocks=tuple(replace(b, asset_captions=()) for b in new.blocks))
+    conflicts = image_conflicts(old, new, None, **context())
+    assert {c.slot for c in conflicts} == set(FOUR_SLOT_LABELS)
+
+
+def test_changed_contact_table_still_blocks_only_that_picture_replacement():
+    old, new = four_slot_pair()
+    changed_table = replace(block(new, "contact_matrix").extra_tables[0],
+                            rows=(("South", "Site lead", "Other Contact", "555-0200", "other@example.test"),))
+    changed = replace(block(new, "contact_matrix"), extra_tables=(changed_table,))
+    new = replace(new, blocks=tuple(changed if b.key == "contact_matrix" else b for b in new.blocks))
+    conflicts = image_conflicts(old, new, None, **context())
+    assert {c.slot for c in conflicts} == set(FOUR_SLOT_LABELS) - {"contact_matrix"}
+
+
+def test_one_sided_narrative_beside_picture_labels_still_blocks_replacement():
+    old, new = four_slot_pair()
+    extra = replace(block(new, "org_chart"),
+                    text=block(new, "org_chart").text + "\n\nRetain my note")
+    new = replace(new, blocks=tuple(extra if b.key == "org_chart" else b for b in new.blocks))
+    conflicts = image_conflicts(old, new, None, **context())
+    assert {c.slot for c in conflicts} == set(FOUR_SLOT_LABELS) - {"org_chart"}
 
 
 def test_unchanged_consumed_source_does_not_reprompt_after_report_only_edit():
