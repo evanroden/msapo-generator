@@ -26,44 +26,15 @@ def _digest(value):
     return hashlib.sha256(json.dumps(asdict(value), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def _text_lines(block):
-    return {line.strip() for line in block.text.splitlines() if line.strip()}
+def _same_picture_text(first, second):
+    """Picture-only review cannot authorize any unshown prose change.
 
-
-def _recorded_lines(block):
-    """Caption and text lines already recorded on one side of a comparison."""
-    lines = _text_lines(block)
-    lines.update(caption.strip() for caption in block.asset_captions if caption.strip())
-    return lines
-
-
-def _section_label_lines(existing, incoming):
-    """Picture-label lines already recorded for this section's four slots.
-
-    A picture title travels as the picture's caption on a built-in import and
-    as block text on a saved-design import, so the pool spans both drafts'
-    captions. Text lines are never pooled: a narrative line counts only when
-    the identical line already sits on the other side of the same pair.
+    Captions have no positional provenance in block.text. Even a single line
+    equal to this or another picture's caption may be real narrative.
     """
-    lines = set()
-    for draft in (existing, incoming):
-        if draft is None:
-            continue
-        for block in draft.blocks:
-            if block.key in LABELS:
-                lines.update(caption.strip() for caption in block.asset_captions if caption.strip())
-    return lines
-
-
-def _only_shared_labels(first, second, labels):
-    """`first` adds no narrative beyond labels and lines already on `second`.
-
-    A Use decision replaces the whole block, so a one-sided line would be
-    silently dropped or added. A line counts only when it is a recorded
-    picture label or the identical line already sits on the other side.
-    """
-    allowed = labels | _text_lines(second)
-    return all(line in allowed for line in _text_lines(first))
+    def lines(block):
+        return tuple(line.strip() for line in block.text.splitlines() if line.strip())
+    return lines(first) == lines(second)
 
 
 def _same_table_content(left, right):
@@ -127,7 +98,6 @@ def image_conflicts(existing: ReportDraft | None, incoming: ReportDraft,
     context = (source_sha256, _digest(existing), _digest(incoming),
                _digest(previous) if previous else "", verified, profile_revision,
                snapshot_revision, incarnation)
-    labels = _section_label_lines(existing, incoming)
     result = []
     for block in incoming.blocks:
         present = old.get(block.key)
@@ -140,8 +110,7 @@ def image_conflicts(existing: ReportDraft | None, incoming: ReportDraft,
         keep_tables = block.key == "contact_matrix" and _same_extra_tables(present, block)
         if (not _picture_shape(present, keep_tables=keep_tables)
                 or not _picture_shape(block, keep_tables=keep_tables)
-                or not _only_shared_labels(present, block, labels)
-                or not _only_shared_labels(block, present, labels)):
+                or not _same_picture_text(present, block)):
             continue
         # Reuse the actual three-way policy: unchanged consumed source content
         # must not prompt again merely because a human edited the report later.
