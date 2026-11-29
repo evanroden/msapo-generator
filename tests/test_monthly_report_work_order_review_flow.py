@@ -303,4 +303,112 @@ def test_reviewed_source_rows_and_totals_survive_actual_word_pdf_export(storage,
     assert sources.source_bytes(PROFILE, content.source) == CSV
 
 
+@requires_libreoffice
+def test_case_variant_csv_review_publishes_only_approved_site_date_rows_and_separate_aggregate(storage, monkeypatch):
+    import pymupdf
+    from app import pdf_converter
+    from app.monthly_report_docx import generate_report
+    from app.monthly_report_model import ReportTable
+    from app.monthly_report_source_scope import correct_scope
+    from app.monthly_report_work_order_counts import count_reviewed_work_orders
 
+    raw = (
+        b"Work Order,Site,Date,Status,Type,Trade\n"
+        b"CASE-A,North,2026-09-03,Closed,PM,HVAC\n"
+        b"case-a,North,2026-09-03,Open,PM,HVAC\n"
+        b"case-a,North,2026-09-05,Open,Repair,HVAC / Electrical\n"
+        b"CASE-A,South,2026-09-03,Closed,PM,\n"
+        b"OUTSIDE-OCT,South,2026-10-01,Open,PM,HVAC\n"
+        b"CASE-B,South,2026-09-07,Deferred,Repair,Plumbing\n"
+    )
+    draft, content = draft_source(raw, "case-variant-cohort.csv")
+    content = replace(content, source=correct_scope(content.source, PROFILE, ("north", "south")))
+    manual = ReportTable(("Manual aggregate", "Total"), (("Separate supplied total", "17"),))
+    draft = replace(draft, sources=(content.source,), blocks=tuple(
+        replace(b, extra_tables=(manual,)) if b.key == "work_orders" else b
+        for b in draft.blocks))
+    draft, initial = stored(draft, content)
+    before = flow.restored_group(initial, initial["groups"][0])
+    assert len(before.rows) == 6
+    assert all("duplicate work-order identity" in row.issues for row in before.rows[:2])
+    assert not before.rows[2].issues and not before.rows[3].issues
+    assert "source date is outside this report period" in before.rows[4].issues
+    assert "status needs review" in before.rows[5].issues
+
+    def tally(review):
+        return count_reviewed_work_orders(
+            review, approved_revision=review.revision, period=PERIOD,
+            selected_sites=("north", "south"), include_trades=True)
+
+    initial_counts = tally(before)
+    assert initial_counts.overall.row_keys == (before.rows[2].key, before.rows[3].key)
+    assert [d.disposition for d in initial_counts.dispositions] == [
+        "needs_review", "needs_review", "counted", "counted", "needs_review", "needs_review"]
+    with pytest.raises(ValueError):
+        publish(draft, initial)
+
+    # Explicitly omit both disputed observations rather than guessing a winner.
+    # The independently dated and independently sited occurrences remain valid.
+    revised = initial
+    for index in (0, 1, 4):
+        revised = flow.change_row(revised, 0, before.rows[index].key, {}, excluded=True)
+    revised = flow.change_row(revised, 0, before.rows[5].key, {"status": "Completed"})
+    review = flow.restored_group(revised, revised["groups"][0])
+    assert review.original_rows == before.original_rows
+    assert tuple(r.origin for r in review.rows) == tuple(r.origin for r in before.rows)
+    assert review.rows[5].origin.cells[3] == "Deferred"
+    assert (review.rows[5].status, review.rows[5].corrections) == (
+        "Completed", (("status", "Completed"),))
+    counts = tally(review)
+    assert counts.overall.row_keys == tuple(before.rows[i].key for i in (2, 3, 5))
+    assert (counts.overall.total, counts.overall.completed, counts.overall.open) == (3, 2, 1)
+    assert [(g.key, g.total) for g in counts.sites] == [("north", 1), ("south", 2)]
+    assert [(g.key, g.total) for g in counts.work_types] == [("PM", 1), ("Non-PM", 2), ("unknown", 0)]
+    assert {g.key: g.total for g in counts.trades} == {
+        "multiple": 1, "unknown": 1, "named:Plumbing": 1}
+    assert [d.disposition for d in counts.dispositions] == [
+        "excluded", "excluded", "counted", "counted", "excluded", "counted"]
+    assert any("complete CMMS coverage is not established" in n for n in counts.notices)
+
+    draft = flow.store_bundle(draft, revised, expected_revision=flow.revision(initial))
+    accepted = publish(draft, revised, include_trades=True)
+    work = next(b for b in accepted.blocks if b.key == "work_orders")
+    assert work.extra_tables[0] == manual
+    detail, summary, trade = work.extra_tables[1:]
+    assert [(r[0], r[1], r[2], r[4]) for r in detail.rows] == [
+        ("case-a", "north", "2026-09-05", "Open"),
+        ("CASE-A", "south", "2026-09-03", "Completed"),
+        ("CASE-B", "south", "2026-09-07", "Completed")]
+    assert detail.reference == summary.reference == trade.reference == review.source_reference
+    assert summary.columns[0] == "Uploaded row sample"
+    assert summary.rows[0] == ("All reviewed rows in scope", "3", "2", "1")
+    assert trade.columns[0] == "Uploaded sample trade"
+    assert {r[0]: r[1:] for r in trade.rows} == {
+        "Multiple or unresolved trades": ("1", "0", "1"),
+        "Unclassified trade": ("1", "1", "0"),
+        "Plumbing": ("1", "1", "0")}
+
+    library.save_profile(PROFILE, expected_revision=0, actor="Synthetic Editor", confirmed=True)
+    library.save_snapshot(accepted, expected_revision=0)
+    reopened = library.load_snapshot(PROFILE.contract, PROFILE.key, PERIOD).draft
+    receipt = flow.saved_bundle(reopened, content.source.id, "workorders")
+    assert flow.restored_group(receipt, receipt["groups"][0]) == review
+    assert publish(reopened, receipt, include_trades=True) == reopened
+    assert sources.source_bytes(PROFILE, content.source) == raw
+
+    # Check actual exported content, not native Microsoft Word visual layout.
+    reopened = replace(reopened, sections=tuple(s for s in reopened.sections if s.key == "activity"))
+    monkeypatch.setattr(pdf_converter, "OUTPUT_DIR", storage)
+    monkeypatch.setattr(pdf_converter, "PDF_BACKEND", "libreoffice")
+    output = generate_report(reopened, acknowledged_fingerprint=reopened.fingerprint)
+    assert output.docx and output.pdf and not output.pdf_error
+    document = Document(BytesIO(output.docx))
+    word_text = "\n".join(cell.text for table in document.tables for row in table.rows for cell in row.cells)
+    with pymupdf.open(stream=output.pdf, filetype="pdf") as pdf:
+        pdf_text = "\n".join(page.get_text() for page in pdf)
+    for text in (word_text, pdf_text):
+        assert text.count("CASE-A") == text.count("case-a") == text.count("CASE-B") == 1
+        assert "OUTSIDE-OCT" not in text and "Deferred" not in text
+        assert "Uploaded row sample" in " ".join(text.split())
+        assert "Manual aggregate" in " ".join(text.split())
+        assert "Separate supplied total" in " ".join(text.split())
