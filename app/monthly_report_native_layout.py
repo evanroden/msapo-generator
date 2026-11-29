@@ -2905,6 +2905,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     mark_native_section_headings(document, original, headings, section_by_pos, navigable)
     from app.monthly_report_organization_titles import retitle_native_organization
     retitle_native_organization(document, draft, original, headings, section_by_pos, navigable)
+    from app.monthly_report_organization_titles import remove_excluded_organization_heading
+    remove_excluded_organization_heading(document, draft, original, headings, section_by_pos)
     if source_region_observer is not None:
         source_region_observer(body, page_plan)
     # Issue page links belong to the issue, not the independent Report pages
