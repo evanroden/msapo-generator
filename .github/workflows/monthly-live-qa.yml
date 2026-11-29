@@ -35,7 +35,8 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping stale tested main $TESTED_SHA because main is $current"
+            echo "::error::Blocked superseded tested main $TESTED_SHA because main is $current"
+            exit 1
           fi
       - uses: actions/setup-python@v5
         if: steps.still-current.outputs.run == 'true'
@@ -57,15 +58,21 @@ jobs:
         # hidden by retries. Each run warms its session during Activity reload.
         run: |
           set -e
-          MONTHLY_QA_RUN_LABEL=first python -m scripts.qa_monthly_live
-          MONTHLY_QA_RUN_LABEL=second python -m scripts.qa_monthly_live
+          python -m scripts.qa_live_build_fence first
+          python -m scripts.qa_live_build_fence second
       - name: Exact-served Prepared-by pointer and keyboard correction
         if: steps.still-current.outputs.run == 'true'
         env:
           MONTHLY_QA_EXPECTED_COMMIT: ${{ github.event.workflow_run.head_sha }}
           MONTHLY_QA_PUBLIC_URL: ${{ vars.MONTHLY_QA_PUBLIC_URL || 'https://msapo-generator.onrender.com' }}
           MONTHLY_QA_RUN_LABEL: preparer
-        run: python -m scripts.qa_monthly_preparer_live
+        run: python -m scripts.qa_live_build_fence preparer
+      - name: Final fresh exact-build qualification fence
+        if: steps.still-current.outputs.run == 'true'
+        env:
+          MONTHLY_QA_EXPECTED_COMMIT: ${{ github.event.workflow_run.head_sha }}
+          MONTHLY_QA_PUBLIC_URL: ${{ vars.MONTHLY_QA_PUBLIC_URL || 'https://msapo-generator.onrender.com' }}
+        run: python -m scripts.qa_live_build_fence final
       - name: Preserve only synthetic browser/output evidence
         if: always() && steps.still-current.outputs.run == 'true'
         uses: actions/upload-artifact@v4

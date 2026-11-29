@@ -24,9 +24,9 @@ def test_live_chromium_runs_serially_only_for_just_tested_main_commit():
     assert text.count("if: steps.still-current.outputs.run == 'true'") >= 3
     assert "MONTHLY_QA_EXPECTED_COMMIT: ${{ github.event.workflow_run.head_sha }}" in text
     assert "if: always() && steps.still-current.outputs.run == 'true'" in text
-    assert "MONTHLY_QA_RUN_LABEL=first python -m scripts.qa_monthly_live" in text
-    assert "MONTHLY_QA_RUN_LABEL=second python -m scripts.qa_monthly_live" in text
-    assert text.index("MONTHLY_QA_RUN_LABEL=first") < text.index("MONTHLY_QA_RUN_LABEL=second")
+    assert "python -m scripts.qa_live_build_fence first" in text
+    assert "python -m scripts.qa_live_build_fence second" in text
+    assert text.index("qa_live_build_fence first") < text.index("qa_live_build_fence second")
 
 
 def test_live_gate_includes_a_distinct_same_browser_two_tab_reset_rejection():
