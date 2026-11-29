@@ -15,7 +15,7 @@ PREFERRED = EC2.replace('priority:1', 'priority:X').replace('priority:2', 'prior
 @pytest.mark.parametrize('region', ['us-east-2', 'us-west-2', 'us-east-1'])
 def test_exact_documented_ec2_profile_changes_only_priority_digits(region):
     source = EC2.replace('us-east-2', region)
-    preferred = (EC2 if region == 'us-east-1' else PREFERRED).replace('us-east-2', region)
+    preferred = (EC2 if region in ('us-east-1', 'us-west-2') else PREFERRED).replace('us-east-2', region)
     assert mirror.prefer_official_archive(source) == preferred
     assert mirror.prefer_official_archive(preferred) == preferred
     assert mirror.prefer_official_archive(EC2) == PREFERRED
@@ -144,3 +144,12 @@ def test_east1_restores_runner_primary_after_previous_global_preference():
     assert mirror.prefer_official_archive(source) == expected
     assert mirror.prefer_official_archive(expected) == expected
     assert source.replace('priority:1', 'priority:X').replace('priority:2', 'priority:X') == expected.replace('priority:1', 'priority:X').replace('priority:2', 'priority:X')
+
+
+@pytest.mark.parametrize('original', [mirror.ORIGINAL, mirror.EC2_WEST_ORIGINAL])
+def test_observed_azure_west2_restore_exact_original_priorities(original):
+    source = ''.join(f'{uri}\tpriority:{priority}\n' for uri, priority in original.items())
+    promoted = source.replace('priority:1', 'priority:X').replace('priority:2', 'priority:1').replace('priority:X', 'priority:2')
+    assert mirror.prefer_official_archive(source) == source
+    assert mirror.prefer_official_archive(promoted) == source
+    assert mirror.prefer_official_archive(mirror.prefer_official_archive(promoted)) == source

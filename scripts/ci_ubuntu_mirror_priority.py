@@ -23,8 +23,7 @@ ORIGINAL = {
     'https://archive.ubuntu.com/ubuntu/': '2',
     'https://security.ubuntu.com/ubuntu/': '3',
 }
-PREFERRED = {**ORIGINAL, 'http://azure.archive.ubuntu.com/ubuntu/': '2',
-             'https://archive.ubuntu.com/ubuntu/': '1'}
+PREFERRED = dict(ORIGINAL)
 EC2_PRIMARY = 'http://us-east-2.ec2.archive.ubuntu.com/ubuntu/'
 EC2_ORIGINAL = {
     EC2_PRIMARY: '1',
@@ -37,8 +36,7 @@ EC2_WEST_PRIMARY = 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/'
 EC2_WEST_ORIGINAL = {EC2_WEST_PRIMARY: '1',
                      'https://archive.ubuntu.com/ubuntu/': '2',
                      'https://security.ubuntu.com/ubuntu/': '3'}
-EC2_WEST_PREFERRED = {**EC2_WEST_ORIGINAL, EC2_WEST_PRIMARY: '2',
-                      'https://archive.ubuntu.com/ubuntu/': '1'}
+EC2_WEST_PREFERRED = dict(EC2_WEST_ORIGINAL)
 EC2_EAST1_PRIMARY = 'http://us-east-1.ec2.archive.ubuntu.com/ubuntu/'
 EC2_EAST1_ORIGINAL = {EC2_EAST1_PRIMARY: '1',
                       'https://archive.ubuntu.com/ubuntu/': '2',
@@ -146,9 +144,10 @@ def prefer_official_archive(source: str) -> str:
         seen[uri] = match['priority']
         entries.append((index, match))
     preferred = next((preferred for original, preferred in MIRROR_PROFILES
-                      if seen in (original, preferred) or (original is EC2_EAST1_ORIGINAL
-                          and seen == {**EC2_EAST1_ORIGINAL, EC2_EAST1_PRIMARY: '2',
-                                       'https://archive.ubuntu.com/ubuntu/': '1'})), None)
+                      if seen in (original, preferred) or (original in (ORIGINAL, EC2_WEST_ORIGINAL, EC2_EAST1_ORIGINAL)
+                          and seen == {uri: ('2' if priority == '1' else
+                                             '1' if priority == '2' else priority)
+                                       for uri, priority in original.items()})), None)
     if preferred is None:
         raise ValueError('Unexpected Ubuntu mirror priorities; no change made')
     for index, match in entries:
