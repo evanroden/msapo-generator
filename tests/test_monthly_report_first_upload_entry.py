@@ -172,3 +172,41 @@ st.session_state["synthetic_result"] = (upload is not None, stage is not None)
     assert "report_setup_b_stage" not in app.session_state
     app.run()
     assert cleaned == [raw] and app.session_state["synthetic_result"] == (False, False)
+
+
+def test_derive_suggested_sites_unions_previous_entry_and_stored():
+    from app.monthly_report_model import synthetic_profiles
+    from app.monthly_report_start_ui import derive_suggested_sites
+    previous = synthetic_profiles()[1]
+    assert derive_suggested_sites(previous_profile=previous, entry_sites=("north",), stored_sites=("south",)) == ("north", "south")
+    assert derive_suggested_sites(previous_profile=previous, entry_sites=(), stored_sites=()) == ("north", "south")
+    assert derive_suggested_sites(previous_profile=None, entry_sites=("south",), stored_sites=()) == ("south",)
+    assert derive_suggested_sites() == ()
+
+
+def test_select_sites_suggests_entry_sites_but_remembered_profile_wins_as_seed():
+    def _run(remembered):
+        source = (
+            "import streamlit as st\n"
+            "from app.monthly_report_model import synthetic_profiles\n"
+            "from app.monthly_report_start_ui import select_sites\n"
+            "from app.monthly_report_ui import _field\n"
+            "profiles = synthetic_profiles()\n"
+            f"candidate, existing = select_sites('Demonstration', profiles, {remembered}, _field, suggested_sites=('north',))\n"
+            "st.session_state['candidate_sites'] = tuple(f.key for f in candidate.facilities) if candidate else ()\n"
+        )
+        app = AppTest.from_string(source, default_timeout=30)
+        app.run()
+        assert not app.exception
+        return app
+    app = _run("None")
+    north_box = next(box for box in app.checkbox if "North" in box.label)
+    south_box = next(box for box in app.checkbox if "South" in box.label)
+    assert north_box.value is True
+    assert south_box.value is False
+    assert app.session_state["candidate_sites"] == ("north",)
+    remembered_app = _run("'multi_site'")
+    site_boxes = [box for box in remembered_app.checkbox if "North" in box.label or "South" in box.label]
+    assert len(site_boxes) == 2
+    assert all(box.value is True for box in site_boxes)
+    assert remembered_app.session_state["candidate_sites"] == ("north", "south")
