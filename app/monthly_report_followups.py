@@ -116,6 +116,40 @@ def _proposal_table_details(columns, row, prices):
     return original, original, "not_confirmed"
 
 
+def _proposal_identity(text):
+    """The stable source identity of a proposal row, if it carries one.
+
+    A Proposal ID survives a scope or status change, so it pairs a changed
+    source row with the saved item it replaces; wording alone cannot.
+    """
+    for part in re.split(r";\s*|\n", text or ""):
+        label, _, value = part.partition(":")
+        if label.strip().casefold() == "proposal id" and value.strip():
+            return value.strip()
+    return ""
+
+
+def _refresh_proposal_text(saved_text, source_text):
+    """Refresh a saved proposal's source wording, keeping the reviewer's own parts.
+
+    Source fields are authoritative: a changed scope comes from the current
+    source row. Parts the source never supplied — a reviewer's note appended
+    to the saved text — are kept after the refreshed wording. A manual edit
+    to a field the source itself supplies is superseded; the item waits for
+    fresh review, so the reviewer can re-apply it.
+    """
+    def parts(text):
+        return [part for part in re.split(r";\s*|\n", text or "") if part.strip()]
+
+    def label(part):
+        head, _, _ = part.partition(":")
+        return head.strip().casefold()
+
+    source_labels = {label(part) for part in parts(source_text)}
+    kept = [part for part in parts(saved_text) if label(part) not in source_labels]
+    return "; ".join(parts(source_text) + kept)
+
+
 def normalize_proposal(item):
     # A typed decision is already independent of the author's free text. Only
     # legacy issue-style statuses need migration from embedded decision fields.
@@ -648,6 +682,37 @@ def seed_followups(draft):
             if represented[identity] > 0:
                 represented[identity] -= 1
                 matched.add(key)
+    # A changed source row keeps its Proposal ID, so it pairs with the saved
+    # item it replaces instead of minting a second item for one proposal.
+    # The saved item's source wording is refreshed to the new row while parts
+    # the source never supplied (a reviewer's own note) are kept; the manual
+    # decision and evidence stay, and the item waits for fresh review.
+    saved_by_proposal = {}
+    for position, item in enumerate(result):
+        if item.category != "proposal":
+            continue
+        identity = _proposal_identity(item.text)
+        if identity:
+            saved_by_proposal.setdefault(identity, []).append(position)
+    if saved_by_proposal:
+        for key, category, text, status, _, references in candidates:
+            if key in keys or key in matched or category != "proposal":
+                continue
+            identity = _proposal_identity(text)
+            if not identity:
+                continue
+            for position in saved_by_proposal.get(identity, ()):
+                saved_item = result[position]
+                saved_identity = (saved_item.category, saved_item.text.strip(), saved_item.status)
+                if represented[saved_identity] > 0:
+                    represented[saved_identity] -= 1
+                    matched.add(key)
+                    result[position] = replace(
+                        saved_item,
+                        text=_refresh_proposal_text(saved_item.text, text),
+                        references=references,
+                    )
+                    break
     for key, category, text, status, _, references in candidates:
         if key in keys or key in matched:
             continue
