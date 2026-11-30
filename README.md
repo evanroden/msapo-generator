@@ -153,7 +153,7 @@ approve unfinished work. Shared assets/history/reordering remain in the advanced
 editor. All saved report data lives under EPC_DATA_DIR/monthly_reports.
 
 Preflight blocks required gaps, template instructions, prices and unreviewed AI
-content; stale-period/size warnings require content-specific acknowledgement.
+content; stale-period warnings require content-specific acknowledgement.
 Review standing details and selected image pages, then download finished DOCX
 and PDF. DOCX remains available if PDF conversion fails. There is no size
 limit; estimated and finished sizes are visible. No email draft, automatic
