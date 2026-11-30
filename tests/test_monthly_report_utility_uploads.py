@@ -93,3 +93,23 @@ def test_utility_upload_has_readable_destination_and_prepared_pages(monkeypatch,
     assert not app.exception
     from test_monthly_report_upload_ui import current_draft
     assert len(next(b for b in current_draft(app).blocks if b.key == "utility_analysis").asset_hashes) == 1
+
+
+def test_bare_work_order_words_in_a_pdf_are_not_a_cmms_export():
+    """#1169 Step 6: the ambiguous fixture PDF merely mentions work orders
+    (a "Maintenance work order" line and a "Work Order" label) and was
+    classified "CMMS export", which stranded its pages in the work-orders
+    structured editor. Only a tabular file is a CMMS export."""
+    profile = synthetic_profiles()[0]
+    pdf = ReportSource("synthetic", "inspection.pdf", "a" * 64, ".pdf",
+        page_texts=("Vendor inspection request - status unclear\n"
+                    "Maintenance work order with conflicting date fields\nFacility\nDemo North\n"
+                    "Vendor\nInvented Drive Maintenance LLC\nService Date\n2026-09-18\n"
+                    "Work Order\nQA-V-0918-088\n",
+                    "Conditional follow-up notice\n"
+                    "The next test is scheduled for 2026-10-03. "
+                    "Work-order status stays planned pending confirmation."))
+    assert sources.suggest_facts(pdf, profile).classification == "Reference only"
+    csv = replace(pdf, filename="export.csv", suffix=".csv",
+        page_texts=("Work order,Finished,Facility\n001,2026-09-02,Demo North\n",))
+    assert sources.suggest_facts(csv, profile).classification == "CMMS export"
