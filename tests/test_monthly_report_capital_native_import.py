@@ -247,3 +247,40 @@ def test_new_month_source_file_reuses_unique_items_and_does_not_duplicate(native
     ]
     assert len(select_capital(south, first, NEXT).occurrences) == 1
     assert path.read_bytes() == original
+
+
+def test_accepted_reference_persists_capital_without_separate_approval(native):
+    from app.monthly_report_capital_ui import persist_reference_capital
+
+    both, north, south, other, draft, block, path, original = native
+    digest = block.references[0].split(":")[1]
+    first = persist_reference_capital(draft, source_sha=digest, expected_revision=0)
+    assert first.revision == 1
+    assert first.actor == draft.prepared_by
+    assert [item.site_keys for item in first.items] == [
+        ("north",), ("north",), ("south",),
+    ]
+    assert len(select_capital(north, first, NEXT).occurrences) == 2
+    assert len(select_capital(south, first, NEXT).occurrences) == 1
+    assert load_capital_master(other.contract).revision == 0
+    assert persist_reference_capital(draft, source_sha=digest, expected_revision=1) == first
+    assert load_capital_master(both.contract) == first
+    assert draft.blocks[0] == block
+    assert path.read_bytes() == original
+
+
+def test_reference_capital_refuses_wrong_source_and_stale_revision(native):
+    from app.monthly_report_capital_ui import persist_reference_capital
+
+    both, _, _, _, draft, block, path, original = native
+    digest = block.references[0].split(":")[1]
+    with pytest.raises(ValueError, match="accepted reference source"):
+        persist_reference_capital(draft, source_sha="0" * 64, expected_revision=0)
+    assert load_capital_master(both.contract).revision == 0
+    first = persist_reference_capital(draft, source_sha=digest, expected_revision=0)
+    with pytest.raises(library.RevisionConflict):
+        persist_reference_capital(draft, source_sha=digest, expected_revision=0)
+    omitted = replace(draft, blocks=(replace(block, source="Omit"),))
+    assert persist_reference_capital(omitted, source_sha=digest, expected_revision=1) is None
+    assert load_capital_master(both.contract) == first
+    assert path.read_bytes() == original
