@@ -48,6 +48,7 @@ def test_formatted_xlsx_first_fill_edit_snapshot_and_word_preserve_cells(profile
     state = capacity.load_capacity(profile.contract)
     assert state.revision == 1
     table, = state.tables
+    assert table.title == "Capacity"
     assert table.columns == columns
     assert table.rows == (expected,)
     assert table.site_keys == ("north",)
@@ -56,9 +57,16 @@ def test_formatted_xlsx_first_fill_edit_snapshot_and_word_preserve_cells(profile
     assert original.read_bytes() == raw
 
     grid, = [w for w in app.dataframe if w.key.startswith("test_edit_thermal_capacity_")]
-    assert tuple(grid.value.iloc[0][list(columns)]) == expected
+    # A named worksheet is retained as an explicit report column, while the
+    # standing table above keeps the original native spreadsheet schema.
+    report_columns = ("Source table", *columns)
+    report_expected = ("Capacity", *expected)
+    assert tuple(grid.value.columns) == report_columns
+    assert tuple(grid.value.iloc[0]) == report_expected
     block, = app.session_state["test_draft"].blocks
-    assert block.extra_tables[0].rows == (expected,)
+    report_table, = block.extra_tables
+    assert report_table.columns == report_columns
+    assert report_table.rows == (report_expected,)
 
     # A report-only correction must not overwrite the reusable original.
     app.session_state[grid.key] = {
@@ -69,7 +77,10 @@ def test_formatted_xlsx_first_fill_edit_snapshot_and_word_preserve_cells(profile
     assert not app.exception
     current = app.session_state["test_draft"]
     corrected = (*expected[:3], "NR", *expected[4:])
-    assert current.blocks[0].extra_tables[0].rows == (corrected,)
+    corrected_report_row = ("Capacity", *corrected)
+    report_table, = current.blocks[0].extra_tables
+    assert report_table.columns == report_columns
+    assert report_table.rows == (corrected_report_row,)
     assert capacity.load_capacity(profile.contract) == state
     assert original.read_bytes() == raw
 
@@ -81,7 +92,7 @@ def test_formatted_xlsx_first_fill_edit_snapshot_and_word_preserve_cells(profile
     document = Document(BytesIO(word))
     matching = [[tuple(cell.text for cell in row.cells) for row in t.rows]
                 for t in document.tables
-                if tuple(cell.text for cell in t.rows[0].cells) == columns]
-    assert matching == [[columns, corrected]]
+                if tuple(cell.text for cell in t.rows[0].cells) == report_columns]
+    assert matching == [[report_columns, corrected_report_row]]
     assert capacity.load_capacity(profile.contract) == state
     assert original.read_bytes() == raw
