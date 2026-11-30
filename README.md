@@ -153,10 +153,10 @@ approve unfinished work. Shared assets/history/reordering remain in the advanced
 editor. All saved report data lives under EPC_DATA_DIR/monthly_reports.
 
 Preflight blocks required gaps, template instructions, prices and unreviewed AI
-content; stale-period/size warnings require content-specific acknowledgement.
+content; stale-period warnings require content-specific acknowledgement.
 Review standing details and selected image pages, then download finished DOCX
-and PDF. DOCX remains available if PDF conversion fails. The target is under
-15 MB; estimated and finished sizes are visible. No email draft, automatic
+and PDF. DOCX remains available if PDF conversion fails. There is no size
+limit; estimated and finished sizes are visible. No email draft, automatic
 sending or uploading is generated. Passcodes remain deferred for internal testing.
 See the [asset-manager guide](docs/MONTHLY_REPORT_GUIDE.md) and
 [implementation checkpoint](docs/MONTHLY_REPORT_PROGRESS.md).

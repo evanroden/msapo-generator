@@ -2149,9 +2149,6 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                 + ". Wide planning ranges; actual sizes appear after creation.")
             if sizes_forecast.reason or sizes_forecast.pdf_reason:
                 st.caption(sizes_forecast.reason or sizes_forecast.pdf_reason)
-            if any(size and size.high > 15 * 1024 * 1024
-                   for size in (sizes_forecast.word, sizes_forecast.pdf)):
-                st.caption("This range crosses the 15 MB target; only the finished files confirm their size.")
         # Read-only preflight receipt; no draft or workflow changes.
         st.markdown('<span class="epc-review-attention-source" data-count="' +
                     str(len(checks)) + '" aria-hidden="true"></span>', unsafe_allow_html=True)
@@ -2256,7 +2253,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             st.caption(f"Word estimate: about {readable_bytes(word_min)}–{readable_bytes(word_max)}")
             st.caption(f"PDF estimate: about {readable_bytes(pdf_min)}–{readable_bytes(pdf_max)}")
             st.caption("Method: tracked text/image bytes with Word (0.1–7×) and PDF (0.05–6×) "
-                   "margins for packaging and conversion; check actual sizes against 15 MB.")
+                   "margins for packaging and conversion; actual sizes appear after creation.")
         st.caption("Creating files also attempts to save a shared version.")
         if blocked_reason:
             st.caption(blocked_reason)
@@ -2365,8 +2362,6 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             if package.pdf:
                 sizes += " · Actual PDF: " + readable_bytes(len(package.pdf))
             st.caption(sizes)
-            if max(len(package.docx), len(package.pdf or b"")) > 15 * 1024 * 1024:
-                st.warning("The finished report exceeds the 15 MB target. You can reduce selected attachment pages or use denser photo layouts, then generate it again.")
             st.download_button("Download DOCX", package.docx, file_name=package.docx_name,
                                key=prefix + "_docx", on_click="ignore")
             if package.pdf:

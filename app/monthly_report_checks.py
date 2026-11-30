@@ -421,8 +421,6 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                 stale = stale_period_mentions(text, draft.period.year, draft.period.month)
             if stale:
                 checks.append(ReportCheck("period", f"Check period references in {key}: {', '.join(stale)}.", False, key))
-    if estimated_bytes > 15 * 1024 * 1024:
-        checks.append(ReportCheck("size", "Tracked report content and artwork may exceed 15 MB. Check the actual DOCX and PDF sizes after generating.", False))
     names = {name.strip().casefold() for facility in draft.profile.facilities for name in (facility.key, facility.title, *facility.aliases)}
     included_sources = used_source_ids(draft)
     missing_sources = included_sources - {source.id for source in draft.sources}
@@ -499,4 +497,3 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
     # Same issue can be reached through the cover and a repeated section
     # binding. Preserve distinct fields/messages but show each exact concern once.
     return tuple(dict.fromkeys(checks))
-

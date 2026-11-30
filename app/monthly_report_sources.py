@@ -237,8 +237,15 @@ def suggest_facts(source: ReportSource, profile: ReportProfile) -> ReportSource:
         value for number, value in enumerate(source.page_texts, 1)
         if number not in uncertain_pdf_pages)
     sample = (source.filename + "\n" + text[:30_000]).casefold()
+    # A bare "work order" in a document is not a CMMS export: the CMMS
+    # structured editor only handles tabular exports, and a PDF that merely
+    # mentions work orders is prose, not a data export. "cmms" and "task
+    # code" still count for any file type.
+    cmms_terms = ("cmms", "task code")
+    if source.suffix in (".csv", ".xlsx"):
+        cmms_terms += ("work order",)
     patterns = (("Water treatment", ("water treatment", "conductivity", "water analysis")),
-                ("CMMS export", ("work order", "cmms", "task code")),
+                ("CMMS export", cmms_terms),
                 ("MBCx", ("mbcx", "commissioning")),
                 ("Utility results", ("utility results", "utility analysis", "utility consumption", "utility scorecard", "energy consumption")),
                 ("Proposal / quote", ("proposal", "quotation", "quote")),

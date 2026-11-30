@@ -157,3 +157,72 @@ def test_unscoped_owner_cache_deletion_is_rejected(bad_prefix):
         assert store.available("qa:alice:lease:site-a", ticket)
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_removed_visible_section_retires_late_worker_and_preserves_neighbor(monkeypatch, restore):
+    store = PreviewStore()
+    worker = _ControlledWorker()
+    slot = BoundedSemaphore(1)
+    monkeypatch.setattr(ui, "STORE", store)
+    monkeypatch.setattr(ui, "_PREVIEW_WORKER", worker)
+    monkeypatch.setattr(ui, "_PREVIEW_SLOT", slot)
+    monkeypatch.setattr(ui, "DEBOUNCE_SECONDS", 0)
+    draft = synthetic_draft(synthetic_profiles()[0], ReportPeriod(2026, 9))
+    state = {"owner": "qa-b08-owner", "wanted": {}, "generations": {},
+             "queue": {}, "requests": {}, "visible": {"activity": True},
+             "ready_after": {}, "cache": {}, "last_good": {}, "running": None,
+             "page_requests": {}, "preparation_order": ("cover", "activity")}
+    try:
+        ui._register_preview_request(state, "activity", "same-revision", draft, {}, "Activity")
+        ui._enqueue_visible(state, "activity")
+        ui._advance_preview_queue(state)
+        assert len(worker.futures) == 1
+        old_generation = state["running_generation"]
+        neighbor = store.put(state["owner"], _pdf("UNCHANGED COVER"))
+        neighbor_pixels = store.pages(state["owner"], neighbor, (0,))
+        state["wanted"]["cover"] = "cover-revision"
+        state["cache"]["cover"] = {"fingerprint": "cover-revision", "ticket": neighbor}
+        prior = store.put(state["owner"], _pdf("OLDER ACTIVITY"))
+        state["last_good"]["activity"] = {"ticket": prior}
+        state["page_requests"]["activity"] = {"generation": "same-revision", "ticket_key": prior.key}
+        ui._sync_preview_order(state, ("cover",))
+        assert not store.available(state["owner"], prior)
+        for field in ("wanted", "requests", "visible", "page_requests", "generations"):
+            assert "activity" not in state[field]
+        # A delayed viewport from the removed component cannot re-register it.
+        monkeypatch.setattr(ui, "_ordered_preview_state", lambda prefix: state)
+        monkeypatch.setattr(ui.st, "session_state", {"widget": {"viewport": {
+            "generation": "same-revision", "visible": True, "pages": [0],
+            "dpi": 120, "ticketKey": prior.key}}})
+        ui._viewport_changed("b08", "activity", "widget")
+        assert "activity" not in state["visible"]
+        if restore:
+            ui._sync_preview_order(state, ("cover", "activity"))
+            ui._register_preview_request(state, "activity", "same-revision", draft, {}, "Activity")
+            state["visible"]["activity"] = True
+            ui._enqueue_visible(state, "activity")
+            assert state["generations"]["activity"] > old_generation
+        late = store.put(state["owner"], _pdf("LATE REMOVED ACTIVITY"))
+        worker.futures[0].set_result({"ticket": late, "pages": 1})
+        slot.release()
+        ui._advance_preview_queue(state)
+        assert not store.available(state["owner"], late)
+        assert "activity" not in state["cache"]
+        assert store.pages(state["owner"], neighbor, (0,)) == neighbor_pixels
+        if restore:
+            assert len(worker.futures) == 2
+            fresh = store.put(state["owner"], _pdf("RESTORED CURRENT ACTIVITY"))
+            expected = store.pages(state["owner"], fresh, (0,))
+            worker.futures[1].set_result({"ticket": fresh, "pages": 1})
+            slot.release()
+            ui._advance_preview_queue(state)
+            assert state["cache"]["activity"]["ticket"] == fresh
+            assert store.pages(state["owner"], fresh, (0,)) == expected
+        else:
+            assert len(worker.futures) == 1
+            assert state["running"] is None
+        assert slot.acquire(False)
+        slot.release()
+    finally:
+        store.close()
