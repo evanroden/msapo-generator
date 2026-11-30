@@ -114,7 +114,7 @@ def reviewed_output(monkeypatch, tmp_path):
             BlockSpec("improvements", "image_grid"))),
          SectionSpec("water", "3", "Water Treatment",
                      (BlockSpec("water_reports", "pdf_pages"),))),
-        (ResolvedBlock("activity_summary", "Human", text=manual), *blocks),
+        (ResolvedBlock("activity_summary", "This month", text=manual), *blocks),
         sources=(source,), synthetic=True,
     )
     library.save_snapshot(draft, expected_revision=0)
