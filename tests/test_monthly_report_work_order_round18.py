@@ -3,6 +3,7 @@ from dataclasses import replace
 from io import BytesIO
 
 from docx import Document
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from app import monthly_report_sources as sources
@@ -12,6 +13,7 @@ from test_monthly_report_work_order_review_ui import SCRIPT, button
 from test_monthly_report_work_order_review_flow import draft_source
 from test_monthly_report_work_order_lane_integration import saved, generated
 from test_monthly_report_work_order_pdf_review import _mixed_pdf
+from tests.conftest import requires_libreoffice
 
 
 def open_review(draft, content):
@@ -23,7 +25,8 @@ def open_review(draft, content):
     return app
 
 
-def test_pdf_visible_page_review_requires_scan_omission_and_keeps_correction(tmp_path, monkeypatch):
+@pytest.fixture
+def reviewed_pdf_snapshot(tmp_path, monkeypatch):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "data"))
     raw = _mixed_pdf(scanned=True)
     draft, content = draft_source(raw, "round18-pages.pdf")
@@ -72,13 +75,31 @@ def test_pdf_visible_page_review_requires_scan_omission_and_keeps_correction(tmp
     button(app, "Include reviewed rows in Activity").click().run()
     assert not app.exception and app.session_state["draft"] == reopened
 
-    result, text = generated(reopened, tmp_path, monkeypatch)
-    word = Document(BytesIO(result.docx))
+    assert sources.source_bytes(draft.profile, content.source) == raw
+    return reopened, expected, content.source, raw
+
+
+def assert_word_ids(data, expected):
+    word = Document(BytesIO(data))
     word_ids = [row.cells[0].text for table in word.tables for row in table.rows
                 if row.cells[0].text in expected]
     assert word_ids == expected
+
+
+def test_pdf_visible_page_review_requires_scan_omission_and_keeps_correction(reviewed_pdf_snapshot):
+    from app.monthly_report_docx import _build_docx
+    reopened, expected, source, raw = reviewed_pdf_snapshot
+    assert_word_ids(_build_docx(reopened), expected)
+    assert sources.source_bytes(reopened.profile, source) == raw
+
+
+@requires_libreoffice
+def test_reviewed_pdf_rows_survive_real_word_pdf_export(reviewed_pdf_snapshot, tmp_path, monkeypatch):
+    reopened, expected, source, raw = reviewed_pdf_snapshot
+    result, text = generated(reopened, tmp_path, monkeypatch)
+    assert_word_ids(result.docx, expected)
     assert all(text.count(wo) == 1 for wo in expected)
-    assert sources.source_bytes(draft.profile, content.source) == raw
+    assert sources.source_bytes(reopened.profile, source) == raw
 
 
 def test_word_explicit_date_mapping_correction_and_exact_reimport_survive_snapshot(tmp_path, monkeypatch):
