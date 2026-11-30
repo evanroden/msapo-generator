@@ -412,3 +412,57 @@ def test_case_variant_csv_review_publishes_only_approved_site_date_rows_and_sepa
         assert "Uploaded row sample" in " ".join(text.split())
         assert "Manual aggregate" in " ".join(text.split())
         assert "Separate supplied total" in " ".join(text.split())
+
+
+def test_changed_csv_reimport_keeps_explicitly_corrected_claim_and_new_rows_after_reopen(storage):
+    draft, first_content = draft_source()
+    draft, first = stored(draft, first_content)
+    original_row = flow.restored_group(first, first["groups"][0]).rows[0]
+    corrected = flow.change_row(first, 0, original_row.key, {"status": "Completed"})
+    draft = flow.store_bundle(draft, corrected, expected_revision=flow.revision(first))
+    accepted = publish(draft, corrected, include_trades=True)
+    original_receipt = flow.saved_bundle(accepted, first_content.source.id, "workorders")
+    original_block = next(b for b in accepted.blocks if b.key == "work_orders")
+
+    # A revised export still contains the uncorrected original claim and an
+    # exact duplicate, but also supplies one genuinely new event.
+    refreshed_bytes = CSV + b"0003,South,2026-09-05,Open,Repair,Plumbing\n"
+    refreshed_content, _ = sources.ingest(PROFILE, "rows.csv", refreshed_bytes)
+    assert refreshed_content.source.id != first_content.source.id
+    combined = replace(accepted, sources=(*accepted.sources, refreshed_content.source))
+    combined, refreshed = stored(combined, refreshed_content)
+    candidates = flow.cross_source_candidates(combined, refreshed)
+    conflicts = [c for c in candidates if c.kind == "conflict"]
+    assert len(conflicts) == 1
+    assert conflicts[0].existing.status == "Completed"
+    assert conflicts[0].incoming.status == "Open"
+    assert sum(c.kind == "duplicate" for c in candidates) == 1
+    with pytest.raises(ValueError, match="Two sources disagree"):
+        publish(combined, refreshed, include_trades=True)
+    assert flow.saved_bundle(combined, first_content.source.id, "workorders") == original_receipt
+    assert next(b for b in combined.blocks if b.key == "work_orders") == original_block
+
+    chosen = flow.record_cross_source_decision(
+        combined, refreshed, conflicts[0].binding, "existing",
+        expected_revision=flow.revision(refreshed))
+    decision = flow.saved_bundle(chosen, refreshed_content.source.id, "workorders")
+    result = publish(chosen, decision, include_trades=True)
+    assert flow.saved_bundle(result, first_content.source.id, "workorders") == original_receipt
+    tables = next(b for b in result.blocks if b.key == "work_orders").extra_tables
+    assert tables[:len(original_block.extra_tables)] == original_block.extra_tables
+    details = [r for t in tables if t.columns[:2] == ("Work order", "Site") for r in t.rows]
+    assert [(r[0], r[4]) for r in details] == [
+        ("0001", "Completed"), ("0002", "Completed"), ("0003", "Open")]
+    incoming_receipt = flow.saved_bundle(result, refreshed_content.source.id, "workorders")
+    assert {(r["kind"], r["winner"]) for r in incoming_receipt["cross_source_receipts"]} == {
+        ("conflict", "existing"), ("duplicate", "existing")}
+    assert flow.restored_group(incoming_receipt, incoming_receipt["groups"][0]).original_rows[0][3] == "Open"
+
+    library.save_profile(PROFILE, expected_revision=0, actor="Synthetic Editor", confirmed=True)
+    library.save_snapshot(result, expected_revision=0)
+    reopened = library.load_snapshot(PROFILE.contract, PROFILE.key, PERIOD).draft
+    assert reopened == result
+    assert publish(reopened, flow.saved_bundle(reopened, refreshed_content.source.id, "workorders"),
+                   include_trades=True) == reopened
+    assert sources.source_bytes(PROFILE, first_content.source) == CSV
+    assert sources.source_bytes(PROFILE, refreshed_content.source) == refreshed_bytes
