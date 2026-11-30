@@ -245,7 +245,19 @@ def analyze_starting_report(inspection, profile, period, known_sites=(), *, conf
             if not sites or {s.key for s in sites}.issubset({s.key for s in matched}):
                 sites = matched
     target = {site.key for site in profile.facilities}
-    relation = "same" if sites and {s.key for s in sites} == target else "other" if sites else "unknown"
+    source_keys = {s.key for s in sites}
+    if sites and source_keys == target:
+        relation = "same"
+    elif sites and source_keys < target:
+        # A source covering only some of the report's sites is a subset, not
+        # a foreign report: its covered-site content belongs in this report
+        # (contract-wide pictures once; contact rows site-scoped), while a
+        # disjoint source stays fully excluded as "other".
+        relation = "subset"
+    elif sites:
+        relation = "other"
+    else:
+        relation = "unknown"
     current, older, uncertain, prospective = [], [], [], []
     requested = (period.year, period.month)
     report_periods = cover_report_periods(inspection)
@@ -594,8 +606,8 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
     furniture_ids = native_cover_furniture_ids(inspection.items) if source_view is not None else ()
     kept_native = set()
     if native_art_review is not None:
-        if source_view is None or source_path is None or profile is None or period is None or analysis.site_relation != "same":
-            raise ValueError("Native artwork preservation requires a verified same-site source and report scope.")
+        if source_view is None or source_path is None or profile is None or period is None or analysis.site_relation not in ("same", "subset"):
+            raise ValueError("Native artwork preservation requires a verified same-site or covered-site source and report scope.")
         from app.monthly_report_native_art_review import verify_native_art_review
         preserved = verify_native_art_review(source_path, source_view, profile, period, native_art_review)
         if preserved is not None:
@@ -612,8 +624,12 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 "source_sha256": inspection.sha256, "source_site_relation": analysis.site_relation}
         if section.key == "cover" and native_art_review is not None:
             plan["native_art_review"] = native_art_review
-        if analysis.site_relation != "same":
+        if analysis.site_relation not in ("same", "subset"):
             plan["unsupported_reviewed"] = True
+        if analysis.site_relation == "subset":
+            # The review and the build scope this source's contributions to
+            # the sites it actually covers; the uncovered sites get nothing.
+            plan["covered_sites"] = tuple(s.key for s in analysis.source_sites)
         questions = []
         # A dated title typed in the same Word paragraph as its one picture
         # is that picture's caption (vendor, report type, date), not
@@ -627,7 +643,7 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
             if native_design and slot.startswith("divider_"):
                 # Record the exact source image consumed by the native design.
                 # Replaying it must not look like a new human omission.
-                if item.kind == "image" and analysis.site_relation == "same":
+                if item.kind == "image" and analysis.site_relation in ("same", "subset"):
                     plan.setdefault("automatic_divider_skips", {}).setdefault(slot, []).append(item.id)
                 continue  # The pinned native master owns its page art, not monthly content.
             # Only exact, independently approved ENFRA page furniture may cross
@@ -637,7 +653,7 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
             from app.monthly_report_static_branding import is_company_artwork_digest
             design = (item.kind == "image" and slot == "brand_logo"
                       and is_company_artwork_digest(item.image_digest))
-            if analysis.site_relation != "same" and not design:
+            if analysis.site_relation not in ("same", "subset") and not design:
                 # Different sites may reuse table headings, never their rows.
                 if item.kind == "table" and section.key not in ("cover", "other"):
                     table, _ = table_without_prices(item)
@@ -692,7 +708,7 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
             if item.kind == "image":
                 if item.id in kept_native:
                     continue  # Exact reviewed native preservation, not a mapped or approved image asset.
-                if analysis.site_relation == "same" and item.id in cover_unknown:
+                if analysis.site_relation in ("same", "subset") and item.id in cover_unknown:
                     questions.append("Other cover artwork has no confirmed photograph or logo role.")
                     continue
                 if section.key == "organization" and re.search(
@@ -844,7 +860,7 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
     furniture_ids = native_cover_furniture_ids(inspection.items) if source_view is not None else ()
     photo_choice_pending = cover is not None and any(
         plan.get("key") == "cover" and plan.get("automatic")
-        and plan.get("source_site_relation") == "same"
+        and plan.get("source_site_relation") in ("same", "subset")
         and plan.get("source_sha256") == inspection.sha256
         and not plan.get("cover_photo_omitted")
         and cover_photo_choice_pending(cover.items, plan, native_furniture_ids=furniture_ids)

@@ -693,7 +693,7 @@ def _starting_review_sections(sections, plans, diagram_failures):
         if (plan.get("approved") and not questions
                 and not (section.key == "cover" and plan.get("omit")
                          and not plan.get("automatic_identical_cover_reuse"))
-                and not (section.key == "other" and plan.get("source_site_relation") == "same")
+                and not (section.key == "other" and plan.get("source_site_relation") in ("same", "subset"))
                 and not plan.get("period_review_items")):
             continue
         if (section.key in diagram_failures and questions
@@ -1176,8 +1176,21 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
     p += "_source_scope_" + source_review_epoch(
         inspection, candidate, period, analysis.source_sites,
         (analysis.site_relation, analysis.source_period), source_view)
+    if analysis.source_sites:
+        # A starting report that lands after site selection re-suggests the
+        # site set from its own detected sites. Suggestions only: the guided
+        # flow still lets the remembered profile win as the seed, and the
+        # operator corrects before saving.
+        st.session_state["monthly_suggested_sites_" + _signature(contract)] = tuple(
+            s.key for s in analysis.source_sites)
+        st.session_state["monthly_suggested_sites_digest_" + _signature(contract)] = inspection.sha256
     _show_loaded_card(analysis, candidate)
-    if analysis.site_relation == "other":
+    if analysis.site_relation == "subset":
+        covered = ", ".join(site.title for site in analysis.source_sites)
+        uncovered = ", ".join(site.title for site in candidate.facilities
+                              if site.key not in {s.key for s in analysis.source_sites})
+        st.info(f"Source covers {covered} only; {uncovered} keeps its own contacts, photos and work.")
+    elif analysis.site_relation == "other":
         st.info("This report covers different sites. Its layout and table headings will be reused; your selected sites keep their own contacts, photos and work.")
     elif analysis.older_items:
         st.info(f"Preparing {period.label}. Earlier monthly work stays in the original. Standing information and any work already updated for this month are carried across.")

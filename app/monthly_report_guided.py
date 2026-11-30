@@ -15,7 +15,7 @@ from app.memory import (record_report_preferences, record_report_preparer,
 from app.monthly_report_busy_ui import recover_render_busy
 from app.monthly_report_checks import preflight
 from app.monthly_report_docx import estimate_bytes, estimated_output_ranges, generate_report, normalize_report_image
-from app.monthly_report_editor import _grid, _signature, _typed_table
+from app.monthly_report_editor import _grid, _key, _signature, _typed_table
 from app.monthly_report_model import (ReportDraft, ResolvedBlock,
                                      layout_blocks, profile_sections, picture_replacement_references)
 from app.monthly_report_setup import MONTHLY_BLOCKS, WorkOrderRolloverError, merge_blocks, month_selector, new_month_draft, suggested_period
@@ -1464,6 +1464,30 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         from app.monthly_report_start_import import source_sites
         suggested_sites = tuple(s.key for s in source_sites(
             entry_stage[2], site_choices(contract, profiles)))
+    # Previous reports for this contract suggest the site set even without an
+    # entry upload, and a starting report that lands after site selection
+    # re-suggests from its own detected sites (recorded by section setup).
+    # Suggestions only: the operator corrects before saving, and the
+    # remembered profile still wins as the seed inside select_sites.
+    # The previous report only completes a set the operator has started:
+    # its sites are suggested only when one of them is already checked, so
+    # a newest saved report for other sites never silently joins a new
+    # selection (which would stop the selection matching its own saved
+    # profile and hide the editor).
+    from app.monthly_report_start_ui import derive_suggested_sites, site_choices
+    stored_sites = tuple(st.session_state.get("monthly_suggested_sites_" + _signature(contract), ()) or ())
+    stored_digest = st.session_state.get("monthly_suggested_sites_digest_" + _signature(contract), "") or ""
+    seed = next((p for p in profiles if p.key == (completed_setup or remembered)), None)
+    source_digest = entry_stage[2].sha256 if entry_stage else stored_digest
+    source_suffix = "_source_" + source_digest[:16] if source_digest and not seed else ""
+    site_prefix = "report_sites_" + _key(contract)
+    selected_sites = tuple(
+        f.key for f in site_choices(contract, profiles)
+        if st.session_state.get(site_prefix + "_" + f.key + source_suffix))
+    suggested_sites = derive_suggested_sites(
+        previous_profile=library.latest_saved_profile(contract),
+        entry_sites=suggested_sites, stored_sites=stored_sites,
+        selected_sites=selected_sites)
     initial_sites_open = st.session_state.setdefault(
         "report_sites_initially_open_" + _signature(contract),
         not returning and not bool(suggested_sites))
@@ -1476,7 +1500,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             render_details_action=lambda candidate, existing: _render_report_details_action(
                 candidate, existing, period, browser_token),
             suggested_sites=suggested_sites,
-            source_digest=entry_stage[2].sha256 if entry_stage else "")
+            source_digest=entry_stage[2].sha256 if entry_stage else stored_digest)
     # Caption wrapping must not change the space above the next site press.
     # Keep one native keyed container after the chooser, before either early
     # return, with all identity text in normal document flow (no nested scroll).

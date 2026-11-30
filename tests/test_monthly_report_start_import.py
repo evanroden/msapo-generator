@@ -324,3 +324,91 @@ def test_earlier_report_keeps_dated_picture_title_with_its_picture(tmp_path):
     assert picture.asset_captions == ("Synthetic Vendor — Water Treatment — July 14, 2026",)
     # Old narrative prose is still left out of the new month.
     assert "Repaired the pump" not in " ".join(b.text for b in draft.blocks)
+
+
+def four_picture_file(tmp_path):
+    """A North report with four pictures in the Organization section.
+
+    The pictures carry no text labels: bare org pictures fall back to the
+    org-chart slot, so all four are held for explicit routing in the
+    review instead of being auto-stacked. (The served fixture carries its
+    labels in pixels; label pairing is #1190's territory, already tested.)
+    """
+    north = synthetic_profiles()[0].facilities[0]
+    doc = Document()
+    doc.add_heading(north.title, 0)
+    doc.add_paragraph("Monthly Report · September 2026")
+    doc.add_heading("1 Organizational Chart", 1)
+    grid = doc.add_table(rows=2, cols=2)
+    for row, values in zip(grid.rows, (("Role", "Name"), ("Site lead", "Synthetic Contact"))):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    for color in ("navy", "red", "green", "gold"):
+        data = BytesIO()
+        Image.new("RGB", (400, 300), color).save(data, "PNG")
+        doc.add_picture(BytesIO(data.getvalue()), width=Inches(4))
+    doc.add_heading("2 Monthly Activity Summary", 1)
+    doc.add_paragraph("September 2026 North work completed.")
+    path = tmp_path / "synthetic-four-slot.docx"
+    doc.save(path)
+    return path
+
+
+def test_subset_source_offers_picture_review_for_covered_site_only(tmp_path):
+    north = synthetic_profiles()[1].facilities[0]
+    target = synthetic_profiles()[1]
+    inspection = inspect_docx(four_picture_file(tmp_path))
+    analysis = analyze_starting_report(inspection, target, PERIOD)
+    assert analysis.site_relation == "subset"
+    assert analysis.source_sites == (north,)
+    plans = automatic_section_plans(inspection, analysis)
+    organization = plans["organization"]
+    assert "A picture's purpose is not clear." in organization["questions"]
+    assert not organization["approved"]
+    assert organization.get("covered_sites") == ("north",)
+    pictures = [item for item in inspection.items if item.kind == "image"]
+    assert len(pictures) == 4
+    # Held for explicit routing in review_pictures, not silently dropped:
+    # the review draws its pictures from the section items, and the open
+    # question blocks approval until each picture gets a role.
+    assert not any(item.id in organization["selected"] for item in pictures)
+    # The covered site's contact table still flows through the normal review.
+    assert any(("Site lead", "Synthetic Contact") in table.rows
+               for table in organization["tables"].values())
+    # Covered-site narrative flows through too.
+    assert any("North work completed" in text for text in plans["activity"]["texts"].values())
+
+
+def test_subset_import_builds_covered_site_pictures_with_provenance_and_nothing_for_uncovered_site(tmp_path):
+    north = synthetic_profiles()[1].facilities[0]
+    target = synthetic_profiles()[1]
+    path = four_picture_file(tmp_path)
+    inspection = inspect_docx(path)
+    analysis = analyze_starting_report(inspection, target, PERIOD)
+    assert analysis.site_relation == "subset"
+    assert analysis.source_sites == (north,)
+    plans = automatic_section_plans(inspection, analysis)
+    organization = plans["organization"]
+    pictures = [item for item in inspection.items if item.kind == "image"]
+    assert len(pictures) == 4
+    # Simulate the reviewer assigning each picture its role in review_pictures.
+    slots = ("org_chart", "business_hours_workflow", "after_hours_workflow", "contact_matrix")
+    organization["picture_roles"] = {item.id: slot for item, slot in zip(pictures, slots)}
+    organization["picture_choices"] = [item.id for item in pictures]
+    for item, slot in zip(pictures, slots):
+        organization["selected"].append(item.id)
+        organization["destinations"][item.id] = slot
+    organization["questions"] = ()
+    organization["approved"] = True
+    mapped, _ = build_starting_import(path, inspection, plans.values(), profile=target, period=PERIOD)
+    draft = imported_draft(target, PERIOD, "Synthetic Editor", mapped)
+    sha = inspection.sha256
+    pictured = [block for block in draft.blocks if block.asset_hashes]
+    assert len(pictured) == 4
+    assert all(any(value.startswith(f"docx:{sha}:") for value in block.references) for block in pictured)
+    assert {block.key for block in pictured} == {"org_chart", "business_hours_workflow", "after_hours_workflow", "contact_matrix"}
+    # Nothing at all for the uncovered site: no South text, rows or pictures.
+    assert not any("South" in (block.text or "") for block in draft.blocks)
+    assert not any("South" in str(row) for block in draft.blocks for table in block.extra_tables for row in table.rows)
+    assert not any("South" in caption for block in pictured for caption in block.asset_captions)
+    assert next(block for block in draft.blocks if block.key == "contact_matrix").extra_tables[0].rows == (("Site lead", "Synthetic Contact"),)

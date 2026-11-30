@@ -310,3 +310,42 @@ def test_generation_explanation_above_editor_keeps_its_height_through_a_rerun(mo
                     if tuple(msg.metadata.delta_path[:len(surface)]) == surface
                     and kind(msg) == "markdown"]
     assert any(text.startswith("Before generating: Establish the site scope") for text in explanations), explanations
+
+
+def test_qa_fresh_session_honors_remembered_single_site_profile(monkeypatch, tmp_path):
+    from dataclasses import replace
+    from app import memory
+    from app.monthly_report_editor import _key
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    north = fixture.profile().facilities[0]
+    single = replace(fixture.profile(), key="qa-north-only", title="QA North - Synthetic",
+                     facilities=(north,), scope_type="individual")
+    # The profile AND the preference must live in the isolated workspace the
+    # app reads: the QA route's library and preferences db are scoped to the
+    # browser's isolated identity, so a profile saved outside isolation is
+    # invisible to the app (and the entry code correctly falls back to the
+    # fixture's own sites).
+    with qa.isolated(ACTOR_COOKIE):
+        library.save_profile(single, expected_revision=0, actor="Synthetic Editor", confirmed=True)
+        memory.record_report_preferences(ACTOR_COOKIE, fixture.CONTRACT, "qa-north-only")
+        assert memory.remembered_report_preferences(ACTOR_COOKIE) == (fixture.CONTRACT, "qa-north-only")
+    # Loading the known-value report installs the two-site fixture, which by
+    # design selects both of its sites for that session AND records the
+    # preference as the two-site fixture profile. The remembered single-site
+    # profile is honored on REOPEN: after a single-site import is saved (the
+    # C13 state — fixture loaded, single-site report saved, preference back
+    # to the single-site profile), a fresh session must restore the
+    # single-site report, not force-select both fixture sites.
+    app = visit(monkeypatch, tmp_path)
+    next(x for x in app.button if x.label == "Load known-value report").click().run()
+    assert not app.exception
+    with qa.isolated(ACTOR_COOKIE):
+        memory.record_report_preferences(ACTOR_COOKIE, fixture.CONTRACT, "qa-north-only")
+    reopened = visit(monkeypatch, tmp_path)
+    assert not reopened.exception
+    prefix = "report_sites_" + _key(fixture.CONTRACT)
+    assert reopened.session_state[prefix + "_qa-north"] is True
+    # Rendering the site checkboxes materializes both keys in session state
+    # (select_sites setdefaults each one), so the assertion is the South
+    # checkbox value, not key absence: South must be unselected.
+    assert reopened.session_state[prefix + "_qa-south"] is False

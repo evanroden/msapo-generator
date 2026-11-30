@@ -431,6 +431,32 @@ def list_profiles(contract: str) -> tuple[ReportProfile, ...]:
     return tuple(sorted(profiles, key=lambda p: p.title.casefold()))
 
 
+def latest_saved_profile(contract: str) -> ReportProfile | None:
+    """Profile of the most recently generated saved report for a contract.
+
+    Previous reports are the site-selection source: the newest snapshot
+    across every profile and period wins. Only each snapshot file's
+    generated_at stamp is read, never a full draft. Returns None when the
+    contract has no saved reports.
+    """
+    best: tuple[str, ReportProfile] | None = None
+    for profile in list_profiles(contract):
+        directory = _profile_path(contract, profile.key, snapshots=True)
+        if not directory.is_dir():
+            continue
+        for target in sorted(directory.glob("*.json")):
+            try:
+                value = _read(target)
+            except (OSError, ValueError, LibraryError):
+                continue
+            generated_at = value.get("generated_at") if isinstance(value, dict) else None
+            if not isinstance(generated_at, str) or not generated_at:
+                continue
+            if best is None or generated_at > best[0]:
+                best = (generated_at, profile)
+    return best[1] if best else None
+
+
 def _confirmation(actor: str, confirmed: bool) -> str:
     if confirmed is not True or not actor.strip():
         raise LibraryError("Confirm this library change and enter the editor's name.")
