@@ -304,3 +304,125 @@ def test_last_created_output_receipt_is_scope_bound_without_old_file_bytes(monke
     assert len(warnings) == 1 and "Earlier files were retired" in warnings[0]
     assert "monthly_package" not in rendered.state
     assert all(type(value) is not bytes for value in rendered.state.values())
+
+
+def test_current_pdf_real_raster_parity_and_retired_callbacks(monkeypatch):
+    """Use the real reference admission, viewport and raster cache, not a viewer stub."""
+    import pymupdf
+    from app import monthly_report_preview_store as store_module
+
+    state, surfaces, views, captions = {}, [], [], []
+    clock = [100.0]
+    store = store_module.PreviewStore(max_age=10)
+    monkeypatch.setattr(store_module, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(reference_preview, "STORE", store)
+    monkeypatch.setattr(output_ui.st, "session_state", state)
+    monkeypatch.setattr(output_ui.st, "fragment", lambda fn: surfaces.append(fn) or fn)
+    monkeypatch.setattr(reference_preview, "render_view", lambda **kw: views.append(kw))
+
+    @contextmanager
+    def container(*, key):
+        yield
+
+    monkeypatch.setattr(output_ui.st, "container", container)
+    monkeypatch.setattr(output_ui.st, "markdown", lambda text: None)
+    monkeypatch.setattr(output_ui.st, "caption", captions.append)
+
+    def synthetic_pdf(marker):
+        with pymupdf.open() as document:
+            for index in range(2):
+                page = document.new_page(width=240 + 20 * index, height=180)
+                page.insert_text((20, 40), f"Synthetic {marker}, page {index + 1}")
+            return document.tobytes()
+
+    def expected_rasters(raw):
+        with pymupdf.open(stream=raw, filetype="pdf") as document:
+            return tuple((index, page.get_pixmap(
+                matrix=pymupdf.Matrix(96 / 72, 96 / 72),
+                colorspace=pymupdf.csRGB, alpha=False,
+            ).tobytes("jpeg", jpg_quality=88)) for index, page in enumerate(document))
+
+    draft = SimpleNamespace(fingerprint="draft-1")
+    history_canary = object()
+    state.update(monthly_draft=draft, monthly_revision=7, monthly_history_canary=history_canary)
+
+    def render(current):
+        output_ui.render_current_session_pdf_preview(
+            current, draft, "monthly", session_scope="session-A")
+        return surfaces[-1], views[-1]
+
+    def request_pages(surface, view):
+        state[view["key"]] = {"viewport": {
+            "generation": view["generation"], "visible": True,
+            "pages": [0, 1], "dpi": 96,
+        }}
+        view["on_change"]()
+        surface()
+        return views[-1]
+
+    def owner():
+        scope = output_ui._final_pdf_scope("monthly", "session-A")
+        return state["_workspace_reference_owners"][reference_preview._scope_key(scope)]["owner"]
+
+    try:
+        a = package(pdf=synthetic_pdf("A"))
+        b = package(pdf=synthetic_pdf("B"))
+        b.docx = b"synthetic paired Word B"
+        output_ui.replace_current_session_pdf_package("monthly", "session-A", a)
+        surface_a, initial_a = render(a)
+        assert initial_a["ticket"] is None and initial_a["images"] == ()
+        assert initial_a["focus_on_open"] is True
+        assert any("does not certify native Word layout" in c for c in captions)
+        shown_a = request_pages(surface_a, initial_a)
+        ticket_a, owner_a = shown_a["ticket"], owner()
+        assert ticket_a.pages == 2 and shown_a["images"] == expected_rasters(a.pdf)
+        assert store.pages("foreign-owner", ticket_a, (0,), dpi=96) is None
+
+        # Same draft fingerprint and same display filename do not identify a new final.
+        output_ui.replace_current_session_pdf_package("monthly", "session-A", b)
+        assert not store.available(owner_a, ticket_a)
+        assert output_ui.final_pdf_artifact_identity(b) != output_ui.final_pdf_artifact_identity(a)
+        surface_b, initial_b = render(b)
+        assert initial_b["generation"] != initial_a["generation"]
+        shown_b = request_pages(surface_b, initial_b)
+        ticket_b, owner_b = shown_b["ticket"], owner()
+        assert shown_b["images"] == expected_rasters(b.pdf)
+        assert shown_b["images"] != shown_a["images"]
+        assert store.pages(owner_a, ticket_b, (0,), dpi=96) is None
+
+        # A previously mounted callback and fragment cannot revive A or replace B.
+        before = len(views)
+        request = {"generation": initial_a["generation"], "visible": True,
+                   "pages": [0], "dpi": 96}
+        state[initial_a["key"]] = {"viewport": request}
+        initial_a["on_change"]()
+        surface_a()
+        assert len(views) == before
+        assert store.stats()["pdf_entries"] == 1
+        assert store.available(owner_b, ticket_b)
+
+        # Expiration invalidates the old ticket; only current session B can
+        # repopulate the disposable cache, from its existing exact bytes.
+        clock[0] += 11
+        assert store.pages(owner_b, ticket_b, (0,), dpi=96) is None
+        surface_b()
+        reopened = views[-1]
+        assert reopened["ticket"] != ticket_b
+        assert reopened["images"] == expected_rasters(b.pdf)
+
+        # Removing the current package leaves no fallback to draft/history or
+        # retained callbacks, and does not write a new revision.
+        state.pop("monthly_package")
+        output_ui.render_current_session_pdf_preview(
+            None, draft, "monthly", session_scope="session-A")
+        assert not store.available(owner_b, reopened["ticket"])
+        before = len(views)
+        surface_b()
+        assert len(views) == before
+        assert store.stats()["pdf_entries"] == 0
+        assert state["monthly_draft"] is draft
+        assert state["monthly_revision"] == 7
+        assert state["monthly_history_canary"] is history_canary
+        assert "monthly_package" not in state
+    finally:
+        store.close()
