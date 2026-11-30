@@ -21,7 +21,7 @@ EXPECTED = {
     "enfra_branding", "client_branding", "section_design", "cover_photo",
     "workflow_business_hours", "workflow_after_hours", "section_selection",
     "org_chart", "facility_contacts", "thermal_capacity",
-    "subcontractor_contacts", "subcontractor_status", "capital_renewal",
+    "subcontractor_contacts", "capital_renewal",
     "proposals", "issues", "training_requirements", "training_events",
     "activity_work_orders", "monthly_attachments", "source_originals",
 }
@@ -218,8 +218,8 @@ def test_synthetic_scenarios_distinguish_current_results_from_pending_decisions(
     scenarios = matrix["scenarios"]
     assert len(scenarios) == len(SCENARIOS) and {case["id"] for case in scenarios} == SCENARIOS
     for case in scenarios:
-        assert case["contracts"] == ["A", "B"]
-        assert case["sites"] == ["A1", "A2", "B1", "B2"]
+        assert case["contracts"] == ["RRH USH + Unity Hospital", "RRH UMMC"]
+        assert case["sites"] == ["USH", "Unity Hospital", "UMMC"]
         assert len(case["months"]) == 2 and len(set(case["months"])) == 2
         assert all(re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month) for month in case["months"])
         ordinals = [int(month[:4]) * 12 + int(month[5:]) for month in case["months"]]
@@ -277,14 +277,16 @@ def test_decided_tier1_and_tier2_rows_record_the_november_owner_decision():
     assert design["next_month"] == "retain_pinned"
     assert design["promotion"] == "decision_required"
     assert any("7246991453" in source["url"] for source in design["decision_sources"])
-    assert design["open_choices"], "Section design deviation/install authority is still open (Q4)"
+    assert not design["open_choices"], "Section design deviation/install authority is decided (Q4)"
+    assert any("Q4" in source["supports"] for source in design["decision_sources"])
     selection = items["section_selection"]
     assert selection["scope"] == "contract"
     assert selection["decision"] == "existing_implementation"
     assert selection["next_month"] == "retain_pinned"
     assert selection["promotion"] == "decision_required"
     assert any("7246991453" in source["url"] for source in selection["decision_sources"])
-    assert selection["open_choices"], "Section set propagation is still open (Q3)"
+    assert not selection["open_choices"], "Section set propagation is decided (Q3)"
+    assert any("Q3" in source["supports"] for source in selection["decision_sources"])
     capacity = items["thermal_capacity"]
     assert any("7246991453" in source["url"] for source in capacity["decision_sources"])
     assert "site-keyed" in capacity["notes"]
@@ -292,11 +294,31 @@ def test_decided_tier1_and_tier2_rows_record_the_november_owner_decision():
     assert not capacity["open_choices"], "Thermal sharing is decided; no open choice may remain on the row"
 
 
+def test_november_29_owner_decisions_record_cover_capital_and_merged_roster():
+    matrix = _matrix()
+    items = _items(matrix)
+    cover = items["cover_photo"]
+    assert cover["scope"] == "contract" and cover["decision"] == "explicit_requirement"
+    assert "administration building" in cover["notes"]
+    capital = items["capital_renewal"]
+    assert capital["scope"] == "contract"
+    assert not capital["open_choices"], "Capital approval/use is decided (Q7)"
+    assert any("Q7" in source["supports"] for source in capital["decision_sources"])
+    roster = items["subcontractor_contacts"]
+    assert roster["scope"] == "report"
+    assert "subcontractor_status" not in items, "Roster and status are one merged row"
+    assert "same table" in roster["source"]
+    assert not roster["open_choices"], "Roster/status is decided (Q6)"
+    assert any("Q6" in source["supports"] for source in roster["decision_sources"])
+    assert matrix["decision_update"]["open_questions_carried"] == []
+    assert matrix["decision_update"]["q2_answer"]
+    assert matrix["decision_update"]["q8_answer"]
+    assert matrix["standing_owner_rules"]
+
+
 @pytest.mark.parametrize("item_id,decision,source_file,source_symbol", [
     ("subcontractor_contacts", "existing_implementation",
      "app/monthly_report_subcontractor_roster.py", "save_roster"),
-    ("subcontractor_status", "proposed_policy",
-     "app/monthly_report_subcontractor_roster.py", "apply_roster"),
     ("capital_renewal", "existing_implementation",
      "app/monthly_report_capital_master.py", "select_capital"),
     ("training_requirements", "existing_implementation",
@@ -312,7 +334,7 @@ def test_november_merged_ownership_mechanisms_are_current(
     anchors = row["current_mechanism"]["anchors"]
     assert any(a["path"] == source_file and source_symbol in a["symbols"]
                for a in anchors)
-    if item_id in {"subcontractor_contacts", "subcontractor_status", "capital_renewal"}:
+    if item_id in {"subcontractor_contacts", "capital_renewal"}:
         assert row["version_conflict"] == "standing_cas"
     section = _section(_read(DOCUMENT), item_id)
     assert source_file in section and source_symbol in section

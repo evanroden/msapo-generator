@@ -1,8 +1,8 @@
 # Monthly Report ownership and carryover — current mechanisms and decision record
 
-This is the bounded [#470 design deliverable](https://github.com/evanroden/msapo-generator/issues/470), refreshed against main `9cc96e6265fbf0ce40dbacf8d013cdc6b612e549` on 9 November 2026. It is **not a production data migration, runtime configuration, policy signoff or release approval**. The [matching JSON](monthly_report_ownership_matrix.json) is a review artifact, not input to the application. Updated 28 November 2026 to record the owner's decision in issue #470 (comment 7246991453) and the Q1 answer: section design and section selection are added, thermal capacity is resolved to contract scope, and Q2–Q8 remain open. The new rows' code anchors were verified against main `4b74c799ac97df4dceda3e68ff7f4654ebb9edd4`.
+This is the bounded [#470 design deliverable](https://github.com/evanroden/msapo-generator/issues/470), refreshed against main `9cc96e6265fbf0ce40dbacf8d013cdc6b612e549` on 9 November 2026. It is **not a production data migration, runtime configuration, policy signoff or release approval**. The [matching JSON](monthly_report_ownership_matrix.json) is a review artifact, not input to the application. Updated 29 November 2026 to record the owner's decisions in issue #470 (comments 7246991453 and 7247095482, plus the 29 November 2026 decisions): Q1–Q8 are all answered, the cover photo and Capital Renewal are Tier 2 (contract), the subcontractor roster and status are one merged Tier 3 row, and the worked examples use real contract and site names. The new rows' code anchors were verified against main `4b74c799ac97df4dceda3e68ff7f4654ebb9edd4`.
 
-The earlier [#547](https://github.com/evanroden/msapo-generator/pull/547) / [#581](https://github.com/evanroden/msapo-generator/pull/581) artifacts describe an older main. This version preserves their 18 data/asset categories, adds two decided rows, and keeps the six invented scenarios while separating current mechanisms from intended or unresolved policy. No application, stored schema, original, report, standing record, access rule or deployment changes in this work.
+The earlier [#547](https://github.com/evanroden/msapo-generator/pull/547) / [#581](https://github.com/evanroden/msapo-generator/pull/581) artifacts describe an older main. This version preserves their 18 data/asset categories, adds two decided rows, merges the subcontractor roster/status rows into one, and uses real contract and site names in the six worked scenarios while separating current mechanisms from intended or unresolved policy. No application, stored schema, original, report, standing record, access rule or deployment changes in this work.
 
 ## How to read the evidence
 
@@ -18,6 +18,14 @@ A saved report can contain draft or unreviewed material. Saving its snapshot pre
 
 Current company master geometry is also distinct from contract procedure artwork: [monthly_report_designs.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_designs.py) pins an installed design digest for a report. Its company-level layout mechanism does not make contract diagrams or client data universal.
 
+## Standing owner rules
+
+These rules were decided by the owner on 29 November 2026 and apply across the whole matrix. They are standing requirements, not verified current mechanisms.
+
+- **Upload identification:** everything in Tier 2 and Tier 3 should be identified by the tool automatically when a reference report is uploaded.
+- **Authority:** anyone can do anything in the tool — never worry about people having "approval" for changes, since access to the tool is already regulated in Azure. This settles who installs a new design version, who publishes the roster, and who approves capital items: anyone.
+- **Tester and example data:** tester and example data must not be included anywhere in the Render or Azure tool, especially in site selection boxes. This records the rule; removing any QA/test code or fixtures is separate work and is not done by this record.
+
 ## Policy and lifecycle matrix
 
 The table is a decision-status summary. Read it with the current mechanisms below, especially the directory, capacity and Training shared-write exceptions. Thermal capacity is contract scope by the owner's 28 November 2026 decision in issue #470: values stay site-keyed, and every report shows all sites' numbers with the relevant row or rows highlighted.
@@ -26,17 +34,16 @@ The table is a decision-status summary. Read it with the current mechanisms belo
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | enfra_branding | organization | existing_implementation | Reviewed ENFRA entry in the shared logo catalog; report copies are pinned. | eligible_standing_defaults | A report's custom or omitted logo is not replaced by ordinary defaults; changing it does not edit the catalog. | approved_shared_save | standing_cas | retain_pinned |
 | client_branding | contract | existing_implementation | Explicit client-contract mapping in the shared logo catalog, copied into the report. | eligible_standing_defaults | A populated or omitted report logo remains pinned; an explicit report replacement does not publish a new catalog mapping. | approved_shared_save | standing_cas | retain_pinned |
-| section_design | organization | existing_implementation | The installed design version, pinned by digest for a report. | eligible_standing_defaults | Each report pins its installed design digest; no per-report design variant mechanism exists, and whether a single report may deviate is open. | decision_required | standing_cas | retain_pinned |
-| cover_photo | report | existing_implementation | Selected cover_photo block and retained original/asset reference in the report. | explicit_reuse | Use or omit a photograph for this report; leave catalog logos, installed design and historical versions unchanged. | not_applicable | report_cas | retain_pinned |
+| section_design | organization | existing_implementation | The installed design version, pinned by digest for a report. | eligible_standing_defaults | Each report pins its installed design digest; no per-report design variant mechanism exists. Reports must not deviate from the installed design. | decision_required | standing_cas | retain_pinned |
+| cover_photo | contract | explicit_requirement | Contract cover photograph, generally the same for all sites in the contract — usually the administration building for the entire contract; the report's selected cover_photo block retains its original/asset reference. | explicit_reuse | Use or omit a photograph for this report; leave catalog logos, installed design and historical versions unchanged. | not_applicable | report_cas | retain_pinned |
 | workflow_business_hours | contract | explicit_requirement | Versioned procedure pictures explicitly published for the canonical contract. | eligible_standing_defaults | Keep populated or omitted report pages; explicit Use replaces procedure pictures while retaining adjacent notes and tables. | review_and_adopt | standing_cas | retain_pinned |
 | workflow_after_hours | contract | explicit_requirement | Versioned procedure pictures explicitly published for the canonical contract. | eligible_standing_defaults | Keep populated or omitted report pages; explicit Use replaces procedure pictures while retaining adjacent notes and tables. | review_and_adopt | standing_cas | retain_pinned |
-| section_selection | contract | existing_implementation | The contract's selected section set, expressed as a library-profile override of the default skeleton. | eligible_standing_defaults | A single report may omit or include a section for that report; report omissions are protected and do not feed back into the contract set until Q3 is decided. | decision_required | report_cas | retain_pinned |
+| section_selection | contract | existing_implementation | The contract's selected section set, expressed as a library-profile override of the default skeleton. | eligible_standing_defaults | A single report may omit or include a section for that report; report omissions are protected and do not feed back into the contract set. Anyone may change a report's section set; the tool remembers that report's set going forward. | decision_required | report_cas | retain_pinned |
 | org_chart | contract_site | existing_implementation | Versioned contract chart default with optional explicitly published single-site overrides. | eligible_standing_defaults | Explicit report use preserves adjacent notes/tables; report edits do not publish a chart until the separate confirmed action. | approved_shared_save | standing_cas | retain_pinned |
 | facility_contacts | contract_site | existing_implementation | Contract directory with contract-wide contacts and explicit site records; separate report copies. | eligible_standing_defaults | Manual/unproved tables and removals stay report-only; qualifying verified Library edits may also update only their bound directory sites. | qualified_automatic_keep | standing_cas | refresh_eligible_copy |
 | thermal_capacity | contract | explicit_requirement | Current contract capacity history contains source-bound rows with explicit site_keys. | review_before_reuse | Existing manual/Omit report blocks stay pinned; an empty non-Omit block or unchanged pinned copy can refresh after a shared update. | approved_shared_save | standing_cas | retain_pinned |
-| subcontractor_contacts | contract | existing_implementation | Explicit, versioned contract-scoped approved subcontractor roster; ordinary report/profile contact tables remain distinct. | review_before_reuse | Report-only edits, exclusions and imported pages never update the approved roster; an explicit, revision-checked publication or Use action is required. | approved_shared_save | standing_cas | carry_context |
-| subcontractor_status | contract_site | proposed_policy | Report agreement/status cells and optionally approved site-eligible contract roster rows; no automatic effective-date inference. | carry_context_only | A report-only status correction does not republish the approved roster or create a new service event; explicit roster review/save is separate. | approved_shared_save | standing_cas | confirm_current |
-| capital_renewal | contract_site | existing_implementation | Report/profile Capital rows plus merged #684 versioned contract-approved master API and explicit site-selected occurrences. | review_before_reuse | Report-only correction/omission and replay guards remain authoritative; master revisions never overwrite report choices or historical snapshots. | approved_shared_save | standing_cas | carry_context |
+| subcontractor_contacts | report | existing_implementation | One table of preferred subcontractors by work area type, with contact name, email and phone number, and a checkbox for whether ENFRA has an active MSA with them; reusable across that specific report. Roster and status are the same table. | review_before_reuse | Report-only edits, exclusions and imported pages never update the approved roster; an explicit, revision-checked publication or Use action is required. A report-only status correction does not republish the roster or create a new service event. | approved_shared_save | standing_cas | carry_context |
+| capital_renewal | contract | existing_implementation | Report/profile Capital rows plus merged #684 versioned contract-approved master API and explicit site-selected occurrences. | review_before_reuse | Report-only correction/omission and replay guards remain authoritative; master revisions never overwrite report choices or historical snapshots. | approved_shared_save | standing_cas | carry_context |
 | proposals | report | existing_implementation | Report proposal cards/tables with source occurrence, recorded decision and carried period. | carry_context_only | Saved explicit decisions and report omissions remain attributable to that report; they do not publish a shared contract status. | not_applicable | report_cas | carry_context |
 | issues | report | existing_implementation | Canonical report issues/followups and their source/evidence references. | carry_context_only | Report visibility/Clear and resolution are distinct; a fresh Updated claim requires the existing current-period confirmation. | not_applicable | report_cas | carry_context |
 | training_requirements | contract_site | existing_implementation | Versioned contract/year/site requirements registry, plus each report's pinned matrix reference. | eligible_standing_defaults | A pinned matrix survives rollover; requirements-grid edits/Add requirement/Start YEAR write shared requirements, unlike report-only notes and sessions. | explicit_matrix_edit | standing_cas | retain_pinned |
@@ -67,23 +74,23 @@ The table is a decision-status summary. Read it with the current mechanisms belo
 
 **Existing synthetic test anchors:** [tests/test_monthly_report_branding.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_branding.py) — `test_versioned_branding_pins_saved_report_and_restores_without_erasing_history`, `test_empty_brand_and_client_defaults_and_explicit_omit`.
 
-**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration.
+**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration. [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Owner decision 29 November 2026 (Q2): Tier 1 "Branding" is ENFRA organisation branding only. Client branding is never, ever consistent across different contracts.
 
 - The meeting intake does not define a new publishing-role model. This record neither expands catalog access nor generalizes its global scope to report content.
 
-**Open choices:** Any new organizational publishing authority or cross-organization branding policy needs a separate decision; current named/confirmed writes remain unchanged.
+**Open choices:** None. Tier 1 Branding is ENFRA organisation branding only (owner decision 29 November 2026, Q2).
 
 ### client_branding
 
 **Client logo and contract terminology.** find_logo selects a client logo only when the report contract is listed in that catalog entry. apply_defaults fills an eligible empty client_logo slot, verifies its bytes and reuses the saved artwork review; it does not approve an already pinned custom image. Catalog changes use a separate confirmed revisioned save, and old report snapshots retain their selected copies.
 
-**Boundary:** Catalog storage is shared, but client-logo selection requires explicit membership for the target contract. One entry may list several contracts; an A-only mapping does not authorize B. Matching names or images do not create a mapping.
+**Boundary:** Client branding is never, ever consistent across different contracts (owner decision 29 November 2026, Q2). Catalog storage is shared, but client-logo selection requires explicit membership for the target contract. One entry may list several contracts; an A-only mapping does not authorize B. Matching names or images do not create a mapping.
 
 **Code:** [app/monthly_report_branding.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_branding.py) — `_logos`, `find_logo`, `apply_defaults`, `save_branding`.
 
 **Existing synthetic test anchors:** [tests/test_monthly_report_branding_reuse.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_branding_reuse.py) — `test_shared_defaults_do_not_review_pinned_custom_artwork_or_new_cover_photo`, `test_explicit_shared_logo_choice_reuses_review_but_later_custom_replacement_needs_review`.
 
-**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration.
+**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration. [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Owner decision 29 November 2026 (Q2): Tier 1 "Branding" is ENFRA organisation branding only; client branding is never, ever consistent across different contracts.
 
 - An existing code mapping is not evidence that a different client or contract has authorized that artwork.
 
@@ -97,26 +104,28 @@ The table is a decision-status summary. Read it with the current mechanisms belo
 
 **Existing synthetic test anchors:** [tests/test_monthly_report_contents_review.py](https://github.com/evanroden/msapo-generator/blob/4b74c799ac97df4dceda3e68ff7f4654ebb9edd4/tests/test_monthly_report_contents_review.py) — `test_selected_design_version_controls_notice_not_latest_master`; [tests/test_monthly_master_readonly.py](https://github.com/evanroden/msapo-generator/blob/4b74c799ac97df4dceda3e68ff7f4654ebb9edd4/tests/test_monthly_master_readonly.py) — `test_installed_master_download_is_exact_and_read_only`.
 
-**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7246991453) — Owner decision 28 November 2026: exact design of each section is reusable across all reports for all contracts.
+**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7246991453) — Owner decision 28 November 2026: exact design of each section is reusable across all reports for all contracts. [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Owner decision 29 November 2026 (Q4): reports must not deviate from the planned design; asset managers may edit the downloaded final product outside the tool, and neither is explained or listed in the tool. Anyone may install a new design version; access to the tool is already regulated in Azure.
 
-- No per-report design variant mechanism exists; whether a single report may deviate from the installed design is open (Q4).
-- Installing a new design version is a separate release action; who approves it is open (Q4).
+- No per-report design variant mechanism exists. Reports must not deviate from the installed design (owner decision 29 November 2026, Q4).
+- Installing a new design version is a separate release action; anyone may do it — access to the tool is already regulated in Azure (owner decision 29 November 2026).
+- Asset managers may edit the downloaded final product outside the tool; neither the no-deviation rule nor that edit path is explained or listed in the tool.
 
-**Open choices:** May a single report deviate from the installed design, and what action installs a new design version, and who approves it?
+**Open choices:** None. Reports must not deviate from the planned design (owner decision 29 November 2026, Q4); anyone may install a new design version.
 
 ### cover_photo
 
 **Report cover photograph.** The ordinary Change cover photograph flow changes the report's photo slot. Replacement preserves review only when the exact selected artwork remains unchanged; a new choice receives its own review state. No cover photograph sets source to Omit while retaining its asset references. Rollover retains the non-monthly photo block; it does not publish a shared photo master or rewrite earlier report versions.
 
-**Boundary:** A photograph is not a logo. Retaining a prior photo does not establish that it depicts newly completed work.
+**Boundary:** Generally the same for all sites in a contract — usually a picture of the administration building for the entire contract; shown once. Not the same across different contracts. A photograph is not a logo. Retaining a prior photo does not establish that it depicts newly completed work.
 
 **Code:** [app/monthly_report_cover_ui.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_cover_ui.py) — `replace_cover_picture`, `render_cover_photograph`; [app/monthly_report_setup.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_setup.py) — `new_month_draft`.
 
 **Existing synthetic test anchors:** [tests/test_monthly_report_cover_photo_omission.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_cover_photo_omission.py) — `test_no_photo_preserves_already_omitted_retained_assets_or_genuinely_cleared_photo`, `test_same_source_photo_reselection_cannot_resurrect_report_omission`.
 
-**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration.
+**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration. [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Owner decision 29 November 2026: the cover photograph is generally the same for all sites in a contract — usually a picture of the administration building for the entire contract; shown once.
 
 - Starting Report Omit/reinclude text-table repair #687 is merged; its independent review/edit-retention controls do not change the cover-photo source/approval boundary.
+- There is no shared photo master; identifying the contract-wide photograph from the uploaded reference report is a standing requirement (see upload identification), not a verified current mechanism.
 
 ### workflow_business_hours
 
@@ -152,18 +161,18 @@ The table is a decision-status summary. Read it with the current mechanisms belo
 
 **Which sections should be selected (contract section set).** A report draft's sections are seeded from default_sections, the complete skeleton, and library profiles override those definitions; included_sections filters the draft's own sections for output. A report-level omission is protected and does not change the contract set.
 
-**Boundary:** Each new report in the contract starts with the contract's selected sections. A report-level omission does not change the contract set or any other report.
+**Boundary:** Each new report in the contract starts with the contract's selected sections. A report-level omission does not change the contract set or any other report. Anyone may change a report's section set; the tool remembers that report's set going forward.
 
 **Code:** [app/monthly_report_model.py](https://github.com/evanroden/msapo-generator/blob/4b74c799ac97df4dceda3e68ff7f4654ebb9edd4/app/monthly_report_model.py) — `default_sections`, `included_sections`.
 
 **Existing synthetic test anchors:** [tests/test_monthly_report.py](https://github.com/evanroden/msapo-generator/blob/4b74c799ac97df4dceda3e68ff7f4654ebb9edd4/tests/test_monthly_report.py) — `test_skeleton_order_and_renumbering`.
 
-**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7246991453) — Owner decision 28 November 2026: which sections should be selected is reusable across all reports for the entire contract.
+**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7246991453) — Owner decision 28 November 2026: which sections should be selected is reusable across all reports for the entire contract. [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Owner decision 29 November 2026 (Q3): anyone can change the set of sections included in a report; the tool remembers which sections are included in that report going forward; the tool recognizes and implements which sections were selected or not included when the reference report is uploaded. A change does not affect other contracts' reports, other sites' reports on the same contract, or previously submitted reports.
 
-- Whether a change to the contract's section set reaches already-saved or carried reports is open (Q3).
-- Who may change the contract set, and whether a contract profile revision exists, is open (Q3).
+- Whether a contract profile revision exists and how it is checked is still open.
+- Recognizing and implementing the reference report's section selection on upload is a standing owner requirement (Q3, 29 November 2026); whether current main already does this is unverified.
 
-**Open choices:** Does changing the contract's section set affect already-saved or carried reports, or only new reports? Who may change the contract set, and by which action? Is there a contract profile revision, and how is it checked?
+**Open choices:** None. Anyone can change the set of sections included in a report; the tool remembers which sections are included in that report going forward (owner decision 29 November 2026, Q3).
 
 ### org_chart
 
@@ -183,13 +192,13 @@ The table is a decision-status summary. Read it with the current mechanisms belo
 
 **Facility contacts and contract contact directory.** Directory defaults reuse known contacts for exact selected-site bindings when the named editor and empty-copy guards allow it. automatically_keep_directory_contact_edits can persist a narrowly verified Library-copy edit without another shared-save button: it checks historical rows/bindings, excludes contract-wide rewrites and ordinary additions/removals/reorders, and rejects same-site conflicts while preserving other sites. Explicit add intent has separate checks. refresh_directory_contacts can update an unchanged working copy from newer standing records; it does not rewrite historical snapshot bytes.
 
-**Boundary:** Do not apply subcontractor promotion rules to this existing facility-directory mechanism. Saved report history stays distinct from refreshed working copies.
+**Boundary:** Do not apply subcontractor promotion rules to this existing facility-directory mechanism. Saved report history stays distinct from refreshed working copies. Directory refresh and narrow auto-keep stay exactly as observed (owner decision 29 November 2026, Q5); the matrix is not frozen once set.
 
 **Code:** [app/monthly_report_directory.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_directory.py) — `contact_block`, `apply_defaults`, `automatically_keep_directory_contact_edits`, `refresh_directory_contacts`, `save_directory`.
 
 **Existing synthetic test anchors:** [tests/test_monthly_report_contact_auto_scope.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_contact_auto_scope.py) — `test_auto_contact_edit_updates_only_intended_site_and_preserves_old_report`, `test_report_only_or_unmatched_contact_is_not_promoted`, `test_same_site_conflict_rejects_old_write_without_changing_history`; [tests/test_monthly_report_contact_refresh.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_contact_refresh.py) — `test_refresh_never_rewrites_historical_snapshot_bytes`.
 
-**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration.
+**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration. [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Owner decision 29 November 2026 (Q5): keep the directory refresh and narrow auto-keep paths exactly as observed under Tier 3; the report's contact matrix is not frozen once set.
 
 - Not every contact edit is report-only, and not every edit qualifies for automatic keeping. Contract-wide contact administration remains a separate directory action.
 - Direct-contact shortcut #693 is merged; literal-label PR #691 remains separate pending review. Neither changes the verified directory keeping/persistence policy.
@@ -206,60 +215,46 @@ The table is a decision-status summary. Read it with the current mechanisms belo
 
 **Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration. [owner_intake](https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7246991453) — Owner decision 28 November 2026: thermal capacity is reusable across all reports for the entire contract; values stay site-keyed and every report shows all sites' numbers with the relevant row or rows highlighted. [owner_intake](https://github.com/evanroden/msapo-generator/issues/287) — Explicitly permits unambiguous first fill at its proper scope, with conflict-aware updates and zero browsing/layout writes.
 
-- This record does not authorize copying A1 numerical assumptions to A2 or changing current first-fill/correction behavior.
+- This record does not authorize copying USH numerical assumptions to Unity Hospital or changing current first-fill/correction behavior.
 - The broader sharing decision is resolved by the owner's 28 November 2026 decision; the current-mechanism paragraph states what the existing UI actually does. Displaying all sites' numbers with the relevant row or rows highlighted is the decided presentation; values remain site-keyed.
 
 **Open choices:** None for the sharing decision. Any change to which capacity rows a report shows needs a new owner decision.
 
 ### subcontractor_contacts
 
-**Subcontractor contacts, trade bands and contact instructions.** The merged #686 contract-scoped roster provides an independently versioned contract store with explicit reviewed-row publication, site validation, revision guards and a report-scoped Use action. The ordinary report contact editor, imported grouped trades, untouched original pages and saved report history remain separate. Shared roster application never silently edits an existing report or moves source-page approvals.
+**Subcontractor roster and status / preferred subcontractors by work area.** The merged #686 contract-scoped roster provides an independently versioned contract store with explicit reviewed-row publication, site validation, revision guards and a report-scoped Use action. The ordinary report contact editor, imported grouped trades, untouched original pages and saved report history remain separate. Shared roster application never silently edits an existing report or moves source-page approvals.
 
-**Boundary:** Approved roster versions can be shared for explicitly eligible contract sites, not inferred across contracts. Report-only edits and source-page imagery never silently publish. Facility-directory automatic keeping remains a separate mechanism.
+**Boundary:** Roster and status are the same table (owner decision 29 November 2026). The table is the standing record (the MSA checkbox is the agreement fact); the month's service facts are the Tier 4 subcontractor reports. Report-only edits and source-page imagery never silently publish. Facility-directory automatic keeping remains a separate mechanism. The #686 mechanism describes the roster as contract-scoped with versions shareable for explicitly eligible sites; the owner assigns this row Tier 3 — reconciliation of the mechanism with the Tier 3 assignment is separate work.
 
 **Code:** [app/monthly_report_vendor_groups.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_vendor_groups.py) — `grouped_vendor_contacts`; [app/monthly_report_visual_ui.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_visual_ui.py) — `edit_contacts`; [app/monthly_report_library.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_library.py) — `save_snapshot`; [app/monthly_report_setup.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_setup.py) — `new_month_draft`; [app/monthly_report_subcontractor_roster.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_subcontractor_roster.py) — `load_rosters`, `save_roster`, `eligible_rosters`, `apply_roster`; [app/monthly_report_subcontractor_roster_ui.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_subcontractor_roster_ui.py) — `render_subcontractor_roster`.
 
 **Existing synthetic test anchors:** [tests/test_monthly_report_vendor_group_bands.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_vendor_group_bands.py) — `test_auto_import_and_generic_word_output_preserve_exact_contacts`, `test_manual_ui_grouped_save_reopens_without_changing_adjacent_edits`; [tests/test_monthly_report_subcontractor_roster.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_subcontractor_roster.py) — `test_two_sites_and_contracts_have_independent_approved_rosters`, `test_report_only_manual_override_and_vendor_picture_are_preserved`, `test_conflict_preserves_newer_scope_and_immutable_history`.
 
-**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration. [owner_intake](https://github.com/evanroden/msapo-generator/issues/488) — Requests contract-level subcontractor reuse while separating report-only changes from explicit master updates. [implementation_record](https://github.com/evanroden/msapo-generator/pull/686) — Merged #686 implements explicit contract-scoped roster publication and selective reuse; this records code behavior, not broad policy signoff.
+**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration. [owner_intake](https://github.com/evanroden/msapo-generator/issues/488) — Requests contract-level subcontractor reuse while separating report-only changes from explicit master updates. [implementation_record](https://github.com/evanroden/msapo-generator/pull/686) — Merged #686 implements explicit contract-scoped roster publication and selective reuse; this records code behavior, not broad policy signoff. [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Owner decision 29 November 2026 (Q6): effective dates and publisher authority are not necessary. Roster and status are the same table: preferred subcontractors by work area type, with contact name, email and phone number, and a checkbox for whether ENFRA has an active MSA with them.
 
 - Contract-scoped roster APIs and report UI are merged, but genuine served/published acceptance remains separate; import alone is never roster approval.
 - Site scope and contract-wide status are explicit reviewer decisions. No historical report, page receipt or original source bytes are migrated to the roster.
+- The #686 mechanism is contract-scoped with versions shareable for explicitly eligible sites; the owner assigns this row Tier 3 (reusable across that specific report). Reconciling the mechanism with the Tier 3 assignment is separate work.
 
-**Open choices:** Confirm publisher authority, roster scope defaults and whether agreement-status facts require an effective/last-confirmed date; do not infer cross-site applicability.
-
-### subcontractor_status
-
-**Subcontractor status / when to contact.** The report editor keeps agreement/status values as recorded and distinct from fresh monthly service work. Merged #686 can explicitly publish and apply reviewed subcontractor roster rows, including existing status columns, with contract/site gates and revision checks. It does not add a general effective-dated status registry or auto-confirm every carried status. New-month report context is not evidence of this month's vendor work.
-
-**Boundary:** Preserve unknown, blank, false and explicit MSA/agreement states. Merged roster reuse can retain reviewed status cells for selected sites but does not establish current-month service completion or effective dates.
-
-**Code:** [app/monthly_report_visual_ui.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_visual_ui.py) — `edit_contacts`; [app/monthly_report_editor.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_editor.py) — `_cell_text`, `_typed_table`; [app/monthly_report_setup.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_setup.py) — `new_month_draft`; [app/monthly_report_subcontractor_roster.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_subcontractor_roster.py) — `save_roster`, `apply_roster`.
-
-**Existing synthetic test anchors:** [tests/test_monthly_report_vendor_contacts.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_vendor_contacts.py) — `test_vendor_agreement_edit_preserves_unknown_and_invalidates_only_changed_content`, `test_legacy_boolean_column_preserves_every_value_when_agreement_is_unknown`; [tests/test_monthly_report_subcontractor_roster.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_subcontractor_roster.py) — `test_report_word_output_has_only_selected_site_and_preserves_vendor_status`.
-
-**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration. [owner_intake](https://github.com/evanroden/msapo-generator/issues/488) — Requests scoped reuse of subcontractor contacts/status without conflating report edits and master changes. [implementation_record](https://github.com/evanroden/msapo-generator/pull/686) — Merged #686 includes site-qualified, explicit roster status reuse; no automatic status effective-date or monthly-work rule.
-
-- Existing scoped roster status reuse is explicit; effective/last-confirmed date policy and live served review remain open, not silently approved by this record.
-
-**Open choices:** Specify which statuses are standing agreement facts, their applicable sites and effective/last-confirmed dates, and which are monthly service facts.
+**Open choices:** None. Roster and status are the same table (owner decision 29 November 2026, Q6); effective dates and publisher authority are not necessary.
 
 ### capital_renewal
 
 **Priority capital renewal recommendations.** Capital report/profile content and the merged exact-source replay guard remain distinct from the merged #684 Capital master API. The API supports explicit approval under contract revision checks, immutable row identity, selected-site overrides, report pinning and financial/date rejection; it cannot silently migrate or alter saved reports. An ordinary user-facing editor approval/replacement flow is not supplied by #684. The general Starting Report Omit-reversal edit-retention repair #687 is also merged.
 
-**Boundary:** The #544 Capital replay guard and #687 Starting Report omission correction are merged. #684 adds an independently versioned, explicitly approved Capital master API with site overrides and financial controls, but does not by itself supply an ordinary report editor approval/reuse UI.
+**Boundary:** The #544 Capital replay guard and #687 Starting Report omission correction are merged. #684 adds an independently versioned, explicitly approved Capital master API with site overrides and financial controls. No separate editor approval flow is needed: capital items are saved and used from the uploaded reference report, and anyone may do it (owner decision 29 November 2026, Q7).
 
 **Code:** [app/monthly_report_start_replay.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_start_replay.py) — `_guard_carried_capital_tables`, `merge_starting_drafts`; [app/monthly_report_setup.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_setup.py) — `new_month_draft`; [app/monthly_report_library.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_library.py) — `save_snapshot`; [app/monthly_report_capital_master.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_capital_master.py) — `load_capital_master`, `save_capital_master`, `select_capital`, `capital_report_block`.
 
 **Existing synthetic test anchors:** [tests/test_monthly_report_capital_source_replay.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_capital_source_replay.py) — `test_reimport_keeps_explicit_report_omission`, `test_first_import_snapshot_reopen_and_two_rollovers_keep_current_values`; [tests/test_monthly_report_capital_master.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_capital_master.py) — `test_explicit_confirm_expected_revision_and_immutable_history`, `test_report_only_edits_omission_and_history_never_advance_contract_master`, `test_financial_fields_in_master_are_blocked_before_report_inclusion`.
 
-**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration. [owner_intake](https://github.com/evanroden/msapo-generator/issues/492) — Requests contract/site reuse of Capital recommendations. [implementation_record](https://github.com/evanroden/msapo-generator/issues/492#issuecomment-6476804503) — Confirms #544's narrow replay repair was merged while contract-wide reuse remained open. [implementation_record](https://github.com/evanroden/msapo-generator/pull/684) — Merged #684 supplies a revisioned, site-scoped approval/selection API; a user-facing master editor remains outside that PR.
+**Decision evidence:** [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration. [owner_intake](https://github.com/evanroden/msapo-generator/issues/492) — Requests contract/site reuse of Capital recommendations. [implementation_record](https://github.com/evanroden/msapo-generator/issues/492#issuecomment-6476804503) — Confirms #544's narrow replay repair was merged while contract-wide reuse remained open. [implementation_record](https://github.com/evanroden/msapo-generator/pull/684) — Merged #684 supplies a revisioned, site-scoped approval/selection API; a user-facing master editor remains outside that PR. [owner_intake](https://github.com/evanroden/msapo-generator/issues/470) — Owner decision 29 November 2026 (Q7): capital items are saved and used from the uploaded reference report. Anyone can do anything in the tool — never worry about people having "approval" for changes, since access to the tool is already regulated in Azure.
 
-- The Capital master API exists, but normal report-editor approval/replacement UI and served output acceptance have not been established by #684.
+- The Capital master API exists, but served output acceptance has not been established by #684.
 - #687 protects the general Starting Report omission reversal, but these mechanisms do not bypass source, site, financial or review gates.
+- Capital items are saved and used from the uploaded reference report; anyone may do it (owner decision 29 November 2026, Q7). No separate editor approval workflow and no publisher authority are needed.
 
-**Open choices:** Define the normal editor approval/use workflow and publisher authority for the existing #684 master API; preserve existing row/site identities and manual omissions.
+**Open choices:** None. Capital items are saved and used from the uploaded reference report (owner decision 29 November 2026, Q7).
 
 ### proposals
 
@@ -366,21 +361,21 @@ The table is a decision-status summary. Read it with the current mechanisms belo
 
 ## Worked scenarios
 
-Use invented **Contract A** (A1, A2) and **Contract B** (B1, B2), with saved September and October 2026 reports. These are design walkthroughs, not records of browser or production execution. Each scenario distinguishes its desired boundary from what current main can actually do; all four site controls are inspected in the steps or expected outcomes.
+Use real contracts **RRH USH + Unity Hospital** (USH, Unity Hospital) and **RRH UMMC** (UMMC), with saved September and October 2026 reports. These are design walkthroughs, not records of browser or production execution. Each scenario distinguishes its desired boundary from what current main can actually do; all three site controls are inspected in the steps or expected outcomes.
 
 ### workflows_between_contracts
 
 **Actions**
 
-1. Publish reviewed business-hours and after-hours pictures explicitly for Contract A, then create a fresh eligible October A2 report.
-2. Replace A's approved diagram with a new standing revision; reopen saved September A1 and October A2 reports.
-3. Open October B1 and B2 without B-approved diagrams, and compare A1/A2 against those two controls.
+1. Publish reviewed business-hours and after-hours pictures explicitly for RRH USH + Unity Hospital, then create a fresh eligible October Unity Hospital report.
+2. Replace the RRH USH + Unity Hospital approved diagram with a new standing revision; reopen saved September USH and October Unity Hospital reports.
+3. Open the October RRH UMMC report without UMMC-approved diagrams, and compare USH/Unity Hospital against that control.
 
 **Expected boundary**
 
-- A2 may consume only an approved A version; a fresh eligible report may default without a second per-report publication.
-- Existing A1/A2 saved copies retain their selected version until a distinct permitted report action changes the working copy.
-- B1 and B2 do not acquire A diagrams. Any legacy candidate needs same-contract review/adoption; adoption is separate from Use.
+- Unity Hospital may consume only an approved RRH USH + Unity Hospital version; a fresh eligible report may default without a second per-report publication.
+- Existing USH/Unity Hospital saved copies retain their selected version until a distinct permitted report action changes the working copy.
+- RRH UMMC does not acquire RRH USH + Unity Hospital diagrams. Any legacy candidate needs same-contract review/adoption; adoption is separate from Use.
 
 **Current main**
 
@@ -395,15 +390,15 @@ Use invented **Contract A** (A1, A2) and **Contract B** (B1, B2), with saved Sep
 
 **Actions**
 
-1. Save September reports for A1, A2, B1 and B2; create October working copies using their own directory scopes.
-2. Edit A1's manually authored or unproved report contact table; separately edit an exact verified Library-backed A2 site contact.
-3. Reload A1/A2 working copies and all four September snapshots; inspect B1 and B2 directories and October reports.
+1. Save September reports for USH, Unity Hospital and UMMC; create October working copies using their own directory scopes.
+2. Edit the USH report's manually authored or unproved report contact table; separately edit an exact verified Library-backed Unity Hospital site contact.
+3. Reload the USH/Unity Hospital working copies and all three September snapshots; inspect the UMMC directory and October report.
 
 **Expected boundary**
 
-- The unproved A1 edit remains report-only; it is not authority to reassign or delete standing people.
-- The qualifying A2 edit can update only its verified shared site, without a separate shared-save button; a same-site intervening edit conflicts.
-- All September snapshots and both B sites remain unchanged; an unchanged eligible A working copy may refresh, while an authored override remains intact.
+- The unproved USH edit remains report-only; it is not authority to reassign or delete standing people.
+- The qualifying Unity Hospital edit can update only its verified shared site, without a separate shared-save button; a same-site intervening edit conflicts.
+- All September snapshots and the UMMC site remain unchanged; an unchanged eligible RRH USH + Unity Hospital working copy may refresh, while an authored override remains intact.
 
 **Current main**
 
@@ -418,22 +413,22 @@ Use invented **Contract A** (A1, A2) and **Contract B** (B1, B2), with saved Sep
 
 **Actions**
 
-1. Import grouped vendor contacts into October A1 and correct a contact/status in that report; retain its September snapshot.
-2. Inspect a separate A2 report and both B1/B2 reports; distinguish retained report/profile copies from a contract roster.
-3. Explicitly approve A's reviewed vendor roster with revision/site scope and Use that eligible version in A2; verify no automatic share from the earlier A1 import or report-only edits.
+1. Import grouped vendor contacts into the October USH report and correct a contact/status in that report; retain its September snapshot.
+2. Inspect a separate Unity Hospital report and the RRH UMMC report; distinguish retained report/profile copies from a contract roster.
+3. Explicitly approve the RRH USH + Unity Hospital reviewed vendor roster with revision/site scope and Use that eligible version in Unity Hospital; verify no automatic share from the earlier USH import or report-only edits.
 
 **Expected boundary**
 
-- Importing a vendor table or editing A1 does not itself approve a contract master.
-- An explicitly published A roster can be selected for eligible A sites only; A2 report-only edits and deliberate omissions remain intact, while B1/B2 never inherit A records.
-- September A1/A2/B1/B2 versions and their original pages remain retained.
+- Importing a vendor table or editing the USH report does not itself approve a contract master.
+- An explicitly published RRH USH + Unity Hospital roster can be selected for eligible USH + Unity Hospital sites only; Unity Hospital report-only edits and deliberate omissions remain intact, while RRH UMMC never inherits RRH USH + Unity Hospital records.
+- September USH/Unity Hospital/UMMC versions and their original pages remain retained.
 
 **Current main**
 
 - Merged #686 provides explicit contract-scoped roster publication and report-side Use with site eligibility, revision guards and immutable report history.
-- A1's report-only import/correction never advances a shared roster by itself; A2 and B1/B2 remain unchanged absent a qualifying explicit action.
+- The USH report-only import/correction never advances a shared roster by itself; Unity Hospital and RRH UMMC remain unchanged absent a qualifying explicit action.
 
-**Pending or decisions:** Merged #686 is the supported contract roster implementation; closed alternative #563 is not combined with it. The matrix does not authorize new cross-site scope or automatic promotion. Publisher authority and effective/last-confirmed vendor status policy still require an owner decision and genuine served acceptance.
+**Pending or decisions:** Merged #686 is the supported contract roster implementation; closed alternative #563 is not combined with it. The matrix does not authorize new cross-site scope or automatic promotion. Roster and status are the same table (owner decision 29 November 2026); the #686 mechanism is contract-scoped while the owner assigns the row Tier 3 — reconciliation is separate work, and genuine served acceptance remains.
 
 **Anchors:** [app/monthly_report_visual_ui.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_visual_ui.py) — `edit_contacts`; [app/monthly_report_vendor_groups.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_vendor_groups.py) — `grouped_vendor_contacts`; [tests/test_monthly_report_vendor_group_bands.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_vendor_group_bands.py) — `test_manual_ui_grouped_save_reopens_without_changing_adjacent_edits`; [app/monthly_report_subcontractor_roster.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_subcontractor_roster.py) — `save_roster`, `apply_roster`; [tests/test_monthly_report_subcontractor_roster.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_subcontractor_roster.py) — `test_two_sites_and_contracts_have_independent_approved_rosters`.
 
@@ -441,15 +436,15 @@ Use invented **Contract A** (A1, A2) and **Contract B** (B1, B2), with saved Sep
 
 **Actions**
 
-1. Read a synthetic A1 capacity table with exact site identity and known plant/service/units; allow only the existing qualified first-fill path.
-2. Open fresh October A2, B1 and B2 reports; compare them with A1 and the four saved September snapshots.
-3. Review a later A1 correction and an intervening A2 shared revision, using the existing explicit correction/conflict path.
+1. Read a synthetic USH capacity table with exact site identity and known plant/service/units; allow only the existing qualified first-fill path.
+2. Open fresh October Unity Hospital and UMMC reports; compare them with USH and the three saved September snapshots.
+3. Review a later USH correction and an intervening Unity Hospital shared revision, using the existing explicit correction/conflict path.
 
 **Expected boundary**
 
-- Safe A1 first fill may persist automatically at its proper scope; it does not assign A1 numbers to A2. Every report shows all sites' numbers, with the relevant row or rows highlighted.
-- A1 corrections must preserve other sites and fail on stale/shared conflicts; manual or omitted report copies remain distinct.
-- B1/B2 cannot receive A capacity. Historical snapshots and original source values/units remain unchanged.
+- Safe USH first fill may persist automatically at its proper scope; it does not assign USH numbers to Unity Hospital. Every report shows all sites' numbers, with the relevant row or rows highlighted.
+- USH corrections must preserve other sites and fail on stale/shared conflicts; manual or omitted report copies remain distinct.
+- RRH UMMC cannot receive RRH USH + Unity Hospital capacity. Historical snapshots and original source values/units remain unchanged.
 
 **Current main**
 
@@ -464,9 +459,9 @@ Use invented **Contract A** (A1, A2) and **Contract B** (B1, B2), with saved Sep
 
 **Actions**
 
-1. Save September A1/A2/B1/B2 reports with their own annual requirements, monthly sessions and dated work-order evidence.
-2. Create October for all four sites; inspect requirements references separately from completed-session and work-order output.
-3. Edit an A1 October requirements cell, then inspect the selected shared year/site, A2/B1/B2 standing rows and all September snapshots.
+1. Save September USH/Unity Hospital/UMMC reports with their own annual requirements, monthly sessions and dated work-order evidence.
+2. Create October for all three sites; inspect requirements references separately from completed-session and work-order output.
+3. Edit a USH October requirements cell, then inspect the selected shared year/site, Unity Hospital/UMMC standing rows and all September snapshots.
 
 **Expected boundary**
 
@@ -487,9 +482,9 @@ Use invented **Contract A** (A1, A2) and **Contract B** (B1, B2), with saved Sep
 
 **Actions**
 
-1. Save September A1/A2/B1/B2 reports, then correct or omit a carried Capital row in October A1.
+1. Save September USH/Unity Hospital/UMMC reports, then correct or omit a carried Capital row in October USH.
 2. Reimport its same consumed physical source; separately inspect Pending and Declined proposal rows with source dates.
-3. Inspect October A2/B1/B2 and all September snapshots; separately compare an explicitly approved #684 Capital master API version, without treating the report-only correction as a master update.
+3. Inspect October Unity Hospital/UMMC and all September snapshots; separately compare an explicitly approved #684 Capital master API version, without treating the report-only correction as a master update.
 
 **Expected boundary**
 
@@ -500,9 +495,9 @@ Use invented **Contract A** (A1, A2) and **Contract B** (B1, B2), with saved Sep
 **Current main**
 
 - Merged #544 Capital replay and #687 general Starting Report Omit-reversal edit retention protect report choices, and proposal decisions remain distinct.
-- Merged #684 provides revisioned contract/site Capital master API selection, but no ordinary report-editor approval/replacement workflow or automatic migration.
+- Merged #684 provides revisioned contract/site Capital master API selection; capital items are saved and used from the uploaded reference report (owner decision 29 November 2026, Q7), with no separate editor approval workflow and no automatic migration.
 
-**Pending or decisions:** Connect the merged #684 master API to a reviewed, explicit editor approval/use flow only after the #492 owner defines authority; independent native/served acceptance remains.
+**Pending or decisions:** Capital items are saved and used from the uploaded reference report; anyone may do it (owner decision 29 November 2026, Q7). Independent native/served acceptance remains.
 
 **Anchors:** [app/monthly_report_start_replay.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_start_replay.py) — `_guard_carried_capital_tables`, `merge_starting_drafts`; [app/monthly_report_followups.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_followups.py) — `seed_followups`; [tests/test_monthly_report_capital_source_replay.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_capital_source_replay.py) — `test_reimport_keeps_explicit_report_omission`; [tests/test_monthly_report_proposal_table_carryover.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_proposal_table_carryover.py) — `test_actual_import_reopen_manual_edit_reimport_and_two_rollovers`; [app/monthly_report_capital_master.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/app/monthly_report_capital_master.py) — `load_capital_master`, `select_capital`; [tests/test_monthly_report_capital_master.py](https://github.com/evanroden/msapo-generator/blob/9cc96e6265fbf0ce40dbacf8d013cdc6b612e549/tests/test_monthly_report_capital_master.py) — `test_report_only_edits_omission_and_history_never_advance_contract_master`.
 
@@ -512,7 +507,7 @@ This is a plan for separately authorized future work. No inventory of production
 
 1. Inventory records read-only by canonical contract, explicit site, profile, year/month, standing revision and report revision. Keep original hashes, scope/approval receipts, unknown values and explicit exclusions. Separate working-copy state from published history.
 2. Preserve current stores and their existing behaviors. The shared ENFRA branding catalog is not a legacy mistake to remove. Legacy global workflow records are already read-only adoption candidates, with an existing origin/receipt review path; never assign a new contract by filename or resemblance.
-3. Resolve only the missing policy needed by the particular change. For capacity, broader site applicability is decided (28 November 2026): values stay site-keyed, every report shows all sites' numbers with the relevant row or rows highlighted. For subcontractors, preserve the merged #686 explicit site-scoped roster publication/use and decide any effective-status policy. For Capital, preserve merged #684 approval/selection API and define its still-missing ordinary editor flow. This matrix chooses no competing implementation.
+3. Resolve only the missing policy needed by the particular change. For capacity, broader site applicability is decided (28 November 2026): values stay site-keyed, every report shows all sites' numbers with the relevant row or rows highlighted. For subcontractors, preserve the merged #686 explicit site-scoped roster publication/use; roster and status are the same table (owner decision 29 November 2026, Q6), and reconciling the contract-scoped #686 mechanism with the Tier 3 assignment is separate work. For Capital, preserve merged #684 approval/selection API; capital items are saved and used from the uploaded reference report (owner decision 29 November 2026, Q7), with no separate editor approval workflow. This matrix chooses no competing implementation.
 4. Reuse existing validation, named/confirmed actions, CAS locks, bounded reads and immutable history. Keep source hashes and approval semantics distinct. A failed standing publication must not replace the old head; a report-only operation must not be repurposed as a broader migration.
 5. Preserve both versions during compatibility work. Test read/reopen with the supported old and new code, original/asset inventories, pinned reports, reviewed adoption, stale revisions and each site/month boundary. Keep any deliberate data conversion separate from ordinary open, preview and layout.
 6. Qualify the final integrated tree before release: synthetic storage/history/conflict checks, native UI delivery, authentic source mapping when authorized, complete Word/PDF output and served reopen/month rollover. Missing or queued evidence stays missing or queued; a specification test is not enforcement or production acceptance.
@@ -521,7 +516,7 @@ This is a plan for separately authorized future work. No inventory of production
 
 Thermal capacity's broader sharing authority is decided by the owner's 28 November 2026 decision in [#470](https://github.com/evanroden/msapo-generator/issues/470): Tier 2 reuse across all reports for the entire contract, with values site-keyed and every report showing all sites' numbers with the relevant row or rows highlighted. The current site-partitioned first-fill/correction mechanism remains in place for values.
 
-Merged [#686](https://github.com/evanroden/msapo-generator/pull/686) provides explicit contract/site-scoped subcontractor roster save/use; [#488](https://github.com/evanroden/msapo-generator/issues/488) still owns publisher/effective-status policy. Closed alternative [#563](https://github.com/evanroden/msapo-generator/pull/563) is not combined. Merged [#684](https://github.com/evanroden/msapo-generator/pull/684) provides the contract Capital master API; [#492](https://github.com/evanroden/msapo-generator/issues/492) still owns its future ordinary editor approval/use and served acceptance. This documentation creates no new authorization.
+Merged [#686](https://github.com/evanroden/msapo-generator/pull/686) provides explicit contract/site-scoped subcontractor roster save/use; roster and status are the same table and effective dates and publisher authority are not necessary (owner decision 29 November 2026, Q6). Closed alternative [#563](https://github.com/evanroden/msapo-generator/pull/563) is not combined. Merged [#684](https://github.com/evanroden/msapo-generator/pull/684) provides the contract Capital master API; capital items are saved and used from the uploaded reference report and anyone may do it (owner decision 29 November 2026, Q7). This documentation creates no new authorization.
 
 The general Starting Report Omit/reinclude edit-retention repair [#687](https://github.com/evanroden/msapo-generator/pull/687) is merged. It does not authorize overriding other source, site or output review gates. Other active repairs and the release queue remain separately owned.
 
@@ -531,4 +526,4 @@ The new ownership tests validate this documentation: complete rows, approved voc
 
 A separate local support selection on audited main completed **183 existing synthetic tests in 14 modules, with zero skips**, covering workflow source/contract boundaries, annual Training and rollover, directory defaults/automatic keeping/refresh, capacity first fill and history, library snapshots, branding and org-chart defaults. Two expected openpyxl fixture-title warnings occurred. These results support only the tested current mechanisms; they do not turn the six walkthroughs into executed acceptance or cover every row's output and native interaction.
 
-No current-PR hosted result, native browser journey, genuine customer document, live data migration, deployment or owner acceptance is claimed here. Keep #470 and dependent acceptance issues open for their remaining decisions and applicable served/output evidence. The 28 November 2026 owner decision and Q1 answer are recorded in the policy table and the thermal_capacity row; Q2–Q8 remain open. Jamie owns integration, merges and release.
+No current-PR hosted result, native browser journey, genuine customer document, live data migration, deployment or owner acceptance is claimed here. Keep #470 and dependent acceptance issues open for their remaining served/output evidence. The 28–29 November 2026 owner decisions and the Q1–Q8 answers are recorded in the policy table and the affected rows; no ownership question remains open. Jamie owns integration, merges and release.
