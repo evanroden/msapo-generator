@@ -2,6 +2,7 @@
 from collections import Counter
 from dataclasses import replace
 from io import BytesIO
+import re
 from zipfile import ZipFile
 
 from docx import Document
@@ -49,6 +50,36 @@ def _mark_priced_picture(path):
                 data = encoded.getvalue()
             out.writestr(info, data)
     path.write_bytes(target.getvalue())
+
+
+
+def _pdf_body_text(pages):
+    """Compare complete proposal wording across physical lines and pages.
+
+    Plain output can interpose running chrome at a page boundary. Remove
+    only the known synthetic shell header and standalone page-number line
+    for wording comparisons; price/artwork checks still scan raw pages.
+    A literal hyphen at a line break can split an identifier or date.
+    """
+    lines = [line.strip() for page in pages for line in page.splitlines()
+             if line.strip() and line.strip() != "ENFRA | Operations and Maintenance"
+             and not re.fullmatch(r"Page \d+", line.strip())]
+    text = "\n".join(lines)
+    text = re.sub(r"(?<=SYN-)\n(?=Q714\b)", "", text)
+    text = re.sub(r"(?<=2026-)\n(?=09-0[89]\b)", "", text)
+    text = re.sub(r"(?<=2026-09-)\n(?=0[89]\b)", "", text)
+    return " ".join(text.split())
+
+
+def test_pdf_body_text_rejoins_only_expected_layout_breaks():
+    pages = ("Declined — Proposal ID: 001; reference SYN-\nPage 3",
+             "ENFRA | Operations and Maintenance\nQ714; Submitted: 2026-\n09-\n09;\n"
+             "Review note: retain synthetic bracket\nPage 4")
+    expected = ("Declined — Proposal ID: 001; reference SYN-Q714; Submitted: "
+                "2026-09-09; Review note: retain synthetic bracket")
+    assert _pdf_body_text(pages) == expected
+    assert expected not in _pdf_body_text((pages[0], pages[1].replace("Q714", "Q715")))
+    assert expected not in _pdf_body_text((pages[0], pages[1].replace("retain synthetic bracket", "")))
 
 
 @requires_libreoffice
@@ -126,9 +157,9 @@ def test_reviewed_proposal_replay_excludes_priced_artwork_from_every_pdf_page(
     output.write_bytes(raw)
     with fitz.open(pdf_converter.convert_to_pdf(output)) as pdf:
         assert len(pdf) > 0
-        text = " ".join(" ".join(page.get_text().split()) for page in pdf)
+        text = _pdf_body_text(page.get_text() for page in pdf)
         for value, count in expected.items():
-            assert text.count(" ".join(value.split())) == count
+            assert text.count(" ".join(value.split())) == count, text
         assert scope in text
         assert "retain synthetic bracket" in text
         for page in pdf:
