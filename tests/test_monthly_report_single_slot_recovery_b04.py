@@ -15,6 +15,7 @@ from tests.test_monthly_report_four_slot_recovery import (
 )
 from tests.test_monthly_report_four_slot_shared_output_b04 import _pixels
 from tests.test_monthly_report_start_import import save_start
+from tests.test_monthly_report_starting_replay_edits import repeat_saved_start
 
 
 def _source_pixels(path):
@@ -37,15 +38,20 @@ def test_single_incoming_role_keeps_other_three_and_reopens_shared_snapshot(
     before = library.load_snapshot(contract, site, period)
     assert before.draft == initial and before.revision == 1
 
-    # Both originals contain four pictures. In the real Starting review,
-    # deliberately leave three incoming pictures out instead of using their
-    # independent source occurrences (even if pixels happened to match).
-    for index in range(len(SLOTS)):
-        if index != selected:
-            radios = [r for r in app.radio if r.label == "Use this picture"]
-            radios[index].set_value("").run()
-            assert not app.exception
+    # The combined fixture has already routed all four incoming pictures
+    # and moved to conflict review, where the routing radios are no longer
+    # present. Reopen the same original in a fresh Starting review before
+    # routing. Submit all four choices together so a partially changed plan
+    # cannot move us to the next step before the other omissions are entered.
+    app = repeat_saved_start()
+    assert not app.exception
+    radios = [r for r in app.radio if r.label == "Use this picture"]
+    assert len(radios) == len(SLOTS)
     slot, label = SLOTS[selected], LABELS[selected]
+    for index, radio in enumerate(radios):
+        radio.set_value(slot if index == selected else "")
+    app.run()
+    assert not app.exception
     assert {b.label for b in app.button if b.label.startswith("Use incoming ")} == {
         "Use incoming " + label,
     }
@@ -53,6 +59,9 @@ def test_single_incoming_role_keeps_other_three_and_reopens_shared_snapshot(
     button(app, "Keep current " + label + " and return to review").click().run()
     assert not app.exception and button(app, CONTINUE).disabled
     assert library.load_snapshot(contract, site, period) == before
+    retry = [b for b in app.button if b.label == "Retry report page comparison"]
+    if retry:
+        retry[0].click().run()
     button(app, "Use incoming " + label).click().run()
     assert not app.exception and not button(app, CONTINUE).disabled
     assert library.load_snapshot(contract, site, period) == before
