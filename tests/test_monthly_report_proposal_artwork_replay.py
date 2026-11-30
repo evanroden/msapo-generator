@@ -66,7 +66,7 @@ def _pdf_body_text(pages):
              and not re.fullmatch(r"Page \d+", line.strip())]
     text = "\n".join(lines)
     text = re.sub(r"(?<=SYN-)\n(?=Q714\b)", "", text)
-    text = re.sub(r"(?<=2026-)\n(?=09-0[89]\b)", "", text)
+    text = re.sub(r"(?<=2026-)\n(?=09-(?:\n)?0[89]\b)", "", text)
     text = re.sub(r"(?<=2026-09-)\n(?=0[89]\b)", "", text)
     return " ".join(text.split())
 
