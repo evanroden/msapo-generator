@@ -19,12 +19,12 @@ from app.monthly_report_preview import preview_report, section_preview_docx
 CANARY = "Invoice total: $12,345.67"
 
 
-def source_picture(profile, *, raster_only):
+def source_picture(profile, *, raster_only, canary=CANARY, block_key="vendor_reports"):
     # Construct a PDF with a real visible monetary canary. The raster variant
     # contains the same pixels but deliberately has no extractable text.
     with fitz.open() as pdf:
         page = pdf.new_page()
-        page.insert_text((40, 80), CANARY)
+        page.insert_text((40, 80), canary)
         image = page.get_pixmap().tobytes("png")
         raw = pdf.tobytes()
     if raster_only:
@@ -46,7 +46,7 @@ def source_picture(profile, *, raster_only):
     reference = f"{source.id}:1:{source.fingerprint}"
     asset = sha256(image).hexdigest() + ".png"
     block = approve_all_assets(ResolvedBlock(
-        "vendor_reports", "This month", asset_hashes=(asset,),
+        block_key, "This month", asset_hashes=(asset,),
         references=(reference,), asset_provenance=((asset, (reference,)),)))
     return source, block, image
 
@@ -99,3 +99,55 @@ def test_generic_review_is_exact_and_does_not_authorize_changed_raster():
     assert not financial_output_gate(text=CANARY, destination="accounts_receivable").allowed
     assert financial_output_gate(text="Status only: invoice pending").allowed
     assert financial_output_gate().allowed  # Direct photographs are unchanged.
+
+
+@pytest.mark.parametrize("route", ["notes", "caption", "reviewed_source_page"])
+def test_ar_currency_free_balance_blocked_before_all_output_routes(route):
+    """An exact page review cannot authorize an AR amount without currency."""
+    profile = synthetic_profiles()[0]
+    sources = ()
+    image = b""
+    if route == "reviewed_source_page":
+        source, block, image = source_picture(
+            profile, raster_only=False, canary="Balance: 98765.43",
+            block_key="accounts_receivable_notes")
+        sources = (source,)
+        assert not financial_output_gate(
+            source=source, page=1, destination=block.key).allowed
+        spec = BlockSpec(block.key, "pdf_pages")
+    elif route == "caption":
+        spec = BlockSpec("accounts_receivable_notes", "pdf_pages")
+        block = approve_all_assets(ResolvedBlock(
+            spec.key, "This month", asset_hashes=("synthetic.png",),
+            asset_captions=("Invoice balance: 98765.43",)))
+    else:
+        spec = BlockSpec("accounts_receivable_notes", "rich_text")
+        block = ResolvedBlock(spec.key, "This month", text="Invoice balance: 98765.43")
+    section = SectionSpec("accounts_receivable", "10", "Accounts Receivables", (spec,))
+    draft = ReportDraft(profile, ReportPeriod(2026, 9), "Synthetic Editor",
+                        (section,), (block,), sources=sources)
+    assert any(c.code == "pricing" and c.blocking for c in preflight(draft))
+    loader = lambda ref: image
+    with pytest.raises(ValueError, match="pricing|non-financial"):
+        assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
+    with pytest.raises(ValueError, match="pricing|non-financial"):
+        generate_report(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
+    with pytest.raises(ValueError, match="pricing|non-financial"):
+        preview_report(draft, asset_loader=loader)
+    with pytest.raises(ValueError, match="pricing|non-financial"):
+        section_preview_docx(draft, section.key, asset_loader=loader)
+
+
+@pytest.mark.parametrize("text,allowed", [
+    ("Balance: 98765.43", False),
+    ("Outstanding balance: 98765.43", False),
+    ("Balance:\n98765.43", False),
+    ("Partially paid; outstanding balance unknown", True),
+    ("Invoice INV-901; issued 2026-09-15; 3 invoices paid", True),
+    ("Balance check: 83 psi", True),
+])
+def test_ar_status_only_gate_preserves_nonfinancial_context(text, allowed):
+    assert financial_output_gate(
+        text=text, destination="accounts_receivable_notes").allowed is allowed
+    assert financial_output_gate(text="Balance: 83 psi",
+                                 destination="activity_summary").allowed

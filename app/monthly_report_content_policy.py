@@ -18,7 +18,7 @@ _MONEY = re.compile(
 _PRICE_LABEL = re.compile(
     r"\b(?:unit\s+price|pricing|prices?|costs?|(?:hourly|billing|labor|labour)\s+rates?|"
     r"subtotal|(?:grand|invoice|proposal|quote|project)\s+total|total\s+(?:amount|charges?|due)|"
-    r"balance\s+due|amount(?:\s+(?:due|quoted))?|labor\s+charges?|material\s+charges?|sales\s+tax|"
+    r"invoice\s+balance|balance\s+due|amount(?:\s+(?:due|quoted))?|labor\s+charges?|material\s+charges?|sales\s+tax|"
     r"(?:quoted|quotation|invoice|proposal|quote)\s+amount|(?:project|proposal|quote)\s+(?:budget|fee)|"
     r"budget|fees?|quotations?|quote[ds]?|estimated\s+(?:repair|replacement)|estimates?|est\.?|"
     r"NTE|not[\s-]+to[\s-]+exceed)(?!\w)", re.I)
