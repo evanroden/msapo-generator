@@ -22,6 +22,7 @@ from app.monthly_report_import_ui import _stage
 from app.monthly_report_model import (
     Facility,
     ReportProfile,
+    ReportSource,
     known_sections,
 )
 from app.monthly_report_section_help import section_help
@@ -1734,6 +1735,42 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 draft = apply_defaults(replace(draft, blocks=tuple(blocks.values()),
                                                sections=tuple(replace(s, included=True) for s in draft.sections)),
                                        assets, skip_slots=consumed_logo_slots)
+                # Accepted thermal capacity tables also first-fill the reusable
+                # store, so the next report starts from the reviewed values.
+                # A rejected Continue must never leave standing capacity rows
+                # behind: the draft block refreshes from an unsaved preview of
+                # the fill here, and the durable publish runs only after
+                # save_report_setup succeeds below.
+                thermal_tables = tuple(
+                    (item_id, table) for plan in plans.values()
+                    for item_id, table in plan.get("tables", {}).items()
+                    if plan.get("destinations", {}).get(item_id) == "thermal_capacity")
+                from app import monthly_report_capacity as capacity
+                feed_allowed = bool(thermal_tables) and capacity.import_feed_allowed(analysis, inspection, actor)
+                capacity_entries, capacity_source = (), None
+                if feed_allowed:
+                    try:
+                        capacity_source = ReportSource(id="", filename=Path(path).name,
+                                                       sha256=inspection.sha256, suffix=Path(path).suffix.lower())
+                        scorecards_title = next((s.title for s in known_sections() if s.key == "scorecards"),
+                                                "Monthly Scorecards")
+                        item_numbers = {item.id: number for number, item in enumerate(inspection.items, 1)}
+                        capacity_entries = tuple((scorecards_title, table.columns, table.rows,
+                                                  item_numbers.get(item_id, 1)) for item_id, table in thermal_tables)
+                        preview, _ = capacity.preview_first_fill(profile, capacity_entries, capacity_source)
+                        if preview is not None:
+                            refreshed = capacity.report_only_block(profile, preview)
+                            present_capacity = next((b for b in draft.blocks if b.key == "thermal_capacity"), None)
+                            if refreshed and (present_capacity is None
+                                              or capacity.can_refresh_capacity(profile, present_capacity)):
+                                content = tuple(refreshed if b.key == "thermal_capacity" else b
+                                                for b in draft.blocks)
+                                if not any(b.key == "thermal_capacity" for b in content):
+                                    content += (refreshed,)
+                                draft = replace(draft, blocks=content)
+                    except (ValueError, OSError) as capacity_exc:
+                        feed_allowed = False
+                        st.info("The reusable thermal capacity was not updated: " + str(capacity_exc))
                 review = {"sha256": inspection.sha256, "intent": intent, "period": period.key, "image_review_scope": p,
                           "inferred_source": asdict(analysis),
                           "items": [asdict(i) for i in inspection.items],
@@ -1748,10 +1785,21 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     review["single_image_replacements"] = dict(decisions)
                 guard = snapshot_guard(profile, period, current.revision if current else 0,
                                        current.draft.fingerprint if current else "") if decisions else nullcontext()
-                with guard:
+                def commit_import():
                     library.save_report_setup(profile, draft, path, review, assets=tuple(assets.items()),
                                               expected_revision=state.revision if state else 0, actor=actor, confirmed=True,
                                               snapshot_revision=current.revision if current else 0, source_draft=source_draft, source_view=source_view)
+                with guard:
+                    if feed_allowed:
+                        # Only a durable accepted save may publish standing capacity.
+                        _, unmatched, capacity_error = capacity.publish_first_fill_after_save(
+                            profile, capacity_entries, capacity_source, actor=actor, save=commit_import)
+                        if capacity_error:
+                            st.info("The reusable thermal capacity was not updated: " + capacity_error)
+                        elif unmatched:
+                            st.info(f"{unmatched} capacity row(s) had no matched site; they were not copied to the reusable store. Add them in Monthly Scorecards.")
+                    else:
+                        commit_import()
                 decisions.clear()
                 st.session_state[incarnation_key] = uuid4().hex
                 st.session_state["report_resume_import"] = (contract, profile.key, period.key)
