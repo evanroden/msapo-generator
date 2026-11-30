@@ -10,6 +10,16 @@ from test_monthly_report_start_import import report_file, save_start
 from test_monthly_report_starting_import_failure_ui import _start
 
 
+def assert_no_saved_import(profile):
+    # A fresh profile has no manifest. imported_original requires an existing
+    # manifest and deliberately raises LibraryError if it cannot read one.
+    # Check both the durable head and immutable originals without suppressing
+    # storage errors or creating a profile merely to make the assertion work.
+    directory = library._profile_path(profile.contract, profile.key)
+    assert not (directory / "manifest.json").exists()
+    assert not list((directory / "imports").glob("*.docx"))
+
+
 def loaded_card(app, *, checked):
     assert not app.exception
     labels = [node.value for node in app.markdown
@@ -41,14 +51,20 @@ def test_loaded_card_rejection_and_replacement_keep_source_and_target_truthful(
     loaded_card(app, checked=True)
     assert not next(b for b in app.button if b.label == "Continue to this month’s updates").disabled
     profile = synthetic_profiles()[0]
-    assert library.imported_original(profile.contract, profile.key) is None
+    assert_no_saved_import(profile)
+
+    stage_key = next(k for k in app.session_state.filtered_state if k.endswith("_stage"))
+    prior_stage = app.session_state[stage_key]
+    assert prior_stage[1].read_bytes() == first_bytes
 
     supplied["raw"] = b"not a Word package"
     app.run()
     loaded_card(app, checked=False)
     assert any("newly selected file has not been analyzed" in n.value for n in app.info)
     assert not any(b.label == "Continue to this month’s updates" for b in app.button)
-    assert library.imported_original(profile.contract, profile.key) is None
+    assert_no_saved_import(profile)
+    assert app.session_state[stage_key] == prior_stage
+    assert prior_stage[1].read_bytes() == first_bytes
 
     supplied["raw"] = second_bytes
     app.run()
@@ -86,7 +102,7 @@ def test_clear_pending_card_removes_only_unsaved_review(monkeypatch, tmp_path):
     assert not staged_path.exists()
     assert not any(n.value.startswith("**Loaded file:** ") for n in app.markdown)
     assert not any(b.label == "Continue to this month’s updates" for b in app.button)
-    assert library.imported_original(profile.contract, profile.key) is None
+    assert_no_saved_import(profile)
     assert path.read_bytes() == raw
     supplied["raw"] = raw
     app.run()
