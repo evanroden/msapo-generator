@@ -149,15 +149,24 @@ def identity_summary(profile):
     return name + scope + sites
 
 
-def derive_suggested_sites(*, previous_profile=None, entry_sites=(), stored_sites=()):
+def derive_suggested_sites(*, previous_profile=None, entry_sites=(), stored_sites=(), selected_sites=None):
     """Site keys suggested from previous reports plus an uploaded reference report.
 
     Order-preserving union: the previous report's sites first, then the
     uploaded file's detected sites, then any already-staged upload's sites.
     Suggestions only: the operator still corrects before saving, and a
     remembered profile still wins as the seed inside select_sites.
+
+    The previous report only completes a set the operator has started: when
+    selected_sites is given, its sites are suggested only if the operator
+    has already selected at least one of them. A previous report the
+    operator has not touched never injects its sites into a new selection.
+    Entry and stored sites come from the operator's own upload, so they are
+    always suggested.
     """
     previous_sites = tuple(f.key for f in previous_profile.facilities) if previous_profile is not None else ()
+    if selected_sites is not None and not set(previous_sites) & set(selected_sites):
+        previous_sites = ()
     return tuple(dict.fromkeys((*previous_sites, *entry_sites, *stored_sites)))
 
 
