@@ -72,20 +72,20 @@ def _sync_source_fields(source, prefix, field, *, caption_defaults=None):
                     st.session_state[key] = caption
         st.session_state[defaults_key] = dict(caption_defaults)
     previous = st.session_state.get(prefix + "_canonical_view")
-    if previous is None or previous == source:
+    if previous is not None and previous == source:
         return
     attributes = ("classification", "vendor", "work_order",
                   "actions", "findings", "recommendations", "follow_ups", "out_of_limit")
     for attr in attributes:
-        if getattr(previous, attr) != getattr(source, attr):
+        if previous is None or getattr(previous, attr) != getattr(source, attr):
             st.session_state[field(prefix + "_" + attr, getattr(source, attr))] = getattr(source, attr)
-    if previous.tags != source.tags:
+    if previous is None or previous.tags != source.tags:
         value = ", ".join(source.tags)
         st.session_state[field(prefix + "_tags", value)] = value
-    if previous.selected_pages != source.selected_pages:
+    if previous is None or previous.selected_pages != source.selected_pages:
         value = list(source.selected_pages)
         st.session_state[field(prefix + "_pages", value)] = value
-    before, after = dict(previous.captions), dict(source.captions)
+    before, after = (dict(previous.captions) if previous is not None else {}), dict(source.captions)
     for number in set(before) | set(after):
         if before.get(number) != after.get(number):
             value = after.get(number, (caption_defaults or {}).get(number, f"{source.filename} · page/item {number}"))
@@ -93,6 +93,26 @@ def _sync_source_fields(source, prefix, field, *, caption_defaults=None):
             active = st.session_state.get(prefix + "_caption_widget_keys", {}).get(number)
             if active is not None:
                 st.session_state[active] = value
+    # A caption widget can also exist with no caption in either the previous or
+    # the current source (the page was never captioned). When this view has no
+    # canonical view yet, or the canonical source changed, a blank value there
+    # is a stale value restored from an earlier task, not a delivered edit:
+    # the cloud browser keeps session state between tasks, and no operator
+    # input has been delivered through this view against the current source.
+    # Refresh it from the generated default, so the page review below does not
+    # consume the blank as a caption and erase the report's page caption.
+    # When the canonical view still matches the source, the early return above
+    # already preserved any pending input, including a deliberate blank.
+    for key in tuple(st.session_state.keys()):
+        marker = prefix + "_caption_"
+        if not key.startswith(marker) or not key[len(marker):].isdigit():
+            continue
+        number = int(key[len(marker):])
+        if number in after:
+            continue
+        value = (caption_defaults or {}).get(number, f"{source.filename} · page/item {number}")
+        if value and not st.session_state.get(key):
+            st.session_state[key] = value
 
 def _remember_delivered_source_edit(prefix, before, after):
     """Record only an edit captured by this full render, never a saved waiver."""
