@@ -6,9 +6,16 @@ keeps sizes as plain information and never warns or blocks on a target.
 
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app"
 DOCS = ROOT / "docs"
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
 
 
 def test_python_sources_have_no_size_target():
@@ -23,7 +30,31 @@ def test_python_sources_have_no_size_target():
         assert "Target: under" not in text, name
 
 
-def test_guide_has_no_size_target():
-    text = (DOCS / "MONTHLY_REPORT_GUIDE.md").read_text(encoding="utf-8")
-    assert "15 MB" not in text
-    assert "under 15" not in text
+def test_docs_and_readme_have_no_size_target():
+    for path in (
+        DOCS / "MONTHLY_REPORT_GUIDE.md",
+        DOCS / "MONTHLY_REPORT_PROGRESS.md",
+        ROOT / "README.md",
+    ):
+        text = path.read_text(encoding="utf-8")
+        assert "The target is under" not in text, path
+        assert "output under 15 MB" not in text, path
+        assert "estimated output above 15 MB" not in text, path
+        assert "Aim for files under 15 MB" not in text, path
+
+
+def test_preflight_has_no_size_check_at_large_estimate():
+    from dataclasses import replace
+
+    from app.monthly_report_checks import preflight
+    from app.monthly_report_model import (
+        ReportPeriod,
+        default_sections,
+        synthetic_draft,
+        synthetic_profiles,
+    )
+
+    draft = synthetic_draft(synthetic_profiles()[0], ReportPeriod(2026, 11))
+    draft = replace(draft, sections=default_sections())
+    codes = {check.code for check in preflight(draft, estimated_bytes=100 * 1024 * 1024)}
+    assert "size" not in codes
