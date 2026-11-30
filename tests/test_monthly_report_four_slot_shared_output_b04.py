@@ -44,12 +44,12 @@ def test_four_slot_reviews_and_shared_history_survive_native_word_reopen(combine
 
     stage_all(app)
     delivered = save_start(app)
-    contract, key, period = delivered.profile.contract, delivered.profile.key, delivered.period
-    old = library.load_snapshot(contract, key, period)
+    contract, site_key, period = delivered.profile.contract, delivered.profile.key, delivered.period
+    old = library.load_snapshot(contract, site_key, period)
     assert old.revision == 1 and old.draft == initial
 
     def asset_loader(reference):
-        return library.read_asset(contract, key, reference)
+        return library.read_asset(contract, site_key, reference)
 
     for slot in SLOTS:
         block = next(b for b in delivered.blocks if b.key == slot)
@@ -60,15 +60,15 @@ def test_four_slot_reviews_and_shared_history_survive_native_word_reopen(combine
     # headings. Complete those unrelated required fields as a reviewer would,
     # before testing the public picture gate; do not bypass preflight.
     blocks = {block.key: block for block in delivered.blocks}
-    for key, text in (
+    for field_key, text in (
         ("equipment_issues", "TEST ONLY - synthetic equipment inspection completed."),
         ("training_summary", "TEST ONLY - synthetic training session completed."),
     ):
-        existing = blocks.get(key)
+        existing = blocks.get(field_key)
         assert existing is None or not (existing.text.strip() or existing.rows
                                         or existing.extra_tables or existing.asset_hashes
                                         or existing.org_nodes)
-        blocks[key] = ResolvedBlock(key, "This month", text=text)
+        blocks[field_key] = ResolvedBlock(field_key, "This month", text=text)
     delivered = replace(delivered, blocks=tuple(blocks.values()))
 
     # Replacing an image must not grant the client-output approval.
@@ -82,9 +82,9 @@ def test_four_slot_reviews_and_shared_history_survive_native_word_reopen(combine
     ))
     published = library.save_snapshot(reviewed, expected_revision=old.revision,
                                       entered_editor="Synthetic Reviewer")
-    reopened = library.load_snapshot(contract, key, period)
+    reopened = library.load_snapshot(contract, site_key, period)
     assert reopened == published and reopened.revision == 2
-    assert library.load_snapshot_version(contract, key, period, 1) == old
+    assert library.load_snapshot_version(contract, site_key, period, 1) == old
 
     for draft in (published.draft, reopened.draft):
         for slot in SLOTS:
