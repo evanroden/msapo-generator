@@ -384,7 +384,34 @@ def schema_price_columns(columns, rows, *, kinds=()):
     return tuple(excluded)
 
 
-def table_has_pricing(columns, rows, *, work_orders=False):
+def table_has_pricing(columns, rows, *, work_orders=False, destination=None):
+    """Check client tables; an explicit AR destination identifies bare financial headings.
+
+    The destination must be the current output block, not the source label.
+    Default behavior remains unchanged for existing non-AR callers.
+    """
+    if destination:
+        from app.monthly_report_financial_policy import _is_receivable_locator
+        if _is_receivable_locator(destination):
+            headings = tuple(" ".join(str(c).casefold().split())
+                             for c in logical_table_columns(columns))
+            # AR is a status-only view. These exact headers describe money in
+            # this destination even without an invoice or currency heading.
+            # Do not reinterpret explicitly technical headings or status counts.
+            monetary = {
+                "balance", "balance due", "outstanding balance", "open balance",
+                "unpaid balance", "remaining balance", "aged balance",
+                "current balance", "current", "total", "grand total",
+                "payment", "payments", "payment amount", "amount paid",
+                "credit", "credits", "credit amount", "aged total", "aging total",
+            }
+            indexes = (i for i, title in enumerate(headings)
+                       if title in monetary or re.fullmatch(
+                           r"\d+\s*[-–]\s*\d+(?:\s*days?)?|\d+\s*\+(?:\s*days?)?",
+                           title))
+            if any(i < len(row) and re.search(r"\d", row[i])
+                   for i in indexes for row in rows):
+                return True
     if ambiguous_price_columns(columns, rows) and any(any(str(cell).strip() for cell in row) for row in rows):
         return True
     if any(contains_price("\t".join(row)) for row in rows):
