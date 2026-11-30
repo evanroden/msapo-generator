@@ -304,3 +304,52 @@ def test_keep_as_reference_only_can_override_automatic_routing(monkeypatch, tmp_
                     if s.label == "Report section for " + reference.source.filename)
     selector.set_value(AUTO_PAGE_ROUTE).run()
     assert not next(b for b in app.button if b.label == "Add selected pages and tables to report").disabled
+
+
+def test_unclassified_reviewed_page_routes_to_activity():
+    """#1169 Step 6: a selected page whose classification names no section
+    used to vanish from the Add with no warning. A reviewed page now goes to
+    the general activity home; an unreviewed one keeps its destination so the
+    Add fails closed until it is reviewed, exactly like a headed page."""
+    profile = synthetic_profiles()[0]
+    plain = content("Inspection notes. Pump checked.", classification="Reference only")
+    route, = route_pages((plain,), profile)
+    assert (route.section, route.destination, route.action) == ("unclassified", "improvements", "ready")
+    unreviewed = replace(plain, source=replace(plain.source, client_page_reviews=()))
+    route, = route_pages((unreviewed,), profile)
+    assert (route.destination, route.action) == ("improvements", "review")
+
+
+def test_typed_destinationless_sections_keep_reference_behavior():
+    """The unclassified fallback must not swallow sections that have their own
+    structured editors."""
+    profile = synthetic_profiles()[0]
+    for heading in ("PROPOSAL\nReplacement pending review.",
+                    "CAPITAL RENEWAL\nEquipment condition documented.",
+                    "TRAINING RECORD\nSession completed.",
+                    "WORK ORDER SUMMARY\nPM closed.",
+                    "ORGANIZATIONAL CHART\nReporting lines."):
+        route, = route_pages((content(heading),), profile)
+        assert route.destination is None and route.action == "reference"
+
+
+def test_ready_delegated_water_page_reaches_activity_add():
+    """#1169 Step 6: a reviewed water page owned by the Water section's page
+    manager is no longer excluded from the Activity Add. An unreviewed one
+    stays with the Water manager, and an omitted water section is never
+    switched back on (the #959 invariant)."""
+    from app.monthly_report_auto_page_routing import batch_destinations
+    profile = synthetic_profiles()[0]
+    water = content("WATER TREATMENT REPORT\nConductivity 250 uS/cm.",
+                    classification="Water treatment")
+    ready, = route_pages((water,), profile)
+    assert (ready.destination, ready.action) == ("water_reports", "ready")
+    selected = {water.source.id: frozenset((1,))}
+    owners = (water.source.id,)
+    assert batch_destinations((ready,), owners, (), selected) == [
+        (water.source.id, "water_reports", 1)]
+    assert batch_destinations((ready,), owners, ("water_reports",), selected) == []
+    unreviewed = replace(water, source=replace(water.source, client_page_reviews=()))
+    review, = route_pages((unreviewed,), profile)
+    assert (review.destination, review.action) == ("water_reports", "review")
+    assert batch_destinations((review,), owners, (), selected) == []
