@@ -630,7 +630,7 @@ def render_profile_workflow(browser_token: str, browser_timezone: str, field, mo
     # controls. A same-event route/include change cannot borrow old ownership.
     st.session_state[scope_key] = (scope_context, _source_scope_controls(start_key), draft)
     estimated = estimate_bytes(draft, loader)
-    st.caption(f"Estimated document size: {estimated / (1024 * 1024):.1f} MB. Target: under 15 MB.")
+    st.caption(f"Estimated document size: {estimated / (1024 * 1024):.1f} MB.")
     checks = preflight(draft, estimated)
     from app.monthly_report_source_retirement import retirement_pending
     from app.monthly_report_checks import ReportCheck
