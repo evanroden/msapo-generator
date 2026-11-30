@@ -347,3 +347,65 @@ def test_explicit_native_reopen_wins_over_simultaneous_resolution(monkeypatch, t
     app.session_state[status_key] = {source.id: False}
     app.run()
     assert any('_source_manager_panel{display:none' in item.value for item in app.markdown)
+
+
+def test_remove_unused_source_preserves_included_original_and_manual_activity(monkeypatch, tmp_path):
+    """One native manager removes only the unused draft reference, not its original."""
+    app = resolved_app(monkeypatch, tmp_path)
+    opener = button(app, "Manage source files")
+    prefix = opener.key.removesuffix("_source_manager_False")
+    draft_key = prefix + "_draft"
+    assert app.session_state[draft_key] == current_draft(app)
+    manual = "Independent synthetic Activity wording must survive."
+    next(w for w in app.text_area if w.label == "Activity summary").set_value(manual).run()
+    button(app, "Manage source files").click().run()
+    native_uploader = upload_ui.st.file_uploader
+    unused_raw = b"An optional synthetic reference, not included in any report section."
+    upload(monkeypatch, "synthetic-unused-reference.txt", unused_raw)
+    app.run()
+    app.run()
+    monkeypatch.setattr(upload_ui.st, "file_uploader", native_uploader)
+    app.run()
+    assert not app.exception
+    before = app.session_state[draft_key]
+    assert len(before.sources) == 2
+    included = next(s for s in before.sources if s.filename == "synthetic-resolved-utility.pdf")
+    unused = next(s for s in before.sources if s.filename == "synthetic-unused-reference.txt")
+    attached = next(b for b in before.blocks if b.key == "utility_analysis")
+    assert len(attached.asset_hashes) == 1
+    assert manual in next(b for b in before.blocks if b.key == "activity_summary").text
+    included_raw = sources.source_bytes(before.profile, included)
+    assert sources.source_bytes(before.profile, unused) == unused_raw
+    assert any(c.value == "2 source files" or c.value.startswith("2 source files ·")
+               for c in app.caption)
+
+    def forbid_paid(*args, **kwargs):
+        raise AssertionError("Selecting or removing an unused source must not reserve paid reading.")
+
+    monkeypatch.setattr(ai, "reserve_call", forbid_paid)
+    select(app, "File to review").set_value(included.id).run()
+    assert not app.exception
+    assert button(app, "Remove source from this draft").disabled
+    select(app, "File to review").set_value(unused.id).run()
+    assert not app.exception
+    assert not button(app, "Remove source from this draft").disabled
+    button(app, "Remove source from this draft").click().run()
+    app.run()
+    assert not app.exception
+    after = app.session_state[draft_key]
+    assert after.sources == (included,)
+    assert after.blocks == before.blocks
+    assert sources.source_bytes(after.profile, included) == included_raw
+    assert sources.source_bytes(after.profile, unused) == unused_raw
+    assert any(c.value == "1 source file" or c.value.startswith("1 source file ·")
+               for c in app.caption)
+    assert not any(e.label == "Included files and pictures" for e in app.expander)
+    done = next((b for b in app.button if b.label == "Done with source files"), None)
+    if done is not None:
+        done.click().run()
+    button(app, "Manage source files").click().run()
+    assert not app.exception
+    assert select(app, "File to review").value == included.id
+    assert len(select(app, "File to review").options) == 1
+    assert button(app, "Remove source from this draft").disabled
+    assert app.session_state[draft_key] == after
