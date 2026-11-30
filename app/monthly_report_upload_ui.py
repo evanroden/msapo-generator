@@ -949,7 +949,11 @@ def _included_page_controls(source, page, prefix, field, blocks, preview_ok, con
                           block.source == "Omit"))[:20]
     caption_key = field(p + f"_caption_{page}_" + context, current_caption)
     st.session_state.setdefault(p + "_caption_widget_keys", {})[page] = caption_key
-    caption = st.text_input("Page caption", key=caption_key)
+    # A mirror-restored key can outlive its unmounted browser input. Supply
+    # the same value as the native default too, so remount does not paint an
+    # empty field while the server still holds the saved caption. An explicit
+    # blank and a delivered pending edit remain the keyed value.
+    caption = st.text_input("Page caption", value=st.session_state[caption_key], key=caption_key)
     if caption != current_caption:
         block, source = revise_included_page(block, source, page, "caption", caption=caption,
                                             all_sources=tuple(c.source for c in contents))

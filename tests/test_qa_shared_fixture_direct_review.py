@@ -104,3 +104,16 @@ def test_original_download_waits_for_exact_resource_then_idle_and_uniqueness(mon
     assert events == [('visible', scope, {'timeout': 45000}), ('idle',),
                       ('count', 'all-original-buttons', 1),
                       ('visible', scope + '/button', {})]
+
+
+def test_caption_child_failure_is_aggregated_without_skipping_parent_journey():
+    source = inspect.getsource(qa.main)
+    child = source.index('caption_process = subprocess.Popen')
+    journey = source.index('exercise(engine, name, base)')
+    final = source.index('(OUT / "results.json").write_text')
+    assert child < journey < final
+    before_journey = source[child:journey]
+    assert 'start_new_session=True' in before_journey
+    assert 'os.killpg' in before_journey
+    assert 'REPORT["failures"].append' in before_journey
+    assert 'check=True' not in before_journey

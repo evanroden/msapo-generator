@@ -689,6 +689,27 @@ def exercise(browser_type, name, base):
 def main():
     from playwright.sync_api import sync_playwright
     OUT.mkdir(parents=True, exist_ok=True)
+    # Same native source owner plus the production draft mirror. Keep this
+    # browser-only remount regression in the existing mandatory DOM lane.
+    caption_process = subprocess.Popen(
+        [sys.executable, str(ROOT / "scripts/qa_source_caption_remount.py")],
+        cwd=ROOT, start_new_session=True)
+    try:
+        caption_returncode = caption_process.wait(timeout=180)
+        if caption_returncode:
+            REPORT["failures"].append("source-caption-remount child: exit " + str(caption_returncode)
+                                      + "; inspect per-engine child results")
+    except subprocess.TimeoutExpired:
+        # The child owns a Streamlit grandchild. Terminate the whole isolated
+        # group on deadline, not only its Python parent.
+        import signal
+        os.killpg(caption_process.pid, signal.SIGTERM)
+        try:
+            caption_process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(caption_process.pid, signal.SIGKILL)
+            caption_process.wait(timeout=5)
+        REPORT["failures"].append("source-caption-remount child: 180s timeout; all-engine gate unverified")
     completed = False
     with tempfile.TemporaryDirectory(prefix="shared-fixture-dom-synthetic-") as temp:
         base = Path(temp)
