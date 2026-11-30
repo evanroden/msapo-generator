@@ -6,6 +6,7 @@ import json
 
 import streamlit as st
 
+from app.monthly_report_source_choice_labels import source_choice_labels
 from app import monthly_report_sources as sources
 from app.monthly_report_cmms import CMMSMapping, map_cmms, month_window
 from app.monthly_report_model import ReportPeriod, ReportProfile
@@ -492,7 +493,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
         selected = next(iter(by_id))
         st.write("Reviewing " + by_id[selected].source.filename)
     else:
-        selected = st.selectbox("File to review", list(by_id), format_func=lambda v: by_id[v].source.filename, key=selection_key)
+        selected = st.selectbox("File to review", list(by_id), format_func=source_choice_labels({v: c.source.filename for v, c in by_id.items()}).get, key=selection_key)
     content, source = by_id[selected], by_id[selected].source
     p = key + "_" + selected
     # An absent source caption inherits the already attached page's caption.
@@ -808,7 +809,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             if st.session_state[cmms_key] not in {c.source.id for c in cmms_contents}:
                 st.session_state[cmms_key] = cmms_contents[0].source.id
             chosen = st.selectbox("CMMS source", [c.source.id for c in cmms_contents],
-                                  format_func=lambda v: next(c.source.filename for c in cmms_contents if c.source.id == v),
+                                  format_func=source_choice_labels({c.source.id: c.source.filename for c in cmms_contents}).get,
                                   key=cmms_key)
             candidate = next(c for c in cmms_contents if c.source.id == chosen)
             _, mapped = _cmms(candidate, profile, period, key + "_cmms_" + chosen, field)
@@ -1314,7 +1315,7 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
                 st.session_state[choice_key] = next(iter(choices))
             # Exact source identities, never filenames, select reusable originals.
             # Showing this chooser is not approval or an automatic route.
-            filenames = {identity: item.source.filename for identity, item in choices.items()}
+            filenames = source_choice_labels({identity: item.source.filename for identity, item in choices.items()})
             chosen = st.selectbox("Saved file", list(choices), format_func=filenames.get, key=choice_key)
             if st.button("Use in " + title, key=local_key + "_use_saved"):
                 bindings[chosen] = destination
@@ -1403,7 +1404,7 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
         selected = next(iter(choices))
         st.caption(choices[selected].source.filename)
     else:
-        selected = st.selectbox("File to review", list(choices), format_func=lambda v: choices[v].source.filename, key=selected_key)
+        selected = st.selectbox("File to review", list(choices), format_func=source_choice_labels({v: c.source.filename for v, c in choices.items()}).get, key=selected_key)
     if choices[selected].source.suffix == ".pdf":
         from app.monthly_report_section_uploads import preflight_whole_pdf
         try:

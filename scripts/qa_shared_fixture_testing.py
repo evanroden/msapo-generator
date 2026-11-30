@@ -341,6 +341,20 @@ def idle(page):
       ?.getAttribute('data-test-script-state') === 'notRunning'""", timeout=45000)
 
 
+def fixture_original_control(page, fixture_id, digest):
+    """Wait for the exact current resource and a settled unique native action."""
+    from playwright.sync_api import expect
+    scope = fixture_id + "_" + digest[:16]
+    widget = page.locator(".st-key-_shared_fixture_download_" + scope)
+    expect(widget).to_be_visible(timeout=45000)
+    idle(page)
+    # A persistent duplicate is still a failure, not hidden by scoping.
+    expect(page.get_by_role("button", name="Download unchanged original", exact=True)).to_have_count(1)
+    control = widget.get_by_role("button", name="Download unchanged original", exact=True)
+    expect(control).to_be_visible()
+    return control
+
+
 def capture(page, name, label):
     page.screenshot(path=str(OUT / f"{name}-{label}.png"), timeout=30000)
     observed = page.evaluate("""() => ({
@@ -494,12 +508,9 @@ def exercise(browser_type, name, base):
             # Require the exact fixture/hash-scoped native action to be
             # mounted before the one real download. This is not a retry or a
             # weaker byte assertion: an obsolete or mismatched action fails.
-            scope = saved["fixture_id"] + "_" + digest[:16]
-            expected_widget = current.locator(".st-key-_shared_fixture_download_" + scope)
-            expect(expected_widget).to_be_visible(timeout=45000)
-            idle(current)
+            control = fixture_original_control(current, saved["fixture_id"], digest)
             with current.expect_download(timeout=30000) as event:
-                current.get_by_role("button", name="Download unchanged original", exact=True).click()
+                control.click()
             downloaded = event.value
             path = OUT / f"{name}-{label}-original.docx"
             downloaded.save_as(path)
@@ -511,7 +522,7 @@ def exercise(browser_type, name, base):
         coworker_root = run_directory(base, coworker_cookie)
         coworker.get_by_role("combobox", name="Shared fixture", exact=True).click()
         coworker.get_by_role("option", name=re.compile(r"^" + re.escape(friendly) + r" · ")).click()
-        expect(coworker.get_by_role("button", name="Download unchanged original", exact=True)).to_be_visible()
+        fixture_original_control(coworker, saved["fixture_id"], digest)
         check(name, "second browser sees shared fixture without inheriting first browser run",
               coworker.get_by_role("textbox", name="Activity summary", exact=True).count() == 0
               and root != coworker_root and not journal(coworker_root))
