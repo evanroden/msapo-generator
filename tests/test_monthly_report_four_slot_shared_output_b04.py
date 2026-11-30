@@ -35,7 +35,7 @@ def _drawing_pixels(raw):
     )
 
 
-def test_four_slot_reviews_and_shared_history_survive_native_word_reopen(combined):
+def _reviewed_word_outputs(combined):
     app, initial, manual, first, second = combined
     originals = (first.read_bytes(), second.read_bytes())
     old_pixels, expected = map(_drawing_pixels, originals)
@@ -98,4 +98,64 @@ def test_four_slot_reviews_and_shared_history_survive_native_word_reopen(combine
         text = "\n".join(p.text for p in document.paragraphs)
         assert text.count(manual) == 1
         assert "TEST ONLY invented source inspection." not in text
+    assert (first.read_bytes(), second.read_bytes()) == originals
+    return published.draft, reopened.draft, asset_loader
+
+
+def test_four_slot_reviews_and_shared_history_survive_native_word_reopen(combined):
+    _reviewed_word_outputs(combined)
+
+
+def test_four_slot_shared_reopen_public_pdf_preserves_all_picture_occurrences(
+        combined, monkeypatch, tmp_path):
+    import pymupdf as fitz
+    from app import pdf_converter
+    from app.monthly_report_docx import generate_report
+
+    _, _, manual, first, second = combined
+    originals = (first.read_bytes(), second.read_bytes())
+    old_pixels, expected = map(_drawing_pixels, originals)
+    assert len(expected) == sum(expected.values()) == 4
+    assert not old_pixels.keys() & expected.keys()
+    saved, reopened, asset_loader = _reviewed_word_outputs(combined)
+    monkeypatch.setattr(pdf_converter, "OUTPUT_DIR", tmp_path)
+
+    def inspect(draft):
+        package = generate_report(
+            draft, asset_loader=asset_loader,
+            acknowledged_fingerprint=draft.fingerprint)
+        assert package.fingerprint == draft.fingerprint
+        assert package.pdf and not package.pdf_error, package.pdf_error
+        assert _drawing_pixels(package.docx) == expected
+        occurrences = Counter()
+        rasters = []
+        text = []
+        with fitz.open(stream=package.pdf, filetype="pdf") as document:
+            assert len(document) > 0
+            for page in document:
+                text.append(page.get_text())
+                raster = page.get_pixmap(alpha=False)
+                rasters.append((raster.width, raster.height,
+                                sha256(raster.samples).hexdigest()))
+                # Inventory drawn instances, not merely page resources.
+                for info in page.get_image_info(xrefs=True):
+                    assert info["xref"] > 0
+                    embedded = document.extract_image(info["xref"])
+                    occurrences[_pixels(embedded["image"])] += 1
+                    box = fitz.Rect(info["bbox"])
+                    assert not box.is_empty
+                    assert box.x0 >= page.rect.x0 - 1
+                    assert box.y0 >= page.rect.y0 - 1
+                    assert box.x1 <= page.rect.x1 + 1
+                    assert box.y1 <= page.rect.y1 + 1
+        assert occurrences == expected
+        assert not occurrences.keys() & old_pixels.keys()
+        normalized = " ".join(" ".join(text).split())
+        assert normalized.count(manual) == 1
+        assert "TEST ONLY invented source inspection." not in normalized
+        return rasters
+
+    # Each call uses the ordinary package generation path; the second loads
+    # the separately reopened snapshot, not a copied output or saved PDF.
+    assert inspect(saved) == inspect(reopened)
     assert (first.read_bytes(), second.read_bytes()) == originals
