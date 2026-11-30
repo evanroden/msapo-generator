@@ -22,6 +22,7 @@ from app.monthly_report_import_ui import _stage
 from app.monthly_report_model import (
     Facility,
     ReportProfile,
+    default_sections,
     known_sections,
 )
 from app.monthly_report_section_help import section_help
@@ -1018,6 +1019,9 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
         _open_saved_original()
     staged = st.session_state.get(prefix + "_stage")
     if not staged:
+        notice = st.session_state.pop(prefix + "_reference_defaults_notice", "")
+        if notice:
+            st.warning(notice)
         st.session_state.pop(original_token_key, None)
         return False
     _, path, inspection = staged
@@ -1547,12 +1551,41 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     raise ValueError("Original DOCX changed during review. Analyze it again.")
         mapped, mappings = prepared_import
         profile = candidate if state else design_profile(candidate, inspection, mappings, mapped.overrides)
+        # A small partial source is not evidence that its missing master
+        # sections were deliberately left out.  A near-complete report is:
+        # when it names every standard section except one or more, retain only
+        # those explicit report choices.  This avoids turning a recovered
+        # partial upload into a permanently shortened report while preserving
+        # a full reference's deliberate section omission.
+        core_sections = {section.key for section in default_sections()
+                         if not section.appendix}
+        observed_sections = {item.section for item in inspection.items
+                             if item.part == "word/document.xml" and item.section in core_sections}
+        source_omissions = (tuple(section.key for section in default_sections()
+                                  if not section.appendix and section.key not in observed_sections)
+                            if state is None and len(observed_sections) >= len(core_sections) - 1
+                            else ())
+        # A starting report's section selection is evidence about this report,
+        # not a design preference for every later report under the contract.
+        # Keep the inspected omissions long enough to put them on this draft,
+        # then clear the profile-level design exclusions before it is saved.
         profile = replace(profile, excluded_sections=())
         if fallback_template:
             from app.monthly_report_template_fallback import fallback_profile
             profile = fallback_profile(profile, fallback_template)
         draft = imported_draft(profile, period, actor, mapped)
-        draft = replace(draft, sections=tuple(replace(s, included=True) for s in draft.sections))
+        omitted = tuple(section.key for section in draft.sections
+                        if section.key in source_omissions)
+        # Preserve the historical complete starter skeleton for a partial
+        # source, while a full reference can explicitly leave named sections
+        # out of this one report.  ``omitted_sections`` owns that choice so a
+        # later report may include the same section again.
+        draft = replace(
+            draft,
+            sections=tuple(replace(section, included=section.key not in source_omissions)
+                           for section in draft.sections),
+            omitted_sections=omitted,
+        )
         if fallback_template:
             from app.monthly_report_template_fallback import validate_fallback_sections
             validate_fallback_sections(draft)
@@ -1731,9 +1764,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                         blocks.get("brand_logo"), cover_proof.get("automatic_brand_identity_refs", ()), assets)
                     if blocks["brand_logo"] is None:
                         blocks.pop("brand_logo")
-                draft = apply_defaults(replace(draft, blocks=tuple(blocks.values()),
-                                               sections=tuple(replace(s, included=True) for s in draft.sections)),
-                                       assets, skip_slots=consumed_logo_slots)
+                draft = apply_defaults(replace(draft, blocks=tuple(blocks.values())), assets,
+                                       skip_slots=consumed_logo_slots)
                 review = {"sha256": inspection.sha256, "intent": intent, "period": period.key, "image_review_scope": p,
                           "inferred_source": asdict(analysis),
                           "items": [asdict(i) for i in inspection.items],
@@ -1752,6 +1784,36 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     library.save_report_setup(profile, draft, path, review, assets=tuple(assets.items()),
                                               expected_revision=state.revision if state else 0, actor=actor, confirmed=True,
                                               snapshot_revision=current.revision if current else 0, source_draft=source_draft, source_view=source_view)
+                # Standing reference material is committed only after the
+                # report and immutable original have a durable receipt.  Each
+                # helper binds to this inspected DOCX and uses its own CAS, so
+                # a concurrent shared update cannot overwrite another review.
+                if analysis.site_relation in ("same", "subset"):
+                    notices = []
+                    try:
+                        from app.monthly_report_capacity import load_capacity, persist_reference_capacity
+                        capacity_state = load_capacity(profile.contract)
+                        original = library.imported_original(profile.contract, profile.key)
+                        persist_reference_capacity(
+                            source_draft, source_path=original, source_sha=inspection.sha256,
+                            source_filename=st.session_state.get(
+                                prefix + "_uploaded_filename", "starting-report.docx"),
+                            expected_revision=capacity_state.revision if capacity_state else 0,
+                        )
+                    except (ValueError, OSError, library.RevisionConflict) as exc:
+                        notices.append("its thermal capacity defaults were not changed: " + str(exc))
+                    try:
+                        from app.monthly_report_capital_master import load_capital_master
+                        from app.monthly_report_capital_ui import persist_reference_capital
+                        capital = load_capital_master(profile.contract)
+                        persist_reference_capital(source_draft, source_sha=inspection.sha256,
+                                                  expected_revision=capital.revision)
+                    except (ValueError, OSError, library.RevisionConflict) as exc:
+                        notices.append("its Capital Renewal defaults were not changed: " + str(exc))
+                    if notices:
+                        st.session_state[prefix + "_reference_defaults_notice"] = (
+                            "The reference report was saved, but " + " ".join(notices)
+                            + " Reopen the saved original and retry after reviewing the current contract version.")
                 decisions.clear()
                 st.session_state[incarnation_key] = uuid4().hex
                 st.session_state["report_resume_import"] = (contract, profile.key, period.key)

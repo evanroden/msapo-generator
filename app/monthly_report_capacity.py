@@ -14,7 +14,15 @@ import re
 import pymupdf as fitz
 
 from app import monthly_report_directory as directory, monthly_report_library as library, monthly_report_sources as sources
-from app.monthly_report_model import Facility, ReportDraft, ReportProfile, ReportSource, ReportTable, ResolvedBlock
+from app.monthly_report_model import (
+    EmphasizedTable,
+    Facility,
+    ReportDraft,
+    ReportProfile,
+    ReportSource,
+    ReportTable,
+    ResolvedBlock,
+)
 from app.monthly_report_sources import SourceContent, SourceTable, ingest, source_bytes
 from app.monthly_report_upload_limits import source_size_error
 
@@ -29,6 +37,7 @@ _THERMAL = re.compile(r"\b(capacit\w*|thermal|steam|chilled|cooling|heating|dema
 _MEASURE = re.compile(r"\b(capacit\w*|demand|required|available|requirements?|quantity|tons?|tonnage|btu|mbh|lbs?)\b", re.I)
 _DIMENSION = re.compile(r"\b(type|service|category|name|label|identifier|id|tag|units)\b", re.I)
 _VALUE = re.compile(r"[$(+\-\u2212]?\s*\d")
+_CAPITAL_RENEWAL = re.compile(r"\b(?:priority\s+)?capital\s+renewal\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -193,6 +202,12 @@ def _two_level_header(columns, rows, site_column, suffix):
 
 
 def _candidate(table, source, page, facilities, context=""):
+    # A capital recommendation can mention a steam valve or chiller.  That
+    # does not turn its native Section 9 table into a thermal measurement;
+    # importing it here would create a contract-wide capacity record from the
+    # wrong report block.  Keep it solely in Capital Renewal's own importer.
+    if _CAPITAL_RENEWAL.search(table.name):
+        return None
     records = _table_records(table)
     # Workbooks often start with a report title/date above the real headings.
     header = _header_row(records)
@@ -662,6 +677,82 @@ def first_fill_tables(current, incoming):
     return tuple(additions)
 
 
+def persist_reference_capacity(draft, *, source_path, source_sha, source_filename,
+                               expected_revision):
+    """Save accepted Starting Report capacity rows as first-fill contract data.
+
+    The normal capacity editor remains the only route that can correct an
+    established measurement. A Starting Report may seed previously missing,
+    site-keyed rows after its own import has accepted each native table. This
+    function deliberately derives its rows from that accepted draft rather
+    than reparsing the complete DOCX, which keeps large uploaded reports on
+    disk and avoids promoting an unselected table.
+    """
+    if (not isinstance(source_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", source_sha)
+            or type(expected_revision) is not int or expected_revision < 0):
+        raise ValueError("Reference capacity needs a verified source and current revision.")
+    if source_path is None:
+        raise ValueError("Reference capacity needs the accepted Word original.")
+    source_path = Path(source_path)
+    if (not source_path.is_file() or Path(source_filename).name != source_filename
+            or Path(source_filename).suffix.casefold() != ".docx"):
+        raise ValueError("Reference capacity needs the accepted Word original.")
+    blocks = [block for block in draft.blocks if block.key == "thermal_capacity"]
+    if not blocks:
+        return None
+    if len(blocks) != 1:
+        raise ValueError("Reference capacity table identity is ambiguous.")
+    block = blocks[0]
+    if block.source == "Omit":
+        return None
+    prefix = "docx:" + source_sha + ":"
+    if not block.extra_tables:
+        return None
+    if (any(not table.reference.startswith(prefix) for table in block.extra_tables)
+            or any(table.reference not in block.references for table in block.extra_tables)):
+        raise ValueError("Capacity rows must belong to the accepted reference source.")
+    facilities = contract_facilities(draft.profile)
+    prepared = []
+    from app.monthly_report_content_policy import table_has_pricing
+    for number, table in enumerate(block.extra_tables, 1):
+        if (not table.columns or not table.rows
+                or table_has_pricing(table.columns, table.rows)):
+            raise ValueError("Reference capacity tables need nonfinancial columns and rows.")
+        site_columns = [index for index, heading in enumerate(table.columns) if _SITE.search(heading)]
+        if len(site_columns) != 1:
+            raise ValueError("Reference capacity tables need one named facility column.")
+        site_column = site_columns[0]
+        sites = tuple(match_site(row[site_column], facilities) if len(row) > site_column else ""
+                      for row in table.rows)
+        if not all(sites):
+            raise ValueError("Match each reference capacity row to a site in this contract before saving.")
+        identity = _digest((source_sha, "starting-reference-capacity", number,
+                            table.columns, table.rows))
+        prepared.append(CapacityTable(
+            identity, "", table.columns, table.rows, sites, source_sha,
+            source_filename, ".docx", number, site_column,
+        ))
+    current = load_capacity(draft.profile.contract)
+    if expected_revision != (current.revision if current else 0):
+        raise library.RevisionConflict(
+            "Someone updated this contract's capacity data. Reload the shared version and review your update again.")
+    additions = first_fill_tables(current, tuple(prepared))
+    if not additions:
+        return current
+    # `save_capacity` validates and reads the immutable source by this exact
+    # digest. Store it through the shared object pool in a streaming copy, so
+    # accepting a large Starting Report does not make a second full byte copy
+    # in memory.
+    from app.monthly_report_objects import store_file
+    target = sources._path(draft.profile, source_sha, ".docx")
+    store_file(target, source_path)
+    return save_capacity(
+        draft.profile, additions, expected_revision=expected_revision,
+        actor=draft.prepared_by,
+        reviewed_fingerprint=review_fingerprint(additions), mode="merge",
+    )
+
+
 def save_capacity(profile, tables, *, expected_revision, actor, reviewed_fingerprint, mode="merge"):
     actor = library._confirmation(actor, True)
     tables = tuple(tables)
@@ -766,18 +857,35 @@ def capacity_block(profile, state=None):
     if state is None:
         return None
     wanted = selected_site_keys(profile)
+    # A contract comparison belongs only to a report that has at least one
+    # verified row in this contract.  An unknown/ambiguous report identity
+    # must not receive another site's thermal data merely because it shares a
+    # contract label.
+    if not any(site in wanted for table in state.tables for site in table.site_keys):
+        return None
     selected, refs = [], []
     for table in state.tables:
-        rows = tuple(row for row, site in zip(table.rows, table.site_keys) if site in wanted)
-        if rows:
-            reference = f"capacity:{state.revision}:{table.source_sha256}:{table.page}:{table.id}"
-            if _table_scope(table.title):
-                # ReportTable has no title field. Preserve the observed heading
-                # as a column instead of losing 'Steam' versus 'Chilled water'.
-                selected.append(ReportTable(("Source table", *table.columns), tuple((table.title, *row) for row in rows), reference))
-            else:
-                selected.append(ReportTable(table.columns, rows, reference))
-            refs.append(reference)
+        # Capacity is a contract-wide comparison: each report shows every
+        # saved site row.  The report's own facilities are emphasised rather
+        # than using their measurements as a substitute for another site.
+        # Keep the exact row snapshot beside the emphasis so a later row edit
+        # cannot inherit a stale selected-site marker.
+        rows = tuple(table.rows)
+        if not rows:
+            continue
+        reference = f"capacity:{state.revision}:{table.source_sha256}:{table.page}:{table.id}"
+        if _table_scope(table.title):
+            # ReportTable has no title field. Preserve the observed heading
+            # as a column instead of losing 'Steam' versus 'Chilled water'.
+            columns = ("Source table", *table.columns)
+            values = tuple((table.title, *row) for row in rows)
+        else:
+            columns, values = table.columns, rows
+        emphasized = tuple((index, values[index]) for index, site in enumerate(table.site_keys)
+                           if site in wanted)
+        selected.append(EmphasizedTable(columns, values, reference, bold_rows=emphasized)
+                        if emphasized else ReportTable(columns, values, reference))
+        refs.append(reference)
     if not selected:
         return None
     # Always retain the real column schema. The four-column default is not a
