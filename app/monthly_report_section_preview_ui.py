@@ -101,6 +101,23 @@ def _reset_report_preview_identity(state, identity):
     # because its obsolete wanted fingerprint is no longer registered.
 
 
+def _sync_preview_order(state, order):
+    """Retire excluded panes before any queued or late work can publish."""
+    removed = set(state.get('preparation_order', ())) - set(order)
+    state['preparation_order'] = order
+    for section in removed:
+        cancel_queued_preview((state['owner'], section))
+        for field in ('cache', 'last_good'):
+            _discard(state, state.get(field, {}).pop(section, {}))
+        for field in ('wanted', 'queue', 'requests', 'visible', 'page_requests',
+                      'ready_after', 'timers', 'generations', 'source_revisions'):
+            state.get(field, {}).pop(section, None)
+    state['preparing'] = tuple(key for key in state.get('preparing', ())
+                               if key not in removed)
+    # Keep the monotonic sequence and the running future: its completion
+    # must be harvested and discarded, even if the same section is restored.
+
+
 def _bound_ordered_preview_cache(state):
     cache = state['cache']
     # Drop legacy raster/PDF copies, including oversized single entries. Cache
@@ -361,6 +378,8 @@ def _current_page_request(state, section, ticket=None):
 
 def _viewport_changed(prefix, section, widget_key):
     state = _ordered_preview_state(prefix)
+    if section not in state['wanted']:
+        return  # A removed pane's late browser event must not revive it.
     value = st.session_state.get(widget_key, {})
     raw = value.get('viewport') if isinstance(value, dict) else None
     view = viewport(raw, state['wanted'].get(section))
@@ -592,8 +611,8 @@ def render_ordered_section_preview(draft, section_key, assets, prefix):
     except Exception:
         st.warning('The section preview is unavailable. Your edits are still here.')
         return None
-    state['preparation_order'] = ('cover',) + tuple(
-        section.key for section in draft.sections if section.included)
+    _sync_preview_order(state, ('cover',) + tuple(
+        section.key for section in draft.sections if section.included))
     _register_preview_request(state, section_key, fingerprint, draft, assets, title)
     refresh_preparation(state)
     _enqueue_visible(state, section_key)
