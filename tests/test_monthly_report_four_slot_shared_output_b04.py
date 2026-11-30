@@ -12,6 +12,7 @@ import pytest
 from app import monthly_report_library as library
 from app.monthly_report_asset_review import approve_asset, pending_asset_indexes
 from app.monthly_report_docx import assemble_docx
+from app.monthly_report_model import ResolvedBlock
 from scripts.qa_four_slot_recovery_fixture import SLOTS
 from tests.test_monthly_report_four_slot_recovery import combined
 from tests.test_monthly_report_four_slot_refusals import stage_all
@@ -54,6 +55,21 @@ def test_four_slot_reviews_and_shared_history_survive_native_word_reopen(combine
         block = next(b for b in delivered.blocks if b.key == slot)
         assert len(block.asset_hashes) == 1
         assert pending_asset_indexes(block) == (0,)
+
+    # The picture-only source deliberately has empty Equipment and Training
+    # headings. Complete those unrelated required fields as a reviewer would,
+    # before testing the public picture gate; do not bypass preflight.
+    blocks = {block.key: block for block in delivered.blocks}
+    for key, text in (
+        ("equipment_issues", "TEST ONLY - synthetic equipment inspection completed."),
+        ("training_summary", "TEST ONLY - synthetic training session completed."),
+    ):
+        existing = blocks.get(key)
+        assert existing is None or not (existing.text.strip() or existing.rows
+                                        or existing.extra_tables or existing.asset_hashes
+                                        or existing.org_nodes)
+        blocks[key] = ResolvedBlock(key, "This month", text=text)
+    delivered = replace(delivered, blocks=tuple(blocks.values()))
 
     # Replacing an image must not grant the client-output approval.
     with pytest.raises(ValueError, match="new or changed picture"):
