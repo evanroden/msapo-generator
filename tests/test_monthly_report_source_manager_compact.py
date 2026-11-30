@@ -383,13 +383,28 @@ def test_remove_unused_source_preserves_included_original_and_manual_activity(mo
         raise AssertionError("Selecting or removing an unused source must not reserve paid reading.")
 
     monkeypatch.setattr(ai, "reserve_call", forbid_paid)
-    select(app, "File to review").set_value(included.id).run()
-    assert not app.exception
-    assert button(app, "Remove source from this draft").disabled
-    select(app, "File to review").set_value(unused.id).run()
-    assert not app.exception
-    assert not button(app, "Remove source from this draft").disabled
-    button(app, "Remove source from this draft").click().run()
+    from app.monthly_report_model import used_source_ids
+
+    assert included.id in used_source_ids(before)
+    assert unused.id not in used_source_ids(before)
+
+    def select_and_settle(source):
+        select(app, "File to review").set_value(source.id).run()
+        # The manager first captures the old source's delivered inputs and
+        # switches the active identity for the following render. AppTest must
+        # reach that settled render before inspecting/clicking its controls.
+        app.run()
+        assert not app.exception
+        assert select(app, "File to review").value == source.id
+        assert app.session_state[prefix + "_source_active_selected"] == source.id
+        control = button(app, "Remove source from this draft")
+        assert control.key == prefix + "_evidence_" + source.id + "_remove"
+        return control
+
+    assert select_and_settle(included).disabled
+    remove_unused = select_and_settle(unused)
+    assert not remove_unused.disabled
+    remove_unused.click().run()
     app.run()
     assert not app.exception
     after = app.session_state[draft_key]
@@ -407,5 +422,7 @@ def test_remove_unused_source_preserves_included_original_and_manual_activity(mo
     assert not app.exception
     assert select(app, "File to review").value == included.id
     assert len(select(app, "File to review").options) == 1
-    assert button(app, "Remove source from this draft").disabled
+    retained_remove = button(app, "Remove source from this draft")
+    assert retained_remove.key == prefix + "_evidence_" + included.id + "_remove"
+    assert retained_remove.disabled
     assert app.session_state[draft_key] == after
