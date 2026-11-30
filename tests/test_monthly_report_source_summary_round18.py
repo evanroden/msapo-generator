@@ -77,7 +77,15 @@ def summary(monkeypatch, tmp_path):
         assert fact.source_id == source.id and fact.page == 1
         assert fact.text == wording and fact.quote == wording
         assert not fact.flags
-        reviewed.append(replace(source, facts=facts))
+        # Facts/classification are part of the scope-bound source revision.
+        # The earlier site decision cannot authorize this changed revision.
+        source = replace(source, facts=facts)
+        assert detail_problems(source, profile, period, in_report=True) == (
+            "source scope changed; review its sites",)
+        source = correct_source_details(
+            source, profile, date(2026, 9, day), profile.facilities[0].key)
+        assert not detail_problems(source, profile, period, in_report=True)
+        reviewed.append(source)
 
     reviewed = tuple(reviewed)
     facts = tuple(f for source in reviewed for f in source.facts)
