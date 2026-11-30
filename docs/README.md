@@ -1,3 +1,5 @@
+December owner acceptance (current): [OWNER_CHECK_SESSIONS_2026-12.md](OWNER_CHECK_SESSIONS_2026-12.md). November is superseded.
+
 ---
 document_type: documentation_index
 repository: evanroden/msapo-generator
