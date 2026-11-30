@@ -2198,7 +2198,22 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         _clear_images(clone)
         _set_text(clone, "")
         anchor = before if before is not None else section_ends[sec]
-        anchor.addprevious(clone)
+        if (before is None and anchor in page_plan.headings
+                and anchor.tag == qn("w:p")
+                and anchor.find(".//" + qn("w:sectPr")) is None
+                and not _is_native_divider_background(anchor, _text(anchor))):
+            # A heading-only logical section has no trailing payload anchor.
+            # Insert after its heading, not into the preceding section. Keep
+            # subsequent appended blocks in order without crossing a source
+            # node or borrowing the next section's physical page ownership.
+            tail = anchor
+            while (tail.getnext() is not None
+                   and tail.getnext() not in page_plan.source_positions
+                   and page_plan.logical_owner.get(tail.getnext()) == sec):
+                tail = tail.getnext()
+            tail.addnext(clone)
+        else:
+            anchor.addprevious(clone)
         page_plan.assigned(clone, anchor)
         return clone
 
