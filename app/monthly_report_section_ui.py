@@ -302,6 +302,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
             # rebuilt by the normal review path when the section is restored.
             plan["texts"] = dict(old.get("texts", {}))
             plan["tables"] = dict(old.get("tables", {}))
+            plan["destinations"] = dict(old.get("destinations", {}))
             if "combined_text_ids" in old:
                 plan["combined_text_ids"] = list(old["combined_text_ids"])
             if section.key == "cover":
@@ -415,6 +416,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                     if table is not None:
                         plan["tables"][item.id] = table
                         plan["selected"].append(item.id)
+                        plan["destinations"][item.id] = old.get("destinations", {}).get(item.id, item.suggested_slot)
                     continue
                 table = old.get("tables", {}).get(item.id, table)
                 if table:
@@ -431,6 +433,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                         blocking.append("Name each table column before including these records.")
                         plan["tables"][item.id] = table
                         plan["selected"].append(item.id)
+                        plan["destinations"][item.id] = old.get("destinations", {}).get(item.id, item.suggested_slot)
                         continue
                     # Headings are source content, not unique cell identities.
                     # Number only colliding display labels; keep the saved schema
@@ -453,6 +456,10 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                         blocking.append(f"A table cell still contains pricing. Choose ‘{guide.edit}’ above and remove it.")
                     plan["tables"][item.id] = table
                     plan["selected"].append(item.id)
+                    # Keep the seeded table destination (for example the scorecards
+                    # thermal capacity slot) across card rebuilds, mirroring the
+                    # pictures branch below; the import-review Continue feed reads it.
+                    plan["destinations"][item.id] = old.get("destinations", {}).get(item.id, item.suggested_slot)
             from app.monthly_report_picture_cards import review_pictures
             pictures = [i for i in items if i.kind == "image" and i.id not in kept_native]
             if (old.get("automatic") and old.get("source_sha256") == inspection.sha256
