@@ -44,9 +44,19 @@ def test_populated_headerless_table_blocks_create_and_keeps_source_rows():
     assert source.reference == "original:page:7"
 
 
-def test_second_headerless_table_is_identified_without_blocking_healthy_sibling():
+def test_width_matching_headerless_fragment_folds_without_blocking():
+    """A same-width headerless fragment is a continuation, not a defect (#1256)."""
     good = ReportTable(("Asset", "Status"), (("PUMP-01", "Open"),), "original:1")
-    bad = ReportTable((), (("BOILER-02", "Replace"),), "original:2")
+    continuation = ReportTable((), (("BOILER-02", "Replace"),), "original:2")
+    block = ResolvedBlock("capital_renewal", "This month", extra_tables=(good, continuation))
+    assert _missing(_draft(block)) == ()
+    assert block.extra_tables == (good, continuation)
+    assert good.rows == (("PUMP-01", "Open"),)
+
+
+def test_mismatched_headerless_table_is_identified_without_blocking_healthy_sibling():
+    good = ReportTable(("Asset", "Status"), (("PUMP-01", "Open"),), "original:1")
+    bad = ReportTable((), (("BOILER-02", "Replace", "urgent"),), "original:2")
     block = ResolvedBlock("capital_renewal", "This month", extra_tables=(good, bad))
     checks = _missing(_draft(block))
     assert len(checks) == 1
@@ -60,7 +70,13 @@ def test_reviewed_headings_restore_complete_word_output_without_rewriting_rows()
     raw = ReportTable((), (("BOILER-02", "Replace"),), "original:2")
     block = ResolvedBlock("capital_renewal", "This month",
                           text="Independent report note.", extra_tables=(good, raw))
-    assert _missing(_draft(block))
+    # A same-width headerless fragment renders folded into its header table.
+    assert _missing(_draft(block)) == ()
+    folded = Document(BytesIO(assemble_docx(
+        _draft(block), acknowledged_fingerprint=_draft(block).fingerprint)))
+    assert len(folded.tables) == 1
+    assert tuple(c.text for c in folded.tables[0].rows[1].cells) == ("PUMP-01", "Open")
+    assert tuple(c.text for c in folded.tables[0].rows[2].cells) == ("BOILER-02", "Replace")
     corrected = replace(raw, columns=("Asset", "Recommendation"))
     ready = _draft(replace(block, extra_tables=(good, corrected)))
     assert _missing(ready) == ()
