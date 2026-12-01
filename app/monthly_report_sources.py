@@ -121,11 +121,31 @@ def _original_candidates(profile: ReportProfile, digest: str, suffix: str) -> tu
     return tuple(candidates)
 
 
+def _pool_recovery_ok(profile: ReportProfile, digest: str) -> bool:
+    """True when this profile keeps a durable local trace of the digest.
+
+    The shared object pool is content-addressed across profiles, so an
+    ungated pool read would let one profile open another's original by hash
+    alone. Only a profile whose own tree names the digest (an import
+    retention, a prepared derivative, saved metadata) may recover bytes from
+    the pool; a foreign profile sees a missing original.
+    """
+    base = library._profile_path(profile.contract, profile.key)
+    if not base.is_dir():
+        return False
+    needle = "*" + digest.casefold() + "*"
+    return next(base.rglob(needle), None) is not None
+
+
 def _existing_original_path(profile: ReportProfile, digest: str, suffix: str) -> Path:
     """The first durable location holding this original, or the canonical one."""
     candidates = _original_candidates(profile, digest, suffix)
     for candidate in candidates:
         if candidate.is_file():
+            if candidate == candidates[-1] and len(candidates) > 1 and not _pool_recovery_ok(profile, digest):
+                # The pooled copy is a same-profile backup only; without a
+                # local trace of the digest this profile never owned it.
+                continue
             return candidate
     return candidates[0]
 
