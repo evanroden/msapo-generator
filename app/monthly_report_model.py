@@ -154,6 +154,21 @@ class ReportTable:
     reference: str = ""
 
 
+@dataclass(frozen=True)
+class LegacyContactRecovery:
+    """Contact input retained while an old picture-only page is restored.
+
+    This is deliberately not an output table.  Older drafts could hold typed
+    contact rows after replacing a source picture even though their saved Word
+    design had no table geometry.  A recovery restores a specifically chosen
+    source picture and moves the typed values here, so the normal native
+    geometry check remains authoritative for every rendered table.
+    """
+    text: str = ""
+    rows: tuple[tuple[str, ...], ...] = ()
+    tables: tuple[ReportTable, ...] = ()
+
+
 def _continuation_fold(extra_tables):
     """Fold headerless continuation fragments into their header table.
 
@@ -285,6 +300,10 @@ class ResolvedBlock:
     asset_provenance: tuple[tuple[str, tuple[str, ...]], ...] = ()
     asset_instances: tuple[AssetInstance, ...] = ()
     cover_original: CoverOriginalOccurrence | None = None
+    # A source-picture recovery keeps old typed contact input out of the
+    # output block.  It is only valid for contact_matrix and is never a
+    # substitute for native table geometry.
+    contact_recovery: LegacyContactRecovery | None = None
 
     @property
     def fingerprint(self) -> str:
@@ -298,6 +317,8 @@ class ResolvedBlock:
         value.pop("asset_provenance")
         if self.cover_original is None:
             value.pop("cover_original")
+        if self.contact_recovery is None:
+            value.pop("contact_recovery")
         # A new occurrence is a structural edit even when bytes/caption match a
         # removed image. Bind native callbacks to its incarnation while keeping
         # unchanged pre-occurrence historical fingerprints exactly compatible.
@@ -502,6 +523,8 @@ def _digest(value: object) -> str:
                 block.pop("cover_original", None)
             if not block.get("asset_instances"):
                 block.pop("asset_instances", None)
+            if block.get("contact_recovery") is None:
+                block.pop("contact_recovery", None)
         for source in record["sources"]:
             for field in ("financial_source_review", "financial_page_reviews"):
                 if not source.get(field):

@@ -21,7 +21,7 @@ import tempfile
 from app.memory import _data_dir
 from app.monthly_report_model import (
     BLOCK_SOURCES, BlockSpec, ColumnSpec, Facility, ReportDraft, ReportPeriod, ReportProfile,
-    ResolvedBlock, ReportTable, BandedWorkOrderTable, AnchoredTable, EmphasizedTable, TrainingSessionTable, OrgChartNode, ReportFollowUp, SectionSpec, ReportSource, EvidenceFact, DraftParagraph, default_sections, known_sections, layout_blocks, used_asset_references,
+    ResolvedBlock, ReportTable, BandedWorkOrderTable, AnchoredTable, EmphasizedTable, TrainingSessionTable, OrgChartNode, ReportFollowUp, SectionSpec, ReportSource, EvidenceFact, DraftParagraph, LegacyContactRecovery, default_sections, known_sections, layout_blocks, used_asset_references,
 )
 
 
@@ -263,6 +263,31 @@ def _report_table_from_dict(value: dict) -> ReportTable:
     return ReportTable(columns, rows, reference)
 
 
+def _legacy_contact_recovery_from_dict(value) -> LegacyContactRecovery | None:
+    """Load a non-rendered legacy-contact payload without widening table IO."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("Invalid saved contact recovery.")
+    text = value.get("text", "")
+    rows = value.get("rows", ())
+    tables = value.get("tables", ())
+    if (not isinstance(text, str) or not isinstance(rows, (tuple, list))
+            or not isinstance(tables, (tuple, list)) or len(rows) > 10_000
+            or len(tables) > 100):
+        raise ValueError("Invalid saved contact recovery.")
+    parsed_rows = []
+    for row in rows:
+        if not isinstance(row, (tuple, list)) or len(row) > 100:
+            raise ValueError("Invalid saved contact recovery.")
+        parsed_rows.append(tuple(str(cell) for cell in row))
+    return LegacyContactRecovery(
+        text=text,
+        rows=tuple(parsed_rows),
+        tables=tuple(_report_table_from_dict(table) for table in tables),
+    )
+
+
 def block_from_dict(value: dict) -> ResolvedBlock:
     if not isinstance(value, dict):
         raise LibraryError("Invalid saved report block.")
@@ -270,6 +295,7 @@ def block_from_dict(value: dict) -> ResolvedBlock:
         from app.monthly_report_asset_review import normalize_asset_reviews
         from app.monthly_report_model import AssetInstance
         from app.monthly_report_cover_recovery import occurrence_from_dict
+        contact_recovery = _legacy_contact_recovery_from_dict(value.get("contact_recovery"))
         instance_values = value.get("asset_instances", ())
         if (not isinstance(instance_values, (tuple, list)) or any(
                 not isinstance(item, dict) or not isinstance(item.get("key"), str) or not item["key"]
@@ -298,7 +324,11 @@ def block_from_dict(value: dict) -> ResolvedBlock:
             asset_instances=tuple(AssetInstance(
                 item["key"], item["asset"], tuple(item.get("references", ())), item.get("source_caption"))
                 for item in instance_values),
+            contact_recovery=contact_recovery,
         )
+        if (contact_recovery is not None and (block.key != "contact_matrix" or block.text
+                                              or block.rows or block.extra_tables)):
+            raise ValueError("Invalid saved contact recovery.")
         # Only migrate actual legacy approvals while their old content digest
         # is still exact. Unreviewed historical blocks stay unchanged on read.
         return (normalize_asset_reviews(block) if block.client_reviewed_fingerprint == block.fingerprint

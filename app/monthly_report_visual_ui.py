@@ -743,9 +743,19 @@ def edit_contacts(draft, spec, block, prefix, assets, field, *, show_preview=Tru
                     width="stretch",
                 )
     changed = _contact_table_block(block, updated, has_primary)
-    if changed == block:
-        return block
-    return preserve_asset_reviews(block, replace(changed, source="This month", reviewed_fingerprint="", client_reviewed_fingerprint=""))
+    result = (block if changed == block else preserve_asset_reviews(
+        block, replace(changed, source="This month", reviewed_fingerprint="", client_reviewed_fingerprint="")))
+    # A pre-#1174 picture-only draft may contain a contact table that the
+    # native writer correctly refuses.  Recovery restores an explicitly
+    # chosen source picture and moves the input out of the rendered block; it
+    # never teaches the generic writer to invent geometry.
+    from app.monthly_report_contact_recovery import render_legacy_contact_recovery
+    recovery_draft = replace(draft, blocks=tuple(result if item.key == result.key else item
+                                                  for item in draft.blocks))
+    restored = render_legacy_contact_recovery(recovery_draft, result, p, assets)
+    if restored != result:
+        _install(draft, prefix, restored, clear=p + "_table_")
+    return result
 
 
 def _queue_photo_action(key, request):
