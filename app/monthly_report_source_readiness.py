@@ -91,6 +91,8 @@ def gating_reading_notices(profile, source):
 
     Stored records are immutable, so a hyperlink-only notice recorded by an
     older reader clears only by re-reading the original's relationship parts.
+    The original is resolved across every durable location (library, import
+    retention, pool); when it cannot be read the notices stay blocking.
     """
     parts = None
     if source.suffix == ".docx" and any(_EXTERNAL_RELS_NOTICE.match(notice) for notice in source.notices):
@@ -98,7 +100,7 @@ def gating_reading_notices(profile, source):
             from app import monthly_report_sources as sources
             from app.monthly_report_import import unfetched_external_content_parts
             parts = unfetched_external_content_parts(
-                sources._path(profile, source.sha256, source.suffix))
+                sources._existing_original_path(profile, source.sha256, source.suffix))
         except (ValueError, OSError):
             parts = None
     return unresolved_reading_notices(source, unfetched_content_parts=parts)
