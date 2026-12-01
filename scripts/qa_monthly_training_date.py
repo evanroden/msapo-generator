@@ -428,6 +428,43 @@ def reference_scroll_plan(before, observed):
                        "desired-reachable")}
 
 
+LAYOUT_QUIESCENCE = """()=>{
+  const root=document.scrollingElement;
+  const main=document.querySelector('[data-testid="stMain"]');
+  const key='__qaReferenceLayoutQuiescence';
+  const now=performance.now();
+  const sample={at:now,rootScrollHeight:root?root.scrollHeight:null,
+    mainScrollHeight:main?main.scrollHeight:null,
+    fonts:document.fonts?document.fonts.status:null,
+    animations:document.getAnimations?document.getAnimations().filter(a=>a.playState==='running').length:0};
+  const state=window[key]||(window[key]={samples:[],stableSince:null});
+  state.samples.push(sample);
+  if(state.samples.length>200) state.samples.shift();
+  const prev=state.samples[state.samples.length-2];
+  const settled=prev&&sample.fonts==='loaded'&&sample.animations===0&&
+    sample.rootScrollHeight===prev.rootScrollHeight&&
+    sample.mainScrollHeight===prev.mainScrollHeight;
+  state.stableSince=settled?(state.stableSince??prev.at):null;
+  return settled&&(now-state.stableSince)>=150;
+}"""
+
+
+def wait_for_reference_layout_quiescence(page, live, phase):
+    """Measure and wheel only after late content can no longer move the reference.
+
+    The native participant area can keep mounting after the opening wait
+    finishes; one observed run grew the root scrollHeight 1550 to 1635 after
+    the scroll plan snapshot, leaving the reference 65 px from any reachable
+    target. Samples are retained as evidence either way.
+    """
+    live.EVIDENCE["phase"] = phase
+    try:
+        page.wait_for_function(LAYOUT_QUIESCENCE, timeout=5000)
+    finally:
+        live.EVIDENCE[phase.replace("-", "_")] = page.evaluate(
+            "()=>window.__qaReferenceLayoutQuiescence||null")
+
+
 def exercise_participant_reference(browser_type, engine):
     """One independent production-widget reference, never an acceptance substitute."""
     live.ROOT = OUT / "native-participant-reference" / engine
@@ -489,13 +526,17 @@ def exercise_participant_reference(browser_type, engine):
         # that reachable native origin, explicitly recorded rather than claiming780.
         # Geometry at the native error itself was not independently recorded.
         # No spacer, viewport event, refinding after typing or rescue gesture.
+        wait_for_reference_layout_quiescence(page, live, "wait-reference-layout-quiescence-before-positioning")
         live.EVIDENCE["reference_position_before_wheel"] = reference_position_observation(original_input)
         plan = reference_scroll_plan(before, live.EVIDENCE["reference_position_before_wheel"])
         live.EVIDENCE["reference_scroll_plan"] = plan
         live.EVIDENCE["reference_wheel_delta"] = plan["wheel_delta"]
+        live.EVIDENCE["phase"] = "reference-scroll-positioning"
         try:
             page.mouse.move(before["x"] + before["width"] / 2, 400)
             page.mouse.wheel(0, plan["wheel_delta"])
+            wait_for_reference_layout_quiescence(page, live, "wait-reference-layout-quiescence-after-wheel")
+            live.EVIDENCE["phase"] = "reference-scroll-positioning"
             page.wait_for_function("""({input,target})=>input.isConnected&&Math.abs(input.getBoundingClientRect().top-target)<=1""",
                                    arg={"input": original_input, "target": plan["target_top"]}, timeout=5000)
         finally:
