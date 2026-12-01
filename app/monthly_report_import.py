@@ -272,10 +272,13 @@ def _relations(archive: ZipFile, part: str) -> dict[str, tuple[str, str]]:
 
 
 def unfetched_external_content_parts(path):
-    """Word parts whose unfetched external relationships may carry content.
+    """Word parts whose unfetched relationships may have lost content.
 
-    External hyperlinks carry no package content; linked images, objects and
-    other external payloads were never fetched and may be missing content.
+    Mirrors the reader's notice predicate exactly: every non-hyperlink
+    relationship whose resolved target is empty, whether TargetMode=external
+    or an unsafe internal target (traversal, scheme, backslash, null). An
+    unsafe internal image relationship is as much missing content as an
+    unfetched external one. External hyperlinks carry no package content.
     Reads only the small relationship parts, never the document body.
     """
     parts = set()
@@ -283,17 +286,17 @@ def unfetched_external_content_parts(path):
         for name in archive.namelist():
             if not name.endswith(".rels"):
                 continue
+            # word/_rels/document.xml.rels -> word/document.xml
+            owner = posixpath.join(posixpath.dirname(posixpath.dirname(name)),
+                                   posixpath.basename(name)[:-len(".rels")])
             with archive.open(name) as raw:
                 root = parse_xml_stream(raw).getroot()
             for rel in root:
-                if rel.get("TargetMode", "").lower() != "external":
-                    continue
                 if rel.get("Type", "").rsplit("/", 1)[-1] == "hyperlink":
                     continue
-                # word/_rels/document.xml.rels -> word/document.xml
-                owner = posixpath.join(posixpath.dirname(posixpath.dirname(name)),
-                                       posixpath.basename(name)[:-len(".rels")])
-                parts.add(owner)
+                if (rel.get("TargetMode", "").lower() == "external"
+                        or not _resolve(owner, rel.get("Target", ""))):
+                    parts.add(owner)
     return frozenset(parts)
 
 
