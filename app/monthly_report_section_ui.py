@@ -192,6 +192,22 @@ def _explicit_quote_price_risk(section, inspection):
                for item in section.items)
 
 
+def accepted_thermal_capacity_tables(plans):
+    """Tables accepted into the thermal capacity slot for the Continue feed.
+
+    A section left out of the report keeps its reviewed tables dormant so a
+    later restore can pick them up again, and a table missing from the
+    section's selection is a deliberate exclusion. Only an included section's
+    explicitly selected tables may feed the reusable capacity store.
+    """
+    return tuple(
+        (item_id, table) for plan in plans.values()
+        if not plan.get("omit")
+        for item_id, table in plan.get("tables", {}).items()
+        if item_id in plan.get("selected", ())
+        and plan.get("destinations", {}).get(item_id) == "thermal_capacity")
+
+
 def _section_card(section, path, inspection, period, prefix, field, plans, first, *, cover_photo_ids=(),
                   cover_design_available=False, source_name="Uploaded Word report", source_view=None, profile=None,
                   independent_template=False, native_art_size_limited=False):
@@ -302,6 +318,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
             # rebuilt by the normal review path when the section is restored.
             plan["texts"] = dict(old.get("texts", {}))
             plan["tables"] = dict(old.get("tables", {}))
+            plan["destinations"] = dict(old.get("destinations", {}))
             if "combined_text_ids" in old:
                 plan["combined_text_ids"] = list(old["combined_text_ids"])
             if section.key == "cover":
@@ -415,6 +432,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                     if table is not None:
                         plan["tables"][item.id] = table
                         plan["selected"].append(item.id)
+                        plan["destinations"][item.id] = old.get("destinations", {}).get(item.id, item.suggested_slot)
                     continue
                 table = old.get("tables", {}).get(item.id, table)
                 if table:
@@ -431,6 +449,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                         blocking.append("Name each table column before including these records.")
                         plan["tables"][item.id] = table
                         plan["selected"].append(item.id)
+                        plan["destinations"][item.id] = old.get("destinations", {}).get(item.id, item.suggested_slot)
                         continue
                     # Headings are source content, not unique cell identities.
                     # Number only colliding display labels; keep the saved schema
@@ -453,6 +472,10 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                         blocking.append(f"A table cell still contains pricing. Choose ‘{guide.edit}’ above and remove it.")
                     plan["tables"][item.id] = table
                     plan["selected"].append(item.id)
+                    # Keep the seeded table destination (for example the scorecards
+                    # thermal capacity slot) across card rebuilds, mirroring the
+                    # pictures branch below; the import-review Continue feed reads it.
+                    plan["destinations"][item.id] = old.get("destinations", {}).get(item.id, item.suggested_slot)
             from app.monthly_report_picture_cards import review_pictures
             pictures = [i for i in items if i.kind == "image" and i.id not in kept_native]
             if (old.get("automatic") and old.get("source_sha256") == inspection.sha256
@@ -1741,10 +1764,7 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 # behind: the draft block refreshes from an unsaved preview of
                 # the fill here, and the durable publish runs only after
                 # save_report_setup succeeds below.
-                thermal_tables = tuple(
-                    (item_id, table) for plan in plans.values()
-                    for item_id, table in plan.get("tables", {}).items()
-                    if plan.get("destinations", {}).get(item_id) == "thermal_capacity")
+                thermal_tables = accepted_thermal_capacity_tables(plans)
                 from app import monthly_report_capacity as capacity
                 feed_allowed = bool(thermal_tables) and capacity.import_feed_allowed(analysis, inspection, actor)
                 capacity_entries, capacity_source = (), None
