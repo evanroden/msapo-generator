@@ -428,10 +428,10 @@ def reference_scroll_plan(before, observed):
                        "desired-reachable")}
 
 
-LAYOUT_QUIESCENCE = """()=>{
+LAYOUT_QUIESCENCE = """phase=>{
   const root=document.scrollingElement;
   const main=document.querySelector('[data-testid="stMain"]');
-  const key='__qaReferenceLayoutQuiescence';
+  const key='__qaReferenceLayoutQuiescence_'+phase;
   const now=performance.now();
   const sample={at:now,rootScrollHeight:root?root.scrollHeight:null,
     mainScrollHeight:main?main.scrollHeight:null,
@@ -445,7 +445,9 @@ LAYOUT_QUIESCENCE = """()=>{
     sample.rootScrollHeight===prev.rootScrollHeight&&
     sample.mainScrollHeight===prev.mainScrollHeight;
   state.stableSince=settled?(state.stableSince??prev.at):null;
-  return settled&&(now-state.stableSince)>=150;
+  // Late widget mounts were observed ~290 ms after the opening wait; a
+  // shorter quiet window can still snapshot a moving layout.
+  return settled&&(now-state.stableSince)>=500;
 }"""
 
 
@@ -459,10 +461,10 @@ def wait_for_reference_layout_quiescence(page, live, phase):
     """
     live.EVIDENCE["phase"] = phase
     try:
-        page.wait_for_function(LAYOUT_QUIESCENCE, timeout=5000)
+        page.wait_for_function(LAYOUT_QUIESCENCE, arg=phase, timeout=5000)
     finally:
         live.EVIDENCE[phase.replace("-", "_")] = page.evaluate(
-            "()=>window.__qaReferenceLayoutQuiescence||null")
+            "(key)=>window[key]||null", arg="__qaReferenceLayoutQuiescence_" + phase)
 
 
 def exercise_participant_reference(browser_type, engine):
@@ -519,14 +521,16 @@ def exercise_participant_reference(browser_type, engine):
         page.wait_for_function(REFERENCE_FORM_READY, arg=original_input, timeout=5000)
         live.EVIDENCE["reference_form_opening_finished"] = original_input.evaluate(REFERENCE_FORM_READY)
         assert live.EVIDENCE["reference_form_opening_finished"]
-        before = field.bounding_box()
-        assert before is not None
         # Prefer the later screenshot's top~780 where native scroll bounds
         # permit it. WebKit can already start above780 at scrollTop0: retain
         # that reachable native origin, explicitly recorded rather than claiming780.
         # Geometry at the native error itself was not independently recorded.
         # No spacer, viewport event, refinding after typing or rescue gesture.
+        # Measure nothing until the layout is quiet: a snapshot taken before
+        # the wait keeps stale geometry and fails the drift assertion later.
         wait_for_reference_layout_quiescence(page, live, "wait-reference-layout-quiescence-before-positioning")
+        before = field.bounding_box()
+        assert before is not None
         live.EVIDENCE["reference_position_before_wheel"] = reference_position_observation(original_input)
         plan = reference_scroll_plan(before, live.EVIDENCE["reference_position_before_wheel"])
         live.EVIDENCE["reference_scroll_plan"] = plan
