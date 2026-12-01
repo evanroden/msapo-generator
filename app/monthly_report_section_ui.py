@@ -192,6 +192,22 @@ def _explicit_quote_price_risk(section, inspection):
                for item in section.items)
 
 
+def accepted_thermal_capacity_tables(plans):
+    """Tables accepted into the thermal capacity slot for the Continue feed.
+
+    A section left out of the report keeps its reviewed tables dormant so a
+    later restore can pick them up again, and a table missing from the
+    section's selection is a deliberate exclusion. Only an included section's
+    explicitly selected tables may feed the reusable capacity store.
+    """
+    return tuple(
+        (item_id, table) for plan in plans.values()
+        if not plan.get("omit")
+        for item_id, table in plan.get("tables", {}).items()
+        if item_id in plan.get("selected", ())
+        and plan.get("destinations", {}).get(item_id) == "thermal_capacity")
+
+
 def _section_card(section, path, inspection, period, prefix, field, plans, first, *, cover_photo_ids=(),
                   cover_design_available=False, source_name="Uploaded Word report", source_view=None, profile=None,
                   independent_template=False, native_art_size_limited=False):
@@ -1748,10 +1764,7 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 # behind: the draft block refreshes from an unsaved preview of
                 # the fill here, and the durable publish runs only after
                 # save_report_setup succeeds below.
-                thermal_tables = tuple(
-                    (item_id, table) for plan in plans.values()
-                    for item_id, table in plan.get("tables", {}).items()
-                    if plan.get("destinations", {}).get(item_id) == "thermal_capacity")
+                thermal_tables = accepted_thermal_capacity_tables(plans)
                 from app import monthly_report_capacity as capacity
                 feed_allowed = bool(thermal_tables) and capacity.import_feed_allowed(analysis, inspection, actor)
                 capacity_entries, capacity_source = (), None
