@@ -226,13 +226,15 @@ def _contains_narrative_fragment(text: str, fragment: str) -> bool:
 def _new_extra_tables(existing, incoming):
     """Incoming tables not already carried, by content or by source item.
 
-    A table keeps its source reference when headings are added to it (for
-    example positional headings on a headerless continuation). Appending the
-    original beside the edited copy would carry that source item twice.
+    A table keeps its source reference and rows when headings are added to
+    it (for example positional headings on a headerless continuation).
+    Appending the original beside the edited copy would carry that source
+    item twice. A table with the same reference but different rows is a
+    distinct edit and stays on the generic merge path.
     """
-    carried = {t.reference for t in existing.extra_tables if t.reference}
+    carried = {(t.reference, t.rows) for t in existing.extra_tables if t.reference}
     return tuple(t for t in incoming.extra_tables
-                 if t not in existing.extra_tables and not (t.reference and t.reference in carried))
+                 if t not in existing.extra_tables and (t.reference, t.rows) not in carried)
 
 
 def merge_blocks(existing: ResolvedBlock | None, incoming: ResolvedBlock) -> ResolvedBlock:
