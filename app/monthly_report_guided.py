@@ -1456,6 +1456,8 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         return
     profiles = library.list_profiles(contract)
     completed_setup = st.session_state.pop("report_setup_done", None)
+    from app.monthly_report_capacity_ui import render_pending_feed_notice
+    render_pending_feed_notice()
     remembered = last_profile if last_contract == contract else ""
     returning = any(p.key == remembered for p in profiles) and not completed_setup
     suggested_sites = ()

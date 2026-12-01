@@ -1768,6 +1768,7 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 from app import monthly_report_capacity as capacity
                 feed_allowed = bool(thermal_tables) and capacity.import_feed_allowed(analysis, inspection, actor)
                 capacity_entries, capacity_source = (), None
+                capacity_feed_notice = None
                 if feed_allowed:
                     try:
                         capacity_source = ReportSource(id="", filename=Path(path).name,
@@ -1790,7 +1791,7 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                                 draft = replace(draft, blocks=content)
                     except (ValueError, OSError) as capacity_exc:
                         feed_allowed = False
-                        st.info("The reusable thermal capacity was not updated: " + str(capacity_exc))
+                        capacity_feed_notice = "The reusable thermal capacity was not updated: " + str(capacity_exc)
                 review = {"sha256": inspection.sha256, "intent": intent, "period": period.key, "image_review_scope": p,
                           "inferred_source": asdict(analysis),
                           "items": [asdict(i) for i in inspection.items],
@@ -1803,6 +1804,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 review["section_plans"] = [dict(plan, tables={k: asdict(v) for k, v in plan.get("tables", {}).items()}) for plan in review["section_plans"]]
                 if decisions:
                     review["single_image_replacements"] = dict(decisions)
+                if capacity_feed_notice:
+                    review["capacity_feed_notice"] = capacity_feed_notice
                 guard = snapshot_guard(profile, period, current.revision if current else 0,
                                        current.draft.fingerprint if current else "") if decisions else nullcontext()
                 def commit_import():
@@ -1815,11 +1818,17 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                         _, unmatched, capacity_error = capacity.publish_first_fill_after_save(
                             profile, capacity_entries, capacity_source, actor=actor, save=commit_import)
                         if capacity_error:
-                            st.info("The reusable thermal capacity was not updated: " + capacity_error)
+                            capacity_feed_notice = "The reusable thermal capacity was not updated: " + capacity_error
                         elif unmatched:
-                            st.info(f"{unmatched} capacity row(s) had no matched site; they were not copied to the reusable store. Add them in Monthly Scorecards.")
+                            capacity_feed_notice = (f"{unmatched} capacity row(s) had no matched site; they were not copied "
+                                                    "to the reusable store. Add them in Monthly Scorecards.")
                     else:
                         commit_import()
+                if capacity_feed_notice:
+                    # st.rerun() below discards a transient st.info, which would
+                    # hide genuine capacity loss. Carry the notice to the
+                    # post-save render, which shows it once as a warning.
+                    st.session_state["report_capacity_feed_notice"] = capacity_feed_notice
                 decisions.clear()
                 st.session_state[incarnation_key] = uuid4().hex
                 st.session_state["report_resume_import"] = (contract, profile.key, period.key)
