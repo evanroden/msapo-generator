@@ -271,6 +271,32 @@ def _relations(archive: ZipFile, part: str) -> dict[str, tuple[str, str]]:
     return result
 
 
+def unfetched_external_content_parts(path):
+    """Word parts whose unfetched external relationships may carry content.
+
+    External hyperlinks carry no package content; linked images, objects and
+    other external payloads were never fetched and may be missing content.
+    Reads only the small relationship parts, never the document body.
+    """
+    parts = set()
+    with ZipFile(path) as archive:
+        for name in archive.namelist():
+            if not name.endswith(".rels"):
+                continue
+            with archive.open(name) as raw:
+                root = parse_xml_stream(raw).getroot()
+            for rel in root:
+                if rel.get("TargetMode", "").lower() != "external":
+                    continue
+                if rel.get("Type", "").rsplit("/", 1)[-1] == "hyperlink":
+                    continue
+                # word/_rels/document.xml.rels -> word/document.xml
+                owner = posixpath.join(posixpath.dirname(posixpath.dirname(name)),
+                                       posixpath.basename(name)[:-len(".rels")])
+                parts.add(owner)
+    return frozenset(parts)
+
+
 def _controlled_children(parent, target):
     """Direct Word table/row/cell children, including simple SDT containers.
 
@@ -757,7 +783,11 @@ def inspect_docx(path: Path) -> DocxInspection:
                 notices.append(f"{len(risky)} embedded object/macro parts were not opened or executed.")
             for part in parts:
                 relations = _relations(archive, part)
-                external = sum(not target for target, _ in relations.values())
+                # External hyperlinks carry no package content. Only linked
+                # payloads (images, objects) were never fetched and may be
+                # missing content, so only they raise a reading notice.
+                external = sum(not target and kind.rsplit("/", 1)[-1] != "hyperlink"
+                               for target, kind in relations.values())
                 if external:
                     notices.append(f"{part}: {external} external or unsafe relationships were not fetched.")
                 stack, position, nodes = [], 0, 0
