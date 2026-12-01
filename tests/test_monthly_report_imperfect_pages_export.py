@@ -161,6 +161,9 @@ def test_step6_selected_pages_all_reach_output(tmp_path, monkeypatch):
     from app.monthly_report_source_details import correct_source_details
 
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    # This case models an unread image-only scan, irrespective of whether
+    # the test machine happens to provide a local OCR executable.
+    monkeypatch.setattr(sources.pdf_reader, "_ocr_image", lambda *_args, **_kwargs: "")
     with isolated("e" * 32):
         draft = fixture.prepare("prefill")
         profile = fixture.profile()
