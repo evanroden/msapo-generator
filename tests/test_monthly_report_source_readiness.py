@@ -257,17 +257,21 @@ def test_unfetched_external_content_parts_distinguish_hyperlinks(tmp_path):
     rels_name = "word/_rels/document.xml.rels"
     with zipfile.ZipFile(path) as packed:
         entries = {name: packed.read(name) for name in packed.namelist()}
+    original_rels = entries[rels_name]
     hyperlink = ('<Relationship Id="rIdSynHyper"'
                  ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"'
                  ' Target="https://example.invalid" TargetMode="external"/>')
     image = ('<Relationship Id="rIdSynImage"'
              ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"'
              ' Target="https://example.invalid/synthetic.png" TargetMode="external"/>')
+    unsafe_internal = ('<Relationship Id="rIdSynUnsafe"'
+                       ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"'
+                       ' Target="../../outside.png"/>')
 
     def rewritten(extra_rels):
         with zipfile.ZipFile(path) as packed:
             current = {name: packed.read(name) for name in packed.namelist()}
-        current[rels_name] = current[rels_name].decode().replace(
+        current[rels_name] = original_rels.decode().replace(
             "</Relationships>", extra_rels + "</Relationships>").encode()
         with zipfile.ZipFile(path, "w") as replaced:
             for name, data in current.items():
@@ -279,6 +283,11 @@ def test_unfetched_external_content_parts_distinguish_hyperlinks(tmp_path):
     assert not any("were not fetched" in notice for notice in inspect_docx(path).notices)
     # An unfetched external image may be missing content: notice and part.
     rewritten(image)
+    assert unfetched_external_content_parts(path) == frozenset({"word/document.xml"})
+    assert any("were not fetched" in notice for notice in inspect_docx(path).notices)
+    # An unsafe internal image target is missing content exactly like an
+    # unfetched external one: the gate must never clear it.
+    rewritten(unsafe_internal)
     assert unfetched_external_content_parts(path) == frozenset({"word/document.xml"})
     assert any("were not fetched" in notice for notice in inspect_docx(path).notices)
 
