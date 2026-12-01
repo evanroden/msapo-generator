@@ -3,6 +3,8 @@ from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
+from app.monthly_report_section_ui import accepted_thermal_capacity_tables
+
 
 SCRIPT = '''
 import streamlit as st
@@ -31,13 +33,6 @@ _section_card(section, Path("synthetic.docx"), None, ReportPeriod(2026, 9),
 '''
 
 
-def thermal_tables(plans):
-    # The exact extraction the import-review Continue handler performs.
-    return tuple((item_id, table) for plan in plans.values()
-                 for item_id, table in plan.get("tables", {}).items()
-                 if plan.get("destinations", {}).get(item_id) == "thermal_capacity")
-
-
 def test_card_review_preserves_thermal_capacity_table_destination(monkeypatch, tmp_path):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     app = AppTest.from_string(SCRIPT, default_timeout=20).run()
@@ -45,7 +40,8 @@ def test_card_review_preserves_thermal_capacity_table_destination(monkeypatch, t
     plan = app.session_state["plans"]["scorecards"]
     assert "cap_table" in plan["tables"]
     assert plan["destinations"].get("cap_table") == "thermal_capacity"
-    found = thermal_tables(app.session_state["plans"])
+    # The same production extraction the import-review Continue handler runs.
+    found = accepted_thermal_capacity_tables(app.session_state["plans"])
     assert [item_id for item_id, _ in found] == ["cap_table"]
 
 
@@ -56,13 +52,28 @@ def test_newly_included_table_falls_back_to_suggested_slot(monkeypatch, tmp_path
     assert not app.exception
     plan = app.session_state["plans"]["scorecards"]
     assert plan["destinations"].get("cap_table") == "thermal_capacity"
+    found = accepted_thermal_capacity_tables(app.session_state["plans"])
+    assert [item_id for item_id, _ in found] == ["cap_table"]
 
 
-def test_omitted_section_keeps_dormant_table_destinations(monkeypatch, tmp_path):
+def test_omitted_section_keeps_dormant_tables_out_of_the_feed(monkeypatch, tmp_path):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     script = SCRIPT.replace('"action": "Keep and review"', '"action": "Leave this section out"')
     app = AppTest.from_string(script, default_timeout=20).run()
     assert not app.exception
     plan = app.session_state["plans"]["scorecards"]
+    # Leaving the section out keeps its reviewed table and destination dormant
+    # for a later restore, but the Continue feed must not consume them.
     assert plan["omit"]
     assert plan["destinations"].get("cap_table") == "thermal_capacity"
+    assert accepted_thermal_capacity_tables(app.session_state["plans"]) == ()
+
+
+def test_unselected_table_never_feeds_even_with_a_thermal_destination():
+    # A table whose destination survived while it is not explicitly selected
+    # is a deliberate exclusion, not a feed candidate.
+    plans = {"scorecards": {"key": "scorecards", "omit": False,
+                            "selected": [],
+                            "tables": {"cap_table": object()},
+                            "destinations": {"cap_table": "thermal_capacity"}}}
+    assert accepted_thermal_capacity_tables(plans) == ()
