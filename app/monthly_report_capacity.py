@@ -335,9 +335,9 @@ def _docx_tables(profile, source):
     items between tables supply only the following table's title/site context.
     """
     from app.monthly_report_import import inspect_docx
-    from app.monthly_report_sources import _path
+    from app.monthly_report_sources import _existing_original_path
     try:
-        inspected = inspect_docx(_path(profile, source.sha256, source.suffix))
+        inspected = inspect_docx(_existing_original_path(profile, source.sha256, source.suffix))
     except (ImportError, OSError, ValueError):
         return ()
     found, headings = [], []
