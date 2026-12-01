@@ -1806,7 +1806,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 capacity_entries, capacity_source = (), None
                 if feed_allowed:
                     try:
-                        capacity_source = ReportSource(id="", filename=Path(path).name,
+                        uploaded_filename = st.session_state.get(prefix + "_uploaded_filename", Path(path).name)
+                        capacity_source = ReportSource(id="", filename=Path(str(uploaded_filename)).name,
                                                        sha256=inspection.sha256, suffix=Path(path).suffix.lower())
                         scorecards_title = next((s.title for s in known_sections() if s.key == "scorecards"),
                                                 "Monthly Scorecards")
@@ -1849,7 +1850,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     if feed_allowed:
                         # Only a durable accepted save may publish standing capacity.
                         _, unmatched, capacity_error = capacity.publish_first_fill_after_save(
-                            profile, capacity_entries, capacity_source, actor=actor, save=commit_import)
+                            profile, capacity_entries, capacity_source, actor=actor, save=commit_import,
+                            source_path=lambda: library.imported_original(profile.contract, profile.key))
                         if capacity_error:
                             st.info("The reusable thermal capacity was not updated: " + capacity_error)
                         elif unmatched:

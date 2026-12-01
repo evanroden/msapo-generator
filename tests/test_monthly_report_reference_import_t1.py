@@ -16,7 +16,15 @@ from app import monthly_report_section_ui as section_ui
 from app.monthly_report_asset_review import approve_all_assets
 from app.monthly_report_capital_master import load_capital_master, select_capital
 from app.monthly_report_docx import assemble_docx
-from app.monthly_report_model import EmphasizedTable, Facility, ReportPeriod, ReportProfile
+from app.monthly_report_model import (
+    EmphasizedTable,
+    Facility,
+    ReportDraft,
+    ReportPeriod,
+    ReportProfile,
+    ResolvedBlock,
+    default_sections,
+)
 from app.monthly_report_setup import new_month_draft
 from app.monthly_report_site_catalog import site_options
 from scripts.qa_reference_report_fixture import (
@@ -85,6 +93,56 @@ def _save(app):
     assert not app.exception
     assert not app.error
     return library.load_imported_draft(profile().contract, profile().key)
+
+
+def _approve_reference_capacity_through_normal_uploader(monkeypatch, source):
+    """Exercise the ordinary capacity picker before the Starting Report path."""
+    from app import monthly_report_capacity_ui as capacity_ui
+
+    original_picker = capacity_ui.st.file_uploader
+    native_inspection = capacity_ui.capacity.inspect_capacity
+
+    def picker(label, *args, **kwargs):
+        if label == "Thermal capacity file":
+            return _uploaded(source)
+        return original_picker(label, *args, **kwargs)
+
+    def inspected_without_unrelated_picture_pages(*args, **kwargs):
+        # The fixture's non-capacity diagrams are genuine, but are irrelevant
+        # to the native capacity tables already parsed from this same DOCX.
+        # Keep the ordinary uploader/approval flow entirely local rather than
+        # invoking the external document reader in a test.
+        return replace(native_inspection(*args, **kwargs), pending_pages=())
+
+    monkeypatch.setattr(capacity_ui.st, "file_uploader", picker)
+    monkeypatch.setattr(capacity_ui.capacity, "inspect_capacity", inspected_without_unrelated_picture_pages)
+    app = AppTest.from_string(
+        '''
+import streamlit as st
+from app.monthly_report_capacity_ui import render_capacity
+
+def field(key, value):
+    st.session_state.setdefault(key, value)
+    return key
+
+draft = st.session_state["capacity_draft"]
+block = next(block for block in draft.blocks if block.key == "thermal_capacity")
+draft, block = render_capacity(draft, block, "reference_capacity", field)
+st.session_state["capacity_draft"] = draft
+st.session_state["capacity_block"] = block
+''',
+        default_timeout=45,
+    )
+    app.session_state["capacity_draft"] = ReportDraft(
+        profile(), PERIOD, "Synthetic Operator", default_sections(),
+        (ResolvedBlock("thermal_capacity", "Library"),),
+    )
+    app.run()
+    assert not app.exception
+    assert not app.error
+    state = capacity.load_capacity(CONTRACT)
+    assert state is not None and state.revision == 1
+    return state
 
 
 def _block(draft, key):
@@ -259,6 +317,78 @@ def test_reference_capacity_first_fill_never_replaces_a_saved_measurement(monkey
             source_filename=source.name, expected_revision=state.revision - 1,
         )
     assert capacity.load_capacity(CONTRACT) == state
+
+
+def test_normal_capacity_approval_then_starting_report_keeps_one_contract_version(
+        monkeypatch, tmp_path):
+    """The same verified DOCX must not create a second standing measurement set."""
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    source = build_reference_report(tmp_path / "cedar-valley-reference.docx")
+    approved = _approve_reference_capacity_through_normal_uploader(monkeypatch, source)
+
+    imported = _save(_start_reference(monkeypatch, tmp_path, source))
+
+    current = capacity.load_capacity(CONTRACT)
+    assert current == approved
+    original = library.imported_original(CONTRACT, profile().key)
+    assert capacity.persist_reference_capacity(
+        imported, source_path=original, source_sha=imported.profile.imported_from,
+        source_filename=source.name, expected_revision=current.revision,
+    ) == approved
+    assert capacity.load_capacity(CONTRACT) == approved
+    comparison = capacity.capacity_block(profile(), current)
+    assert comparison is not None
+    observed = Counter(
+        (row[table.columns.index("Facility")], row[table.columns.index("Service")])
+        for table in comparison.extra_tables for row in table.rows
+    )
+    assert observed == Counter({
+        (NORTH, "Steam"): 1,
+        (SOUTH, "Steam"): 1,
+        (NORTH, "Chilled water"): 1,
+        (SOUTH, "Chilled water"): 1,
+    })
+
+
+def test_scorecard_utility_table_never_becomes_reusable_thermal_capacity(monkeypatch, tmp_path):
+    """A native electricity table remains report content, never contract capacity."""
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    source = build_reference_report(tmp_path / "cedar-valley-reference.docx")
+    document = Document(source)
+    utility = document.add_table(rows=3, cols=3)
+    for row, values in zip(utility.rows, (
+        ("Facility", "Month", "Electricity consumption (kWh)"),
+        (NORTH, "September 2026", "12000"),
+        (SOUTH, "September 2026", "9500"),
+    )):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    next(paragraph for paragraph in document.paragraphs
+         if paragraph.text == "4 MBCx Reports")._p.addprevious(utility._tbl)
+    document.save(source)
+
+    imported = _save(_start_reference(monkeypatch, tmp_path, source))
+    imported_capacity = _block(imported, "thermal_capacity")
+    assert any("Electricity consumption (kWh)" in table.columns
+               for table in imported_capacity.extra_tables)
+
+    state = capacity.load_capacity(CONTRACT)
+    assert state is not None
+    assert not any("Electricity consumption (kWh)" in table.columns for table in state.tables)
+    original = library.imported_original(CONTRACT, profile().key)
+    assert capacity.persist_reference_capacity(
+        imported, source_path=original, source_sha=imported.profile.imported_from,
+        source_filename=source.name, expected_revision=state.revision,
+    ) == state
+    assert capacity.load_capacity(CONTRACT) == state
+    later = capacity.capacity_block(
+        ReportProfile(CONTRACT, "cedar-north-next", NORTH,
+                      (Facility("cedar-north", NORTH),)),
+        state,
+    )
+    assert later is not None
+    assert not any("Electricity consumption (kWh)" in table.columns
+                   for table in later.extra_tables)
 
 
 def test_reference_report_standing_items_survive_reopen_rollover_and_word_output(monkeypatch, tmp_path):

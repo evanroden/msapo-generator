@@ -201,19 +201,30 @@ def _two_level_header(columns, rows, site_column, suffix):
     return tuple(result), rows[1:]
 
 
+def _thermal_content(title, columns, rows):
+    """Whether an observed table contains thermal-capacity evidence.
+
+    A table's destination alone is never thermal evidence.  Both the ordinary
+    uploader and accepted Starting Report promotion use this exact semantic
+    gate before a table can enter the reusable contract store.
+    """
+    values = (str(title), *(str(column) for column in columns),
+              *(" ".join(str(cell) for cell in row) for row in rows[:20]))
+    return bool(rows and not _CAPITAL_RENEWAL.search(str(title))
+                and _THERMAL.search(" ".join(values)))
+
+
 def _candidate(table, source, page, facilities, context=""):
     # A capital recommendation can mention a steam valve or chiller.  That
     # does not turn its native Section 9 table into a thermal measurement;
     # importing it here would create a contract-wide capacity record from the
     # wrong report block.  Keep it solely in Capital Renewal's own importer.
-    if _CAPITAL_RENEWAL.search(table.name):
-        return None
     records = _table_records(table)
     # Workbooks often start with a report title/date above the real headings.
     header = _header_row(records)
     columns = tuple(str(c).strip() for c in records[header])
     rows = tuple(tuple(str(c).strip() for c in row) for row in records[header + 1:] if any(str(c).strip() for c in row))
-    if not rows or not _THERMAL.search(" ".join((table.name, *columns, *(" ".join(row) for row in rows[:20])))):
+    if not _thermal_content(table.name, columns, rows):
         return None
     width = max(len(columns), max(map(len, rows), default=0))
     columns += ("",) * (width - len(columns))
@@ -280,7 +291,7 @@ def _matched_import_tables(entries, source, facilities):
     return tuple(table for table in matched if table.rows), unmatched
 
 
-def first_fill_from_import(profile, entries, source, *, actor):
+def first_fill_from_import(profile, entries, source, *, actor, source_path=None):
     """First-fill the reusable store from accepted import tables.
 
     Returns (saved state or None, unmatched-row count). Only rows matched to a
@@ -293,6 +304,16 @@ def first_fill_from_import(profile, entries, source, *, actor):
     first_fill = first_fill_tables(current, matched)
     if not first_fill:
         return None, unmatched
+    if source_path is not None:
+        # The immutable Starting Report receipt exists only after its report
+        # save succeeds.  Link that verified original into the ordinary
+        # capacity source location before ``save_capacity`` revalidates it;
+        # this is a streamed, digest-checked copy into the shared object pool.
+        from app.monthly_report_objects import store_file
+        source_path = Path(source_path)
+        if not source_path.is_file():
+            raise ValueError("The accepted Starting Report original is unavailable for reusable capacity.")
+        store_file(sources._path(profile, source.sha256, source.suffix), source_path)
     saved = save_capacity(profile, first_fill,
                           expected_revision=current.revision if current else 0,
                           actor=actor,
@@ -323,7 +344,7 @@ def preview_first_fill(profile, entries, source):
     return preview, unmatched
 
 
-def publish_first_fill_after_save(profile, entries, source, *, actor, save):
+def publish_first_fill_after_save(profile, entries, source, *, actor, save, source_path=None):
     """Save the accepted import first; only its success may publish the store.
 
     save() runs the durable report save; its rejection (digest mismatch,
@@ -336,7 +357,13 @@ def publish_first_fill_after_save(profile, entries, source, *, actor, save):
     """
     save()
     try:
-        saved, unmatched = first_fill_from_import(profile, entries, source, actor=actor)
+        # The Starting Report original is created by ``save``.  Resolving its
+        # path afterwards makes a rejected report incapable of publishing a
+        # reusable capacity source, while ordinary callers can still provide
+        # an already-staged path directly.
+        accepted_source = source_path() if callable(source_path) else source_path
+        saved, unmatched = first_fill_from_import(
+            profile, entries, source, actor=actor, source_path=accepted_source)
         return saved, unmatched, None
     except (ValueError, OSError, library.RevisionConflict) as exc:
         return None, 0, str(exc)
@@ -704,6 +731,51 @@ def _row_key(table, row, site):
     return site, _schema(table), _table_scope(table.title), dimensions
 
 
+def _scope_row_key(table, row, site):
+    """A row identity for reconciling two views of one verified source table.
+
+    This intentionally leaves out the human-facing heading.  Callers must
+    bind it to one immutable source digest and require a unique whole-table
+    match before using it; unrelated same-shaped tables retain their observed
+    headings through ``_row_key``.
+    """
+    key = _row_key(table, row, site)
+    return key[0], key[1], key[3]
+
+
+def _reconcile_verified_source_scope(current, table):
+    """Restore a uniquely verified title before first-fill comparisons.
+
+    The ordinary DOCX capacity picker keeps nearby native headings in
+    ``CapacityTable.title``.  Starting Report import can only preserve the
+    selected table cells, so its accepted-table view has a generic heading.
+    Never erase the distinction between two observed scopes merely because
+    their schemas look alike: reconcile only when this exact source digest
+    has one saved table containing every incoming site/service/plant row.
+    """
+    if current is None:
+        return table
+    rows = frozenset(
+        _scope_row_key(table, row, site)
+        for row, site in zip(table.rows, table.site_keys) if site
+    )
+    if not rows:
+        return table
+    candidates = []
+    for saved in current.tables:
+        if saved.source_sha256 != table.source_sha256 or _schema(saved) != _schema(table):
+            continue
+        saved_rows = frozenset(
+            _scope_row_key(saved, row, site)
+            for row, site in zip(saved.rows, saved.site_keys) if site
+        )
+        if rows <= saved_rows:
+            candidates.append(saved)
+    if len(candidates) != 1:
+        return table
+    return replace(table, title=candidates[0].title)
+
+
 def duplicate_capacity_rows(tables):
     """Locate repeated site/service/plant identities in one reviewed import.
 
@@ -765,7 +837,8 @@ def first_fill_tables(current, incoming):
     facility; an existing service's numeric change is not an automatic update.
     Provenance, units, NR and old snapshots remain unchanged.
     """
-    incoming = tuple(incoming)
+    incoming = tuple(_reconcile_verified_source_scope(current, table)
+                     for table in incoming)
     if duplicate_capacity_rows(incoming):
         # Do not publish an arbitrary subset of a source containing duplicate
         # identities. The reviewed source stays available for explicit repair.
@@ -827,6 +900,11 @@ def persist_reference_capacity(draft, *, source_path, source_sha, source_filenam
         if (not table.columns or not table.rows
                 or table_has_pricing(table.columns, table.rows)):
             raise ValueError("Reference capacity tables need nonfinancial columns and rows.")
+        # The review plan can route every scorecard table to this block.  A
+        # utility/consumption table is still retained in the report, but it
+        # has no thermal evidence and must never become shared capacity.
+        if not _thermal_content(getattr(table, "anchor", ""), table.columns, table.rows):
+            continue
         site_columns = [index for index, heading in enumerate(table.columns) if _SITE.search(heading)]
         if len(site_columns) != 1:
             raise ValueError("Reference capacity tables need one named facility column.")
