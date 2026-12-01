@@ -91,7 +91,8 @@ def test_store_failure_is_carried_as_a_notice_and_the_import_still_saves(monkeyp
     profile = synthetic_profiles()[0]
     assert library.load_imported_draft(profile.contract, profile.key) is not None
     assert capacity.load_capacity(profile.contract) is None
-    notice = app.session_state.get("report_capacity_feed_notice")
+    notice = (app.session_state["report_capacity_feed_notice"]
+              if "report_capacity_feed_notice" in app.session_state else None)
     assert notice is not None
     assert "was not updated" in notice and "synthetic disk failure" in notice
 
@@ -106,7 +107,8 @@ def test_preview_failure_is_carried_and_recorded_in_the_review(monkeypatch, tmp_
     continue_once(app)
     profile = synthetic_profiles()[0]
     assert library.load_imported_draft(profile.contract, profile.key) is not None
-    notice = app.session_state.get("report_capacity_feed_notice")
+    notice = (app.session_state["report_capacity_feed_notice"]
+              if "report_capacity_feed_notice" in app.session_state else None)
     assert notice is not None and "synthetic preview failure" in notice
     reviews = list((tmp_path / "runtime").glob("**/imports/*.json"))
     assert reviews, "expected a saved import review record"
