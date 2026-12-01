@@ -101,8 +101,37 @@ def file_size_limit(suffix: str) -> int:
     return docx_import.MAX_DOCX_BYTES if suffix.casefold() == ".docx" else MAX_FILE_BYTES
 
 
+def _original_candidates(profile: ReportProfile, digest: str, suffix: str) -> tuple[Path, ...]:
+    """Locations an immutable original may durably occupy, in trust order.
+
+    Manual source uploads and restorations write ``sources/``; an accepted
+    report import retains its verified original under ``imports/`` and in the
+    shared object pool. Readers verify size and digest at open regardless of
+    which location serves the bytes.
+    """
+    primary = _path(profile, digest, suffix)
+    candidates = [primary]
+    imported = library._profile_path(profile.contract, profile.key) / "imports" / (digest + suffix)
+    if imported != primary:
+        candidates.append(imported)
+    from app.monthly_report_objects import object_path
+    pooled = object_path(primary)
+    if pooled is not None:
+        candidates.append(pooled)
+    return tuple(candidates)
+
+
+def _existing_original_path(profile: ReportProfile, digest: str, suffix: str) -> Path:
+    """The first durable location holding this original, or the canonical one."""
+    candidates = _original_candidates(profile, digest, suffix)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
+
+
 def source_bytes(profile: ReportProfile, source: ReportSource, *, _digests: ContentDigests | None = None) -> bytes:
-    path = _path(profile, source.sha256, source.suffix)
+    path = _existing_original_path(profile, source.sha256, source.suffix)
     limit = file_size_limit(source.suffix)
     if path.stat().st_size > limit:
         raise ValueError("Saved source exceeds the file limit. " + source_size_error(source.suffix, limit))
@@ -124,7 +153,7 @@ def _stream_verified_original(profile: ReportProfile, source: ReportSource) -> N
     For a check whose bytes are not needed: reading the whole original to hash
     it held a 100 MiB DOCX in memory at once (128 MiB peak, Codex on #955).
     """
-    path = _path(profile, source.sha256, source.suffix)
+    path = _existing_original_path(profile, source.sha256, source.suffix)
     limit = file_size_limit(source.suffix)
     if path.stat().st_size > limit:
         raise ValueError("Saved source exceeds the file limit. " + source_size_error(source.suffix, limit))
