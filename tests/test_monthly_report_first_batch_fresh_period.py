@@ -64,6 +64,9 @@ def _draft_for(profile, period, item, block):
 def test_first_batch_of_fresh_period_combines_all_early_intake_ingredients(
         monkeypatch, tmp_path):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    # This case models an unread image-only scan. Hosts with local Tesseract
+    # must not turn that specific fixture into a readable OCR case instead.
+    monkeypatch.setattr(sources.pdf_reader, "_ocr_image", lambda *_args, **_kwargs: "")
 
     def deny_paid(*args, **kwargs):
         raise AssertionError("The combined first batch must not call a paid reader")
