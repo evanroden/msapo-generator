@@ -134,6 +134,62 @@ st.session_state["result"] = (stage[2].sha256 if stage else "", contracts)
     assert any("changed" in warning.value.lower() for warning in app.warning)
 
 
+def test_changed_upload_is_not_reanalysed_by_the_next_setup_screen(monkeypatch, tmp_path):
+    from app import monthly_report_section_ui as section_ui
+
+    class Upload(BytesIO):
+        name = "synthetic.docx"
+
+        def __init__(self, raw):
+            super().__init__(raw)
+            self.size = len(raw)
+
+    first = _source("Synthetic first source.")
+    second = _source("Synthetic second source.")
+    replaced = _source("Synthetic replacement source.")
+    selected = {"upload": Upload(first), "swap": False}
+    real_stage = entry._stage
+    extra_stages = []
+
+    def stage(upload):
+        if selected["swap"]:
+            upload.seek(0)
+            upload.truncate()
+            upload.write(replaced)
+            upload.seek(0)
+        return real_stage(upload)
+
+    def section_stage(upload):
+        extra_stages.append(upload)
+        return real_stage(upload)
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(entry.st, "file_uploader", lambda *args, **kwargs: selected["upload"])
+    monkeypatch.setattr(entry, "inferred_contracts", lambda inspection, contracts: ())
+    monkeypatch.setattr(entry, "_stage", stage)
+    monkeypatch.setattr(section_ui, "_stage", section_stage)
+    app = AppTest.from_string('''
+import streamlit as st
+from app.monthly_report_entry_upload import render_first_upload
+from app.monthly_report_section_ui import render_section_setup
+from app.monthly_report_model import Facility, ReportPeriod, ReportProfile
+from app.monthly_report_ui import _field
+profile = ReportProfile("Synthetic", "site-a", "Synthetic Site A", (Facility("a", "Synthetic Site A"),))
+upload, stage, _ = render_first_upload(_field, ("Synthetic",))
+render_section_setup("Synthetic", ReportPeriod(2026, 10), "Synthetic operator", _field,
+                     identity=profile, entry_upload=upload, entry_stage=stage, entry_active=True)
+''', default_timeout=30).run()
+    assert not app.exception
+    prior = app.session_state[entry.ENTRY_STAGE]
+    selected.update(upload=Upload(second), swap=True)
+    app.run()
+    assert not app.exception
+    assert prior[1].exists()
+    assert app.session_state[entry.ENTRY_STAGE][1] == prior[1]
+    assert not extra_stages
+    assert any("changed" in warning.value.lower() for warning in app.warning)
+
+
 def test_85mib_media_report_reaches_the_first_picker_review_without_a_whole_file_read(monkeypatch, tmp_path):
     from scripts.qa_large_starting_report_fixture import write_source
 

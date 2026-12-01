@@ -130,6 +130,7 @@ def render_first_upload(field, contracts):
         return upload, None, ()
     if prior is None or prior[2].sha256 != digest:
         failed = st.session_state.get("report_entry_failed_digest")
+        read_failed = False
         retry = failed == digest and st.button("Retry report analysis",
             key="report_entry_retry")
         if failed != digest or retry:
@@ -137,10 +138,17 @@ def render_first_upload(field, contracts):
                 with st.spinner("Reading the report and identifying its sites…"):
                     staged = _stage(upload)
                     if staged[2].sha256 != digest:
+                        changed_digest = staged[2].sha256
                         staged[0].cleanup()
-                        raise _SelectedUploadChanged()
+                        raise _SelectedUploadChanged(changed_digest)
             except (ValueError, OSError) as exc:
-                st.session_state["report_entry_failed_digest"] = digest
+                read_failed = True
+                # The next setup screen compares the currently selected
+                # bytes against this failure marker. If the source changed
+                # while staging, block that actual changed selection too;
+                # it must not be silently reanalysed on the same rerun.
+                st.session_state["report_entry_failed_digest"] = (
+                    exc.args[0] if isinstance(exc, _SelectedUploadChanged) else digest)
                 st.session_state["report_entry_failed_notice"] = (
                     "The selected report changed while it was being read. Choose it again and retry; "
                     "your previous review is unchanged."
@@ -152,7 +160,7 @@ def render_first_upload(field, contracts):
                 st.session_state.pop("report_entry_failed_notice", None)
                 _retire_stage(prior)
                 prior = staged
-        if st.session_state.get("report_entry_failed_digest") == digest:
+        if read_failed or st.session_state.get("report_entry_failed_digest") == digest:
             st.warning(st.session_state["report_entry_failed_notice"])
             if failed != digest:
                 st.button("Retry report analysis", key="report_entry_retry")
