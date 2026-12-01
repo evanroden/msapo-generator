@@ -12,6 +12,7 @@ from io import BytesIO
 from docx import Document
 from docx.oxml.ns import qn
 from PIL import Image
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from app import monthly_report_library as library
@@ -127,6 +128,31 @@ st.session_state['legacy_draft'] = replace(draft, blocks=tuple(updated if item.k
     assert len(editor.session_state['legacy_assets']) == 1
 
 
+def test_picture_confirmation_does_not_carry_to_a_different_candidate(monkeypatch, tmp_path):
+    draft, _, _, _ = _legacy_contact_draft(monkeypatch, tmp_path)
+    editor = AppTest.from_string('''
+import streamlit as st
+from app.monthly_report_contact_recovery import render_legacy_contact_recovery
+draft = st.session_state['draft']
+block = next(item for item in draft.blocks if item.key == 'contact_matrix')
+render_legacy_contact_recovery(draft, block, 'legacy', {})
+''')
+    editor.session_state['draft'] = draft
+    editor.run()
+    selector = next(item for item in editor.selectbox
+                    if item.label == 'Original organization picture to restore')
+    checkbox = next(item for item in editor.checkbox
+                    if item.label == 'I checked that this is the original contact page')
+    checkbox.check().run()
+    assert not next(item for item in editor.button
+                    if item.label == 'Restore selected original contact page').disabled
+    selector.set_value(selector.options[-1]).run()
+    assert not next(item for item in editor.checkbox
+                    if item.label == 'I checked that this is the original contact page').value
+    assert next(item for item in editor.button
+                if item.label == 'Restore selected original contact page').disabled
+
+
 def test_recovered_legacy_contacts_save_reopen_and_generate_native_word_and_pdf(
         monkeypatch, tmp_path):
     """Recovery retains cells privately while the selected original prints once."""
@@ -239,3 +265,41 @@ def test_serialized_recovery_payload_cannot_be_attached_to_visible_or_noncontact
     ):
         with pytest.raises(library.LibraryError, match='Invalid saved report block'):
             library.block_from_dict(asdict(block))
+
+
+def test_legacy_recovery_rejects_an_original_changed_after_import(monkeypatch, tmp_path):
+    from app.monthly_report_contact_recovery import available_contact_page_candidates
+
+    draft, _, legacy, _ = _legacy_contact_draft(monkeypatch, tmp_path)
+    original = library.imported_original(draft.profile.contract, draft.profile.key)
+    document = Document(original)
+    document.add_paragraph("Synthetic replacement after the original was saved.")
+    replacement = original.with_name("synthetic-changed.docx")
+    document.save(replacement)
+    replacement.replace(original)
+    with pytest.raises(ValueError, match="changed|original"):
+        available_contact_page_candidates(draft)
+    assert legacy.extra_tables
+
+
+def test_legacy_recovery_rejects_a_source_changed_while_reading_the_picture(monkeypatch, tmp_path):
+    from app import monthly_report_import as importer
+    from app.monthly_report_contact_recovery import available_contact_page_candidates, restore_legacy_contact_page
+
+    draft, _, legacy, _ = _legacy_contact_draft(monkeypatch, tmp_path)
+    selected = available_contact_page_candidates(draft)[-1].id
+    read_image = importer.read_import_image
+
+    def change_after_read(path, item, **kwargs):
+        image = read_image(path, item, **kwargs)
+        replacement = path.with_name("synthetic-changed-during-read.docx")
+        replacement.write_bytes(path.read_bytes() + b"synthetic changed source")
+        replacement.replace(path)
+        return image
+
+    monkeypatch.setattr(importer, "read_import_image", change_after_read)
+    assets = {}
+    with pytest.raises(ValueError, match="changed|original"):
+        restore_legacy_contact_page(draft, legacy, selected, assets)
+    assert assets == {}
+    assert legacy.extra_tables

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from hashlib import sha256
+import re
 
 from app import monthly_report_library as library
 from app.monthly_report_asset_instances import new_asset_instance, with_asset_instances
@@ -42,24 +44,30 @@ def needs_legacy_contact_recovery(block) -> bool:
 @contextmanager
 def _source_items(draft):
     """Yield the verified original inspection and source-bound candidates."""
-    from app.monthly_report_import import inspect_docx, is_logo_artwork
+    from app.monthly_report_import import MAX_DOCX_BYTES, inspect_docx, is_logo_artwork
     from app.monthly_report_operational_source import (
         lookup_original,
         original_reference,
     )
-    from app.monthly_report_source_view_runtime import render_operation
+    from app.monthly_report_source_view_runtime import _file_digest, render_operation
 
     # A legacy recovery is tied to the uploaded report that created this
     # draft.  Do not borrow a currently selected master or another contract's
     # source merely because it happens to have organization pictures.
-    original = library.imported_original(draft.profile.contract, draft.profile.key)
-    if original is None:
+    expected_digest = draft.profile.imported_from
+    if not isinstance(expected_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
+        raise ValueError("The original uploaded report is unavailable. Download the contact cells and notes before replacing this page.")
+    original = library._profile_path(draft.profile.contract, draft.profile.key) / "imports" / (expected_digest + ".docx")
+    library._qa_path_guard(original)
+    if not original.is_file():
         raise ValueError("The original uploaded report is unavailable. Download the contact cells and notes before replacing this page.")
     with render_operation(draft, source_path=original) as operation:
         if operation.original is None:
             raise ValueError("The original uploaded report is unavailable. Download the contact cells and notes before replacing this page.")
         inspection = (operation.view.original_inspection if operation.view is not None
                       else inspect_docx(operation.original))
+        if inspection.sha256 != expected_digest:
+            raise ValueError("The original uploaded report changed. Your contact cells and notes are unchanged.")
         grouped = {}
         for item in inspection.items:
             grouped.setdefault((item.part, item.position), []).append(item)
@@ -89,6 +97,8 @@ def _source_items(draft):
         # All returned values are immutable records; no source path or view is
         # retained after the operation closes.
         yield inspection, tuple(result), operation.original
+        if _file_digest(original, MAX_DOCX_BYTES) != expected_digest:
+            raise ValueError("The original uploaded report changed during contact recovery. Your contact cells and notes are unchanged.")
 
 
 def available_contact_page_candidates(draft) -> tuple[ContactPageCandidate, ...]:
@@ -98,6 +108,7 @@ def available_contact_page_candidates(draft) -> tuple[ContactPageCandidate, ...]
                      for number, (item, _, _) in enumerate(candidates, 1))
 
 
+@contextmanager
 def _selected_source_item(draft, selected_id):
     if not isinstance(selected_id, str) or not selected_id:
         raise ValueError("Choose one original organization picture before restoring the contact page.")
@@ -106,15 +117,16 @@ def _selected_source_item(draft, selected_id):
                          if item.id == selected_id), None)
         if selected is None:
             raise ValueError("The selected original picture is no longer available. Inspect the current source and choose it again.")
-        return inspection, path, *selected
+        yield inspection, path, *selected
 
 
 def preview_contact_page_candidate(draft, selected_id):
     """Read a bounded preview of an explicit candidate, never an inferred one."""
     from app.monthly_report_import import read_import_image
 
-    _, path, item, _, view = _selected_source_item(draft, selected_id)
-    return read_import_image(path, item, line_art=True, preview=True, source_view=view)
+    with _selected_source_item(draft, selected_id) as (_, path, item, _, view):
+        image = read_import_image(path, item, line_art=True, preview=True, source_view=view)
+    return image
 
 
 def restore_legacy_contact_page(draft, block, selected_id: str, assets: dict[str, bytes]):
@@ -131,8 +143,8 @@ def restore_legacy_contact_page(draft, block, selected_id: str, assets: dict[str
         raise ValueError("This saved report design already has native contact-table geometry. Its current contact rows are unchanged.")
     from app.monthly_report_import import read_import_image
 
-    _, path, item, source_reference, view = _selected_source_item(draft, selected_id)
-    image = read_import_image(path, item, line_art=True, source_view=view)
+    with _selected_source_item(draft, selected_id) as (_, path, item, source_reference, view):
+        image = read_import_image(path, item, line_art=True, source_view=view)
     asset = library.asset_reference(image.data, image.extension)
     assets[asset] = image.data
     recovery = LegacyContactRecovery(block.text, block.rows, block.extra_tables)
@@ -198,9 +210,12 @@ def render_legacy_contact_recovery(draft, block, prefix, assets):
         st.warning("The selected source picture could not be read. Choose another original picture; your typed contact cells are unchanged.")
         return block
     st.image(preview.data, caption="Selected original organization picture", width="stretch")
+    confirmation_scope = sha256(
+        (draft.profile.imported_from + "\0" + selected + "\0" + block.fingerprint).encode("utf-8")
+    ).hexdigest()[:20]
     checked = st.checkbox(
         "I checked that this is the original contact page",
-        key=prefix + "_legacy_contact_page_checked",
+        key=prefix + "_legacy_contact_page_checked_" + confirmation_scope,
     )
     st.caption("After restoration, use the retained contact-cells download to keep or re-enter these values in a report design with native table geometry.")
     if st.button("Restore selected original contact page", key=prefix + "_restore_legacy_contact_page",
