@@ -177,6 +177,19 @@ def _saved_capacity_caption(profile, state):
 _LOAD_SHARED_CAPACITY = object()
 
 
+def render_pending_feed_notice():
+    """Show a carried import-feed failure once, after the post-Continue rerun.
+
+    The source-import Continue handler ends in st.rerun(), which discards a
+    transient st.info. Unsaved capacity rows are genuine content loss, so the
+    handler carries the failure in session state and this render surfaces it
+    exactly once as a warning.
+    """
+    notice = st.session_state.pop("report_capacity_feed_notice", None)
+    if notice:
+        st.warning(notice)
+
+
 def render_capacity_scope(profile, block, state=_LOAD_SHARED_CAPACITY):
     """Distinguish report values from the latest persisted site inventory.
 

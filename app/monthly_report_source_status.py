@@ -156,8 +156,8 @@ def source_manager_status(draft, contents, *, unavailable=(), pending=False):
                 return result("Restore the original source file within its size limit.")
         except (ValueError, OSError):
             return result("Restore the original source file.")
-        from app.monthly_report_source_readiness import unresolved_reading_notices
-        if unresolved_reading_notices(source):
+        from app.monthly_report_source_readiness import gating_reading_notices
+        if gating_reading_notices(draft.profile, source):
             return result("Resolve the source reading notices.")
         from app.monthly_report_source_scope import included_scope_valid, reviewed_scope
         if reading.included:
