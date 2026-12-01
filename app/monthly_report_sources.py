@@ -141,7 +141,10 @@ def _existing_original_path(profile: ReportProfile, digest: str, suffix: str) ->
     """The first durable location holding this original, or the canonical one."""
     candidates = _original_candidates(profile, digest, suffix)
     for candidate in candidates:
-        if candidate.is_file():
+        # Presence only: is_file() would require st_mode from stat, but a
+        # racing read only guarantees a size; every candidate is a file path
+        # by construction.
+        if candidate.exists():
             if candidate == candidates[-1] and len(candidates) > 1 and not _pool_recovery_ok(profile, digest):
                 # The pooled copy is a same-profile backup only; without a
                 # local trace of the digest this profile never owned it.
