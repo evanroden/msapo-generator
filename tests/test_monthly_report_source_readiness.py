@@ -166,7 +166,7 @@ def test_mixed_docx_keeps_page_review_separate_from_accepted_tables(monkeypatch,
     assert sources.source_bytes(profile, reviewed_source) == original.getvalue()
 
 
-def test_unsupported_native_docx_drawing_retains_an_actionable_review_notice(monkeypatch, tmp_path):
+def test_retained_native_docx_drawing_notice_never_gates_review(monkeypatch, tmp_path):
     from docx.oxml import parse_xml
     from app.monthly_report_import import inspect_docx
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
@@ -187,14 +187,109 @@ def test_unsupported_native_docx_drawing_retains_an_actionable_review_notice(mon
     draft = ReportDraft(profile, PERIOD, "Synthetic editor",
         (SectionSpec("activity", "2", "Monthly Activity", (BlockSpec(block.key, "rich_text"),)),),
         (block,), sources=(content.source,), synthetic=True)
+    # The retained-artwork notice stays on the source record but never gates
+    # Continue; the drawing's text is extracted and its artwork is retained.
     value = status(draft, content)
-    assert not value.resolved and value.needs_correction
-    assert value.reason == "Resolve the source reading notices."
+    assert value.reason != "Resolve the source reading notices."
+    assert not value.needs_correction
     assert any(notice.startswith("Item ") and "Native Word drawing" in notice for notice in content.source.notices)
-    from app.monthly_report_source_readiness import unresolved_reading_notices
+    from app.monthly_report_source_readiness import gating_reading_notices, unresolved_reading_notices
+    # A genuinely unreadable item still gates, with or without re-inspection.
+    unreadable = replace(content.source, notices=("Item 9: This original item could not be read.",))
+    assert unresolved_reading_notices(unreadable) == ("Item 9: This original item could not be read.",)
+    assert gating_reading_notices(profile, unreadable) == ("Item 9: This original item could not be read.",)
     legacy_notice = "DOCX selections are extracted items, not Word page numbers. Native vector objects remain in the original for review."
     assert unresolved_reading_notices(replace(content.source, notices=(legacy_notice,))) == (legacy_notice,)
     assert sources.source_bytes(profile, content.source) == original.getvalue()
+
+
+def test_retained_item_notices_and_instructional_notices_never_gate(monkeypatch, tmp_path):
+    from app.monthly_report_source_readiness import unresolved_reading_notices
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile = synthetic_profiles()[0]
+    content, _ = sources.ingest(profile, "synthetic-notes.txt",
+                              b"Facility: Demo North\nService date: 2026-09-04\nSynthetic note.")
+    retained = tuple(f"Item {number}: {note}" for number, note in enumerate((
+        "Native divider artwork",
+        "Unplaced package asset; confirm whether it belongs in this report.",
+        "Unlabelled VML artwork: source shape is retained for layout review, not treated as empty text.",
+        "Native Word drawing: preserve and review its complete page layout, or add a replacement picture. Nothing is executed during inspection.",
+        "Alternate Word representations contain different or unsupported content. Review and replace this exact drawing; every original representation is retained. Cover body element 2 (Word section 1) contains 1 DrawingML shape/group. The modern and fallback Word representations disagree.",
+    ), 1))
+    assert unresolved_reading_notices(replace(content.source, notices=retained)) == ()
+    instructional = ("MPO pictures are separate source pages in their original order; review each picture before inclusion.",)
+    assert unresolved_reading_notices(replace(content.source, notices=instructional)) == ()
+    # Content that was never extracted keeps gating.
+    blocking = (
+        "Item 1: External, missing or unsupported image. Export this drawing as PNG/JPEG and replace it after review.",
+        "Item 2: Embedded document content was not executed. Review it in the original.",
+        "Item 3: Embedded or unsupported Word object was not interpreted or executed. Review the exact source region in the original; supply an explicit safe replacement.",
+        "Item 4: Unmapped native SmartArt: complete local text-only drawing could not be established.",
+        "Item 5: This original item could not be read.",
+        "2 embedded object/macro parts were not opened or executed.",
+    )
+    assert unresolved_reading_notices(replace(content.source, notices=blocking)) == blocking
+
+
+def test_external_relationship_notice_gates_only_unfetched_content(monkeypatch, tmp_path):
+    from app.monthly_report_source_readiness import unresolved_reading_notices
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile = synthetic_profiles()[0]
+    content, _ = sources.ingest(profile, "synthetic-notes.txt",
+                              b"Facility: Demo North\nService date: 2026-09-04\nSynthetic note.")
+    notice = "word/document.xml: 1 external or unsafe relationships were not fetched."
+    source = replace(content.source, notices=(notice,))
+    # Without re-inspection evidence the notice stays blocking.
+    assert unresolved_reading_notices(source) == (notice,)
+    # Hyperlink-only relationships carry no package content: never a gate.
+    assert unresolved_reading_notices(source, unfetched_content_parts=frozenset()) == ()
+    # An unfetched external payload in that part may be missing content.
+    assert unresolved_reading_notices(source, unfetched_content_parts=frozenset({"word/document.xml"})) == (notice,)
+
+
+def test_unfetched_external_content_parts_distinguish_hyperlinks(tmp_path):
+    import zipfile
+    from app.monthly_report_import import inspect_docx, unfetched_external_content_parts
+    document = Document()
+    document.add_paragraph("Synthetic")
+    path = tmp_path / "synthetic.docx"
+    document.save(path)
+    rels_name = "word/_rels/document.xml.rels"
+    with zipfile.ZipFile(path) as packed:
+        entries = {name: packed.read(name) for name in packed.namelist()}
+    original_rels = entries[rels_name]
+    hyperlink = ('<Relationship Id="rIdSynHyper"'
+                 ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"'
+                 ' Target="https://example.invalid" TargetMode="external"/>')
+    image = ('<Relationship Id="rIdSynImage"'
+             ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"'
+             ' Target="https://example.invalid/synthetic.png" TargetMode="external"/>')
+    unsafe_internal = ('<Relationship Id="rIdSynUnsafe"'
+                       ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"'
+                       ' Target="../../outside.png"/>')
+
+    def rewritten(extra_rels):
+        with zipfile.ZipFile(path) as packed:
+            current = {name: packed.read(name) for name in packed.namelist()}
+        current[rels_name] = original_rels.decode().replace(
+            "</Relationships>", extra_rels + "</Relationships>").encode()
+        with zipfile.ZipFile(path, "w") as replaced:
+            for name, data in current.items():
+                replaced.writestr(name, data)
+
+    # Hyperlink-only external relationships: no notice, no gating parts.
+    rewritten(hyperlink)
+    assert unfetched_external_content_parts(path) == frozenset()
+    assert not any("were not fetched" in notice for notice in inspect_docx(path).notices)
+    # An unfetched external image may be missing content: notice and part.
+    rewritten(image)
+    assert unfetched_external_content_parts(path) == frozenset({"word/document.xml"})
+    assert any("were not fetched" in notice for notice in inspect_docx(path).notices)
+    # An unsafe internal image target is missing content exactly like an
+    # unfetched external one: the gate must never clear it.
+    rewritten(unsafe_internal)
+    assert unfetched_external_content_parts(path) == frozenset({"word/document.xml"})
+    assert any("were not fetched" in notice for notice in inspect_docx(path).notices)
 
 
 def test_ready_summary_does_not_mutate_read_or_render_originals(totals, monkeypatch):
