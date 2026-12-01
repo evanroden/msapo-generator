@@ -23,6 +23,7 @@ from app.monthly_report_model import (
     Facility,
     ReportProfile,
     default_sections,
+    ReportSource,
     known_sections,
 )
 from app.monthly_report_section_help import section_help
@@ -192,6 +193,22 @@ def _explicit_quote_price_risk(section, inspection):
                for item in section.items)
 
 
+def accepted_thermal_capacity_tables(plans):
+    """Tables accepted into the thermal capacity slot for the Continue feed.
+
+    A section left out of the report keeps its reviewed tables dormant so a
+    later restore can pick them up again, and a table missing from the
+    section's selection is a deliberate exclusion. Only an included section's
+    explicitly selected tables may feed the reusable capacity store.
+    """
+    return tuple(
+        (item_id, table) for plan in plans.values()
+        if not plan.get("omit")
+        for item_id, table in plan.get("tables", {}).items()
+        if item_id in plan.get("selected", ())
+        and plan.get("destinations", {}).get(item_id) == "thermal_capacity")
+
+
 def _section_card(section, path, inspection, period, prefix, field, plans, first, *, cover_photo_ids=(),
                   cover_design_available=False, source_name="Uploaded Word report", source_view=None, profile=None,
                   independent_template=False, native_art_size_limited=False):
@@ -302,6 +319,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
             # rebuilt by the normal review path when the section is restored.
             plan["texts"] = dict(old.get("texts", {}))
             plan["tables"] = dict(old.get("tables", {}))
+            plan["destinations"] = dict(old.get("destinations", {}))
             if "combined_text_ids" in old:
                 plan["combined_text_ids"] = list(old["combined_text_ids"])
             if section.key == "cover":
@@ -415,6 +433,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                     if table is not None:
                         plan["tables"][item.id] = table
                         plan["selected"].append(item.id)
+                        plan["destinations"][item.id] = old.get("destinations", {}).get(item.id, item.suggested_slot)
                     continue
                 table = old.get("tables", {}).get(item.id, table)
                 if table:
@@ -431,6 +450,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                         blocking.append("Name each table column before including these records.")
                         plan["tables"][item.id] = table
                         plan["selected"].append(item.id)
+                        plan["destinations"][item.id] = old.get("destinations", {}).get(item.id, item.suggested_slot)
                         continue
                     # Headings are source content, not unique cell identities.
                     # Number only colliding display labels; keep the saved schema
@@ -453,6 +473,10 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                         blocking.append(f"A table cell still contains pricing. Choose ‘{guide.edit}’ above and remove it.")
                     plan["tables"][item.id] = table
                     plan["selected"].append(item.id)
+                    # Keep the seeded table destination (for example the scorecards
+                    # thermal capacity slot) across card rebuilds, mirroring the
+                    # pictures branch below; the import-review Continue feed reads it.
+                    plan["destinations"][item.id] = old.get("destinations", {}).get(item.id, item.suggested_slot)
             from app.monthly_report_picture_cards import review_pictures
             pictures = [i for i in items if i.kind == "image" and i.id not in kept_native]
             if (old.get("automatic") and old.get("source_sha256") == inspection.sha256
@@ -1764,8 +1788,45 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                         blocks.get("brand_logo"), cover_proof.get("automatic_brand_identity_refs", ()), assets)
                     if blocks["brand_logo"] is None:
                         blocks.pop("brand_logo")
-                draft = apply_defaults(replace(draft, blocks=tuple(blocks.values())), assets,
-                                       skip_slots=consumed_logo_slots)
+                # Preserve a complete reference report's explicit per-report
+                # section omissions.  The capacity feed below consults its
+                # own accepted-plan inclusion gate, so it does not need to
+                # turn a deliberately omitted section back on.
+                draft = apply_defaults(replace(draft, blocks=tuple(blocks.values())),
+                                       assets, skip_slots=consumed_logo_slots)
+                # Accepted thermal capacity tables also first-fill the reusable
+                # store, so the next report starts from the reviewed values.
+                # A rejected Continue must never leave standing capacity rows
+                # behind: the draft block refreshes from an unsaved preview of
+                # the fill here, and the durable publish runs only after
+                # save_report_setup succeeds below.
+                thermal_tables = accepted_thermal_capacity_tables(plans)
+                from app import monthly_report_capacity as capacity
+                feed_allowed = bool(thermal_tables) and capacity.import_feed_allowed(analysis, inspection, actor)
+                capacity_entries, capacity_source = (), None
+                if feed_allowed:
+                    try:
+                        capacity_source = ReportSource(id="", filename=Path(path).name,
+                                                       sha256=inspection.sha256, suffix=Path(path).suffix.lower())
+                        scorecards_title = next((s.title for s in known_sections() if s.key == "scorecards"),
+                                                "Monthly Scorecards")
+                        item_numbers = {item.id: number for number, item in enumerate(inspection.items, 1)}
+                        capacity_entries = tuple((scorecards_title, table.columns, table.rows,
+                                                  item_numbers.get(item_id, 1)) for item_id, table in thermal_tables)
+                        preview, _ = capacity.preview_first_fill(profile, capacity_entries, capacity_source)
+                        if preview is not None:
+                            refreshed = capacity.report_only_block(profile, preview)
+                            present_capacity = next((b for b in draft.blocks if b.key == "thermal_capacity"), None)
+                            if refreshed and (present_capacity is None
+                                              or capacity.can_refresh_capacity(profile, present_capacity)):
+                                content = tuple(refreshed if b.key == "thermal_capacity" else b
+                                                for b in draft.blocks)
+                                if not any(b.key == "thermal_capacity" for b in content):
+                                    content += (refreshed,)
+                                draft = replace(draft, blocks=content)
+                    except (ValueError, OSError) as capacity_exc:
+                        feed_allowed = False
+                        st.info("The reusable thermal capacity was not updated: " + str(capacity_exc))
                 review = {"sha256": inspection.sha256, "intent": intent, "period": period.key, "image_review_scope": p,
                           "inferred_source": asdict(analysis),
                           "items": [asdict(i) for i in inspection.items],
@@ -1780,28 +1841,26 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     review["single_image_replacements"] = dict(decisions)
                 guard = snapshot_guard(profile, period, current.revision if current else 0,
                                        current.draft.fingerprint if current else "") if decisions else nullcontext()
-                with guard:
+                def commit_import():
                     library.save_report_setup(profile, draft, path, review, assets=tuple(assets.items()),
                                               expected_revision=state.revision if state else 0, actor=actor, confirmed=True,
                                               snapshot_revision=current.revision if current else 0, source_draft=source_draft, source_view=source_view)
-                # Standing reference material is committed only after the
-                # report and immutable original have a durable receipt.  Each
-                # helper binds to this inspected DOCX and uses its own CAS, so
-                # a concurrent shared update cannot overwrite another review.
+                with guard:
+                    if feed_allowed:
+                        # Only a durable accepted save may publish standing capacity.
+                        _, unmatched, capacity_error = capacity.publish_first_fill_after_save(
+                            profile, capacity_entries, capacity_source, actor=actor, save=commit_import)
+                        if capacity_error:
+                            st.info("The reusable thermal capacity was not updated: " + capacity_error)
+                        elif unmatched:
+                            st.info(f"{unmatched} capacity row(s) had no matched site; they were not copied to the reusable store. Add them in Monthly Scorecards.")
+                    else:
+                        commit_import()
+                # Capital defaults remain committed only after the report and
+                # immutable original have a durable receipt.  Capacity uses
+                # the first-fill flow above; invoking the older promotion in
+                # addition to it would create a second competing source path.
                 if analysis.site_relation in ("same", "subset"):
-                    notices = []
-                    try:
-                        from app.monthly_report_capacity import load_capacity, persist_reference_capacity
-                        capacity_state = load_capacity(profile.contract)
-                        original = library.imported_original(profile.contract, profile.key)
-                        persist_reference_capacity(
-                            source_draft, source_path=original, source_sha=inspection.sha256,
-                            source_filename=st.session_state.get(
-                                prefix + "_uploaded_filename", "starting-report.docx"),
-                            expected_revision=capacity_state.revision if capacity_state else 0,
-                        )
-                    except (ValueError, OSError, library.RevisionConflict) as exc:
-                        notices.append("its thermal capacity defaults were not changed: " + str(exc))
                     try:
                         from app.monthly_report_capital_master import load_capital_master
                         from app.monthly_report_capital_ui import persist_reference_capital
@@ -1809,11 +1868,9 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                         persist_reference_capital(source_draft, source_sha=inspection.sha256,
                                                   expected_revision=capital.revision)
                     except (ValueError, OSError, library.RevisionConflict) as exc:
-                        notices.append("its Capital Renewal defaults were not changed: " + str(exc))
-                    if notices:
                         st.session_state[prefix + "_reference_defaults_notice"] = (
-                            "The reference report was saved, but " + " ".join(notices)
-                            + " Reopen the saved original and retry after reviewing the current contract version.")
+                            "The reference report was saved, but its Capital Renewal defaults were not changed: "
+                            + str(exc) + " Reopen the saved original and retry after reviewing the current contract version.")
                 decisions.clear()
                 st.session_state[incarnation_key] = uuid4().hex
                 st.session_state["report_resume_import"] = (contract, profile.key, period.key)

@@ -363,15 +363,17 @@ def test_subset_source_offers_picture_review_for_covered_site_only(tmp_path):
     assert analysis.source_sites == (north,)
     plans = automatic_section_plans(inspection, analysis)
     organization = plans["organization"]
-    assert "A picture's purpose is not clear." in organization["questions"]
+    assert "4 pictures are set as organization chart; choose one." in organization["questions"]
     assert not organization["approved"]
     assert organization.get("covered_sites") == ("north",)
     pictures = [item for item in inspection.items if item.kind == "image"]
     assert len(pictures) == 4
-    # Held for explicit routing in review_pictures, not silently dropped:
-    # the review draws its pictures from the section items, and the open
-    # question blocks approval until each picture gets a role.
-    assert not any(item.id in organization["selected"] for item in pictures)
+    # Only the best match defaults to the single-picture org chart page; the
+    # rest stay unassigned with the conflict named, never stacked or silently
+    # dropped: the review draws its pictures from the section items, and the
+    # open question blocks approval until each picture gets a role.
+    assert organization["destinations"].get(pictures[0].id) == "org_chart"
+    assert not any(item.id in organization["selected"] for item in pictures[1:])
     # The covered site's contact table still flows through the normal review.
     assert any(("Site lead", "Synthetic Contact") in table.rows
                for table in organization["tables"].values())

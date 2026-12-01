@@ -581,6 +581,15 @@ def _older_picture_titles(items, older_items):
     return titles
 
 
+_SINGLE_PICTURE_LABELS = {
+    "org_chart": "organization chart",
+    "business_hours_workflow": "daytime outage procedure",
+    "after_hours_workflow": "after-hours outage procedure",
+    "contact_matrix": "contact list",
+    "cover_photo": "cover photo",
+}
+
+
 def _picture_fallback_slot(section, item):
     """The destination a section picture takes when it has no slot of its own."""
     slot = item.suggested_slot
@@ -729,18 +738,29 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                     # they can contain amounts only in pixels.
                     from app.monthly_report_visual_preservation import VISUAL_SLOTS
                     slot = VISUAL_SLOTS.get(section.key, "")
+                colliders = tuple(
+                    other for other in section.items
+                    if other.kind == "image" and other.id not in kept_native
+                    and not other.suggested_slot.startswith("divider_")
+                    and not small_artwork(other)
+                    and _picture_fallback_slot(section, other) == slot)
                 if (slot and section.key not in ("cover", "other")
-                        and single_picture.get(slot) and sum(
-                            other.kind == "image" and other.id not in kept_native
-                            and not other.suggested_slot.startswith("divider_")
-                            and not small_artwork(other)
-                            and _picture_fallback_slot(section, other) == slot
-                            for other in section.items) > 1):
-                    # Several pictures would all land on
-                    # one single-picture page (e.g. both workflow charts on
-                    # the org chart page). Ask instead of stacking them there.
-                    questions.append("A picture's purpose is not clear.")
-                    continue
+                        and single_picture.get(slot) and len(colliders) > 1):
+                    # Several pictures would all land on one single-picture
+                    # page (e.g. both workflow charts on the org chart page).
+                    # Only the best match may default to that page — an
+                    # explicit analyzer suggestion first, then document order;
+                    # the rest stay unassigned — and the question names the
+                    # actual conflict instead of a generic unclear purpose.
+                    best = next((o for o in colliders if o.suggested_slot == slot), colliders[0])
+                    count = len(colliders)
+                    questions.append(
+                        ("Two pictures" if count == 2 else f"{count} pictures")
+                        + " are set as "
+                        + _SINGLE_PICTURE_LABELS.get(slot, slot.replace("_", " "))
+                        + "; choose one.")
+                    if item.id != best.id:
+                        continue
                 if section.key == "cover" and slot not in ("brand_logo", "client_logo"):
                     # Optional cover photo is one chosen image; even when
                     # several pictures exist the gallery does not need one
