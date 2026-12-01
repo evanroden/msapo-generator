@@ -14,7 +14,6 @@ result; a descriptor is not authentication or permission to read live storage.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from hashlib import sha256
 from pathlib import Path
 import os
 
@@ -146,33 +145,33 @@ def stage_fixture(library: SharedFixtureLibrary, fixture_id: str, run_token: str
     run's source. No expected content is injected into the inspected report.
     """
     context = _current_run(run_token)
-    original = library.read(fixture_id)
-    receipt = original.receipt
-    period = _target(receipt.metadata, target_profile, target_period)
-    digest = sha256(original.original).hexdigest()
-    if (receipt.fixture_id != fixture_id or digest != receipt.original_sha256
-            or len(original.original) != receipt.original_size):
-        raise storage.VaultIntegrityError("Fixture original identity/hash changed before staging.")
-    lineage = FixtureRunLineage(fixture_id, digest, len(original.original), receipt.metadata,
-                                target_profile.key, context.scope, context.generation)
-    marker = storage._json_bytes({"schema": 1, "kind": "fixture-starting-report",
-                                  "scope": context.scope, "generation": context.generation})
-    files = {"source.docx": original.original,
-             "lineage.json": storage._json_bytes({"schema": 1, **asdict(lineage)})}
-    added_bytes = sum(len(raw) for raw in files.values()) + len(
-        storage.FixtureVault._transaction("fixture-starting-report", _ENTRY, files))
-    from app.monthly_report_fixture_admission import admit_run_copy, fixture_install_receipt
-    validate_run(context)
-    with admit_run_copy(context, added_bytes, install_receipt=fixture_install_receipt(files)):
-        with storage._root(context.data_root) as root:
-            with storage._marked_dir(root, _STAGING, marker, True) as directory:
-                with storage._admission_lock(directory):
-                    if set(os.listdir(directory)) - {storage._MARKER, storage._LOCK}:
-                        raise ValueError("This workspace already staged a fixture; choose a fresh isolated run.")
-                    storage.FixtureVault._install(
-                        directory, _ENTRY, files,
-                        lambda: validate_run(context), kind="fixture-starting-report",
-                    )
+    with library.open_staged(fixture_id) as original:
+        receipt = original.receipt
+        period = _target(receipt.metadata, target_profile, target_period)
+        digest = receipt.original_sha256
+        if (receipt.fixture_id != fixture_id or original.staged.sha256 != digest
+                or original.staged.size != receipt.original_size):
+            raise storage.VaultIntegrityError("Fixture original identity/hash changed before staging.")
+        lineage = FixtureRunLineage(fixture_id, digest, receipt.original_size, receipt.metadata,
+                                    target_profile.key, context.scope, context.generation)
+        marker = storage._json_bytes({"schema": 1, "kind": "fixture-starting-report",
+                                      "scope": context.scope, "generation": context.generation})
+        files = {"source.docx": original.staged,
+                 "lineage.json": storage._json_bytes({"schema": 1, **asdict(lineage)})}
+        added_bytes = sum(storage._file_size(raw) for raw in files.values()) + len(
+            storage.FixtureVault._transaction("fixture-starting-report", _ENTRY, files))
+        from app.monthly_report_fixture_admission import admit_run_copy, fixture_install_receipt
+        validate_run(context)
+        with admit_run_copy(context, added_bytes, install_receipt=fixture_install_receipt(files)):
+            with storage._root(context.data_root) as root:
+                with storage._marked_dir(root, _STAGING, marker, True) as directory:
+                    with storage._admission_lock(directory):
+                        if set(os.listdir(directory)) - {storage._MARKER, storage._LOCK}:
+                            raise ValueError("This workspace already staged a fixture; choose a fresh isolated run.")
+                        storage.FixtureVault._install(
+                            directory, _ENTRY, files,
+                            lambda: validate_run(context), kind="fixture-starting-report",
+                        )
     source = context.data_root / _STAGING / _ENTRY / "source.docx"
     validate_run(context)
     # Native parsing is exactly the production Starting report inspector. It
@@ -209,8 +208,7 @@ def read_run_fixture(library: SharedFixtureLibrary, run_token: str) -> RunFixtur
                     fixture_id = storage._identifier(raw["fixture_id"])
                 except (KeyError, TypeError, ValueError) as exc:
                     raise storage.VaultIntegrityError("The fixture run lineage could not be verified.") from exc
-                original = library.read(fixture_id)
-                receipt = original.receipt
+                receipt = library.receipt(fixture_id)
                 lineage = FixtureRunLineage(fixture_id, receipt.original_sha256, receipt.original_size,
                                            receipt.metadata, raw.get("target_profile_key", ""),
                                            context.scope, context.generation)
@@ -219,11 +217,12 @@ def read_run_fixture(library: SharedFixtureLibrary, run_token: str) -> RunFixtur
                 expected = json.loads(storage._json_bytes({"schema": 1, **asdict(lineage)}))
                 if raw != expected or not lineage.target_profile_key:
                     raise storage.VaultIntegrityError("The fixture run lineage does not match its shared original.")
-                copied = storage._read_file(entry, "source.docx", starting_import.MAX_DOCX_BYTES)
-                if (len(copied) != receipt.original_size
-                        or sha256(copied).hexdigest() != receipt.original_sha256):
+                copied_size, copied_digest = storage._digest_file(
+                    entry, "source.docx", starting_import.MAX_DOCX_BYTES)
+                if (copied_size != receipt.original_size
+                        or copied_digest != receipt.original_sha256):
                     raise storage.VaultIntegrityError("The fixture run copy no longer matches its original.")
-                files = {"source.docx": copied, "lineage.json": encoded}
+                files = {"source.docx": receipt.original_size, "lineage.json": encoded}
                 transaction = storage._read_file(entry, storage._TRANSACTION, 4096)
                 if (set(os.listdir(entry)) != {*files, storage._TRANSACTION}
                         or transaction != storage.FixtureVault._transaction("fixture-starting-report", _ENTRY, files)):

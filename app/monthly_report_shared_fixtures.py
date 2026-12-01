@@ -25,10 +25,16 @@ from pathlib import Path
 import os
 
 from app import monthly_report_fixture_vault as storage
+from app.monthly_report_import import MAX_DOCX_BYTES
 
 
 _FIXTURES = "_enfra_shared_fixtures_v1"
 _RUNS = "_enfra_shared_fixture_runs_v1"
+MAX_SHARED_FIXTURE_BYTES = MAX_DOCX_BYTES
+# Preserve the 128 MiB storage budgets, adding only their maximum record
+# overhead so that a source exactly at the Starting Report limit can fit.
+MAX_SHARED_LIBRARY_BYTES = MAX_SHARED_FIXTURE_BYTES + storage._MANIFEST_LIMIT + 4096
+MAX_SHARED_RUN_COPY_BYTES = MAX_SHARED_FIXTURE_BYTES + 128 * 1024 + 4096
 
 
 @dataclass(frozen=True)
@@ -86,6 +92,60 @@ class _SharedStorage(storage.FixtureVault):
         self._authorize(context, request, audience)
         return result
 
+    @contextmanager
+    def open_staged(self, context, fixture_id):
+        # This path is deliberately available only on the no-login shared
+        # shelf. The owner-only vault never exposes a file before its final
+        # authorization check.
+        request = storage.AccessRequest("stage", fixture_id)
+        audience = self._authorize(context, request)
+        with self._open_source(audience, fixture_id) as source:
+            self._authorize(context, request, audience)
+            yield source
+        self._authorize(context, request, audience)
+
+    def upload(self, context, original, metadata):
+        # Validate before creating the resource-lock bucket so malformed
+        # requests do not create storage. Existing byte callers stay bounded.
+        storage._validate_metadata(metadata)
+        if not isinstance(original, bytes) or not original or len(original) > self._max_fixture:
+            raise storage.VaultQuotaExceeded("Fixture original exceeds the upload limit.")
+        storage._check_native_package(original)
+        from app.monthly_report_fixture_admission import guard_shared_fixture_write
+        with guard_shared_fixture_write(self._root, len(original)):
+            return super().upload(context, original, metadata)
+
+    def upload_staged(self, context, original, metadata):
+        source = storage.staged_file(original, self._max_fixture)
+        storage._validate_metadata(metadata)
+        from app.monthly_report_fixture_admission import guard_shared_fixture_write
+        with guard_shared_fixture_write(self._root, source.size):
+            return super().upload_staged(context, source, metadata)
+
+    def upload_stream(self, context, upload, metadata):
+        """Stage and publish a browser upload under the shared disk lock."""
+        storage._validate_metadata(metadata)
+        declared = getattr(upload, "size", None)
+        if type(declared) is not int or declared < 1 or declared > self._max_fixture:
+            raise storage.VaultQuotaExceeded("Fixture original exceeds the upload limit or has no valid size.")
+        from app.monthly_report_fixture_admission import guard_shared_fixture_write
+        from app.monthly_report_streamed_upload import stage_upload
+        # The temporary source and immutable copy coexist until publication.
+        # Use the declared size as a hard bound, including if it was understated.
+        with guard_shared_fixture_write(self._root, 2 * declared) as directory:
+            with stage_upload(upload, declared, staging_dir=directory) as staged:
+                if staged.size != declared:
+                    raise ValueError("The report upload changed size while it was staged.")
+                return super().upload_staged(context, staged, metadata)
+
+    def replay_copy(self, context, fixture_id, *, run_id, generation):
+        storage._identifier(run_id)
+        storage._identifier(generation)
+        receipt = self.receipt(context, fixture_id)
+        from app.monthly_report_fixture_admission import guard_shared_fixture_write
+        with guard_shared_fixture_write(self._root, receipt.original_size):
+            return super().replay_copy(context, fixture_id, run_id=run_id, generation=generation)
+
 
 class SharedFixtureLibrary:
     """All visitors share one explicitly rooted, immutable fixture library.
@@ -99,9 +159,9 @@ class SharedFixtureLibrary:
     audience = SHARED_AUDIENCE
 
     def __init__(self, storage_root: Path, *,
-                 max_fixture_bytes: int = 32 * 1024 * 1024,
-                 max_library_bytes: int = 128 * 1024 * 1024,
-                 max_run_copy_bytes: int = 128 * 1024 * 1024):
+                 max_fixture_bytes: int = MAX_SHARED_FIXTURE_BYTES,
+                 max_library_bytes: int = MAX_SHARED_LIBRARY_BYTES,
+                 max_run_copy_bytes: int = MAX_SHARED_RUN_COPY_BYTES):
         self._storage = _SharedStorage(
             storage_root,
             max_fixture_bytes=max_fixture_bytes,
@@ -116,8 +176,28 @@ class SharedFixtureLibrary:
                visitor_context=None) -> storage.FixtureReceipt:
         return self._storage.upload(visitor_context, original, metadata)
 
+    def upload_staged(self, original, metadata: storage.FixtureMetadata, *,
+                      visitor_context=None) -> storage.FixtureReceipt:
+        """Store a request-owned staged upload without allocating its full DOCX."""
+        return self._storage.upload_staged(visitor_context, original, metadata)
+
+    def upload_stream(self, original, metadata: storage.FixtureMetadata, *,
+                      visitor_context=None) -> storage.FixtureReceipt:
+        """Stage and store a browser upload while reserving its disk copies."""
+        return self._storage.upload_stream(visitor_context, original, metadata)
+
     def read(self, fixture_id: str, *, visitor_context=None) -> storage.FixtureOriginal:
         return self._storage.read(visitor_context, fixture_id)
+
+    def receipt(self, fixture_id: str, *, visitor_context=None) -> storage.FixtureReceipt:
+        """Read a hash-verified receipt without materializing the original."""
+        return self._storage.receipt(visitor_context, fixture_id)
+
+    @contextmanager
+    def open_staged(self, fixture_id: str, *, visitor_context=None):
+        """Yield a bounded immutable source suitable for a private run copy."""
+        with self._storage.open_staged(visitor_context, fixture_id) as source:
+            yield source
 
     def download(self, fixture_id: str, *, visitor_context=None) -> bytes:
         """Return publicly shared bytes; this does not install a download URL."""

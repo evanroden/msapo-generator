@@ -52,7 +52,12 @@ def test_distinct_visitors_and_reopened_instances_share_all_originals(tmp_path, 
 
 def test_shared_markers_are_explicit_and_do_not_create_private_buckets(tmp_path, original, metadata):
     SharedFixtureLibrary(tmp_path).upload(original, metadata)
-    assert {path.name for path in tmp_path.iterdir()} == {"_enfra_shared_fixtures_v1"}
+    # The shared disk-admission registry is not an owner-private bucket.
+    assert {path.name for path in tmp_path.iterdir()} == {
+        "_enfra_shared_fixtures_v1", "_enfra_fixture_run_admission_v1",
+    }
+    assert vault._VAULT not in {path.name for path in tmp_path.iterdir()}
+    assert vault._RUNS not in {path.name for path in tmp_path.iterdir()}
     bucket = tmp_path / "_enfra_shared_fixtures_v1"
     marker = json.loads((bucket / ".enfra-private-fixture-storage").read_bytes())
     # The engine's marker filename is reused; its actual storage/audience
@@ -185,6 +190,28 @@ def test_changed_original_is_detected_in_shared_downloads(tmp_path, original, me
     saved.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
     with pytest.raises(vault.VaultIntegrityError, match="hash/size"):
         library.download(receipt.fixture_id)
+
+
+def test_staged_source_changed_after_package_check_cannot_publish_unsafe_bytes(
+        tmp_path, original, metadata, monkeypatch):
+    library = SharedFixtureLibrary(tmp_path)
+    kept = library.upload(original, metadata)
+    source = tmp_path / "synthetic-staged.docx"
+    source.write_bytes(original)
+    replacement = b"X" * len(original)
+    staged = vault.StagedFile(source, len(replacement), sha256(replacement).hexdigest())
+    inspect_package = vault._check_staged_native_package
+
+    def change_after_check(value):
+        inspect_package(value)
+        source.write_bytes(replacement)
+
+    monkeypatch.setattr(vault, "_check_staged_native_package", change_after_check)
+    with pytest.raises((ValueError, vault.VaultIntegrityError)):
+        library.upload_staged(staged, metadata)
+    assert library.list().fixtures == (kept,)
+    assert library.download(kept.fixture_id) == original
+    assert not list(tmp_path.rglob(".pending-*"))
 
 
 @pytest.mark.parametrize("operation", ["list", "read", "upload", "download", "replay_copy"])

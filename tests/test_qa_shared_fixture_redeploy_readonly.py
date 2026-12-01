@@ -42,15 +42,22 @@ def sample(phase="before", *, commit=BEFORE, when=None):
     32 * 1024 * 1024,
 ])
 def test_admitted_large_shared_fixture_is_accepted_by_readonly_redeploy_receipt(size):
-    # The production fixture uploader already accepts 32 MiB originals.
-    # A 25 MiB verifier cap must not block a valid persisted larger original.
-    assert MAX_ORIGINAL == 32 * 1024 * 1024
+    # The verifier must accept every report admitted by the shared uploader.
+    assert MAX_ORIGINAL == 128 * 1024 * 1024
     before = sample()
     after = sample("after", commit=AFTER)
     before["original_size"] = after["original_size"] = size
     result = compare(before, after)
     assert result["original_size"] == size
     assert result["hash_identical_across_distinct_served_builds"] is True
+
+
+@pytest.mark.parametrize("size", [85 * 1024 * 1024, 128 * 1024 * 1024])
+def test_redeploy_receipt_accepts_full_supported_starting_report_sizes(size):
+    before = sample()
+    after = sample("after", commit=AFTER)
+    before["original_size"] = after["original_size"] = size
+    assert compare(before, after)["original_size"] == size
 
 
 @pytest.mark.parametrize("size", [0, MAX_ORIGINAL + 1, True, 1.5])

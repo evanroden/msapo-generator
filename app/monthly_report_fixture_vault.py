@@ -38,6 +38,7 @@ _TRANSACTION = ".enfra-fixture-transaction"
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _PERIOD = re.compile(r"\d{4}-(?:0[1-9]|1[0-2])\Z")
 _MANIFEST_LIMIT = 64 * 1024
+_COPY_CHUNK_BYTES = 1024 * 1024
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW
 
@@ -108,6 +109,28 @@ class FixtureReceipt:
 class FixtureOriginal:
     receipt: FixtureReceipt
     original: bytes
+
+
+@dataclass(frozen=True)
+class StagedFile:
+    """A bounded file-backed input for an immutable vault write.
+
+    The caller owns the source path's lifetime.  It is copied and verified
+    before the vault's pending entry is published, so a changed temporary
+    upload never becomes an admitted original.
+    """
+
+    path: Path
+    size: int
+    sha256: str
+
+
+@dataclass(frozen=True)
+class FixtureSource:
+    """A verified immutable original exposed only while its context is open."""
+
+    receipt: FixtureReceipt
+    staged: StagedFile
 
 
 @dataclass(frozen=True)
@@ -216,37 +239,114 @@ def _identifier(value):
     return value
 
 
+def staged_file(value, maximum: int) -> StagedFile:
+    """Validate a caller-owned staged upload without reading it into memory."""
+    path = getattr(value, "path", None)
+    size = getattr(value, "size", None)
+    digest = getattr(value, "sha256", None)
+    if (not isinstance(path, (str, Path)) or type(size) is not int or not 1 <= size <= maximum
+            or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None):
+        raise VaultQuotaExceeded("Fixture original exceeds the upload limit.")
+    return StagedFile(Path(path), size, digest)
+
+
+def _file_size(value) -> int:
+    if isinstance(value, StagedFile):
+        return value.size
+    if isinstance(value, bytes):
+        return len(value)
+    if type(value) is int and value >= 0:
+        return value
+    raise TypeError("Fixture transaction requires bytes, a staged file or an explicit size.")
+
+
+def _file_digest(value) -> str:
+    if isinstance(value, StagedFile):
+        return value.sha256
+    if isinstance(value, bytes):
+        return sha256(value).hexdigest()
+    raise TypeError("Fixture receipt requires bytes or a staged file.")
+
+
+def _validate_package_members(package):
+    info = package.infolist()
+    names = [member.filename for member in info]
+    if (len(info) > 4000 or len(set(names)) != len(names)
+            or not {"[Content_Types].xml", "word/document.xml"}.issubset(names)):
+        raise ValueError("Fixture must be a native Starting report DOCX with unique package members.")
+    if any(name.startswith("/") or "\\" in name or ".." in name.split("/") for name in names):
+        raise ValueError("Fixture contains an unsafe package path.")
+    if (sum(member.file_size for member in info) > 256 * 1024 * 1024
+            or any(member.file_size > 64 * 1024 * 1024 or member.flag_bits & 1
+                   for member in info)):
+        raise ValueError("Fixture DOCX expanded package exceeds the native-reader budget.")
+    xml = [member for member in info if member.filename.endswith((".xml", ".rels"))]
+    if (sum(member.file_size for member in xml) > 64 * 1024 * 1024
+            or any(member.file_size > 32 * 1024 * 1024 for member in xml)):
+        raise ValueError("Fixture DOCX XML exceeds the native-reader budget.")
+
+
+def _check_native_index(data, total_size: int, offset_base: int = 0):
+    offset = data.rfind(b"PK\x05\x06")
+    if offset < 0 or len(data) - offset < 22:
+        raise ValueError("Fixture must be a native Starting report DOCX.")
+    _, disk, central_disk, on_disk, count, central_size, central_offset, comment = struct.unpack_from(
+        "<4s4H2LH", data, offset)
+    absolute_offset = offset_base + offset
+    if (disk or central_disk or on_disk != count or not 1 <= count <= 4000
+            or central_size > 2 * 1024 * 1024 or central_offset + central_size > absolute_offset
+            or absolute_offset + 22 + comment != total_size):
+        raise ValueError("Fixture DOCX package index exceeds the safe native-reader bound.")
+
+
 def _check_native_package(original):
     # Validate central-directory bounds before ZipFile allocates member objects.
     # The shared AUTH route needs to ingest a real 28.5 MB original, but may
     # never trade the native parser's expanded/XML safety budgets for size.
-    offset = original.rfind(b"PK\x05\x06", max(0, len(original) - 65557))
-    if offset < 0 or len(original) - offset < 22:
-        raise ValueError("Fixture must be a native Starting report DOCX.")
-    _, disk, central_disk, on_disk, count, central_size, central_offset, comment = struct.unpack_from("<4s4H2LH", original, offset)
-    if (disk or central_disk or on_disk != count or not 1 <= count <= 4000
-            or central_size > 2 * 1024 * 1024 or central_offset + central_size > offset
-            or offset + 22 + comment != len(original)):
-        raise ValueError("Fixture DOCX package index exceeds the safe native-reader bound.")
+    _check_native_index(original[max(0, len(original) - 65557):], len(original),
+                        max(0, len(original) - 65557))
     try:
         with ZipFile(BytesIO(original)) as package:
-            info = package.infolist()
-            names = [member.filename for member in info]
-            if (len(info) > 4000 or len(set(names)) != len(names)
-                    or not {"[Content_Types].xml", "word/document.xml"}.issubset(names)):
-                raise ValueError("Fixture must be a native Starting report DOCX with unique package members.")
-            if any(name.startswith("/") or "\\" in name or ".." in name.split("/") for name in names):
-                raise ValueError("Fixture contains an unsafe package path.")
-            if (sum(member.file_size for member in info) > 256 * 1024 * 1024
-                    or any(member.file_size > 64 * 1024 * 1024 or member.flag_bits & 1
-                           for member in info)):
-                raise ValueError("Fixture DOCX expanded package exceeds the native-reader budget.")
-            xml = [member for member in info if member.filename.endswith((".xml", ".rels"))]
-            if (sum(member.file_size for member in xml) > 64 * 1024 * 1024
-                    or any(member.file_size > 32 * 1024 * 1024 for member in xml)):
-                raise ValueError("Fixture DOCX XML exceeds the native-reader budget.")
+            _validate_package_members(package)
     except BadZipFile as exc:
         raise ValueError("Fixture must be a native Starting report DOCX.") from exc
+
+
+def _check_staged_native_package(staged: StagedFile):
+    """Validate a staged ZIP via its bounded central directory, not its bytes."""
+    try:
+        with staged.path.open("rb") as stream:
+            _check_native_stream(stream, staged.size)
+    except BadZipFile as exc:
+        raise ValueError("Fixture must be a native Starting report DOCX.") from exc
+
+
+def _check_native_stream(stream, expected_size):
+    info = os.fstat(stream.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_size != expected_size:
+        raise ValueError("Fixture staged source changed before admission.")
+    start = max(0, expected_size - 65557)
+    stream.seek(start)
+    _check_native_index(stream.read(expected_size - start), expected_size, start)
+    stream.seek(0)
+    with ZipFile(stream) as package:
+        _validate_package_members(package)
+
+
+def _verify_copied_native_package(directory, source: StagedFile):
+    """Inspect the actual pending bytes before the atomic publish."""
+    name = source.sha256 + ".docx"
+    size, digest = _digest_file(directory, name, source.size)
+    if size != source.size or digest != source.sha256:
+        raise VaultIntegrityError("Fixture staged source changed before it could be published.")
+    fd = os.open(name, _FILE_FLAGS, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            _check_native_stream(stream, source.size)
+    except BadZipFile as exc:
+        raise ValueError("Fixture must be a native Starting report DOCX.") from exc
+    finally:
+        os.close(fd)
 
 
 @contextmanager
@@ -282,12 +382,63 @@ def _read_file(directory, name, maximum):
 
 
 def _write_file(directory, name, data):
+    if isinstance(data, StagedFile):
+        _copy_staged_file(directory, name, data)
+        return
+    if not isinstance(data, bytes):
+        raise TypeError("Fixture installation requires bytes or a staged file.")
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
     try:
         with os.fdopen(fd, "wb", closefd=False) as stream:
             stream.write(data)
             stream.flush()
             os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _copy_staged_file(directory, name, staged: StagedFile):
+    """Copy one verified temporary source with a bounded buffer and hash check."""
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+    try:
+        total = 0
+        digest = sha256()
+        with staged.path.open("rb") as source, os.fdopen(fd, "wb", closefd=False) as output:
+            source_info = os.fstat(source.fileno())
+            if not stat.S_ISREG(source_info.st_mode) or source_info.st_size != staged.size:
+                raise VaultIntegrityError("Fixture staged source changed before it could be copied.")
+            while chunk := source.read(_COPY_CHUNK_BYTES):
+                total += len(chunk)
+                if total > staged.size:
+                    raise VaultIntegrityError("Fixture staged source changed before it could be copied.")
+                digest.update(chunk)
+                output.write(chunk)
+            if total != staged.size or digest.hexdigest() != staged.sha256:
+                raise VaultIntegrityError("Fixture staged source changed before it could be copied.")
+            output.flush()
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _digest_file(directory, name, maximum):
+    """Return size/hash through an existing no-follow descriptor in bounded memory."""
+    fd = os.open(name, _FILE_FLAGS, dir_fd=directory)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > maximum:
+            raise VaultIntegrityError("Invalid private fixture file.")
+        digest = sha256()
+        total = 0
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            while chunk := stream.read(_COPY_CHUNK_BYTES):
+                total += len(chunk)
+                if total > maximum:
+                    raise VaultIntegrityError("Private fixture exceeds its declared bound.")
+                digest.update(chunk)
+        if total != info.st_size:
+            raise VaultIntegrityError("Private fixture changed while it was read.")
+        return total, digest.hexdigest()
     finally:
         os.close(fd)
 
@@ -368,44 +519,65 @@ class FixtureVault:
                 with _marked_dir(parent, identity, (bucket + "|1|" + identity).encode("ascii"), create) as child:
                     yield child, self._root / bucket / identity
 
+    def _receipt_from_entry(self, fd, fixture_id):
+        """Read one receipt and stream-verify its source without allocating it."""
+        encoded = _read_file(fd, "manifest.json", _MANIFEST_LIMIT)
+        value = json.loads(encoded)
+        details = value["metadata"]
+        metadata = FixtureMetadata(
+            friendly_name=details["friendly_name"],
+            source=ReportIdentity(details["source"]["contract"], tuple(details["source"]["sites"]), details["source"]["month"],
+                                  tuple(details["source"].get("site_titles", ()))),
+            target=ReportIdentity(details["target"]["contract"], tuple(details["target"]["sites"]), details["target"]["month"],
+                                  tuple(details["target"].get("site_titles", ()))),
+            scenario=details["scenario"], owner_expectations=details["owner_expectations"],
+            expected_content=tuple(ExpectedSection(item["section"], tuple(item["includes"]), tuple(item["excludes"]))
+                                   for item in details["expected_content"]),
+            confirmed_at=details["confirmed_at"], partial_file_confirmed=details["partial_file_confirmed"],
+        )
+        _validate_metadata(metadata)
+        digest = value["original_sha256"]
+        size = value["original_size"]
+        if (type(value["schema"]) is not int or value["schema"] != 1 or value["fixture_id"] != fixture_id
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or type(size) is not int or not 1 <= size <= self._max_fixture
+                or value["media_type"] != "application/vnd.openxmlformats-officedocument.wordprocessingml.document"):
+            raise VaultIntegrityError("Invalid private fixture manifest identity.")
+        name = digest + ".docx"
+        if set(os.listdir(fd)) != {"manifest.json", name, _TRANSACTION}:
+            raise VaultIntegrityError("Private fixture entry has unexpected content.")
+        transaction = _read_file(fd, _TRANSACTION, 4096)
+        if json.loads(transaction) != {"schema": 1, "kind": "fixture", "target": fixture_id,
+                                       "files": {name: size, "manifest.json": len(encoded)}}:
+            raise VaultIntegrityError("Private fixture commit record does not match.")
+        actual_size, actual_digest = _digest_file(fd, name, self._max_fixture)
+        if actual_size != size or actual_digest != digest:
+            raise VaultIntegrityError("Private fixture original hash/size does not match.")
+        receipt = FixtureReceipt(fixture_id, digest, size, value["media_type"], metadata)
+        return receipt, len(encoded) + len(transaction)
+
+    def _load_receipt(self, directory, fixture_id):
+        fd = os.open(_identifier(fixture_id), _DIRECTORY_FLAGS, dir_fd=directory)
+        try:
+            if os.fstat(fd).st_mode & 0o077:
+                raise VaultIntegrityError("Private fixture entry is not owner-only.")
+            return self._receipt_from_entry(fd, fixture_id)
+        except (KeyError, TypeError, ValueError, RecursionError) as exc:
+            raise VaultIntegrityError("Private fixture manifest is invalid.") from exc
+        finally:
+            os.close(fd)
+
     def _load(self, directory, fixture_id):
         fd = os.open(_identifier(fixture_id), _DIRECTORY_FLAGS, dir_fd=directory)
         try:
             if os.fstat(fd).st_mode & 0o077:
                 raise VaultIntegrityError("Private fixture entry is not owner-only.")
-            encoded = _read_file(fd, "manifest.json", _MANIFEST_LIMIT)
-            value = json.loads(encoded)
-            details = value["metadata"]
-            metadata = FixtureMetadata(
-                friendly_name=details["friendly_name"],
-                source=ReportIdentity(details["source"]["contract"], tuple(details["source"]["sites"]), details["source"]["month"],
-                                      tuple(details["source"].get("site_titles", ()))),
-                target=ReportIdentity(details["target"]["contract"], tuple(details["target"]["sites"]), details["target"]["month"],
-                                      tuple(details["target"].get("site_titles", ()))),
-                scenario=details["scenario"], owner_expectations=details["owner_expectations"],
-                expected_content=tuple(ExpectedSection(item["section"], tuple(item["includes"]), tuple(item["excludes"]))
-                                       for item in details["expected_content"]),
-                confirmed_at=details["confirmed_at"], partial_file_confirmed=details["partial_file_confirmed"],
-            )
-            _validate_metadata(metadata)
-            digest = value["original_sha256"]
-            if (type(value["schema"]) is not int or value["schema"] != 1 or value["fixture_id"] != fixture_id
-                    or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
-                    or value["media_type"] != "application/vnd.openxmlformats-officedocument.wordprocessingml.document"):
-                raise VaultIntegrityError("Invalid private fixture manifest identity.")
-            name = digest + ".docx"
-            if set(os.listdir(fd)) != {"manifest.json", name, _TRANSACTION}:
-                raise VaultIntegrityError("Private fixture entry has unexpected content.")
-            transaction = _read_file(fd, _TRANSACTION, 4096)
-            if json.loads(transaction) != {"schema": 1, "kind": "fixture", "target": fixture_id,
-                                           "files": {name: value["original_size"], "manifest.json": len(encoded)}}:
-                raise VaultIntegrityError("Private fixture commit record does not match.")
-            original = _read_file(fd, name, self._max_fixture)
-            if (type(value["original_size"]) is not int or value["original_size"] != len(original)
-                    or sha256(original).hexdigest() != digest):
+            receipt, manifest_size = self._receipt_from_entry(fd, fixture_id)
+            original = _read_file(fd, receipt.original_sha256 + ".docx", self._max_fixture)
+            if (len(original) != receipt.original_size
+                    or sha256(original).hexdigest() != receipt.original_sha256):
                 raise VaultIntegrityError("Private fixture original hash/size does not match.")
-            receipt = FixtureReceipt(fixture_id, digest, len(original), value["media_type"], metadata)
-            return FixtureOriginal(receipt, original), len(encoded) + len(transaction)
+            return FixtureOriginal(receipt, original), manifest_size
         except (KeyError, TypeError, ValueError, RecursionError) as exc:
             raise VaultIntegrityError("Private fixture manifest is invalid.") from exc
         finally:
@@ -423,9 +595,9 @@ class FixtureVault:
                 continue
             if not _ID.fullmatch(name):
                 raise VaultIntegrityError("Uncommitted or unrecognized vault content requires review.")
-            original, manifest_size = self._load(directory, name)
-            receipts.append(original.receipt)
-            total += len(original.original) + manifest_size
+            receipt, manifest_size = self._load_receipt(directory, name)
+            receipts.append(receipt)
+            total += receipt.original_size + manifest_size
         return VaultListing(tuple(receipts), tuple(recovery)), total
 
     def _pending(self, parent, name):
@@ -501,6 +673,41 @@ class FixtureVault:
         """Authorized bytes only; this does not install a transport/URL."""
         return self._read_operation(context, fixture_id, "download").original
 
+    def receipt(self, context, fixture_id) -> FixtureReceipt:
+        """Return a hash-verified receipt without materializing its DOCX."""
+        request = AccessRequest("receipt", fixture_id)
+        owner = self._authorize(context, request)
+        with self._owner_directory(owner) as (directory, _):
+            receipt, _ = self._load_receipt(directory, fixture_id)
+        self._authorize(context, request, owner)
+        return receipt
+
+    @contextmanager
+    def _open_source(self, owner, fixture_id):
+        """Yield an exact immutable file while its storage descriptors stay open."""
+        with self._owner_directory(owner) as (directory, path):
+            receipt, _ = self._load_receipt(directory, fixture_id)
+            entry = os.open(_identifier(fixture_id), _DIRECTORY_FLAGS, dir_fd=directory)
+            source = None
+            try:
+                source = os.open(receipt.original_sha256 + ".docx", _FILE_FLAGS, dir_fd=entry)
+                info = os.fstat(source)
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or info.st_size != receipt.original_size):
+                    raise VaultIntegrityError("Private fixture original changed before copying.")
+                if os.name == "posix" and Path("/proc/self/fd").is_dir():
+                    source_path = Path("/proc/self/fd") / str(source)
+                else:
+                    # The owning directory remains open and is owner-only;
+                    # the streamed copy below rechecks length and SHA-256.
+                    source_path = path / fixture_id / (receipt.original_sha256 + ".docx")
+                yield FixtureSource(receipt, StagedFile(source_path, receipt.original_size,
+                                                         receipt.original_sha256))
+            finally:
+                if source is not None:
+                    os.close(source)
+                os.close(entry)
+
     def upload(self, context, original: bytes, metadata: FixtureMetadata) -> FixtureReceipt:
         request = AccessRequest("upload")
         owner = self._authorize(context, request)
@@ -526,16 +733,45 @@ class FixtureVault:
                               lambda: self._authorize(context, request, owner), kind="fixture")
         return receipt
 
+    def upload_staged(self, context, original, metadata: FixtureMetadata) -> FixtureReceipt:
+        """Admit a staged native DOCX without a second upload-sized allocation."""
+        request = AccessRequest("upload")
+        owner = self._authorize(context, request)
+        _validate_metadata(metadata)
+        source = staged_file(original, self._max_fixture)
+        _check_staged_native_package(source)
+        fixture_id = uuid4().hex
+        receipt = FixtureReceipt(
+            fixture_id, source.sha256, source.size,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document", metadata,
+        )
+        manifest = _json_bytes({"schema": 1, **asdict(receipt)})
+        if len(manifest) > _MANIFEST_LIMIT:
+            raise ValueError("Fixture manifest exceeds its private metadata limit.")
+        with self._owner_directory(owner, create=True) as (directory, _):
+            with _admission_lock(directory):
+                listing, used = self._scan(directory)
+                if any(not pending.verified for pending in listing.recovery):
+                    raise VaultIntegrityError("Unrecognized interrupted uploads require review before another upload.")
+                files = {source.sha256 + ".docx": source, "manifest.json": manifest}
+                transaction = self._transaction("fixture", fixture_id, files)
+                if used + source.size + len(manifest) + len(transaction) > self._max_owner:
+                    raise VaultQuotaExceeded("Private fixture vault is full; existing originals were preserved.")
+                self._install(directory, fixture_id, files,
+                              lambda: self._authorize(context, request, owner), kind="fixture",
+                              verify=lambda pending: _verify_copied_native_package(pending, source))
+        return receipt
+
     @staticmethod
     def _transaction(kind, name, files):
         return _json_bytes({"schema": 1, "kind": kind, "target": name,
-                            "files": {filename: len(data) for filename, data in files.items()}})
+                            "files": {filename: _file_size(data) for filename, data in files.items()}})
 
     @staticmethod
-    def _install(parent, name, files, reauthorize, *, kind):
+    def _install(parent, name, files, reauthorize, *, kind, verify=None):
         files = {_TRANSACTION: FixtureVault._transaction(kind, name, files), **files}
         space = os.fstatvfs(parent)
-        needed = sum(len(data) + 4096 for data in files.values()) + 4096
+        needed = sum(_file_size(data) + 4096 for data in files.values()) + 4096
         if space.f_bavail * space.f_frsize < needed:
             raise VaultQuotaExceeded("Private storage has insufficient free space; existing files were preserved.")
         staging = ".pending-" + uuid4().hex
@@ -546,6 +782,8 @@ class FixtureVault:
             for filename, data in files.items():
                 _write_file(fd, filename, data)
             os.fsync(fd)
+            if verify is not None:
+                verify(fd)
             reauthorize()
             # The admission lock serializes every writer. Never replace even
             # an empty destination left by an earlier interrupted operation.
@@ -598,17 +836,17 @@ class FixtureVault:
         owner = self._authorize(context, request)
         _identifier(run_id)
         _identifier(generation)
-        with self._owner_directory(owner) as (directory, _):
-            original, _ = self._load(directory, fixture_id)
-        lineage = _json_bytes({"schema": 1, "fixture_id": fixture_id,
-                               "original_sha256": original.receipt.original_sha256,
-                               "run_id": run_id, "generation": generation})
-        with self._owner_directory(owner, runs=True, create=True) as (directory, path):
-            with _admission_lock(directory):
-                files = {"original.docx": original.original, "lineage.json": lineage}
-                transaction = self._transaction("run-copy", run_id, files)
-                if self._run_bytes(directory) + sum(map(len, files.values())) + len(transaction) > self._max_runs:
-                    raise VaultQuotaExceeded("Disposable fixture copies are full; no saved fixture was removed.")
-                self._install(directory, run_id, files,
-                              lambda: self._authorize(context, request, owner), kind="run-copy")
-        return ReplayCopy(original.receipt, run_id, generation, path / run_id / "original.docx")
+        with self._open_source(owner, fixture_id) as source:
+            lineage = _json_bytes({"schema": 1, "fixture_id": fixture_id,
+                                   "original_sha256": source.receipt.original_sha256,
+                                   "run_id": run_id, "generation": generation})
+            with self._owner_directory(owner, runs=True, create=True) as (directory, path):
+                with _admission_lock(directory):
+                    files = {"original.docx": source.staged, "lineage.json": lineage}
+                    transaction = self._transaction("run-copy", run_id, files)
+                    if (self._run_bytes(directory) + sum(_file_size(value) for value in files.values())
+                            + len(transaction) > self._max_runs):
+                        raise VaultQuotaExceeded("Disposable fixture copies are full; no saved fixture was removed.")
+                    self._install(directory, run_id, files,
+                                  lambda: self._authorize(context, request, owner), kind="run-copy")
+        return ReplayCopy(source.receipt, run_id, generation, path / run_id / "original.docx")

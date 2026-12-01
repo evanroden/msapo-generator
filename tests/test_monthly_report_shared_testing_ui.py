@@ -1,14 +1,27 @@
 """Shared route UI checks use invented native DOCX bytes and isolated storage."""
 from dataclasses import replace
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from random import Random
+import struct
+import sys
+from threading import Event
+import tracemalloc
+from types import SimpleNamespace
+import zlib
+from zipfile import ZIP_STORED, ZipFile
 
 from docx import Document
+from docx.shared import Inches
+from PIL import Image
 import pytest
 import requests
 from streamlit.testing.v1 import AppTest
 
 from app import memory
+from app import monthly_report_fixture_admission as admission
 from app import monthly_report_fixture_runs as runs
 from app import monthly_report_library as report_library
 from app import monthly_report_shared_testing_ui as ui
@@ -20,6 +33,70 @@ from app.monthly_report_model import ReportPeriod
 
 TOKEN_A = "c" * 32
 TOKEN_B = "d" * 32
+
+
+def _write_large_native_docx(path: Path) -> None:
+    """Write three referenced, invented PNG images without holding them in RAM."""
+    document = Document()
+    document.add_heading("Synthetic Site A", 0)
+    document.add_paragraph("October 2026 Monthly Report")
+    document.add_heading("2 Monthly Activity Summary", 1)
+    document.add_paragraph("Synthetic work remains editable.")
+    for number in range(3):
+        placeholder = BytesIO()
+        Image.new("RGB", (2, 2), (number * 80, 24, 100)).save(placeholder, "PNG")
+        placeholder.seek(0)
+        document.add_picture(placeholder, width=Inches(3))
+    template = BytesIO()
+    document.save(template)
+    template.seek(0)
+
+    def png_chunk(stream, kind, content):
+        stream.write(struct.pack(">I", len(content)) + kind + content
+                     + struct.pack(">I", zlib.crc32(kind + content) & 0xffffffff))
+
+    def write_image(stream, seed):
+        width, height = 4096, 2400
+        stream.write(b"\x89PNG\r\n\x1a\n")
+        png_chunk(stream, b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        encoder = zlib.compressobj(1)
+        noise = Random(seed)
+        for _ in range(height):
+            compressed = encoder.compress(b"\0" + noise.randbytes(width * 3))
+            if compressed:
+                png_chunk(stream, b"IDAT", compressed)
+        png_chunk(stream, b"IDAT", encoder.flush())
+        png_chunk(stream, b"IEND", b"")
+
+    with ZipFile(template) as source, ZipFile(path, "w", compression=ZIP_STORED) as package:
+        for member in source.infolist():
+            if member.filename.startswith("word/media/image") and member.filename.endswith(".png"):
+                number = int(Path(member.filename).stem.removeprefix("image"))
+                with package.open(member.filename, "w") as image:
+                    write_image(image, number)
+            else:
+                package.writestr(member.filename, source.read(member.filename))
+
+
+class _DiskBackedUpload:
+    """A Streamlit-like upload that proves the UI never asks for all bytes."""
+
+    def __init__(self, path: Path):
+        self._stream = path.open("rb")
+        self.name = "synthetic-large-starting-report.docx"
+        self.size = path.stat().st_size
+
+    def read(self, amount=-1):
+        return self._stream.read(amount)
+
+    def seek(self, offset, whence=0):
+        return self._stream.seek(offset, whence)
+
+    def getvalue(self):
+        pytest.fail("The shared fixture uploader must stream this source instead of calling getvalue().")
+
+    def close(self):
+        self._stream.close()
 
 
 @pytest.fixture
@@ -113,8 +190,14 @@ def test_upload_pending_action_commits_shared_original_without_preparing_a_repor
     class Upload:
         size = len(original)
 
-        def getvalue(self):
-            return original
+        def __init__(self):
+            self.stream = BytesIO(original)
+
+        def read(self, amount=-1):
+            return self.stream.read(amount)
+
+        def seek(self, offset, whence=0):
+            return self.stream.seek(offset, whence)
 
     state = {"_shared_fixture_upload_file": Upload()}
     monkeypatch.setattr(ui.st, "session_state", state)
@@ -129,6 +212,120 @@ def test_upload_pending_action_commits_shared_original_without_preparing_a_repor
     uploaded = state["_shared_fixture_upload_receipt"]
     assert library.download(uploaded) == original
     assert library.read(uploaded).receipt.metadata.friendly_name == "Coworker upload"
+
+
+def test_shared_upload_streams_an_85mib_native_docx_without_getvalue(sample, monkeypatch, tmp_path):
+    """The shared route matches the ordinary 128 MiB Starting Report admission."""
+    root, library, receipt, _original = sample
+    source = tmp_path / "synthetic-large-starting-report.docx"
+    _write_large_native_docx(source)
+    assert 84 * 1024 * 1024 < source.stat().st_size < 86 * 1024 * 1024
+    upload = _DiskBackedUpload(source)
+    state = {"_shared_fixture_upload_file": upload}
+    monkeypatch.setattr(ui.st, "session_state", state)
+    monkeypatch.setattr(ui, "_upload_metadata", lambda: replace(
+        receipt.metadata, friendly_name="85 MiB synthetic streamed fixture"))
+    ui._queue_upload()
+    tracemalloc.start()
+    try:
+        with testing.isolated(TOKEN_A):
+            memory._data_dir()
+            ui._process_pending(library, TOKEN_A, root)
+            fixture_id = state["_shared_fixture_upload_receipt"]
+            saved = library.receipt(fixture_id)
+            staged = runs.stage_fixture(library, fixture_id, TOKEN_A, ui.target_profile(saved.metadata))
+            assert staged.source_path.stat().st_size == source.stat().st_size
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+        upload.close()
+    assert saved.original_size == source.stat().st_size
+    expected_hash = sha256()
+    with source.open("rb") as source_bytes:
+        for chunk in iter(lambda: source_bytes.read(1024 * 1024), b""):
+            expected_hash.update(chunk)
+    assert saved.original_sha256 == expected_hash.hexdigest()
+    assert staged.inspection.sha256 == saved.original_sha256
+    assert len([item for item in staged.inspection.items if item.kind == "image"
+                and item.image_width == 4096 and item.image_height == 2400]) == 3
+    observation = f"Synthetic DOCX: {saved.original_size} bytes; traced upload/staging peak: {peak} bytes"
+    if sys.platform == "linux":
+        import resource
+        observation += f"; whole-process peak RSS: {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024} bytes"
+    print(observation)
+    assert peak < 16 * 1024 * 1024
+
+
+def test_shared_upload_refuses_before_staging_when_disk_reserve_cannot_cover_both_copies(sample, monkeypatch):
+    root, library, receipt, original = sample
+
+    class Upload(BytesIO):
+        size = len(original)
+
+        def read(self, *_args):
+            pytest.fail("The upload must be refused before creating a staged copy.")
+
+    state = {"_shared_fixture_upload_file": Upload(original)}
+    monkeypatch.setattr(ui.st, "session_state", state)
+    monkeypatch.setattr(ui, "_upload_metadata", lambda: receipt.metadata)
+    monkeypatch.setattr(admission.os, "fstatvfs", lambda _fd: SimpleNamespace(
+        f_bavail=admission.MIN_FREE_BYTES + len(original), f_frsize=1))
+    ui._queue_upload()
+    ui._process_pending(library, TOKEN_A, root)
+    assert "256 MiB" in state["_shared_fixture_error"]
+    assert library.list().fixtures == (receipt,)
+    assert library.download(receipt.fixture_id) == original
+
+
+@pytest.mark.parametrize("delta", [-1, 1])
+def test_shared_upload_rejects_a_changed_declared_size_without_altering_originals(sample, delta):
+    _root, library, receipt, original = sample
+
+    class Upload(BytesIO):
+        size = len(original) + delta
+
+    with pytest.raises(ValueError):
+        library.upload_stream(Upload(original), receipt.metadata)
+    assert library.list().fixtures == (receipt,)
+    assert library.download(receipt.fixture_id) == original
+
+
+def test_shared_upload_and_run_copy_serialize_the_disk_reservation(sample):
+    _root, library, receipt, original = sample
+    reading, release, admitted = Event(), Event(), Event()
+
+    class PausedUpload(BytesIO):
+        size = len(original)
+
+        def read(self, amount=-1):
+            if not reading.is_set():
+                reading.set()
+                assert release.wait(10), "The synthetic upload was not released."
+            return super().read(amount)
+
+    def upload():
+        return library.upload_stream(PausedUpload(original), receipt.metadata)
+
+    def reserve_run():
+        with testing.isolated(TOKEN_B):
+            memory._data_dir()
+            context = runs._current_run(TOKEN_B)
+            with admission.admit_run_copy(context, 1):
+                admitted.set()
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        pending_upload = workers.submit(upload)
+        try:
+            assert reading.wait(10)
+            pending_run = workers.submit(reserve_run)
+            assert not admitted.wait(0.3), "Run copy spent disk while upload staging held the lock."
+        finally:
+            release.set()
+        new_receipt = pending_upload.result(timeout=20)
+        pending_run.result(timeout=20)
+    assert admitted.is_set()
+    assert new_receipt.original_sha256 == receipt.original_sha256
+    assert library.download(receipt.fixture_id) == original
 
 
 def test_stale_start_for_another_selected_fixture_does_not_reset_or_import(sample, monkeypatch):
@@ -241,6 +438,48 @@ def test_selected_fixture_changes_download_and_start_widget_identity(sample):
     assert next_action.key.endswith(expected_key) and next_action.key != first_action.key
     assert library.download(receipt.fixture_id) == original
     assert library.download(second.fixture_id) == stream.getvalue()
+
+
+def test_fixture_page_defers_original_download_and_binds_it_to_the_selected_source(sample, monkeypatch):
+    root, library, first, original = sample
+    other_document = Document()
+    other_document.add_paragraph("A different synthetic shared fixture.")
+    output = BytesIO()
+    other_document.save(output)
+    second_original = output.getvalue()
+    second = library.upload(second_original, replace(first.metadata, friendly_name="Other synthetic fixture"))
+    callbacks = {}
+    downloads = []
+    actual_download = SharedFixtureLibrary.download
+    actual_button = ui.st.download_button
+
+    def observe_download(self, fixture_id, **kwargs):
+        downloads.append(fixture_id)
+        return actual_download(self, fixture_id, **kwargs)
+
+    def observe_button(label, data, *args, **kwargs):
+        if label == "Download unchanged original":
+            callbacks[kwargs["key"]] = data
+        return actual_button(label, data, *args, **kwargs)
+
+    monkeypatch.setattr(SharedFixtureLibrary, "download", observe_download)
+    monkeypatch.setattr(ui.st, "download_button", observe_button)
+    app = AppTest.from_string(_script(root, TOKEN_A), default_timeout=30).run()
+    assert not app.exception
+    initial = app.session_state["_shared_fixture_selection"]
+    initial_key = next(key for key in callbacks if initial in key)
+    assert downloads == []
+    assert callable(callbacks[initial_key])
+    selected = second.fixture_id if initial == first.fixture_id else first.fixture_id
+    app.selectbox(key="_shared_fixture_selection").set_value(selected).run()
+    assert not app.exception
+    selected_key = next(key for key in callbacks if selected in key)
+    assert downloads == []
+    assert callable(callbacks[selected_key])
+    expected = {first.fixture_id: original, second.fixture_id: second_original}
+    assert callbacks[initial_key]() == expected[initial]
+    assert callbacks[selected_key]() == expected[selected]
+    assert downloads == [initial, selected]
 
 
 def test_hidden_ui_rejects_unbound_or_wrong_run_token_before_shared_access(sample):

@@ -133,6 +133,21 @@ def test_free_space_reserve_includes_the_new_copy_before_any_install(root, monke
     assert not (root / admission._BUCKET / "reservations.json").exists()
 
 
+@pytest.mark.parametrize("delta,allowed", [(-1, False), (0, True), (1, True)])
+def test_shared_original_disk_reserve_boundary_is_exact(root, monkeypatch, delta, allowed):
+    payload = 1000
+    metadata = storage._MANIFEST_LIMIT + 8 * 4096
+    free = admission.MIN_FREE_BYTES + payload + metadata + delta
+    monkeypatch.setattr(admission.os, "fstatvfs", lambda _: SimpleNamespace(f_bavail=free, f_frsize=1))
+    if allowed:
+        with admission.guard_shared_fixture_write(root, payload) as staging_dir:
+            assert staging_dir.is_dir()
+    else:
+        with pytest.raises(storage.VaultQuotaExceeded, match="256 MiB"):
+            with admission.guard_shared_fixture_write(root, payload):
+                pytest.fail("A write with insufficient reserve was admitted.")
+
+
 @pytest.mark.parametrize("target", ["registry", "index", "old_namespace"])
 def test_linked_storage_fails_closed_and_never_reads_or_changes_target(root, target):
     with run("a" * 32) as initial:
@@ -196,7 +211,7 @@ def _competing_process(root, token, start, results):
     try:
         with run(token) as context:
             start.wait(10)
-            with admission.admit_run_copy(context, 70 * 1024 * 1024):
+            with admission.admit_run_copy(context, admission.MAX_ACTIVE_COPY_BYTES * 3 // 5):
                 results.put("admitted")
     except storage.VaultQuotaExceeded:
         results.put("quota")
@@ -224,7 +239,7 @@ def test_two_independent_processes_cannot_overrun_global_budget(root):
             child.join(timeout=10)
         assert all(child.exitcode == 0 for child in children)
         assert outcomes == ["admitted", "quota"]
-        assert sum(item["added_bytes"] for item in records(root)) == 70 * 1024 * 1024
+        assert sum(item["added_bytes"] for item in records(root)) == admission.MAX_ACTIVE_COPY_BYTES * 3 // 5
     finally:
         for child in children:
             if child.is_alive():

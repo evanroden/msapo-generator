@@ -67,11 +67,12 @@ def operation(instance, name, context, original, metadata, fixture_id="a" * 32):
         "list": lambda: instance.list(context),
         "read": lambda: instance.read(context, fixture_id),
         "download": lambda: instance.download(context, fixture_id),
+        "receipt": lambda: instance.receipt(context, fixture_id),
         "replay-copy": lambda: instance.replay_copy(context, fixture_id, run_id="b" * 32, generation="c" * 32),
     }[name]()
 
 
-@pytest.mark.parametrize("name", ["upload", "list", "read", "download", "replay-copy"])
+@pytest.mark.parametrize("name", ["upload", "list", "read", "download", "receipt", "replay-copy"])
 def test_every_operation_denies_unconfigured_and_unverified_access_before_touching_storage(tmp_path, original, metadata, name):
     missing = tmp_path / "not-provisioned"
     for instance in (vault.FixtureVault(missing), vault.FixtureVault(missing, authorize_owner=Verifier())):
@@ -100,6 +101,7 @@ def test_original_bytes_manifest_and_every_operation_authorization_survive_reope
     assert reopened.list("verified-session-a") == vault.VaultListing((receipt,))
     assert reopened.read("verified-session-a", receipt.fixture_id) == vault.FixtureOriginal(receipt, original)
     assert reopened.download("verified-session-a", receipt.fixture_id) == original
+    assert reopened.receipt("verified-session-a", receipt.fixture_id) == receipt
     copied = reopened.replay_copy("verified-session-a", receipt.fixture_id, run_id="1" * 32, generation="2" * 32)
     assert copied.original_path.read_bytes() == original
     assert copied.receipt == receipt
@@ -107,9 +109,11 @@ def test_original_bytes_manifest_and_every_operation_authorization_survive_reope
         "schema": 1, "fixture_id": receipt.fixture_id, "original_sha256": receipt.original_sha256,
         "run_id": "1" * 32, "generation": "2" * 32,
     }
-    assert {request.operation for _, request in verifier.calls} == {"list", "upload", "read", "download", "replay-copy"}
+    assert {request.operation for _, request in verifier.calls} == {
+        "list", "upload", "read", "download", "receipt", "replay-copy",
+    }
     for _, request in verifier.calls:
-        if request.operation in {"read", "download", "replay-copy"}:
+        if request.operation in {"read", "download", "receipt", "replay-copy"}:
             assert request.fixture_id == receipt.fixture_id
         if request.operation == "replay-copy":
             assert (request.run_id, request.generation) == ("1" * 32, "2" * 32)
@@ -161,7 +165,7 @@ def test_named_sites_require_one_nonempty_title_per_key(tmp_path, original, meta
     assert not entries(tmp_path)
 
 
-@pytest.mark.parametrize("name", ["list", "read", "download", "replay-copy", "upload"])
+@pytest.mark.parametrize("name", ["list", "read", "download", "receipt", "replay-copy", "upload"])
 def test_revocation_is_rechecked_before_return_or_commit(tmp_path, original, metadata, name):
     instance = vault.FixtureVault(tmp_path, authorize_owner=Verifier())
     receipt = instance.upload("verified-session-a", original, metadata)

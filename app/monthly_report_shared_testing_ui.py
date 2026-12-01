@@ -19,12 +19,17 @@ from app import monthly_report_testing as testing
 from app.monthly_report_editor import _key
 from app.monthly_report_fixture_vault import ExpectedSection, FixtureMetadata, ReportIdentity
 from app.monthly_report_model import Facility, ReportPeriod, ReportProfile
-from app.monthly_report_shared_fixtures import SharedFixtureLibrary
+from app.monthly_report_shared_fixtures import (
+    MAX_SHARED_FIXTURE_BYTES,
+    MAX_SHARED_LIBRARY_BYTES,
+    SharedFixtureLibrary,
+)
 from app.monthly_report_start import report_key
+from app.monthly_report_upload_limits import byte_limit_label, uploader_limit_mib
 
 
 _PREFIX = "_shared_fixture_"
-_LIMIT = 32 * 1024 * 1024
+_LIMIT = MAX_SHARED_FIXTURE_BYTES
 
 
 def _queue_upload():
@@ -219,9 +224,9 @@ def _process_pending(library, browser_token, live_storage_root):
             if upload is None:
                 raise ValueError("Choose a native Word report to upload.")
             if upload.size > _LIMIT:
-                raise ValueError("The report exceeds the 32 MiB fixture limit.")
+                raise ValueError(f"The report exceeds the {byte_limit_label(_LIMIT)} fixture limit.")
             metadata = _upload_metadata()
-            receipt = library.upload(upload.getvalue(), metadata)
+            receipt = library.upload_stream(upload, metadata)
             st.session_state[_PREFIX + "upload_receipt"] = receipt.fixture_id
             st.session_state[_PREFIX + "selection"] = receipt.fixture_id
         except (ValueError, OSError) as exc:
@@ -281,7 +286,7 @@ def _process_pending(library, browser_token, live_storage_root):
         try:
             if pending.get("expected_generation") != testing.generation():
                 raise ValueError("This test was reset again after the fixture was selected. Choose Start fresh test again.")
-            receipt = library.read(pending["fixture_id"]).receipt
+            receipt = library.receipt(pending["fixture_id"])
             profile = target_profile(receipt.metadata)
             # Recover a completed atomic stage if a rerun interrupted only its
             # UI acknowledgment. Never overwrite another staged fixture.
@@ -306,8 +311,14 @@ def _process_pending(library, browser_token, live_storage_root):
 def _render_upload():
     with st.expander("Upload an actual report"):
         st.caption("One immutable original, shared with anyone who reaches this area. Confirm the identities below; filenames are not evidence.")
+        st.caption(
+            f"This picker accepts native Word reports up to {byte_limit_label(MAX_SHARED_FIXTURE_BYTES)}; "
+            f"the shared library has a {byte_limit_label(MAX_SHARED_LIBRARY_BYTES)} immutable-storage budget and "
+            "each isolated Starting Report copy retains the ordinary DOCX safety limits."
+        )
         with st.form(_PREFIX + "upload_form"):
-            st.file_uploader("Original Word report", type=["docx"], max_upload_size=32, key=_PREFIX + "upload_file")
+            st.file_uploader("Original Word report", type=["docx"],
+                             max_upload_size=uploader_limit_mib(_LIMIT), key=_PREFIX + "upload_file")
             st.text_input("Fixture name", key=_PREFIX + "upload_name")
             st.selectbox("Scenario", ("AUTH01", "AUTH02", "AUTH03"), key=_PREFIX + "upload_scenario",
                          format_func=lambda value: {"AUTH01": "Same sites, previous month", "AUTH02": "Different sites, same contract", "AUTH03": "Half-finished report, correct month"}[value])
@@ -479,7 +490,13 @@ def render(browser_token, browser_timezone, field, move, live_storage_root):
             # fixture and source hash, never merely the visible filename.
             # A reselect remounts only these actions, not the report editor.
             source_action_scope = selected + "_" + receipt.original_sha256[:16]
-            st.download_button("Download unchanged original", library.download(selected),
+            # Streamlit otherwise materializes and retains the whole selected
+            # original on every page rerun. Capture the exact selection for
+            # a deferred download; the library rechecks its hash on click.
+            def verified_original_bytes(fixture_id=selected, fixture_library=library):
+                return fixture_library.download(fixture_id)
+
+            st.download_button("Download unchanged original", verified_original_bytes,
                                file_name="fixture-" + selected[:12] + ".docx", mime=receipt.media_type,
                                key=_PREFIX + "download_" + source_action_scope, on_click="ignore")
         except (ValueError, OSError):

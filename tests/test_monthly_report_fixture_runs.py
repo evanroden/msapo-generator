@@ -1,4 +1,5 @@
 """Synthetic bytes exercise the real Starting inspector and reset boundary."""
+from contextlib import contextmanager
 from contextvars import copy_context
 from dataclasses import asdict, replace
 from hashlib import sha256
@@ -200,6 +201,22 @@ def test_context_and_bound_generation_are_required_before_library_read(fixture_c
             runs.stage_fixture(library, receipt.fixture_id, TOKEN_B, profile)
 
 
+def test_run_copy_and_refresh_use_the_bounded_source_handle_not_a_full_read(fixture_case, monkeypatch):
+    _live, library, receipt, _original, profile = fixture_case
+
+    def forbidden_read(*_args, **_kwargs):
+        pytest.fail("Run staging must not materialize the shared original through read().")
+
+    monkeypatch.setattr(library, "read", forbidden_read)
+    with testing.isolated(TOKEN_A):
+        memory._data_dir()
+        staged = runs.stage_fixture(library, receipt.fixture_id, TOKEN_A, profile)
+        recovered = runs.read_run_fixture(library, TOKEN_A)
+    assert recovered is not None
+    assert recovered.lineage == staged.lineage
+    assert recovered.source_path == staged.source_path
+
+
 def test_same_namespace_cannot_overwrite_or_accumulate_staged_fixtures(fixture_case):
     live, library, receipt, original, profile = fixture_case
     with testing.isolated(TOKEN_A):
@@ -224,8 +241,18 @@ def test_live_root_returned_by_faulty_adapter_is_rejected(fixture_case, monkeypa
 
 
 def test_mismatched_original_hash_never_reaches_parser_or_disk(fixture_case, monkeypatch):
-    live, library, receipt, original, profile = fixture_case
-    monkeypatch.setattr(library, "read", lambda _: vault.FixtureOriginal(receipt, original + b"changed"))
+    _live, library, receipt, _original, profile = fixture_case
+    actual_open = library.open_staged
+
+    @contextmanager
+    def changed_source(fixture_id):
+        with actual_open(fixture_id) as source:
+            yield vault.FixtureSource(
+                source.receipt,
+                vault.StagedFile(source.staged.path, source.staged.size, "0" * 64),
+            )
+
+    monkeypatch.setattr(library, "open_staged", changed_source)
     with testing.isolated(TOKEN_A):
         root = memory._data_dir()
         with pytest.raises(vault.VaultIntegrityError, match="hash"):

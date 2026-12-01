@@ -31,7 +31,8 @@ class StagedUpload:
 
 
 @contextmanager
-def stage_upload(upload, limit: int, *, on_progress: Callable[[int], None] | None = None
+def stage_upload(upload, limit: int, *, on_progress: Callable[[int], None] | None = None,
+                 staging_dir: Path | None = None
                  ) -> Iterator[StagedUpload]:
     """Hash and stage one file without materializing a second upload-sized blob.
 
@@ -46,12 +47,12 @@ def stage_upload(upload, limit: int, *, on_progress: Callable[[int], None] | Non
     with ExitStack() as stack:
         if os.name == "posix" and Path("/proc/self/fd").is_dir():
             # Linux anonymous inode: a SIGKILL cannot leave a named partial.
-            output = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+            output = stack.enter_context(tempfile.TemporaryFile(mode="w+b", dir=staging_dir))
             path = Path("/proc/self/fd") / str(output.fileno())
         else:
             # Windows/macOS fallback: delete on rejection, success or rerun.
             directory = Path(stack.enter_context(
-                tempfile.TemporaryDirectory(prefix="monthly-upload-")))
+                tempfile.TemporaryDirectory(prefix="monthly-upload-", dir=staging_dir)))
             path = directory / "source"
             output = stack.enter_context(path.open("w+b"))
         try:
