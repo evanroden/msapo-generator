@@ -369,6 +369,26 @@ def publish_first_fill_after_save(profile, entries, source, *, actor, save, sour
         return None, 0, str(exc)
 
 
+def native_table_scopes(inspection):
+    """Return source item number and witnessed preceding heading for each table.
+
+    Both the ordinary capacity picker and Starting Report review use this
+    same inspection ordering. A document hash plus this item number identifies
+    the actual table; a similar site/schema in another table does not.
+    """
+    result, headings = {}, []
+    for number, item in enumerate(inspection.items, 1):
+        if item.kind == "table" and item.rows:
+            if len(item.rows) > 1:
+                if item.id in result:
+                    raise ValueError("The source table identity is ambiguous; review the original again.")
+                result[item.id] = (number, " / ".join(headings[-2:]) or f"Page {number}")
+            headings = []
+        elif item.text and item.text.strip() and len(item.text) < 250:
+            headings.append(item.text.strip())
+    return result
+
+
 def _docx_tables(profile, source):
     """Native Word table rows, numbered like ingest's items; a cell stays one cell.
 
@@ -382,19 +402,15 @@ def _docx_tables(profile, source):
         inspected = inspect_docx(_existing_original_path(profile, source.sha256, source.suffix))
     except (ImportError, OSError, ValueError):
         return ()
-    found, headings = [], []
-    for number, item in enumerate(inspected.items, 1):
-        if item.kind == "table" and item.rows:
-            rows = tuple(tuple(" ".join(str(cell).split()) for cell in row) for row in item.rows)
-            if len(rows) > 1:
-                title = " / ".join(headings[-2:]) or f"Page {number}"
-                flat = "\n".join("\t".join(row) for row in rows)
-                found.append((number, SourceTable(title, rows[0], rows[1:]), "\n".join((*headings[-2:], flat))))
-            # A preceding service/site must not become part of the next
-            # table's identity or make its site ambiguous on a partial update.
-            headings = []
-        elif item.text and item.text.strip() and len(item.text) < 250:
-            headings.append(item.text.strip())
+    found = []
+    scopes = native_table_scopes(inspected)
+    for item in inspected.items:
+        if item.id not in scopes:
+            continue
+        number, title = scopes[item.id]
+        rows = tuple(tuple(" ".join(str(cell).split()) for cell in row) for row in item.rows)
+        flat = "\n".join("\t".join(row) for row in rows)
+        found.append((number, SourceTable(title, rows[0], rows[1:]), title + "\n" + flat))
     return tuple(found)
 
 
@@ -731,51 +747,6 @@ def _row_key(table, row, site):
     return site, _schema(table), _table_scope(table.title), dimensions
 
 
-def _scope_row_key(table, row, site):
-    """A row identity for reconciling two views of one verified source table.
-
-    This intentionally leaves out the human-facing heading.  Callers must
-    bind it to one immutable source digest and require a unique whole-table
-    match before using it; unrelated same-shaped tables retain their observed
-    headings through ``_row_key``.
-    """
-    key = _row_key(table, row, site)
-    return key[0], key[1], key[3]
-
-
-def _reconcile_verified_source_scope(current, table):
-    """Restore a uniquely verified title before first-fill comparisons.
-
-    The ordinary DOCX capacity picker keeps nearby native headings in
-    ``CapacityTable.title``.  Starting Report import can only preserve the
-    selected table cells, so its accepted-table view has a generic heading.
-    Never erase the distinction between two observed scopes merely because
-    their schemas look alike: reconcile only when this exact source digest
-    has one saved table containing every incoming site/service/plant row.
-    """
-    if current is None:
-        return table
-    rows = frozenset(
-        _scope_row_key(table, row, site)
-        for row, site in zip(table.rows, table.site_keys) if site
-    )
-    if not rows:
-        return table
-    candidates = []
-    for saved in current.tables:
-        if saved.source_sha256 != table.source_sha256 or _schema(saved) != _schema(table):
-            continue
-        saved_rows = frozenset(
-            _scope_row_key(saved, row, site)
-            for row, site in zip(saved.rows, saved.site_keys) if site
-        )
-        if rows <= saved_rows:
-            candidates.append(saved)
-    if len(candidates) != 1:
-        return table
-    return replace(table, title=candidates[0].title)
-
-
 def duplicate_capacity_rows(tables):
     """Locate repeated site/service/plant identities in one reviewed import.
 
@@ -837,8 +808,7 @@ def first_fill_tables(current, incoming):
     facility; an existing service's numeric change is not an automatic update.
     Provenance, units, NR and old snapshots remain unchanged.
     """
-    incoming = tuple(_reconcile_verified_source_scope(current, table)
-                     for table in incoming)
+    incoming = tuple(incoming)
     if duplicate_capacity_rows(incoming):
         # Do not publish an arbitrary subset of a source containing duplicate
         # identities. The reviewed source stays available for explicit repair.
@@ -893,17 +863,26 @@ def persist_reference_capacity(draft, *, source_path, source_sha, source_filenam
     if (any(not table.reference.startswith(prefix) for table in block.extra_tables)
             or any(table.reference not in block.references for table in block.extra_tables)):
         raise ValueError("Capacity rows must belong to the accepted reference source.")
+    from app.monthly_report_import import inspect_docx
+    inspection = inspect_docx(source_path)
+    if inspection.sha256 != source_sha:
+        raise ValueError("The accepted reference source changed; reusable capacity was not updated.")
+    scopes = native_table_scopes(inspection)
     facilities = contract_facilities(draft.profile)
     prepared = []
     from app.monthly_report_content_policy import table_has_pricing
     for number, table in enumerate(block.extra_tables, 1):
+        item_id = table.reference[len(prefix):]
+        if item_id not in scopes:
+            raise ValueError("Capacity rows must reference a verified native source table.")
+        item_number, title = scopes[item_id]
         if (not table.columns or not table.rows
                 or table_has_pricing(table.columns, table.rows)):
             raise ValueError("Reference capacity tables need nonfinancial columns and rows.")
         # The review plan can route every scorecard table to this block.  A
         # utility/consumption table is still retained in the report, but it
         # has no thermal evidence and must never become shared capacity.
-        if not _thermal_content(getattr(table, "anchor", ""), table.columns, table.rows):
+        if not _thermal_content(title, table.columns, table.rows):
             continue
         site_columns = [index for index, heading in enumerate(table.columns) if _SITE.search(heading)]
         if len(site_columns) != 1:
@@ -916,8 +895,8 @@ def persist_reference_capacity(draft, *, source_path, source_sha, source_filenam
         identity = _digest((source_sha, "starting-reference-capacity", number,
                             table.columns, table.rows))
         prepared.append(CapacityTable(
-            identity, "", table.columns, table.rows, sites, source_sha,
-            source_filename, ".docx", number, site_column,
+            identity, title, table.columns, table.rows, sites, source_sha,
+            source_filename, ".docx", item_number, site_column,
         ))
     current = load_capacity(draft.profile.contract)
     if expected_revision != (current.revision if current else 0):

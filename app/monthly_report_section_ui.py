@@ -1810,11 +1810,11 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                         uploaded_filename = st.session_state.get(prefix + "_uploaded_filename", Path(path).name)
                         capacity_source = ReportSource(id="", filename=Path(str(uploaded_filename)).name,
                                                        sha256=inspection.sha256, suffix=Path(path).suffix.lower())
-                        scorecards_title = next((s.title for s in known_sections() if s.key == "scorecards"),
-                                                "Monthly Scorecards")
-                        item_numbers = {item.id: number for number, item in enumerate(inspection.items, 1)}
-                        capacity_entries = tuple((scorecards_title, table.columns, table.rows,
-                                                  item_numbers.get(item_id, 1)) for item_id, table in thermal_tables)
+                        scopes = capacity.native_table_scopes(inspection)
+                        if any(item_id not in scopes for item_id, _ in thermal_tables):
+                            raise ValueError("The selected capacity table no longer matches its source. Review the report again.")
+                        capacity_entries = tuple((scopes[item_id][1], table.columns, table.rows,
+                                                  scopes[item_id][0]) for item_id, table in thermal_tables)
                         preview, _ = capacity.preview_first_fill(profile, capacity_entries, capacity_source)
                         if preview is not None:
                             refreshed = capacity.report_only_block(profile, preview)
@@ -1843,16 +1843,25 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     review["single_image_replacements"] = dict(decisions)
                 if capacity_feed_notice:
                     review["capacity_feed_notice"] = capacity_feed_notice
+                # Persist a pending attempt with the import itself. If the
+                # process stops after saving and before publication finishes,
+                # the saved review never implies that capacity was published.
+                capacity_attempt = uuid4().hex if feed_allowed else ""
+                if capacity_attempt:
+                    review["capacity_feed_attempt"] = capacity_attempt
                 guard = snapshot_guard(profile, period, current.revision if current else 0,
                                        current.draft.fingerprint if current else "") if decisions else nullcontext()
+                saved_setup = None
                 def commit_import():
-                    library.save_report_setup(profile, draft, path, review, assets=tuple(assets.items()),
-                                              expected_revision=state.revision if state else 0, actor=actor, confirmed=True,
-                                              snapshot_revision=current.revision if current else 0, source_draft=source_draft, source_view=source_view)
+                    nonlocal saved_setup
+                    saved_setup = library.save_report_setup(
+                        profile, draft, path, review, assets=tuple(assets.items()),
+                        expected_revision=state.revision if state else 0, actor=actor, confirmed=True,
+                        snapshot_revision=current.revision if current else 0, source_draft=source_draft, source_view=source_view)
                 with guard:
                     if feed_allowed:
                         # Only a durable accepted save may publish standing capacity.
-                        _, unmatched, capacity_error = capacity.publish_first_fill_after_save(
+                        capacity_saved, unmatched, capacity_error = capacity.publish_first_fill_after_save(
                             profile, capacity_entries, capacity_source, actor=actor, save=commit_import,
                             source_path=lambda: library.imported_original(profile.contract, profile.key))
                         if capacity_error:
@@ -1860,6 +1869,18 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                         elif unmatched:
                             capacity_feed_notice = (f"{unmatched} capacity row(s) had no matched site; they were not copied "
                                                     "to the reusable store. Add them in Monthly Scorecards.")
+                        from app.monthly_report_capacity_publication import record_capacity_feed_outcome
+                        from app.monthly_report_render_jobs import RenderBusy
+                        outcome = ("failed" if capacity_error else "unmatched" if unmatched else
+                                   "updated" if capacity_saved is not None else "unchanged")
+                        try:
+                            record_capacity_feed_outcome(
+                                profile, period, inspection.sha256, saved_setup.revision, capacity_attempt,
+                                state=outcome, notice=capacity_feed_notice or "")
+                        except (ValueError, OSError, RenderBusy):
+                            capacity_feed_notice = ((capacity_feed_notice + " ") if capacity_feed_notice else "") + (
+                                "The capacity outcome could not be recorded in the saved review; "
+                                "its status may remain pending. Check the reusable capacity before continuing.")
                     else:
                         commit_import()
                 # Capital defaults remain committed only after the report and

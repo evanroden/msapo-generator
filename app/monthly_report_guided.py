@@ -1276,6 +1276,8 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                 st.session_state[prefix + "_period_editor_refresh"] = True
             with capacity_scope:
                 render_capacity_scope(draft.profile, block)
+                from app.monthly_report_capacity_publication import render_saved_capacity_feed_audit
+                render_saved_capacity_feed_audit(draft.profile, draft.period)
             blocks[spec.key] = block
             continue
         if spec.key in ("contact_matrix", "subcontractor_matrix"):
