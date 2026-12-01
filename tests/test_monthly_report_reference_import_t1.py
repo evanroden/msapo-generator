@@ -14,8 +14,14 @@ from app import monthly_report_library as library
 from app import monthly_report_capacity as capacity
 from app import monthly_report_section_ui as section_ui
 from app.monthly_report_asset_review import approve_all_assets
-from app.monthly_report_capital_master import load_capital_master, select_capital
+from app.monthly_report_capital_master import (
+    load_capital_master,
+    save_capital_master,
+    select_capital,
+)
+from app.monthly_report_capital_ui import persist_reference_capital
 from app.monthly_report_docx import assemble_docx
+from app.monthly_report_import import ImportMapping, imported_draft, inspect_docx, map_items
 from app.monthly_report_model import (
     EmphasizedTable,
     Facility,
@@ -149,6 +155,37 @@ def _block(draft, key):
     return next(block for block in draft.blocks if block.key == key)
 
 
+def _capital_native_draft(source):
+    """Map only the fixture's native Section 9 table for master reconciliation."""
+    inspection = inspect_docx(source)
+    table = next(item for item in inspection.items
+                 if item.kind == "table" and item.section == "capital")
+    mapped = map_items(
+        source, inspection, (ImportMapping(table.id, "capital_renewal"),))
+    return (imported_draft(profile(), PERIOD, "Synthetic Operator", mapped),
+            inspection.sha256)
+
+
+def _insert_capital_introductory_note(document):
+    next(paragraph for paragraph in document.paragraphs
+         if paragraph.text == "10 Pending & Declined Proposals").insert_paragraph_before(
+             "Synthetic Capital Renewal introductory note.")
+
+
+def _insert_second_capital_table(document):
+    proposals = next(paragraph for paragraph in document.paragraphs
+                     if paragraph.text == "10 Pending & Declined Proposals")
+    table = document.add_table(rows=2, cols=6)
+    for row, values in zip(table.rows, (
+        ("Facility", "Priority", "Recommendation", "Asset", "Status", "Source note"),
+        (NORTH, "Low", "Inspect synthetic condensate loop", "CSV-303", "Planned",
+         "Separate invented table"),
+    )):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    proposals._p.addprevious(table._tbl)
+
+
 def _output_ready_next_month(draft):
     """Give only the test copy fresh monthly prose and explicit image reviews.
 
@@ -265,6 +302,77 @@ def test_ordinary_reference_import_persists_capital_for_each_selected_site(monke
             select_capital(north, master, ReportPeriod(2026, 10)).occurrences] == [
                 "Renew synthetic steam valve",
             ]
+
+
+def test_older_reference_preserves_approved_capital_lifecycle_fields(monkeypatch, tmp_path):
+    """A historical source cannot erase status, recorded month, or target date."""
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    older = build_reference_report(tmp_path / "cedar-valley-september.docx")
+    newer = tmp_path / "cedar-valley-october.docx"
+    document = Document(older)
+    document.add_paragraph("Synthetic later-report archive marker.")
+    document.save(newer)
+
+    current_draft, current_sha = _capital_native_draft(newer)
+    first = persist_reference_capital(
+        current_draft, source_sha=current_sha, expected_revision=0)
+    approved = save_capital_master(
+        profile(),
+        tuple(replace(
+            item, status="In progress", status_period="2026-10", target_date="2027-04-30",
+        ) if item.recommendation == "Renew synthetic steam valve" else item
+              for item in first.items),
+        expected_revision=first.revision,
+        actor="Synthetic Operator",
+        confirmed=True,
+    )
+
+    historical_draft, historical_sha = _capital_native_draft(older)
+    saved = persist_reference_capital(
+        historical_draft, source_sha=historical_sha,
+        expected_revision=approved.revision)
+
+    renewed = next(item for item in saved.items
+                   if item.recommendation == "Renew synthetic steam valve")
+    assert saved == approved
+    assert (renewed.status, renewed.status_period, renewed.target_date) == (
+        "In progress", "2026-10", "2027-04-30")
+
+
+def test_reference_capital_table_with_introductory_prose_persists_defaults(monkeypatch, tmp_path):
+    """One verified native table remains promotable when its section has a note."""
+    source = build_reference_report(tmp_path / "cedar-valley-reference.docx")
+    document = Document(source)
+    _insert_capital_introductory_note(document)
+    document.save(source)
+
+    imported = _save(_start_reference(monkeypatch, tmp_path, source))
+
+    capital = _block(imported, "capital_renewal")
+    assert capital.text == "Synthetic Capital Renewal introductory note."
+    assert len(capital.extra_tables) == 1
+    assert len(capital.references) == 2
+    master = load_capital_master(CONTRACT)
+    assert master.revision == 1
+    assert {item.recommendation for item in master.items} == {
+        "Renew synthetic steam valve", "Plan synthetic chiller controls renewal",
+    }
+
+
+def test_ambiguous_reference_capital_tables_show_default_save_notice(monkeypatch, tmp_path):
+    """An automatic import names the skipped defaults rather than failing silently."""
+    source = build_reference_report(tmp_path / "cedar-valley-reference.docx")
+    document = Document(source)
+    _insert_capital_introductory_note(document)
+    _insert_second_capital_table(document)
+    document.save(source)
+
+    app = _start_reference(monkeypatch, tmp_path, source)
+    _save(app)
+
+    assert load_capital_master(CONTRACT).revision == 0
+    assert any("Capital Renewal defaults were not changed" in warning.value
+               for warning in app.warning)
 
 
 def test_ordinary_reference_import_persists_site_keyed_capacity(monkeypatch, tmp_path):

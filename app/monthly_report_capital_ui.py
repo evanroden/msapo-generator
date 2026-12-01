@@ -152,12 +152,28 @@ def _native_capital_items(draft, block, master, *, confirm_priority_changes=Fals
                 for parent in master.items):
             raise ValueError("A matching contract-wide capital item is approved. "
                              "Use the approved list to review a site exception.")
-        item = CapitalItem(
-            key=old.key if old else _row_id("import", source),
-            priority=level, recommendation=action, asset=equipment,
-            site_keys=(site.key,), extra_fields=extra,
-            source_reference=old.source_reference if old and old.source_reference else source,
-        )
+        # A newly imported historical table can update source wording, but it
+        # is never evidence that an already reviewed completion state, its
+        # recorded month, or a target date was removed.  Retain those fields
+        # (and any approved override metadata) when the unique site/item
+        # identity reconciles to a prior master row.
+        item = (replace(
+            old,
+            priority=level,
+            recommendation=action,
+            asset=equipment,
+            site_keys=(site.key,),
+            extra_fields=extra,
+            source_reference=old.source_reference or source,
+        ) if old is not None else CapitalItem(
+            key=_row_id("import", source),
+            priority=level,
+            recommendation=action,
+            asset=equipment,
+            site_keys=(site.key,),
+            extra_fields=extra,
+            source_reference=source,
+        ))
         if old is not None and old.priority != level and not confirm_priority_changes:
             raise ValueError("Approved capital priority changes need separate explicit confirmation.")
         if item.key in proposed:
@@ -319,13 +335,18 @@ def persist_reference_capital(draft, *, source_sha, expected_revision):
     if len(blocks) != 1:
         raise ValueError("Reference capital table identity is ambiguous.")
     block = blocks[0]
-    if block.source == "Omit" or not block.rows:
+    if block.source == "Omit":
+        return None
+    if not block.rows:
         # Starting Report preserves a native table in extra_tables so its
         # original headings and cells remain in the report.  The contract
         # master needs the same verified cells as a temporary native view;
         # never rewrite the report block or flatten a second table into it.
+        original = block
         draft, block = _reference_native_draft(draft, block)
-        if block.source == "Omit" or not block.rows:
+        if not block.rows:
+            if original.extra_tables or original.references:
+                raise ValueError("The reference Capital Renewal table could not be verified.")
             return None
     if (not isinstance(source_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", source_sha)
             or len(block.references) != 1
@@ -353,15 +374,19 @@ def _reference_native_draft(draft, block):
     exact verified DOCX table is present. Ambiguous/mixed tables remain
     ineligible for automatic standing data.
     """
-    if block.rows or len(block.extra_tables) != 1 or len(block.references) != 1:
+    if block.rows or len(block.extra_tables) != 1:
         return draft, block
     table = block.extra_tables[0]
-    if (not table.rows or not table.columns or table.reference != block.references[0]
+    if (not table.rows or not table.columns or table.reference not in block.references
             or any(not isinstance(value, str) for value in table.columns)):
         return draft, block
     columns = tuple(ColumnSpec(f"imported_{index}", title)
                     for index, title in enumerate(table.columns))
-    adapted = replace(block, rows=table.rows, extra_tables=())
+    # Prose in the section has its own provenance reference.  Bind the
+    # in-memory native view to the one table reference, so downstream source
+    # checks remain exact rather than accepting a mixed section by accident.
+    adapted = replace(block, rows=table.rows, extra_tables=(),
+                      references=(table.reference,))
     found = 0
     sections = []
     for section in draft.sections:
