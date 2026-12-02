@@ -2,6 +2,10 @@
 
 from hashlib import file_digest, sha256
 from io import BytesIO
+import os
+from pathlib import Path
+import subprocess
+import sys
 import tracemalloc
 
 from docx import Document
@@ -238,3 +242,81 @@ st.session_state["result"] = (stage[2].sha256 if stage else "", contracts)
         upload.stream.close()
     print(f"Synthetic DOCX: {source.stat().st_size} bytes; traced first-picker peak: {peak} bytes")
     assert peak < 32 * 1024 * 1024
+
+
+def test_85mib_ordinary_starting_report_saves_editable_draft_with_bounded_process_memory(tmp_path):
+    """Use both ordinary picker screens, then edit and reopen the saved draft."""
+    script = r'''
+from dataclasses import replace
+from hashlib import file_digest
+from io import BytesIO
+from pathlib import Path
+import sys
+from unittest.mock import patch
+from streamlit.testing.v1 import AppTest
+from app import monthly_report_entry_upload as entry, monthly_report_library as library
+from app.monthly_report_model import ReportPeriod
+from scripts.qa_large_starting_report_fixture import write_source
+
+root = Path(sys.argv[1])
+source = write_source(root / "synthetic-85mib.docx")
+assert 84 * 1024 * 1024 < source.stat().st_size < 86 * 1024 * 1024
+upload = BytesIO(source.read_bytes())  # Model Streamlit's already-received upload.
+upload.name, upload.size = source.name, source.stat().st_size
+real_picker = entry.st.file_uploader
+def picker(label, *args, **kwargs):
+    return upload if label == "Starting report" else real_picker(label, *args, **kwargs)
+with patch.object(entry.st, "file_uploader", picker), patch.object(entry, "inferred_contracts", return_value=()):
+    app = AppTest.from_string("""
+from app.monthly_report_entry_upload import render_first_upload
+from app.monthly_report_section_ui import render_section_setup
+from app.monthly_report_model import Facility, ReportPeriod, ReportProfile
+from app.monthly_report_ui import _field
+profile = ReportProfile('Synthetic Contract', 'site-a', 'Synthetic Site A', (Facility('a', 'Synthetic Site A'),))
+upload, stage, _ = render_first_upload(_field, ('Synthetic Contract',))
+render_section_setup(profile.contract, ReportPeriod(2026, 11), 'Synthetic operator', _field,
+                     identity=profile, entry_upload=upload, entry_stage=stage, entry_active=True)
+""", default_timeout=120).run()
+    assert not app.exception, [x.message for x in app.exception]
+    next(x for x in app.button if x.label == 'Confirm source sites').click().run()
+    pictures = [radio for radio in app.radio if radio.label == 'Use this picture']
+    assert len(pictures) == 3
+    for radio in pictures:
+        radio.set_value('keep')
+    app.run()
+    next(c for c in app.checkbox if c.label.startswith('This work belongs')).check().run()
+    button = next(x for x in app.button if x.label == 'Continue to this month’s updates')
+    assert not button.disabled
+    button.click().run()
+    assert not app.exception, [x.message for x in app.exception]
+
+saved = library.load_imported_draft('Synthetic Contract', 'site-a')
+assert saved is not None
+activity = next(b for b in saved.blocks if b.key == 'activity_summary')
+images = next(b for b in saved.blocks if b.key == 'improvements').asset_hashes
+assert activity.text == 'Synthetic work remains editable.' and len(images) == 3
+original = library.imported_original('Synthetic Contract', 'site-a')
+with source.open('rb') as first, original.open('rb') as second:
+    assert file_digest(first, 'sha256').digest() == file_digest(second, 'sha256').digest()
+period = ReportPeriod(2026, 11)
+previous = library.load_snapshot('Synthetic Contract', 'site-a', period)
+edited = replace(saved, blocks=tuple(replace(b, text='Synthetic revised activity.')
+                                    if b.key == 'activity_summary' else b for b in saved.blocks))
+library.save_snapshot(edited, expected_revision=previous.revision if previous else 0,
+                      entered_editor='Synthetic operator')
+reopened = library.load_snapshot('Synthetic Contract', 'site-a', period).draft
+assert next(b for b in reopened.blocks if b.key == 'activity_summary').text == 'Synthetic revised activity.'
+assert next(b for b in reopened.blocks if b.key == 'improvements').asset_hashes == images
+if sys.platform.startswith('linux'):
+    import resource
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    print(f'Synthetic DOCX: {source.stat().st_size} bytes; process peak RSS: {peak} KiB')
+    assert peak < 400 * 1024, f'Peak RSS {peak} KiB exceeds the isolated 400 MiB budget.'
+'''
+    environment = {**os.environ, "EPC_DATA_DIR": str(tmp_path / "runtime"),
+                   "ANTHROPIC_API_KEY": "test-key-not-used", "SMARTSHEET_API_MODE": "disabled"}
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)],
+                            cwd=Path(__file__).resolve().parents[1], env=environment,
+                            capture_output=True, text=True, timeout=180)
+    print(result.stdout, end="")
+    assert result.returncode == 0, result.stdout + result.stderr
