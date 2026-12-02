@@ -84,6 +84,16 @@ def default_slot(section):
     return next((b.key for b in spec.blocks if b.type in ("rich_text", "stock_text")), spec.blocks[0].key)
 
 
+def _undecided_slot(plan, item, known):
+    # "Keep in this section" stores no destination. A suggested section-title
+    # slot is a single-picture slot the reviewer did not choose, so it must not
+    # be inherited here (#1275); it would collide with the picture that has it.
+    if (plan["target"] == item.section and item.suggested_slot in known
+            and not item.suggested_slot.startswith("divider_")):
+        return item.suggested_slot
+    return default_slot(plan["target"])
+
+
 def table_without_prices(item):
     from app.monthly_report_word_table_bands import typed_data_rows
     rows = typed_data_rows(item, item.table_header_row)
@@ -284,9 +294,7 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                 picture = items[image_id]
                 slot = plan.get("destinations", {}).get(image_id)
                 if not slot:
-                    slot = (picture.suggested_slot
-                            if plan["target"] == picture.section and picture.suggested_slot in known
-                            else default_slot(plan["target"]))
+                    slot = _undecided_slot(plan, picture, known)
                 return slot
             picture_titles = {image_id: title for image_id, title in picture_titles.items()
                               if _titled_slot(image_id) in single_image}
@@ -297,7 +305,7 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
             item = items[identity]
             slot = plan.get("destinations", {}).get(identity)
             if not slot:
-                slot = item.suggested_slot if plan["target"] == item.section and item.suggested_slot in known else default_slot(plan["target"])
+                slot = _undecided_slot(plan, item, known)
             if slot not in known or item.kind == "unsupported":
                 raise ValueError("A section contains content that needs a replacement before it can be included.")
             reference = f"docx:{inspection.sha256}:{item.id}"

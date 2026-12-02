@@ -889,11 +889,18 @@ def save_report_setup(profile: ReportProfile, draft: ReportDraft, source: Path, 
     if fresh_view is None and review.get("native_art_review") is not None:
         raise LibraryError("Native artwork review requires its explicitly verified source view.")
     if fresh_view is not None:
-        if (fresh_view.original_inspection.sha256 != digest or profile.imported_from != digest
-                or draft.profile.imported_from != digest
-                or source_draft is not None and source_draft.profile.imported_from != digest
-                or review.get("period") != draft.period.key):
-            raise LibraryError("Source-view import must retain its original source and report-month pins.")
+        pins = {
+            "view source": fresh_view.original_inspection.sha256 == digest,
+            "profile": profile.imported_from == digest,
+            "draft profile": draft.profile.imported_from == digest,
+            "starting contribution": source_draft is None or source_draft.profile.imported_from == digest,
+            "report month": review.get("period") == draft.period.key,
+        }
+        if not all(pins.values()):
+            # Name which pin differs (never its value) so a refusal is diagnosable.
+            raise LibraryError("Source-view import must retain its original source and report-month pins. Mismatch: "
+                               + ", ".join(name for name, ok in pins.items() if not ok)
+                               + (" (profile pin empty)" if not profile.imported_from else "") + ".")
         view_scope = _source_view_scope(fresh_view, profile.contract, profile.key, draft.period)
         from app.monthly_report_native_art_review import _verify_native_art_review
         art_context = _verify_native_art_review(source, fresh_view, profile, draft.period,

@@ -223,6 +223,20 @@ def _contains_narrative_fragment(text: str, fragment: str) -> bool:
     return False
 
 
+def _new_extra_tables(existing, incoming):
+    """Incoming tables not already carried, by content or by source item.
+
+    A table keeps its source reference and rows when headings are added to
+    it (for example positional headings on a headerless continuation).
+    Appending the original beside the edited copy would carry that source
+    item twice. A table with the same reference but different rows is a
+    distinct edit and stays on the generic merge path.
+    """
+    carried = {(t.reference, t.rows) for t in existing.extra_tables if t.reference}
+    return tuple(t for t in incoming.extra_tables
+                 if t not in existing.extra_tables and (t.reference, t.rows) not in carried)
+
+
 def merge_blocks(existing: ResolvedBlock | None, incoming: ResolvedBlock) -> ResolvedBlock:
     """Append evidence to a partial draft. Never substitute it for another editor's work."""
     if existing is None or existing.source == "Omit":
@@ -243,7 +257,7 @@ def merge_blocks(existing: ResolvedBlock | None, incoming: ResolvedBlock) -> Res
                    rows=existing.rows + tuple(r for r in incoming.rows if r not in existing.rows),
                    asset_hashes=images, asset_captions=captions,
                    references=tuple(dict.fromkeys((*existing.references, *incoming.references))),
-                   extra_tables=existing.extra_tables + tuple(t for t in incoming.extra_tables if t not in existing.extra_tables),
+                   extra_tables=existing.extra_tables + _new_extra_tables(existing, incoming),
                    org_nodes=existing.org_nodes or incoming.org_nodes,
                    photos_per_page=existing.photos_per_page if existing.asset_hashes else incoming.photos_per_page,
                    ai_written=existing.ai_written or incoming.ai_written, reviewed_fingerprint="", client_reviewed_fingerprint="")
@@ -374,7 +388,8 @@ def merge_drafts(existing: ReportDraft | None, incoming: ReportDraft) -> ReportD
         merged = merge_blocks(old_blocks.get(block.key), block)
         if spec and spec.type == "image_page" and len(merged.asset_hashes) > 1:
             raise ValueError(
-                "Independent picture occurrences target a single-image item. "
+                "Independent picture occurrences target a single-image item "
+                f"({block.key}: {len(merged.asset_hashes)} pictures). "
                 "Keep the existing report unchanged and explicitly choose its incoming page "
                 "before importing again; no picture or saved report was replaced."
             )
