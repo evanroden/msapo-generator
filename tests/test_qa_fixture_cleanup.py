@@ -117,12 +117,17 @@ def test_exact_scope_one_shot_fault_through_native_start_preserves_original(root
 
 
 def test_accounting_budget_setup_is_explicitly_one_byte(root):
+    from app.monthly_report_fixture_admission import MAX_ACTIVE_COPY_BYTES
+
     app = native("a" * 32)
     click(app, "Start fresh test with this fixture")
     receipt = qa.fill_budget(root)
     assert receipt["physical_bytes"] == 1
     assert receipt["reserved_bytes"] > 120 * 1024 * 1024
-    assert sum(item["added_bytes"] for item in qa.snapshot(root, "a" * 32)["reservations"]) == 128 * 1024 * 1024
+    # The source allowance remains 128 MiB, with a separately bounded 128 KiB
+    # lineage and 4 KiB transaction receipt allowance for an exact-limit file.
+    assert MAX_ACTIVE_COPY_BYTES == 128 * 1024 * 1024 + 128 * 1024 + 4096
+    assert sum(item["added_bytes"] for item in qa.snapshot(root, "a" * 32)["reservations"]) == MAX_ACTIVE_COPY_BYTES
 
 
 def test_workflow_is_read_only_and_not_a_production_dispatch():

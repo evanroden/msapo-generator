@@ -119,6 +119,10 @@ def _hash_generation_part(value):
         # Match screenshots recorded before optional original provenance existed.
         # Populated provenance remains part of this synthetic diagnostic only.
         structured.pop("cover_original")
+    if isinstance(value, ResolvedBlock) and value.contact_recovery is None:
+        # Keep diagnostics comparable with snapshots made before legacy-contact
+        # recovery existed; populated retained input still changes the hash.
+        structured.pop("contact_recovery")
 
     def text(item):
         # Likewise for follow-ups recorded before their month stamp existed.

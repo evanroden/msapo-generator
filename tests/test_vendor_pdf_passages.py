@@ -209,6 +209,7 @@ def test_legacy_draft_fingerprint_and_saved_source_stay_unchanged(monkeypatch,tm
     for block in old['blocks']:
         block.pop('asset_instances')
         assert block.pop('cover_original') is None
+        assert block.pop('contact_recovery') is None  # Absent in the historical schema.
     # Same immutable parent fixture independently produced this golden.
     assert draft.fingerprint == '5d05b281dd7371faa5be889a6bb73778e37a5174dbbf971623e71aaf6926e4c0'
     assert draft.fingerprint == sha256(json.dumps(old,sort_keys=True,ensure_ascii=False).encode()).hexdigest()

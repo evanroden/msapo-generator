@@ -267,6 +267,17 @@ def test_serialized_recovery_payload_cannot_be_attached_to_visible_or_noncontact
             library.block_from_dict(asdict(block))
 
 
+def test_qa_diagnostic_hash_includes_a_populated_recovery_payload():
+    from app.monthly_report_model import LegacyContactRecovery, ResolvedBlock
+    from app.monthly_report_testing_ui import _hash_generation_part
+
+    base = ResolvedBlock('contact_matrix', 'This month')
+    recovered = replace(base, contact_recovery=LegacyContactRecovery('Synthetic retained note'))
+    changed = replace(base, contact_recovery=LegacyContactRecovery('Different retained note'))
+    assert _hash_generation_part(base) != _hash_generation_part(recovered)
+    assert _hash_generation_part(recovered) != _hash_generation_part(changed)
+
+
 def test_legacy_recovery_rejects_an_original_changed_after_import(monkeypatch, tmp_path):
     from app.monthly_report_contact_recovery import available_contact_page_candidates
 
