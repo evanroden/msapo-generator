@@ -1585,6 +1585,14 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                          if not section.appendix}
         observed_sections = {item.section for item in inspection.items
                              if item.part == "word/document.xml" and item.section in core_sections}
+        # Content the user explicitly mapped into a section ("Where should
+        # this content appear?") is present in this report, not deliberately
+        # absent: an unrecognized source heading must not turn an accepted
+        # mapping into an inferred omission of its target section.
+        slot_sections = {block.key: section.key
+                         for section in default_sections() for block in section.blocks}
+        observed_sections |= {slot_sections[mapping.slot] for mapping in mappings
+                              if slot_sections.get(mapping.slot) in core_sections}
         source_omissions = (tuple(section.key for section in default_sections()
                                   if not section.appendix and section.key not in observed_sections)
                             if state is None and len(observed_sections) >= len(core_sections) - 1

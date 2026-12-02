@@ -1910,6 +1910,43 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     for previous in range(position, heading_position):
                         section_by_pos[previous] = section_by_pos[heading_position]
                     break
+    # Content the user explicitly mapped from an unrecognized source heading
+    # ("Where should this content appear?") belongs to its chosen section.
+    # When that section has no recognized span of its own, adopt the
+    # unrecognized span its blocks reference, so the section renders where
+    # the source put the content instead of failing for a missing layout.
+    adopted_headings = {}
+    present_sections = set(section_by_pos.values())
+    block_sections = {b.key: s.key for s in draft.sections for b in s.blocks}
+    included_keys = {s.key for s in draft.sections if s.included} - set(draft.omitted_sections)
+    position_by_ref = {source_ref(item): item.position for item in inspection.items
+                       if item.part == "word/document.xml"}
+    referenced_sections = {}
+    for block in draft.blocks:
+        target_section = block_sections.get(block.key)
+        if block.source == "Omit" or target_section not in included_keys:
+            continue
+        for reference in (*block.references, *(t.reference for t in block.extra_tables)):
+            position = position_by_ref.get(reference)
+            if position is not None:
+                referenced_sections.setdefault(position, set()).add(target_section)
+    unmatched_run = []
+    for position in range(1, len(original) + 2):
+        if position <= len(original) and section_by_pos.get(position) == "unmatched":
+            unmatched_run.append(position)
+            continue
+        if unmatched_run:
+            candidates = set().union(
+                *(referenced_sections.get(p, set()) for p in unmatched_run))
+            if len(candidates) == 1:
+                target_section = next(iter(candidates))
+                if target_section not in present_sections:
+                    for p in unmatched_run:
+                        section_by_pos[p] = target_section
+                    present_sections.add(target_section)
+                    adopted_headings.update(
+                        {p: target_section for p in unmatched_run if p in headings})
+            unmatched_run = []
     divider_word_sections = {item.word_section for position in headings for item in items[position]}
     if section_key and section_key not in set(section_by_pos.values()):
         raise NativeLayoutError(f"The source layout does not contain the {section_key} section.")
@@ -2911,6 +2948,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     fit_proposals_numeral(document, section_key=section_key)
     from app.monthly_report_native_design import name_report_in_contents_notice
     name_report_in_contents_notice(body)
+    from app.monthly_report_native_section_inclusion import retitle_adopted_native_headings
+    retitle_adopted_native_headings(document, draft, original, adopted_headings)
     from app.monthly_report_semantic_headings import mark_native_section_headings
     # Navigation metadata belongs to the derivative only; source geometry,
     # visible style, header/artwork and report contents remain unchanged.

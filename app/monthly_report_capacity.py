@@ -1059,6 +1059,34 @@ def capacity_block(profile, state=None):
     return ResolvedBlock("thermal_capacity", "Library", extra_tables=tuple(selected), references=tuple(refs))
 
 
+def _legacy_capacity_block(profile, state):
+    """The pre-contract-wide-comparison pin shape, for verification only.
+
+    Reports saved before capacity showed every contract site carry plain
+    ReportTables with only their selected-site rows. Reconstructing that
+    exact shape from the pinned revision lets an untouched legacy pin verify
+    (and refresh) without weakening edit detection: a changed value matches
+    neither representation. Newly adopted capacity always uses
+    capacity_block's current representation.
+    """
+    if state is None:
+        return None
+    wanted = selected_site_keys(profile)
+    selected, refs = [], []
+    for table in state.tables:
+        rows = tuple(row for row, site in zip(table.rows, table.site_keys) if site in wanted)
+        if rows:
+            reference = f"capacity:{state.revision}:{table.source_sha256}:{table.page}:{table.id}"
+            if _table_scope(table.title):
+                selected.append(ReportTable(("Source table", *table.columns), tuple((table.title, *row) for row in rows), reference))
+            else:
+                selected.append(ReportTable(table.columns, rows, reference))
+            refs.append(reference)
+    if not selected:
+        return None
+    return ResolvedBlock("thermal_capacity", "Library", extra_tables=tuple(selected), references=tuple(refs))
+
+
 def resolve_capacity(draft: ReportDraft) -> ReportDraft:
     """Fill an empty first-use report only; snapshots and manual edits stay pinned."""
     current = next((b for b in draft.blocks if b.key == "thermal_capacity"), None)
@@ -1086,13 +1114,18 @@ def can_refresh_capacity(profile, block):
     if len(revisions) != 1:
         return False
     try:
-        original = capacity_block(profile, load_capacity(profile.contract, next(iter(revisions))))
+        state = load_capacity(profile.contract, next(iter(revisions)))
+        # A pin verifies against the representation it was saved with: the
+        # current contract-wide comparison, or the legacy selected-site
+        # shape reports saved before that comparison carry.
+        originals = (capacity_block(profile, state), _legacy_capacity_block(profile, state))
     except (library.LibraryError, OSError, ValueError):
         # A pin whose revision is missing or unreadable cannot be verified, so
         # the block is not refreshable. Report readability never depends on it.
         return False
-    return original is not None and all(getattr(original, key) == getattr(block, key)
+    return any(original is not None and all(getattr(original, key) == getattr(block, key)
                                        for key in ("text", "rows", "extra_tables", "asset_hashes", "org_nodes", "references"))
+               for original in originals)
 
 
 def report_only_block(profile, state):
