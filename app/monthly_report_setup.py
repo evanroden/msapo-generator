@@ -388,7 +388,8 @@ def merge_drafts(existing: ReportDraft | None, incoming: ReportDraft) -> ReportD
         merged = merge_blocks(old_blocks.get(block.key), block)
         if spec and spec.type == "image_page" and len(merged.asset_hashes) > 1:
             raise ValueError(
-                "Independent picture occurrences target a single-image item. "
+                "Independent picture occurrences target a single-image item "
+                f"({block.key}: {len(merged.asset_hashes)} pictures). "
                 "Keep the existing report unchanged and explicitly choose its incoming page "
                 "before importing again; no picture or saved report was replaced."
             )
