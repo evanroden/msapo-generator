@@ -1416,7 +1416,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     ``section_key`` selects the actual logical section's contiguous native range;
     ``cover`` selects its preface. Word's section count is not used as a page map.
     """
-    from app.monthly_report_native_package import passive_docx
+    from app.monthly_report_native_package import passive_docx_into
 
     source_path = Path(source_path)
     inspection = source_view.rendition_inspection if source_view is not None else inspect_docx(source_path)
@@ -1470,7 +1470,19 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         and any(ref.startswith(reference_prefix) for block in draft.blocks for ref in block.references))
     native_tables = {source_ref(item): item for item in inspection.items
                      if item.kind == "table" and item.part == "word/document.xml"}
-    document = Document(BytesIO(source_view.rendition_bytes if source_view is not None else passive_docx(source_path)))
+    if source_view is not None:
+        document = Document(BytesIO(source_view.rendition_bytes))
+    else:
+        # The passive clone can be large and python-docx keeps its media parts
+        # in memory. Do not retain another archive-sized clone beside them.
+        try:
+            with tempfile.TemporaryFile(mode="w+b") as passive_source:
+                passive_docx_into(source_path, passive_source)
+                passive_source.seek(0)
+                document = Document(passive_source)
+        except OSError as exc:
+            raise NativeLayoutError("The report could not be prepared in temporary storage. "
+                                    "Your original and saved work are unchanged; retry when space is available.") from exc
     from app.monthly_report_native_empty_contacts import redundant_contact_headers
     suppressed_contact_refs, unused_contact_roots = redundant_contact_headers(
         draft, native_tables, list(document.element.body), source_path, source_digest=source_digest,
@@ -2956,10 +2968,20 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             if anchor is None or anchor.getparent() is not body:
                 raise NativeLayoutError("The native Issues section has no safe evidence anchor. Review the selected design.")
             append_issue_evidence(document, draft, before=anchor)
-    result = BytesIO()
-    document.save(result)
     # Prune image relationships which became unused after old payload removal.
-    with tempfile.TemporaryDirectory(prefix="native-report-") as folder:
-        output = Path(folder) / "report.docx"
-        output.write_bytes(result.getvalue())
-        return passive_docx(output)
+    try:
+        with tempfile.TemporaryDirectory(prefix="native-report-") as folder:
+            output = Path(folder) / "report.docx"
+            document.save(output)
+            # The editable package is complete. Release its in-memory media before
+            # materializing the final, verified Word bytes for the download.
+            del document
+            from app.monthly_report_pdf_image_budget import release_transient_word_memory
+            release_transient_word_memory()
+            with tempfile.TemporaryFile(mode="w+b") as passive_output:
+                passive_docx_into(output, passive_output)
+                passive_output.seek(0)
+                return passive_output.read()
+    except OSError as exc:
+        raise NativeLayoutError("The report could not be prepared in temporary storage. "
+                                "Your original and saved work are unchanged; retry when space is available.") from exc

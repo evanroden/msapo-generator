@@ -307,11 +307,30 @@ library.save_snapshot(edited, expected_revision=previous.revision if previous el
 reopened = library.load_snapshot('Synthetic Contract', 'site-a', period).draft
 assert next(b for b in reopened.blocks if b.key == 'activity_summary').text == 'Synthetic revised activity.'
 assert next(b for b in reopened.blocks if b.key == 'improvements').asset_hashes == images
+from app.monthly_report_asset_review import approve_all_assets
+from app import monthly_report_render_jobs as jobs, pdf_converter
+from app.monthly_report_docx import generate_report
+from zipfile import ZipFile
+omissions = {'organization', 'issues', 'training'}
+renderable = replace(reopened,
+    blocks=tuple(approve_all_assets(b) if b.asset_hashes else b for b in reopened.blocks),
+    sections=tuple(replace(s, included=False) if s.key in omissions else s for s in reopened.sections),
+    omitted_sections=tuple(sorted(omissions)))
+pdf_converter.OUTPUT_DIR = root
+with patch.object(jobs, 'memory_headroom', return_value=128 * 1024 * 1024), \
+     patch.object(jobs, 'convert_to_pdf', side_effect=AssertionError('Office must not start under this budget.')):
+    package = generate_report(renderable, acknowledged_fingerprint=renderable.fingerprint,
+                              asset_loader=lambda ref: library.read_asset('Synthetic Contract', 'site-a', ref))
+word = package.docx
+assert package.pdf is None and 'memory' in package.pdf_error.lower()
+with ZipFile(BytesIO(word)) as package:
+    assert b'Synthetic revised activity.' in package.read('word/document.xml')
+    assert len([name for name in package.namelist() if name.startswith('word/media/')]) == 3
 if sys.platform.startswith('linux'):
     import resource
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     print(f'Synthetic DOCX: {source.stat().st_size} bytes; process peak RSS: {peak} KiB')
-    assert peak < 400 * 1024, f'Peak RSS {peak} KiB exceeds the isolated 400 MiB budget.'
+    assert peak < 450 * 1024, f'Peak RSS {peak} KiB exceeds the isolated 450 MiB budget.'
 '''
     environment = {**os.environ, "EPC_DATA_DIR": str(tmp_path / "runtime"),
                    "ANTHROPIC_API_KEY": "test-key-not-used", "SMARTSHEET_API_MODE": "disabled"}

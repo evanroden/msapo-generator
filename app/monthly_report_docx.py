@@ -998,6 +998,50 @@ def _retry_verified_report_pdf(draft, package, operation):
     return replace(package, pdf=pdf, pdf_error=error)
 
 
+class _PDFMemoryBudget(ValueError):
+    """The current container cannot safely admit this conversion."""
+
+
+def _pdf_conversion_headroom(docx_bytes, decoded_image_bytes=0):
+    """Conservative reserve for Writer and a media-heavy conversion input.
+
+    The fixed allowance covers the renderer itself; the input multiplier
+    reserves space for its package, decoded artwork and PDF working buffers.
+    The already-retained Word and upload bytes are counted in cgroup usage.
+    """
+    if (type(docx_bytes) is not int or docx_bytes < 0
+            or type(decoded_image_bytes) is not int or decoded_image_bytes < 0):
+        raise ValueError("Invalid PDF conversion size.")
+    return 192 * 1024 * 1024 + max(4 * docx_bytes, docx_bytes + decoded_image_bytes)
+
+
+def _pdf_decoded_image_budget(path):
+    """Estimate raster working memory without decoding package images."""
+    from PIL import UnidentifiedImageError
+    total = 0
+    with ZipFile(path) as package:
+        for info in package.infolist():
+            if info.is_dir() or not info.filename.startswith("word/media/"):
+                continue
+            try:
+                with package.open(info) as stream:
+                    with open_image(stream, formats=("JPEG", "PNG", "GIF", "TIFF", "BMP", "WEBP", "WMF")) as image:
+                        width, height = image.size
+                        frames = getattr(image, "n_frames", 1)
+                        if (type(width) is not int or type(height) is not int or type(frames) is not int
+                                or min(width, height, frames) < 1):
+                            raise ValueError("Invalid picture geometry.")
+                        # Writer can keep an input raster and conversion copy
+                        # live together; animations may contain multiple frames.
+                        total += 8 * width * height * frames
+            except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError,
+                    Image.DecompressionBombError):
+                # Preserve unsupported vectors without decoding. Reserve a
+                # substantial working allowance rather than assuming zero.
+                total += max(64 * 1024 * 1024, 8 * info.file_size)
+    return total
+
+
 def _convert_report_pdf(draft, docx):
     pdf = None
     error = ""
@@ -1037,16 +1081,36 @@ def _convert_report_pdf(draft, docx):
             if cached is not None:
                 return cached, ""
             input_path.write_bytes(converted_copy)
+            conversion_bytes = len(converted_copy)
             del converted_copy
             release_transient_word_memory()
-            actual_pdf = monthly_render_jobs.convert_to_pdf(input_path, wait_seconds=130, lossless_images=True)
+            # Check after waiting for the existing renderer lease: another
+            # user may have consumed memory while this conversion was queued.
+            with monthly_render_jobs.conversion_slot(wait_seconds=130):
+                headroom = monthly_render_jobs.memory_headroom()
+                if headroom is None:
+                    # Match the cover-photo path's bounded fallback on hosts
+                    # that do not expose a usable cgroup counter.
+                    headroom = 256 * 1024 * 1024
+                if headroom < _pdf_conversion_headroom(conversion_bytes):
+                    raise _PDFMemoryBudget()
+                decoded_budget = _pdf_decoded_image_budget(input_path)
+                headroom = monthly_render_jobs.memory_headroom()
+                if headroom is None:
+                    headroom = 256 * 1024 * 1024
+                if headroom < _pdf_conversion_headroom(conversion_bytes, decoded_budget):
+                    raise _PDFMemoryBudget()
+                actual_pdf = monthly_render_jobs.convert_to_pdf(input_path, wait_seconds=130, lossless_images=True)
             pdf = actual_pdf.read_bytes()
             if not pdf.startswith(b"%PDF-"):
                 raise ValueError("The converter returned an invalid PDF.")
             final_cache.remember(conversion, pdf)
     except Exception as exc:  # noqa: BLE001 - keep the finished DOCX on any backend failure
         pdf = None
-        if isinstance(exc, pdf_converter.PDFConversionTimeout):
+        if isinstance(exc, _PDFMemoryBudget):
+            error = ("PDF needs more free memory for this report. The Word file is ready; "
+                     "retry when memory is free or use a smaller import copy.")
+        elif isinstance(exc, pdf_converter.PDFConversionTimeout):
             error = "PDF conversion took too long. The DOCX is ready to download."
         else:
             error = f"PDF conversion failed ({type(exc).__name__}). The DOCX is ready to download; retry PDF generation."
