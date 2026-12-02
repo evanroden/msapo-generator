@@ -244,6 +244,36 @@ st.session_state["result"] = (stage[2].sha256 if stage else "", contracts)
     assert peak < 32 * 1024 * 1024
 
 
+def test_linux_process_peak_excludes_parent_history_and_counts_child_allocations():
+    from scripts.qa_process_memory import linux_peak_rss_kib
+
+    if not sys.platform.startswith("linux"):
+        with pytest.raises(RuntimeError, match="Linux"):
+            linux_peak_rss_kib()
+        return
+    script = r'''
+import gc, json, resource, subprocess, sys
+allocation = bytearray(128 * 1024 * 1024)
+del allocation
+gc.collect()
+parent_peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+child = """from scripts.qa_process_memory import linux_peak_rss_kib
+import json
+before = linux_peak_rss_kib()
+allocation = bytearray(32 * 1024 * 1024)
+after = linux_peak_rss_kib()
+print(json.dumps([before, after]))
+"""
+before, after = json.loads(subprocess.check_output([sys.executable, '-c', child], text=True))
+assert after - before >= 16 * 1024, (before, after)
+assert after + 32 * 1024 < parent_peak, (after, parent_peak)
+'''
+    result = subprocess.run([sys.executable, "-c", script],
+                            cwd=Path(__file__).resolve().parents[1],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_85mib_ordinary_starting_report_saves_editable_draft_with_bounded_process_memory(tmp_path):
     """Use both ordinary picker screens, then edit and reopen the saved draft."""
     script = r'''
@@ -327,8 +357,8 @@ with ZipFile(BytesIO(word)) as package:
     assert b'Synthetic revised activity.' in package.read('word/document.xml')
     assert len([name for name in package.namelist() if name.startswith('word/media/')]) == 3
 if sys.platform.startswith('linux'):
-    import resource
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    from scripts.qa_process_memory import linux_peak_rss_kib
+    peak = linux_peak_rss_kib()
     print(f'Synthetic DOCX: {source.stat().st_size} bytes; process peak RSS: {peak} KiB')
     assert peak < 450 * 1024, f'Peak RSS {peak} KiB exceeds the isolated 450 MiB budget.'
 '''
