@@ -761,6 +761,21 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                         + "; choose one.")
                     if item.id != best.id:
                         continue
+                if slot.startswith("divider_") and section.key not in ("cover", "other"):
+                    # A section-title picture holds one image. Several pictures
+                    # suggested for it must not all default there: the import
+                    # merge rejects the whole report (#1275). The first keeps
+                    # the slot; the rest wait for an explicit choice.
+                    sharing = tuple(
+                        other for other in section.items
+                        if other.kind == "image" and other.id not in kept_native
+                        and other.suggested_slot == slot and not small_artwork(other))
+                    if len(sharing) > 1:
+                        questions.append(
+                            ("Two pictures" if len(sharing) == 2 else f"{len(sharing)} pictures")
+                            + " are set behind this section's title; choose one.")
+                        if item.id != sharing[0].id:
+                            continue
                 if section.key == "cover" and slot not in ("brand_logo", "client_logo"):
                     # Optional cover photo is one chosen image; even when
                     # several pictures exist the gallery does not need one
