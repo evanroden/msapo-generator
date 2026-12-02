@@ -500,7 +500,7 @@ def test_scorecard_utility_table_never_becomes_reusable_thermal_capacity(monkeyp
 
 
 def test_reference_report_standing_items_survive_reopen_rollover_and_word_output(monkeypatch, tmp_path):
-    """The full ordinary path retains every T1 item in its intended scope."""
+    """The ordinary import retains identified items through same-profile rollover."""
     source = build_reference_report(tmp_path / "cedar-valley-reference.docx")
     # This invented fixture is a file only.  It never registers sites in the
     # served catalog or ordinary pickers.
@@ -511,9 +511,10 @@ def test_reference_report_standing_items_survive_reopen_rollover_and_word_output
     reopened = library.load_imported_draft(CONTRACT, profile().key)
     assert reopened == imported
 
-    # Type 2 visual/default material remains in its exact report block and
-    # retains direct DOCX provenance.  Contact and roster are Type 3 native
-    # report tables, not guessed text or a new contract directory.
+    # The visual material remains in its report blocks with direct DOCX
+    # provenance. This does not assert contract-wide visual defaults.
+    # Contact and roster are Type 3 native report tables, not guessed text or
+    # a new contract directory.
     expected_pictures = (
         "cover_photo", "org_chart", "business_hours_workflow", "after_hours_workflow",
     )
@@ -564,8 +565,8 @@ def test_reference_report_standing_items_survive_reopen_rollover_and_word_output
     assert not water.included and "water" in imported.omitted_sections
     assert imported.profile.excluded_sections == ()
 
-    # A rollover retains the contract-wide/default blocks and report-scoped
-    # tables; its independent snapshot survives a reopen before rendering.
+    # Same-profile rollover retains these report blocks and tables; its
+    # independent snapshot survives a reopen before rendering.
     october = new_month_draft(reopened, ReportPeriod(2026, 10))
     for key in (*expected_pictures, "contact_matrix", "subcontractor_matrix",
                 "thermal_capacity", "capital_renewal"):
