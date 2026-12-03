@@ -76,8 +76,45 @@ def _reclaim_preview_heap():
     trim(0)
 
 
+def _refuse_oversized_raster_headers(path):
+    """Do not hand a Pillow-detected decompression bomb to the PDF backend.
+
+    The final report's memory estimator cannot determine raster dimensions
+    when Pillow rejects a header outright. In that case a byte-size fallback
+    would underestimate the decoded raster, so refuse before spawning Office.
+    Unsupported vectors still follow the existing conversion path.
+    """
+    from pathlib import Path
+    from zipfile import BadZipFile, ZipFile
+    from PIL import Image, UnidentifiedImageError
+    from app.image_open import open_image
+
+    try:
+        archive = ZipFile(Path(path))
+    except (BadZipFile, FileNotFoundError, IsADirectoryError):
+        # Preserve the backend's existing handling of missing/non-ZIP inputs.
+        return
+    with archive:
+        for item in archive.infolist():
+            if item.is_dir() or not item.filename.startswith("word/media/"):
+                continue
+            try:
+                with archive.open(item) as stream:
+                    with open_image(stream, formats=("JPEG", "PNG", "GIF", "TIFF", "BMP", "WEBP", "WMF")):
+                        pass
+            except Image.DecompressionBombError as exc:
+                # Imported only on this exceptional path to avoid a module
+                # cycle while the report renderer initializes.
+                from app.monthly_report_docx import _PDFMemoryBudget
+                raise _PDFMemoryBudget() from exc
+            except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError):
+                continue
+
+
 def convert_to_pdf(path, *, wait_seconds=10, lossless_images=False):
     with conversion_slot(wait_seconds=wait_seconds):
+        if lossless_images is True:
+            _refuse_oversized_raster_headers(path)
         # Do not count thread/process-lock admission as office execution.
         with span("conversion"), measure_span("office_execution"):
             if lossless_images is not False:
