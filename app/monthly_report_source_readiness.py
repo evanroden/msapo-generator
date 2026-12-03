@@ -40,12 +40,24 @@ _RETAINED_ITEM_NOTES = (
 
 _ITEM_NOTICE = re.compile(r"^Item [1-9][0-9]*: (?P<note>.*)$", re.DOTALL)
 _EXTERNAL_RELS_NOTICE = re.compile(
-    r"^(?P<part>[\w./]+): [1-9][0-9]* external or unsafe relationships were not fetched\.$")
+    r"^(?P<part>[\w./-]+): [1-9][0-9]* external or unsafe relationships were not fetched\.$")
+
+# Chart-inspection failures appended to a retained drawing note by the reader
+# (monthly_report_docx_chart_coverage): the chart was not fully read, so its
+# content was not extracted and the retained prefix must not clear it.
+_CHART_INSPECTION_FAILURES = (
+    "has no safe local chart part",
+    "exceeds the 512 KiB chart-label inspection budget",
+    "could not be read safely",
+    "more labels than the 64-item/4096-character review budget",
+)
 
 
 def _retained_item_notice(notice):
     match = _ITEM_NOTICE.match(notice)
-    return match is not None and match.group("note").startswith(_RETAINED_ITEM_NOTES)
+    if match is None or not match.group("note").startswith(_RETAINED_ITEM_NOTES):
+        return False
+    return not any(marker in match.group("note") for marker in _CHART_INSPECTION_FAILURES)
 
 
 def _external_content_unfetched(notice, unfetched_content_parts):
@@ -97,11 +109,14 @@ def gating_reading_notices(profile, source):
     parts = None
     if source.suffix == ".docx" and any(_EXTERNAL_RELS_NOTICE.match(notice) for notice in source.notices):
         try:
+            from lxml import etree
             from app import monthly_report_sources as sources
             from app.monthly_report_import import unfetched_external_content_parts
             parts = unfetched_external_content_parts(
                 sources._existing_original_path(profile, source.sha256, source.suffix))
-        except (ValueError, OSError):
+        except (ValueError, OSError, etree.XMLSyntaxError):
+            # A malformed relationship part cannot prove the links harmless;
+            # the notices stay blocking instead of crashing source rendering.
             parts = None
     return unresolved_reading_notices(source, unfetched_content_parts=parts)
 
