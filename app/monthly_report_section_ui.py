@@ -1102,9 +1102,11 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
     content_only = False
     if (automatic_view and source_view is not None and state is not None
             and not state.profile.imported_from):
-        # The saved design has no source pin (a master design). An uploaded
-        # report then contributes content only: no source-view save, so the
-        # design identity is never rebound to the uploaded file.
+        # The saved design has no source pin. An uploaded report then
+        # contributes content only: no source-view save, so the design
+        # identity is never rebound to the uploaded file. A pinned design
+        # keeps its source-view path: a content-only save would move the
+        # saved original that its native rendering is verified against.
         source_view = None
         content_only = True
     if source_view is not None and not automatic_view:
