@@ -872,12 +872,20 @@ def _data_row(element, continuation):
 
 
 def _table(element, columns, rows, *, physical_indices=(), continuation=False, keep_all_rows_intact=False,
-           template=None, preserve_band_geometry=False):
+           template=None, preserve_band_geometry=False, bold_rows=()):
     """Write current rows into a native table.
 
     ``template`` is the untouched source table when ``element`` was already
     blanked to its header, so data rows still copy a source data row.
+
+    ``bold_rows`` carries an EmphasizedTable's (data-row index, exact cells)
+    emphasis assertions. When any assertion still matches its row, those
+    rows render bold and the other data rows render not bold, so the
+    emphasis distinguishes them whatever the design prototype carries; with
+    no matching assertion the design's own formatting stands untouched.
     """
+    emphasized = {index for index, expected in bold_rows
+                  if 0 <= index < len(rows) and tuple(rows[index]) == tuple(expected)}
     explicit_header = bool(columns) and not continuation
     native_rows = element.findall(qn("w:tr"))
     if not native_rows:
@@ -961,6 +969,15 @@ def _table(element, columns, rows, *, physical_indices=(), continuation=False, k
             _clear_images(cell)
             _set_text(cell, "" if value is None else str(value))
             row.append(cell)
+        if emphasized:
+            # output_rows prepends the header unless this is a continuation,
+            # whose every output row is data.
+            data_index = index if continuation else index - 1
+            if data_index >= 0:
+                from docx.text.run import Run
+                for cell in row.findall(qn("w:tc")):
+                    for run in cell.iter(qn("w:r")):
+                        Run(run, None).bold = data_index in emphasized
         # Source fixed row heights cannot clip the user's longer current text.
         for height in list(row.iter(qn("w:trHeight"))):
             height.set(qn("w:hRule"), "atLeast")
@@ -2431,8 +2448,9 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 page_plan.emitted(anchor)
         tables = []
         if block.rows:
-            tables.append((tuple(c.title for c in spec.columns), block.rows, ""))
-        tables.extend((t.columns, t.rows, t.reference) for t in block.extra_tables
+            tables.append((tuple(c.title for c in spec.columns), block.rows, "", ()))
+        tables.extend((t.columns, t.rows, t.reference, getattr(t, "bold_rows", ()))
+                      for t in block.extra_tables
                       if t.reference not in preserved_table_refs and (t.rows or not master)
                       and not (block.key == "contact_matrix" and t.reference in suppressed_contact_refs))
         if tables:
@@ -2451,8 +2469,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             # Column sets already emitted populated in this block: the repeat
             # proof for a header-only table. Computed up front so order in
             # `tables` does not decide whether a repeat is proved.
-            populated_columns = {columns for columns, rows, _ in tables if rows}
-            for index, (columns, rows, table_reference) in enumerate(tables):
+            populated_columns = {columns for columns, rows, *_ in tables if rows}
+            for index, (columns, rows, table_reference, bold_rows) in enumerate(tables):
                 shape = None
                 if master and table_reference.startswith("master-table:"):
                     if table_reference not in table_by_reference:
@@ -2499,7 +2517,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 _table(anchor, columns, rows, physical_indices=shape.indices if shape else (),
                        continuation=bool(shape and shape.continuation),
                        keep_all_rows_intact=(block.key == "contact_matrix"), template=prototype,
-                       preserve_band_geometry=banded)
+                       preserve_band_geometry=banded, bold_rows=bold_rows)
                 if banded:
                     if shape.band_site_index >= len(draft.profile.facilities):
                         raise NativeLayoutError("The native work-order location is no longer selected.")
