@@ -15,6 +15,14 @@ def test_unpinned_design_imports_content_without_rebinding_design(sample, monkey
     upload = BytesIO(path.read_bytes()); upload.name = "synthetic.docx"; upload.size = len(upload.getvalue())
     real = ui.st.file_uploader
     monkeypatch.setattr(ui.st, "file_uploader", lambda label, *a, **k: upload if label == "Starting report" else real(label, *a, **k))
+    seen = []
+    from app import monthly_report_start_import as start
+    real_plans = start.automatic_section_plans
+    def spy(*a, **k):
+        seen.append(k.get("native_design"))
+        return real_plans(*a, **k)
+    monkeypatch.setattr(start, "automatic_section_plans", spy)
+    monkeypatch.setattr(ui, "automatic_section_plans", spy, raising=False)
     app = AppTest.from_string(f'''
 from pathlib import Path
 from dataclasses import replace
@@ -37,6 +45,7 @@ render_section_setup(profile.contract, period, 'Synthetic Operator', _field, sta
     button.click().run()
     assert not app.exception
     assert not any("pin" in e.value.lower() for e in app.error), [e.value for e in app.error]
+    assert seen and all(seen), seen  # page art (dividers) stays with the saved design
     assert not app.error, [e.value for e in app.error]
     saved = library.load_profile(profile.contract, profile.key)
     assert saved.profile.imported_from == "", "the saved design must not be rebound to the upload"
@@ -48,6 +57,8 @@ render_section_setup(profile.contract, period, 'Synthetic Operator', _field, sta
     # Copying the photo is not its client-review approval: the unreviewed-image guard still applies.
     assert not photo.client_reviewed_fingerprint
     assert loaded is not None and loaded.profile.imported_from == ""
+    # Page art (section dividers) belongs to the saved design, never to an upload.
+    assert not [b.key for b in loaded.blocks if b.key.startswith("divider_") and b.asset_hashes]
     after = {b.key: b for b in loaded.blocks if b.key.startswith("cover")}
     assert all(after.get(key) == block for key, block in before.items()), "saved cover design must be untouched"
     assert "Synthetic completed inspection." in next(b.text for b in loaded.blocks if b.key == "activity_summary")
