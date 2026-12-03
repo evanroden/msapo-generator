@@ -526,8 +526,8 @@ proof of this month's events.
    resolved/ongoing/updated status and evidence; never silently remove resolved
    issues. Fully filled stock Copilot prompt and robust eight-section parser.
 6. Polish: image normalization and budgets, fast lower-resolution PDF preview,
-   mobile/tablet browser checks, full docs, end-to-end tests. Target
-   output under 15 MB. Human acceptance uses private real data outside CI.
+   mobile/tablet browser checks, full docs, end-to-end tests. No output
+   size limit. Human acceptance uses private real data outside CI.
 
 Required block types: image_page, image_grid (1–6 photos/page), pdf_pages,
 rich_text, table (typed columns), stock_text, work_order_grid.
@@ -540,7 +540,7 @@ The TOC follows actual section order/inclusion; page-number TOC is optional.
 Block unresolved required content, unreviewed AI drafts and template instruction
 phrases in every text/table/library field. Warnings need a content-specific
 acknowledgement: stale dates/month headings, out-of-month documents, included empty
-sections and estimated output above 15 MB. Intentional historical references such
+sections. Intentional historical references such
 as "since July" are exempt only in their local context.
 
 Render DOCX with python-docx, separate chrome-free cover/divider sections and

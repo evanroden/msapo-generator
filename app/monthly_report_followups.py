@@ -120,11 +120,14 @@ def _proposal_identity(text):
     """The stable source identity of a proposal row, if it carries one.
 
     A Proposal ID survives a scope or status change, so it pairs a changed
-    source row with the saved item it replaces; wording alone cannot.
+    source row with the saved item it replaces; wording alone cannot. The
+    identifier column is headed "Proposal ID" in a native source table and
+    "Project Number" in the selected report design; both spellings name the
+    same proposal number.
     """
     for part in re.split(r";\s*|\n", text or ""):
         label, _, value = part.partition(":")
-        if label.strip().casefold() == "proposal id" and value.strip():
+        if label.strip().casefold() in {"proposal id", "project number"} and value.strip():
             return value.strip()
     return ""
 
@@ -687,6 +690,10 @@ def seed_followups(draft):
     # The saved item's source wording is refreshed to the new row while parts
     # the source never supplied (a reviewer's own note) are kept; the manual
     # decision and evidence stay, and the item waits for fresh review.
+    # Pairing is by occurrence among same-ID rows so twins stay distinct,
+    # and a changed row supersedes the saved item's own stale wording: when
+    # both wordings are present, the stale row's key match must not consume
+    # the representation the changed row needs to pair.
     saved_by_proposal = {}
     for position, item in enumerate(result):
         if item.category != "proposal":
@@ -695,24 +702,39 @@ def seed_followups(draft):
         if identity:
             saved_by_proposal.setdefault(identity, []).append(position)
     if saved_by_proposal:
+        key_matched = {position for position, item in enumerate(result)
+                       if item.key in {key for key, *_ in candidates}}
+        identity_occurrences = {}
+        identity_paired = set()
         for key, category, text, status, _, references in candidates:
-            if key in keys or key in matched or category != "proposal":
+            if category != "proposal":
                 continue
             identity = _proposal_identity(text)
             if not identity:
                 continue
-            for position in saved_by_proposal.get(identity, ()):
-                saved_item = result[position]
-                saved_identity = (saved_item.category, saved_item.text.strip(), saved_item.status)
-                if represented[saved_identity] > 0:
-                    represented[saved_identity] -= 1
-                    matched.add(key)
-                    result[position] = replace(
-                        saved_item,
-                        text=_refresh_proposal_text(saved_item.text, text),
-                        references=references,
-                    )
-                    break
+            occurrence = identity_occurrences.get(identity, 0)
+            identity_occurrences[identity] = occurrence + 1
+            if key in keys or key in matched:
+                continue
+            positions = saved_by_proposal.get(identity, ())
+            if not positions:
+                continue
+            position = positions[min(occurrence, len(positions) - 1)]
+            if position in identity_paired:
+                continue
+            saved_item = result[position]
+            saved_identity = (saved_item.category, saved_item.text.strip(), saved_item.status)
+            if represented[saved_identity] <= 0 and position not in key_matched:
+                continue
+            if represented[saved_identity] > 0:
+                represented[saved_identity] -= 1
+            matched.add(key)
+            identity_paired.add(position)
+            result[position] = replace(
+                saved_item,
+                text=_refresh_proposal_text(saved_item.text, text),
+                references=references,
+            )
     for key, category, text, status, _, references in candidates:
         if key in keys or key in matched:
             continue

@@ -10,6 +10,7 @@ import streamlit as st
 from app import monthly_report_library as library
 from app.monthly_report_asset_review import preserve_asset_reviews
 from app.monthly_report_docx import normalize_report_image
+from app.monthly_report_image_upload import image_upload_limit, read_photo_upload
 from app.monthly_report_cover_images import image_byte_limit, read_picture_upload, normalize_cover_photo, cover_uploader_limit_mb
 from app.monthly_report_upload_limits import byte_limit_label, uploader_limit_mib
 from app.monthly_report_editor import _signature
@@ -173,12 +174,12 @@ def _upload_picture(block, title, prefix, assets):
         "New " + noun, type=["png", "jpg", "jpeg", "heic", "heif", "webp"],
         key=prefix + "_upload_" + block.key,
         max_upload_size=(cover_uploader_limit_mb() if block.key == "cover_photo" else
-                         uploader_limit_mib(image_byte_limit())),
+                         uploader_limit_mib(image_upload_limit())),
         help=_picture_help(cover_photo=block.key == "cover_photo"),
     )
     if upload and st.button("Use this " + noun, key=prefix + "_use_" + block.key):
         try:
-            raw = read_picture_upload(upload, cover_photo=block.key == "cover_photo")
+            raw = (read_picture_upload(upload, cover_photo=True) if block.key == "cover_photo" else read_photo_upload(upload))
             block = replace_cover_picture(block, raw, Path(upload.name).suffix, assets)
         except (ValueError, OSError) as exc:
             st.error(_picture_error(exc))

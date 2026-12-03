@@ -32,9 +32,10 @@ from app.monthly_report_render_compat import rendering_docx
 from app import pdf_converter
 from app import monthly_report_render_jobs as monthly_render_jobs
 from app.ocr import SUPPORTED_IMAGE_SUFFIXES, _MAX_PIXELS_PER_FRAME
+from app.monthly_report_image_upload import image_upload_limit
 from app.monthly_report_cover_images import image_byte_limit, image_size_error, check_cover_headroom, cover_codec_header
 from app.monthly_report_checks import preflight
-from app.monthly_report_model import ReportDraft, included_sections, report_filename, used_block_keys, used_asset_references
+from app.monthly_report_model import ReportDraft, fold_continuation_tables, included_sections, report_filename, used_block_keys, used_asset_references
 
 
 SHELL_PATH = Path(__file__).resolve().parents[1] / "templates" / "monthly_report" / "shell.docx"
@@ -61,8 +62,19 @@ def normalize_report_image(raw: bytes, suffix: str, *, line_art: bool = False,
     Logos opt into their original alpha channel. Never infer transparency by
     removing white or dark pixels: those can be intentional parts of a mark.
     """
-    if len(raw) > image_byte_limit(cover_photo=cover_photo):
+    # Ordinary photos are shrunk to print size below, so they may arrive larger
+    # than the 30 MiB storage cap. Logos, line art and transparent marks stay strict.
+    photo = not (line_art or preserve_transparency)
+    if len(raw) > (image_upload_limit(cover_photo=cover_photo) if photo else image_byte_limit(cover_photo=cover_photo)):
+        if photo and not cover_photo:
+            raise ValueError(f"Choose an image no larger than {image_upload_limit() // (1024 * 1024)} MiB. "
+                             "Export a smaller copy; your current artwork is unchanged.")
         raise ValueError(image_size_error(cover_photo=cover_photo))
+    if photo and not cover_photo and len(raw) > image_byte_limit():
+        # Oversized originals are re-encoded below; keep the uploaded bytes.
+        from app.monthly_report_image_upload import keep_original
+        if keep_original(raw) is None:
+            raise ValueError(image_size_error(cover_photo=cover_photo))
     if suffix.lower() not in SUPPORTED_IMAGE_SUFFIXES:
         raise ValueError("Choose a supported image format, such as PNG or JPEG.")
     if dpi not in (96, 150, 200) or min(frame) <= 0 or max(frame) > 11:
@@ -819,7 +831,7 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                     for cell, value in zip(table.add_row().cells, values):
                         cell.text = "" if value is None else str(value)
                 _format_table(table, bool(spec.columns))
-            for imported in block.extra_tables:
+            for imported in fold_continuation_tables(block.extra_tables):
                 if not imported.columns or not any(c is not None and str(c).strip() for row in imported.rows for c in row):
                     continue
                 table_start = len(_body_items(document))

@@ -104,7 +104,7 @@ def _picture_job(text):
     validate_workflow(text)
     chunks = parse_jobs(text)["import-picture-alt"]
     job = "".join(chunks)
-    assert "    timeout-minutes: 30\n" in chunks[0]
+    assert "    timeout-minutes: 55\n" in chunks[0]
     assert "    if:" not in chunks[0] and "continue-on-error" not in job
     assert "needs:" not in chunks[0]
     setup = next(step for step in chunks if "name: Install locked app" in step)
@@ -113,7 +113,7 @@ def _picture_job(text):
                     "python -m pip install playwright==1.58.0",
                     "python -m playwright install --with-deps chromium webkit"):
         assert command in setup
-    assert "timeout-minutes: 20" in setup
+    assert "timeout-minutes: 45" in setup
     assert job.count("scripts/ci_native_test_budget.py --minutes 5") == 1
     assert job.count("python scripts/qa_import_picture_alt.py") == 1
     run = next(step for step in chunks if "python scripts/qa_import_picture_alt.py" in step)

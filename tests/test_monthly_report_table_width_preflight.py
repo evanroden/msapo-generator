@@ -255,11 +255,34 @@ def test_unheaded_source_content_is_an_actionable_blocker_instead_of_silent_loss
     assert original.reference == "synthetic-immutable-docx:9"
 
 
-def test_failing_headerless_second_table_retains_a_good_first_table():
+def test_width_matching_headerless_fragment_folds_into_its_header_table():
+    """A same-width headerless fragment renders as continuation rows (#1256)."""
+    good = ReportTable(
+        ("Asset", "Status"), (("PUMP-01", "Open"),), "original:1")
+    continuation = ReportTable(
+        (), (("BOILER-02", "Needs replacement"),), "original:2")
+    block = ResolvedBlock(
+        "capital_renewal", "This month",
+        extra_tables=(good, continuation),
+    )
+    draft = report(block)
+    assert not any(c.code == "table_missing_columns" for c in preflight(draft))
+    result = Document(BytesIO(assemble_docx(
+        draft, acknowledged_fingerprint=draft.fingerprint)))
+    assert len(result.tables) == 1
+    assert tuple(c.text for c in result.tables[0].rows[1].cells) == (
+        "PUMP-01", "Open")
+    assert tuple(c.text for c in result.tables[0].rows[2].cells) == (
+        "BOILER-02", "Needs replacement")
+    assert block.extra_tables == (good, continuation)
+    assert good.rows == (("PUMP-01", "Open"),)
+
+
+def test_mismatched_headerless_second_table_retains_a_good_first_table():
     good = ReportTable(
         ("Asset", "Status"), (("PUMP-01", "Open"),), "original:1")
     missing = ReportTable(
-        (), (("BOILER-02", "Needs replacement"),), "original:2")
+        (), (("BOILER-02", "Needs replacement", "urgent"),), "original:2")
     block = ResolvedBlock(
         "capital_renewal", "This month",
         extra_tables=(good, missing),
@@ -283,7 +306,8 @@ def test_adding_reviewed_headings_prints_full_source_row_and_keeps_good_sibling(
     old = ResolvedBlock("capital_renewal", "This month",
                         text="Independently written capital context.",
                         extra_tables=(good, raw))
-    assert any(c.code == "table_missing_columns" for c in preflight(report(old)))
+    # Same-width headerless fragments fold; no headings review is forced.
+    assert not any(c.code == "table_missing_columns" for c in preflight(report(old)))
     reviewed = replace(raw, columns=("Asset", "Recommendation"))
     new = replace(old, extra_tables=(good, reviewed))
     draft = report(new)
