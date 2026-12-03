@@ -106,3 +106,29 @@ def test_oversized_quote_text_is_rejected_before_any_api_call(monkeypatch):
     with pytest.raises(ValueError):
         quote_analyzer.analyze_quote(huge)
     assert calls == []
+
+
+@pytest.mark.parametrize("unit", ["x", "é"])
+def test_quote_boundary_counts_utf8_bytes_before_client_creation(monkeypatch, unit):
+    from app import quote_analyzer
+
+    limit = 256 * 1024
+    at_limit = unit * (limit // len(unit.encode("utf-8")))
+    calls = []
+
+    class ReachedClient(Exception):
+        pass
+
+    def stop_before_client_creation(*_args, **_kwargs):
+        calls.append(True)
+        raise ReachedClient
+
+    monkeypatch.setattr(quote_analyzer, "make_client", stop_before_client_creation)
+
+    with pytest.raises(ValueError, match="Quote text exceeds 256 KiB"):
+        quote_analyzer.analyze_quote(at_limit + "x")
+    assert calls == []
+
+    with pytest.raises(ReachedClient):
+        quote_analyzer.analyze_quote(at_limit)
+    assert calls == [True]
