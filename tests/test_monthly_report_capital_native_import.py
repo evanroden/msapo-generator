@@ -284,3 +284,32 @@ def test_reference_capital_refuses_wrong_source_and_stale_revision(native):
     assert persist_reference_capital(omitted, source_sha=digest, expected_revision=1) is None
     assert load_capital_master(both.contract) == first
     assert path.read_bytes() == original
+
+@pytest.mark.parametrize("omission", ["report", "section", "profile"])
+def test_reference_capital_omitted_section_does_not_publish_retained_rows(native, omission):
+    from app.monthly_report_capital_ui import persist_reference_capital
+
+    both, _, _, _, draft, block, path, original = native
+    digest = block.references[0].split(":")[1]
+    section = next(s for s in draft.sections
+                   if any(part.key == "capital_renewal" for part in s.blocks))
+    assert section.included and block.source != "Omit" and block.rows
+    if omission == "report":
+        omitted = replace(draft, omitted_sections=(section.key,))
+    elif omission == "section":
+        omitted = replace(draft, sections=tuple(
+            replace(s, included=False) if s.key == section.key else s
+            for s in draft.sections))
+    else:
+        omitted = replace(draft, profile=replace(
+            draft.profile, excluded_sections=(section.key,)))
+    assert omitted.blocks == draft.blocks
+    assert persist_reference_capital(omitted, source_sha=digest, expected_revision=0) is None
+    assert load_capital_master(both.contract).revision == 0
+    assert not (library._root() / "capital_masters").exists()
+
+    first = persist_reference_capital(draft, source_sha=digest, expected_revision=0)
+    assert first.revision == 1
+    assert persist_reference_capital(omitted, source_sha=digest, expected_revision=1) is None
+    assert load_capital_master(both.contract) == first
+    assert path.read_bytes() == original
