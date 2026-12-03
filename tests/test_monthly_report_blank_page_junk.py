@@ -28,3 +28,8 @@ def test_legal_only_page_is_legal():
 
 def test_short_real_text_is_not_blank():
     assert page_status("Boiler OK")[0] != "blank"
+
+
+@pytest.mark.parametrize("text", ["pH 7.4", "OK", "pH 7.4 kW 12 Fe 3 Cu 2", "Fe 3"])
+def test_short_readings_with_one_or_two_letter_labels_are_not_blank(text):
+    assert page_status(text)[0] != "blank"
