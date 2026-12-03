@@ -1826,6 +1826,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         unchanged_master_brand = unchanged_cover("brand_logo")
         unchanged_client_brand = unchanged_cover("client_logo")
 
+    emitted_cover_images = set()
+
     def cover_images(element, group):
         roles = cover_roles
         logo_replacements = []
@@ -1884,6 +1886,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                         and image_digest(str(source_path), image_cache_identity, occurrence, False) in photo.asset_hashes):
                     _fit_unchanged_cover_photo(node, source_path, occurrence, document.part)
                     retained_images["cover_photo"].add(photo.asset_hashes[0])
+                    emitted_cover_images.add(photo.asset_hashes[0])
                     continue
             if occurrence is not None:
                 reference = source_ref(occurrence)
@@ -1921,6 +1924,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     continue
                 supplied = next((item for item in group if item.kind == "image" and item.image_part == target), None)
                 if supplied is not None and image_matches(supplied, role, block.asset_hashes):
+                    if role == "cover_photo":
+                        emitted_cover_images.add(block.asset_hashes[0])
                     continue  # Unselected/unproved occurrences retain their original geometry.
                 if asset_loader is None:
                     raise NativeLayoutError("Cover images require the saved asset resolver.")
@@ -1932,6 +1937,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     layer.attrib.pop(qn("r:link"), None)
                 if role == "cover_photo":
                     _fit_cover_photo(node, image.px_width, image.px_height)
+                    emitted_cover_images.add(block.asset_hashes[0])
                 elif role in ("brand_logo", "client_logo"):
                     # The existing replacement path has already authorized
                     # these bytes; catalog defaults need proportional fit too.
@@ -2297,6 +2303,17 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                             _set_text(cell, "")
                     else:
                         _set_text(cell, "")
+
+    # A carried reference photograph has no frame of its own in a different
+    # installed master. Never silently omit it or invent geometry when that
+    # master has no usable cover frame; section-only previews are independent.
+    photo = blocks.get("cover_photo")
+    if (master and source_view is None and (not section_key or section_key == "cover")
+            and photo is not None and photo.source != "Omit" and photo.asset_hashes
+            and any(ref.startswith("docx:") and not ref.startswith(f"docx:{source_digest}:")
+                    for ref in photo.references)
+            and photo.asset_hashes[0] not in emitted_cover_images):
+        raise NativeLayoutError("The source has no native picture frame for cover_photo.")
 
     def append_native(sec, prototype, *, before=None):
         clone = deepcopy(prototype)

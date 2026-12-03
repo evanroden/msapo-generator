@@ -1920,13 +1920,21 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 # addition to it would create a second competing source path.
                 if analysis.site_relation in ("same", "subset"):
                     try:
+                        from app.monthly_report_reference_visuals import remember_reference
+                        remember_reference(source_draft, source_sha=inspection.sha256)
+                    except (ValueError, OSError, library.RevisionConflict) as exc:
+                        st.session_state[prefix + "_reference_defaults_notice"] = (
+                            "The reference report was saved, but its contract artwork candidates were not recorded: "
+                            + str(exc) + " The original and its picture reviews remain in this report.")
+                    try:
                         from app.monthly_report_capital_master import load_capital_master
                         from app.monthly_report_capital_ui import persist_reference_capital
                         capital = load_capital_master(profile.contract)
                         persist_reference_capital(source_draft, source_sha=inspection.sha256,
                                                   expected_revision=capital.revision)
                     except (ValueError, OSError, library.RevisionConflict) as exc:
-                        st.session_state[prefix + "_reference_defaults_notice"] = (
+                        prior_notice = st.session_state.get(prefix + "_reference_defaults_notice", "")
+                        st.session_state[prefix + "_reference_defaults_notice"] = (prior_notice + " " if prior_notice else "") + (
                             "The reference report was saved, but its Capital Renewal defaults were not changed: "
                             + str(exc) + " Reopen the saved original and retry after reviewing the current contract version.")
                 if capacity_feed_notice:

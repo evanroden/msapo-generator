@@ -483,6 +483,12 @@ def _initial_draft(state, period, prepared, *, assets=None):
     if assets is not None:
         from app.monthly_report_org_chart_defaults import apply_defaults as apply_chart_defaults
         draft = apply_chart_defaults(draft, assets, initial_profile_state=state)
+        try:
+            from app.monthly_report_reference_visuals import apply_candidates
+            draft = apply_candidates(draft, assets, initial_profile_state=state)
+        except (library.LibraryError, OSError) as exc:
+            st.warning("Saved reference artwork could not be included. Its original is unchanged; "
+                       "review or add the pictures in this report. " + str(exc))
     return draft
 
 
