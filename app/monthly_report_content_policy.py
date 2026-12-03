@@ -486,6 +486,11 @@ def page_status(text, *, unreadable=False):
     if sum(term in normalized for term in _LEGAL_TERMS) >= 2:
         return "legal", "Contract/legal terms — leave out of the monthly report"
     words = re.findall(r"[A-Za-z]+", text)
+    # Glyph junk (stray ligature letters such as "fi") and footer-only text
+    # such as "Page 3 of 7" carry no report content: treat them as blank.
+    footer_free = re.sub(r"\b(?:page|pg)\s*\d+(?:\s*(?:of|/)\s*\d+)?\b", " ", text, flags=re.I)
+    if not [w for w in re.findall(r"[A-Za-z]+", footer_free) if len(w) > 2]:
+        words = []
     if not words:
         return ("review", "Image or unreadable page — inspect before including") if unreadable else ("blank", "No report content found")
     if len(words) < 35 and re.search(r"\b(?:signature|signed by|authorized by|accepted by|approved by)\b", normalized) and not re.search(r"\b(?:work|repair|inspected|finding|result|equipment|service performed)\b", normalized):
