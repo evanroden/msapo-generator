@@ -1059,6 +1059,34 @@ def capacity_block(profile, state=None):
     return ResolvedBlock("thermal_capacity", "Library", extra_tables=tuple(selected), references=tuple(refs))
 
 
+def _legacy_capacity_block(profile, state):
+    """The pre-contract-wide-comparison pin shape, for verification only.
+
+    Reports saved before capacity showed every contract site carry plain
+    ReportTables with only their selected-site rows. Reconstructing that
+    exact shape from the pinned revision lets an untouched legacy pin verify
+    (and refresh) without weakening edit detection: a changed value matches
+    neither representation. Newly adopted capacity always uses
+    capacity_block's current representation.
+    """
+    if state is None:
+        return None
+    wanted = selected_site_keys(profile)
+    selected, refs = [], []
+    for table in state.tables:
+        rows = tuple(row for row, site in zip(table.rows, table.site_keys) if site in wanted)
+        if rows:
+            reference = f"capacity:{state.revision}:{table.source_sha256}:{table.page}:{table.id}"
+            if _table_scope(table.title):
+                selected.append(ReportTable(("Source table", *table.columns), tuple((table.title, *row) for row in rows), reference))
+            else:
+                selected.append(ReportTable(table.columns, rows, reference))
+            refs.append(reference)
+    if not selected:
+        return None
+    return ResolvedBlock("thermal_capacity", "Library", extra_tables=tuple(selected), references=tuple(refs))
+
+
 def resolve_capacity(draft: ReportDraft) -> ReportDraft:
     """Fill an empty first-use report only; snapshots and manual edits stay pinned."""
     current = next((b for b in draft.blocks if b.key == "thermal_capacity"), None)
@@ -1075,31 +1103,6 @@ def resolve_capacity(draft: ReportDraft) -> ReportDraft:
     return replace(draft, blocks=blocks)
 
 
-def _legacy_capacity_block(profile, state):
-    """Reconstruct the selected-site table shape used by older saved pins.
-
-    This is only an equality witness for a particular immutable revision;
-    new or explicitly refreshed reports use the contract-wide comparison.
-    """
-    wanted = selected_site_keys(profile)
-    selected, refs = [], []
-    for table in state.tables:
-        rows = tuple(row for row, site in zip(table.rows, table.site_keys) if site in wanted)
-        if not rows:
-            continue
-        reference = f"capacity:{state.revision}:{table.source_sha256}:{table.page}:{table.id}"
-        if _table_scope(table.title):
-            selected.append(ReportTable(("Source table", *table.columns),
-                                        tuple((table.title, *row) for row in rows), reference))
-        else:
-            selected.append(ReportTable(table.columns, rows, reference))
-        refs.append(reference)
-    if not selected:
-        return None
-    return ResolvedBlock("thermal_capacity", "Library", extra_tables=tuple(selected),
-                         references=tuple(refs))
-
-
 def can_refresh_capacity(profile, block):
     """An explicit shared save can refresh an unedited shared copy, not manual work."""
     if block.source == "Omit":
@@ -1114,6 +1117,8 @@ def can_refresh_capacity(profile, block):
         pinned = load_capacity(profile.contract, next(iter(revisions)))
         if pinned is None:
             return False
+        # Verify the exact historical representation, then offer the current
+        # contract-wide comparison only after an explicit report action.
         originals = (capacity_block(profile, pinned), _legacy_capacity_block(profile, pinned))
     except (library.LibraryError, OSError, ValueError):
         # A pin whose revision is missing or unreadable cannot be verified, so

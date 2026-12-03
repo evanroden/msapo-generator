@@ -1585,6 +1585,9 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                          if not section.appendix}
         observed_sections = {item.section for item in inspection.items
                              if item.part == "word/document.xml" and item.section in core_sections}
+        # Accepted mappings are evidence for their target sections, even
+        # when the original heading was not recognized. Keep the separate
+        # near-complete-source threshold based on observed headings.
         mapped_slots = {mapping.slot for mapping in mappings}
         mapped_sections = {section.key for section in default_sections()
                            if any(block.key in mapped_slots for block in section.blocks)}

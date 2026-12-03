@@ -16,7 +16,6 @@ from app.monthly_report_docx import assemble_docx
 from app.monthly_report_designs import BUILTIN_PREFIX
 from app.monthly_report_import import inspect_docx
 from app.monthly_report_model import ReportTable, ResolvedBlock
-from app.monthly_report_native_layout import NativeLayoutError
 from scripts.qa_reference_report_fixture import build_reference_report
 from test_monthly_report_capacity import CSV, draft, profile as capacity_profile, saved
 from test_monthly_report_capacity_ui import APP
@@ -145,10 +144,13 @@ def test_explicitly_mapped_unknown_section_is_not_omitted(monkeypatch, tmp_path)
                                         for section in renderable.sections),
                          omitted_sections=tuple(section.key for section in renderable.sections
                                                 if section.key != "water"))
-    # The unknown source heading is not a proven native Water layout. Keep
-    # that guard and verify output after an explicit built-in design choice.
-    with pytest.raises(NativeLayoutError, match="no native layout for water"):
-        assemble_docx(renderable, acknowledged_fingerprint=renderable.fingerprint)
+    # The other branch retains the explicitly mapped source span, so both
+    # its native layout and a deliberately selected built-in design work.
+    native = assemble_docx(renderable, acknowledged_fingerprint=renderable.fingerprint,
+                           asset_loader=lambda ref: library.read_asset(
+                               renderable.profile.contract, renderable.profile.key, ref))
+    assert any("Synthetic water chemistry" in paragraph.text
+               for paragraph in Document(BytesIO(native)).paragraphs)
     renderable = replace(renderable, profile=replace(
         renderable.profile, template=BUILTIN_PREFIX + "monthly_review_v1"))
     word = assemble_docx(renderable, acknowledged_fingerprint=renderable.fingerprint,
