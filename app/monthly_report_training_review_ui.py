@@ -109,7 +109,7 @@ def render_training_import(draft, blocks, prefix):
                 try:
                     raw = upload.getvalue()
                     if len(raw) > sources.MAX_FILE_BYTES:
-                        raise ValueError("Choose a Training file within 30 MB.")
+                        raise ValueError(f"Choose a Training file within {sources.MAX_FILE_BYTES // (1024 * 1024)} MB.")
                     # Use the established decoder boundary, aggregate budgets,
                     # duplicate repair and rejected-byte cleanup. Malformed ZIP,
                     # CSV and document input must not tear down the current form.

@@ -1300,6 +1300,19 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
             block = render_capital_master(draft, block, prefix)
         if spec.key in MONTHLY_EDIT_KEYS:
             block = _review_carried_update(block, period, prefix)
+        if spec.key == "proposals":
+            from app.monthly_report_structured_uploads import (
+                changed_proposal_rows, clear_proposal_row_review,
+                prune_proposal_row_reviews,
+            )
+            block = prune_proposal_row_reviews(block)
+            for position, (identity, row) in enumerate(changed_proposal_rows(block)):
+                st.warning(
+                    f"Proposal {identity} changed in a re-uploaded file. "
+                    "Confirm its decision and whether it belongs in this report.")
+                if st.button(f"Confirm proposal {identity} decision",
+                             key=f"{prefix}_proposal_review_{identity}_{position}"):
+                    block = clear_proposal_row_review(block, identity, row)
         blocks[spec.key] = block
     return draft, blocks
 
@@ -1621,7 +1634,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             from app.monthly_report_designs import pin
             pinned_profile = pin(profile, latest_master=True)
             try:
-                draft = new_month_draft(prior_draft, period, profile=pinned_profile)
+                draft = new_month_draft(prior_draft, period, profile=pinned_profile, fresh_proposals=True)
             except WorkOrderRolloverError as exc:
                 st.error(f"The previous work-order grid needs review before starting this month: {exc} Your saved reports are unchanged.")
                 return
@@ -1934,6 +1947,9 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     from app.monthly_report_issues import apply_issue_action, acknowledge_issue_controls
     draft = apply_issue_action(draft, prefix)
     st.session_state[draft_key] = draft
+    # The editor's current working draft, for tools that export what the
+    # operator is looking at (QA generation) rather than a fixed identity.
+    st.session_state["monthly_current_draft_key"] = draft_key
     from app.monthly_report_followups import acknowledge_followup_controls
     acknowledge_followup_controls(draft, prefix)
     acknowledge_issue_controls(draft, prefix)

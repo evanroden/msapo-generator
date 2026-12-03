@@ -211,13 +211,14 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                         and plan.get("destinations", {}).get(identity) == items[identity].suggested_slot
                         for identity in plan.get("selected", ()))
             )
-            if not foreign_excluded and any(item.kind == "unsupported" for item in cover.items):
+            left_behind = bool(plan.get("cover_art_left_behind"))
+            if not foreign_excluded and not left_behind and any(item.kind == "unsupported" for item in cover.items):
                 # A photograph upload is not a replacement for a different
                 # unread Word drawing. No supported Cover whole-page recovery
                 # exists here; only explicit omission can keep an existing
                 # report's design without certifying that source artwork.
                 raise ValueError("Unread cover artwork must be repaired in the original Word file, or left out using the existing report’s saved cover design. A new cover photograph cannot replace it.")
-            if not foreign_excluded and any(item.id not in kept_native for item in unresolved_cover_artwork(cover.items, native_furniture_ids=furniture_ids)):
+            if not foreign_excluded and not left_behind and any(item.id not in kept_native for item in unresolved_cover_artwork(cover.items, native_furniture_ids=furniture_ids)):
                 raise ValueError("Cover artwork has no confirmed photograph or logo role. Repair the original Word file or use the existing report’s saved cover design.")
             if plan.get("cover_photo_omitted"):
                 from app.monthly_report_start_import import cover_photo_candidates
