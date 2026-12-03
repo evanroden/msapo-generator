@@ -134,8 +134,9 @@ def validate_water_row_relocation(text, jobs, original):
 
 
 def validate_workflow(text):
-    from test_water_row_workflow_partition import before_dom_runtime_allowance
+    from test_water_row_workflow_partition import before_dom_runtime_allowance, before_install_resilience
     original_text = text
+    text = before_install_resilience(text)
     text = before_dom_runtime_allowance(text)
     jobs = parse_jobs(text)
     original = json.loads((ROOT / 'tests/fixtures/native_workflow_steps.json').read_text())
@@ -176,12 +177,14 @@ def test_workflow_separates_setup_from_original_aggregate_test_budgets():
 
 
 @pytest.mark.parametrize(('old', 'new'), [
-    ('--minutes 26 --command-minutes 25', '--minutes 27 --command-minutes 25'),
+    ('--minutes 32 --command-minutes 25', '--minutes 33 --command-minutes 25'),
     ('--command-minutes 25', '--command-minutes 26'),
     ('timeout-minutes: 26', 'timeout-minutes: 999'),
+    ('timeout-minutes: 92', 'timeout-minutes: 999'),
     ("EPC_MONTHLY_WATER_TASK: '1'", "EPC_MONTHLY_WATER_TASK: '0'"),
     ("python scripts/ci_native_test_budget.py --minutes 25", "cat"),
-    ('timeout-minutes: 20', 'timeout-minutes: 999'),
+    ('timeout-minutes: 45', 'timeout-minutes: 999'),
+    ('ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1', 'ms-playwright-ubuntu-24.04-1.58.0-chromium-v1'),
     ('if: ${{ !cancelled() }}', 'if: success()'),
     ('if: always()', 'if: success()'),
     ('python scripts/qa_water_fresh_page_journey.py', 'true'),
@@ -225,7 +228,7 @@ def test_contact_job_is_mandatory_bounded_and_preserves_the_full_journey():
     jobs = parse_jobs(text)
     contact = ''.join(jobs['synthetic-contact'])
     dom = ''.join(jobs['synthetic-dom'])
-    assert '    timeout-minutes: 45\n' in jobs['synthetic-contact'][0]
+    assert '    timeout-minutes: 70\n' in jobs['synthetic-contact'][0]
     assert '    if:' not in jobs['synthetic-contact'][0]
     assert 'continue-on-error' not in contact
     assert contact.count('python scripts/qa_compact_contact_journey.py') == 1
@@ -251,8 +254,8 @@ def test_contact_job_is_mandatory_bounded_and_preserves_the_full_journey():
     ('    steps:\n', '    continue-on-error: true\n    steps:\n'),
     ('    steps:\n', '    env:\n      SKIP_WEBKIT: 1\n    steps:\n'),
     ('--minutes 8', '--minutes 9'),
-    ('timeout-minutes: 15', 'timeout-minutes: 10'),
-    ('timeout-minutes: 5', 'timeout-minutes: 20'),
+    ('timeout-minutes: 60', 'timeout-minutes: 10'),
+    ('timeout-minutes: 45', 'timeout-minutes: 5'),
     ('timeout-minutes: 9', 'timeout-minutes: 26'),
     ('timeout-minutes: 2', 'timeout-minutes: 9'),
     ('chromium webkit', 'chromium'),
@@ -281,13 +284,13 @@ def test_fresh_water_duplicate_or_missing_mandatory_job_is_rejected():
             validate_workflow(changed)
 
 
-def test_dom_allowance_adds_exactly_sixty_seconds_without_reset(tmp_path):
+def test_dom_allowance_adds_exactly_seven_minutes_without_reset(tmp_path):
     path = tmp_path / 'deadline'
-    assert budget.remaining_budget(path, 26 * 60, 100) == 1560
-    assert budget.remaining_budget(path, 26 * 60, 1600) == 60
-    assert budget.remaining_budget(path, 26 * 60, 1661) == 0
+    assert budget.remaining_budget(path, 32 * 60, 100) == 1920
+    assert budget.remaining_budget(path, 32 * 60, 1960) == 60
+    assert budget.remaining_budget(path, 32 * 60, 2021) == 0
     with pytest.raises(ValueError):
-        budget.remaining_budget(path, 27 * 60, 1600)
+        budget.remaining_budget(path, 33 * 60, 1960)
 
 
 def test_about_disposable_downloads_do_not_rerun_guided_preparation():
