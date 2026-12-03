@@ -28,9 +28,10 @@ from app import monthly_report_library as library
 from app.monthly_report_import import _resolve
 from app.monthly_report_model import BlockSpec, ColumnSpec, Facility, ReportProfile, ResolvedBlock
 
-MAX_UPLOAD_BYTES = 30 * 1024 * 1024
-MAX_EXPANDED_BYTES = 80 * 1024 * 1024
-MAX_PART_BYTES = 16 * 1024 * 1024
+from app.monthly_report_size_limits import limit_bytes as _limit_bytes
+MAX_UPLOAD_BYTES = _limit_bytes("MSAPO_MAX_DIRECTORY_UPLOAD_MB", 30)
+MAX_EXPANDED_BYTES = _limit_bytes("MSAPO_MAX_DIRECTORY_EXPANDED_MB", 80)
+MAX_PART_BYTES = _limit_bytes("MSAPO_MAX_DIRECTORY_PART_MB", 16)
 MAX_CELLS = 100_000
 MAX_TEXT = 4_000_000
 MAX_SITES = 500
