@@ -221,6 +221,18 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                            else "Include the section containing carried work, or explicitly resolve and remove the item.")
                 checks.append(ReportCheck("follow_up_section", message, True, item.key))
             texts.append((section_key, report_text(item)))
+    from app.monthly_report_structured_uploads import changed_proposal_rows
+    for block in draft.blocks:
+        if block.key != "proposals" or block.source == "Omit":
+            continue
+        if "proposals" in draft.omitted_sections and not any(
+                s.key == "proposals" and s.included for s in draft.sections):
+            continue
+        for _identity, _row in changed_proposal_rows(block):
+            checks.append(ReportCheck(
+                "proposal_row_review",
+                "Confirm this proposal's decision and whether it belongs in this report.",
+                True, "proposals"))
     for block in draft.blocks:
         if block.key in used_block_keys(draft) and block.source != "Omit":
             from app.monthly_report_setup import carried_period
