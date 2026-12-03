@@ -300,6 +300,30 @@ def source_manifest(draft, source, content=None):
                         identity = (index, tuple(row))
                         accepted_rows[identity] += 1
                         row_sections.setdefault(identity, use[1])
+        # A natively mapped row (CSV proposals into the design table) is an
+        # exact accepted destination for its source row once the source's
+        # site scope is established: the mapped wording is in the report,
+        # occurrence for occurrence. Without established scope the row is
+        # still awaiting confirmation and stays "included".
+        from app.monthly_report_source_scope import included_scope_valid
+        if included_scope_valid(draft, source):
+            from app.monthly_report_structured_uploads import mapped_row_origins
+            for use in uses:
+                if use[0] != "rows" or use[1] not in ("proposals", "capital_renewal"):
+                    continue
+                columns, block_rows = use[2]
+                remaining = Counter(tuple(row) for row in block_rows)
+                for table_number, row_number, mapped in mapped_row_origins(
+                        content, use[1], columns):
+                    if remaining[tuple(mapped)] <= 0:
+                        continue
+                    remaining[tuple(mapped)] -= 1
+                    if table_number > len(content.tables):
+                        continue
+                    source_row = content.tables[table_number - 1].rows[row_number - 1]
+                    identity = (table_number, tuple(source_row))
+                    accepted_rows[identity] += 1
+                    row_sections.setdefault(identity, use[1])
         for number, table in enumerate(content.tables, 1):
             # Cached/legacy malformed data is an explicit blocker, not a
             # zero-row success and never a source of accepted row claims.
