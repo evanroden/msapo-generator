@@ -348,6 +348,16 @@ def persist_reference_capital(draft, *, source_sha, expected_revision):
             if original.extra_tables or original.references:
                 raise ValueError("The reference Capital Renewal table could not be verified.")
             return None
+    # An omitted section can retain its native rows for later report-local
+    # restoration. Retained rows are not authorization to publish defaults.
+    if not any(
+        section.included
+        and section.key not in draft.omitted_sections
+        and section.key not in draft.profile.excluded_sections
+        and any(part.key == "capital_renewal" for part in section.blocks)
+        for section in draft.sections
+    ):
+        return None
     if (not isinstance(source_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", source_sha)
             or len(block.references) != 1
             or not block.references[0].startswith("docx:" + source_sha + ":")):
