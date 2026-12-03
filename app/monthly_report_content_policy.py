@@ -489,7 +489,8 @@ def page_status(text, *, unreadable=False):
     # Glyph junk (stray ligature letters such as "fi") and footer-only text
     # such as "Page 3 of 7" carry no report content: treat them as blank.
     footer_free = re.sub(r"\b(?:page|pg)\s*\d+(?:\s*(?:of|/)\s*\d+)?\b", " ", text, flags=re.I)
-    if not [w for w in re.findall(r"[A-Za-z]+", footer_free) if len(w) > 2]:
+    if not re.search(r"\d", footer_free) and all(
+            w.casefold() in {"fi", "fl", "ff", "ffi", "ffl", "st"} for w in re.findall(r"[A-Za-z]+", footer_free)):
         words = []
     if not words:
         return ("review", "Image or unreadable page — inspect before including") if unreadable else ("blank", "No report content found")
