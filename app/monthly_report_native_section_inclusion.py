@@ -37,6 +37,7 @@ def retitle_adopted_native_headings(document, draft, original, adopted_headings)
     from app.monthly_report_semantic_headings import _plain_heading_text
     included = {s.key: s for s in included_sections(draft.sections)}
     changed = []
+    titled = set()
     for position, key in sorted(adopted_headings.items()):
         section = included.get(key)
         if section is None or not 1 <= position <= len(original):
@@ -53,11 +54,20 @@ def retitle_adopted_native_headings(document, draft, original, adopted_headings)
         base = ''.join(node.text or '' for node in nodes).find(text)
         if base < 0:
             continue
+        if key in titled:
+            # Several unrecognized source headings can share one mapped span.
+            # The reviewed block already determines which source wording is
+            # emitted; another native section title would duplicate the
+            # destination and could resurrect text the user edited out.
+            _replace_span(paragraph, base + match.start(), base + match.end(), '')
+            changed.append(position)
+            continue
         title = section.title.upper() if match.group(3).isupper() else section.title
         # Replace the title span first so the number span's offsets stay put.
         _replace_span(paragraph, base + match.start(3), base + match.end(3), title)
         _replace_span(paragraph, base + match.start(1), base + match.end(1),
                       section.number)
+        titled.add(key)
         changed.append(position)
     return tuple(changed)
 
