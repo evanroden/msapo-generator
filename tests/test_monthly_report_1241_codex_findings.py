@@ -6,6 +6,10 @@ EmphasizedTable representation lands; an actually edited pin must not.
 
 Finding 2: content the user explicitly maps to a section during Starting
 Report review must not be treated as a deliberate omission of that section.
+
+P2 (2026-12-02 21:10 EST review): the native Word renderer must apply the
+capacity table's row emphasis, so a native-design report distinguishes its
+own sites' rows in the contract-wide comparison.
 """
 
 from dataclasses import replace
@@ -264,3 +268,109 @@ def test_unmapped_unrecognized_content_still_infers_deliberate_omission(
     assert "water" in draft.omitted_sections
     assert not any("Synthetic water treatment results" in b.text
                    for b in draft.blocks)
+
+
+# --- P2: native renderer capacity emphasis ---------------------------------
+#
+# capacity_block emits an EmphasizedTable whose bold_rows distinguish the
+# report's own sites in the contract-wide comparison. The ordinary renderer
+# consumes bold_rows; the native renderer dropped it, so native-design
+# reports showed every site's rows without distinguishing this report's.
+
+MULTI_SITE_CSV = (
+    b"Facility,Service,Required capacity,Available capacity,Units\n"
+    b"NH,Steam,40000,50000,lb/hr\n"
+    b"SH,Chilled water,800,1000,tons\n"
+    b"NH,Chilled water,1200,1600,tons\n"
+)
+
+
+def _multi_site_state(profile):
+    return _save_capacity(profile, MULTI_SITE_CSV, 0)
+
+
+def _capacity_draft(profile, block):
+    sections = tuple(s for s in default_sections() if s.key == "scorecards")
+    return ReportDraft(profile, ReportPeriod(2026, 11), "Synthetic Reviewer",
+                       sections, (block,))
+
+
+def _native_capacity_word(report, block, tmp_path, *, bold_prototype=False):
+    from app.monthly_report_native_layout import build_native_docx
+
+    assemble_docx(report, acknowledged_fingerprint=report.fingerprint)
+    columns = block.extra_tables[0].columns
+    document = Document()
+    document.add_paragraph(report.profile.facilities[0].title)
+    document.add_paragraph("November 2026")
+    document.add_heading("4 MONTHLY SCORECARDS", 1)
+    document.add_heading("Thermal Services Requirements and Capacity", 2)
+    table = document.add_table(rows=2, cols=len(columns))
+    prototype = ("Old site",) + ("1",) * (len(columns) - 1)
+    for row, values in zip(table.rows, (columns, prototype)):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    if bold_prototype:
+        for cell in table.rows[1].cells:
+            for run in cell.paragraphs[0].runs:
+                run.bold = True
+    path = tmp_path / "synthetic-capacity-design.docx"
+    document.save(path)
+    return build_native_docx(report, path, section_key="scorecards")
+
+
+def _output_bold_rows(block, raw):
+    table = block.extra_tables[0]
+    document = Document(BytesIO(raw))
+    output, = document.tables
+    assert tuple(cell.text for cell in output.rows[0].cells) == table.columns
+    assert tuple(tuple(cell.text for cell in row.cells)
+                 for row in output.rows[1:]) == table.rows
+    return tuple(
+        all(run.bold for cell in row.cells
+            for paragraph in cell.paragraphs for run in paragraph.runs)
+        for row in output.rows[1:])
+
+
+def test_native_capacity_emphasis_bolds_only_own_site_rows(
+        capacity_profile, tmp_path):
+    block = capacity.capacity_block(
+        capacity_profile, _multi_site_state(capacity_profile))
+    assert [index for index, _ in block.extra_tables[0].bold_rows] == [0, 2]
+    raw = _native_capacity_word(
+        _capacity_draft(capacity_profile, block), block, tmp_path)
+    assert _output_bold_rows(block, raw) == (True, False, True)
+
+
+def test_native_capacity_emphasis_bolds_all_rows_for_all_site_report(
+        capacity_profile, tmp_path):
+    facilities = (capacity_profile.facilities[0],
+                  Facility("south", "South Hospital", ("SH",)))
+    both = replace(capacity_profile, facilities=facilities,
+                   scope_type="multi_site")
+    block = capacity.capacity_block(
+        both, _multi_site_state(capacity_profile))
+    assert [index for index, _ in block.extra_tables[0].bold_rows] == [0, 1, 2]
+    raw = _native_capacity_word(_capacity_draft(both, block), block, tmp_path)
+    assert _output_bold_rows(block, raw) == (True, True, True)
+
+
+def test_native_table_without_emphasis_keeps_design_formatting(
+        capacity_profile, tmp_path):
+    emphasized = capacity.capacity_block(
+        capacity_profile, _multi_site_state(capacity_profile))
+    table = emphasized.extra_tables[0]
+    plain = ResolvedBlock(
+        "thermal_capacity", "Library",
+        extra_tables=(ReportTable(table.columns, table.rows, table.reference),),
+        references=(table.reference,))
+    raw = _native_capacity_word(
+        _capacity_draft(capacity_profile, plain), plain, tmp_path,
+        bold_prototype=True)
+    assert _output_bold_rows(plain, raw) == (True, True, True)
+    # The same bold design prototype must not flatten a real emphasis:
+    # only the report's own rows stay bold.
+    raw = _native_capacity_word(
+        _capacity_draft(capacity_profile, emphasized), emphasized, tmp_path,
+        bold_prototype=True)
+    assert _output_bold_rows(emphasized, raw) == (True, False, True)
