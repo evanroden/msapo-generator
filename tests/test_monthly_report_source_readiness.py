@@ -292,6 +292,108 @@ def test_unfetched_external_content_parts_distinguish_hyperlinks(tmp_path):
     assert any("were not fetched" in notice for notice in inspect_docx(path).notices)
 
 
+def test_malformed_rels_part_retains_external_notice_without_crashing(monkeypatch, tmp_path):
+    import zipfile
+    from app.monthly_report_source_readiness import gating_reading_notices
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile = synthetic_profiles()[0]
+    document = Document()
+    document.add_paragraph("Facility: Demo North\nService date: 2026-09-04\nSynthetic")
+    original = BytesIO(); document.save(original)
+    path = tmp_path / "synthetic.docx"
+    path.write_bytes(original.getvalue())
+    rels_name = "word/_rels/document.xml.rels"
+    with zipfile.ZipFile(path) as packed:
+        entries = {name: packed.read(name) for name in packed.namelist()}
+    image = ('<Relationship Id="rIdSynImage"'
+             ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"'
+             ' Target="https://example.invalid/synthetic.png" TargetMode="external"/>')
+    entries[rels_name] = entries[rels_name].decode().replace(
+        "</Relationships>", image + "</Relationships>").encode()
+    # A malformed relationship part elsewhere in the package: re-inspection
+    # parses every .rels member and must not crash source rendering.
+    entries["customXml/_rels/item1.xml.rels"] = b"<Relationships><Relationship Id='broken'"
+    with zipfile.ZipFile(path, "w") as replaced:
+        for name, data in entries.items():
+            replaced.writestr(name, data)
+    content, _ = sources.ingest(profile, "synthetic.docx", path.read_bytes())
+    notice = "word/document.xml: 1 external or unsafe relationships were not fetched."
+    assert notice in content.source.notices
+    # Re-inspection cannot prove the links harmless, so the blocker is
+    # retained instead of raising out of source-card rendering.
+    assert gating_reading_notices(profile, content.source) == (notice,)
+
+
+def test_hyphenated_part_external_notice_reinspects_and_clears(monkeypatch, tmp_path):
+    import zipfile
+    from app.monthly_report_source_readiness import gating_reading_notices
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile = synthetic_profiles()[0]
+    document = Document()
+    document.add_paragraph("Facility: Demo North\nService date: 2026-09-04\nSynthetic")
+    original = BytesIO(); document.save(original)
+    path = tmp_path / "synthetic.docx"
+    path.write_bytes(original.getvalue())
+    with zipfile.ZipFile(path) as packed:
+        entries = {name: packed.read(name) for name in packed.namelist()}
+    # A hyphenated header part whose only external relationship is a
+    # hyperlink, which carries no package content.
+    entries["word/header-default.xml"] = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p/></w:hdr>').encode()
+    entries["word/_rels/header-default.xml.rels"] = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rIdSynHyper"'
+        ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"'
+        ' Target="https://example.invalid" TargetMode="External"/></Relationships>').encode()
+    rels_name = "word/_rels/document.xml.rels"
+    header = ('<Relationship Id="rIdSynHeader"'
+              ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"'
+              ' Target="header-default.xml"/>')
+    entries[rels_name] = entries[rels_name].decode().replace(
+        "</Relationships>", header + "</Relationships>").encode()
+    entries["[Content_Types].xml"] = entries["[Content_Types].xml"].decode().replace(
+        "</Types>", '<Override PartName="/word/header-default.xml"'
+        ' ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>').encode()
+    with zipfile.ZipFile(path, "w") as replaced:
+        for name, data in entries.items():
+            replaced.writestr(name, data)
+    content, _ = sources.ingest(profile, "synthetic.docx", path.read_bytes())
+    # A stored notice from an older reader for the hyphenated header part:
+    # hyperlink-only re-inspection must clear it, not block forever.
+    notice = "word/header-default.xml: 1 external or unsafe relationships were not fetched."
+    stored = replace(content.source, notices=(notice,))
+    assert gating_reading_notices(profile, stored) == ()
+
+
+def test_retained_drawing_notice_with_chart_failure_still_gates(monkeypatch, tmp_path):
+    from app.monthly_report_source_readiness import unresolved_reading_notices
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile = synthetic_profiles()[0]
+    content, _ = sources.ingest(profile, "synthetic-notes.txt",
+                              b"Facility: Demo North\nService date: 2026-09-04\nSynthetic note.")
+    drawing = ("Native Word drawing: preserve and review its complete page layout, or add a "
+               "replacement picture. Nothing is executed during inspection.")
+    # The retained drawing note alone never gates.
+    assert unresolved_reading_notices(replace(content.source, notices=(f"Item 3: {drawing}",))) == ()
+    # A chart-inspection failure appended to that note is content that was
+    # not extracted; the retained prefix must not clear it.
+    failures = (
+        "Chart rId5 could not be read safely (XMLSyntaxError); review the original.",
+        "Chart relationship rId5 has no safe local chart part; review the original drawing.",
+        "Chart rId5 exceeds the 512 KiB chart-label inspection budget; review the original.",
+        "Chart rId5 has more labels than the 64-item/4096-character review budget; the original is required.",
+    )
+    for failure in failures:
+        notice = f"Item 3: {drawing} {failure}"
+        assert unresolved_reading_notices(replace(content.source, notices=(notice,))) == (notice,)
+    # Successfully read chart labels are review evidence, not a failure.
+    labelled = (f"Item 3: {drawing} Chart rId5 has 2 review-only title/series/category label(s); "
+                "numeric data and layout are not imported.")
+    assert unresolved_reading_notices(replace(content.source, notices=(labelled,))) == ()
+
+
 def test_ready_summary_does_not_mutate_read_or_render_originals(totals, monkeypatch):
     from app import monthly_report_ai as ai
     draft, content, _ = totals
