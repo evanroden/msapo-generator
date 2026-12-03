@@ -360,7 +360,7 @@ def test_remove_unused_source_preserves_included_original_and_manual_activity(mo
     next(w for w in app.text_area if w.label == "Activity summary").set_value(manual).run()
     button(app, "Manage source files").click().run()
     native_uploader = upload_ui.st.file_uploader
-    unused_raw = b"An optional synthetic reference, not included in any report section."
+    unused_raw = b"Reference copy only."
     upload(monkeypatch, "synthetic-unused-reference.txt", unused_raw)
     app.run()
     app.run()
