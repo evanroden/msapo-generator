@@ -13,7 +13,7 @@ def test_environment_raises_the_limit(monkeypatch):
 
 
 def test_bad_values_fall_back(monkeypatch):
-    for bad in ("", "abc", "0", "-5"):
+    for bad in ("", "abc", "0", "-5", "inf", "nan", "1e400", "-inf"):
         monkeypatch.setenv("MSAPO_TEST_LIMIT_MB", bad)
         assert limit_bytes("MSAPO_TEST_LIMIT_MB", 100) == 100 * MB
 
