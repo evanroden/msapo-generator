@@ -1259,7 +1259,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             # A damaged catalog never grants automatic artwork classification.
             trusted_brand_refs = ()
     from app.monthly_report_designs import source_for
-    native_design = source_for(candidate) is not None
+    # A content-only import leaves page art (section dividers) to the saved design.
+    native_design = source_for(candidate) is not None or content_only
     native_art_review = None
     native_art_pending = False
     if (source_view is not None and state is not None
