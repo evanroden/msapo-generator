@@ -70,6 +70,11 @@ def normalize_report_image(raw: bytes, suffix: str, *, line_art: bool = False,
             raise ValueError(f"Choose an image no larger than {image_upload_limit() // (1024 * 1024)} MiB. "
                              "Export a smaller copy; your current artwork is unchanged.")
         raise ValueError(image_size_error(cover_photo=cover_photo))
+    if photo and not cover_photo and len(raw) > image_byte_limit():
+        # Oversized originals are re-encoded below; keep the uploaded bytes.
+        from app.monthly_report_image_upload import keep_original
+        if keep_original(raw) is None:
+            raise ValueError(image_size_error(cover_photo=cover_photo))
     if suffix.lower() not in SUPPORTED_IMAGE_SUFFIXES:
         raise ValueError("Choose a supported image format, such as PNG or JPEG.")
     if dpi not in (96, 150, 200) or min(frame) <= 0 or max(frame) > 11:
