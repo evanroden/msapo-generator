@@ -66,7 +66,8 @@ def test_capacity_reserves_before_its_same_native_input_without_state_changes(pr
     from app.monthly_report_upload_guidance import capacity_upload_options
     assert picker.proto.help == capacity_upload_options()["help"]
     assert picker.proto.help.startswith("DOCX: up to 128 MiB. ")
-    assert "Other supported files: up to 30 MiB." in picker.proto.help
+    from app.monthly_report_sources import MAX_FILE_BYTES
+    assert f"Other supported files: up to {MAX_FILE_BYTES // (1024 * 1024)} MiB." in picker.proto.help
     panel, = [item for item in app.expander if item.label == "Capacity source and reusable data"]
     assert panel.proto.expanded is True
     assert _path(panel, picker) is not None

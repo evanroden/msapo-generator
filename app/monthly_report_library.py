@@ -26,7 +26,8 @@ from app.monthly_report_model import (
 
 
 MAX_JSON_BYTES = 16 * 1024 * 1024
-MAX_ASSET_BYTES = 30 * 1024 * 1024
+from app.monthly_report_size_limits import limit_bytes as _limit_bytes
+MAX_ASSET_BYTES = _limit_bytes("MSAPO_MAX_LIBRARY_ASSET_MB", 30)
 _KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}\Z")
 _ASSET = re.compile(r"[0-9a-f]{64}\.(?:png|jpg)\Z")
 
