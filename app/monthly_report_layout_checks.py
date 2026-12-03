@@ -6,7 +6,7 @@ columns. Without these checks Generate looked available and then failed with a
 late "could not be loaded" message. Each check names the item and keys it to
 the block whose editor fixes it. Blank optional content is never flagged.
 """
-from app.monthly_report_model import included_sections
+from app.monthly_report_model import folded_continuation_indices, included_sections
 
 
 def _label(key):
@@ -85,12 +85,14 @@ def layout_checks(draft):
                         f"Row {row_number} in {_label(spec.key)} has {cells} cells but only "
                         f"{len(spec.columns)} columns. Correct the row before creating the report.",
                         True, block.key))
+            folded_continuations = folded_continuation_indices(block.extra_tables)
             for table_number, table in enumerate(block.extra_tables, 1):
-                # The Word writer silently omits imported tables with no
-                # headings, even when their rows contain real source values.
-                # Do not discard those cells; require review before Generate.
+                # The Word writer folds a headerless continuation fragment
+                # into its header table; any other heading-less table would
+                # be silently omitted even when its rows hold real source
+                # values. Do not discard those cells; require review.
                 filled = any(cell is not None and str(cell).strip() for row in table.rows for cell in row)
-                if filled and not table.columns:
+                if filled and not table.columns and (table_number - 1) not in folded_continuations:
                     checks.append(ReportCheck(
                         "table_missing_columns",
                         f"Imported table {table_number} in {_label(spec.key)} "
