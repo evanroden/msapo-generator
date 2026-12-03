@@ -271,6 +271,35 @@ def _relations(archive: ZipFile, part: str) -> dict[str, tuple[str, str]]:
     return result
 
 
+def unfetched_external_content_parts(path):
+    """Word parts whose unfetched relationships may have lost content.
+
+    Mirrors the reader's notice predicate exactly: every non-hyperlink
+    relationship whose resolved target is empty, whether TargetMode=external
+    or an unsafe internal target (traversal, scheme, backslash, null). An
+    unsafe internal image relationship is as much missing content as an
+    unfetched external one. External hyperlinks carry no package content.
+    Reads only the small relationship parts, never the document body.
+    """
+    parts = set()
+    with ZipFile(path) as archive:
+        for name in archive.namelist():
+            if not name.endswith(".rels"):
+                continue
+            # word/_rels/document.xml.rels -> word/document.xml
+            owner = posixpath.join(posixpath.dirname(posixpath.dirname(name)),
+                                   posixpath.basename(name)[:-len(".rels")])
+            with archive.open(name) as raw:
+                root = parse_xml_stream(raw).getroot()
+            for rel in root:
+                if rel.get("Type", "").rsplit("/", 1)[-1] == "hyperlink":
+                    continue
+                if (rel.get("TargetMode", "").lower() == "external"
+                        or not _resolve(owner, rel.get("Target", ""))):
+                    parts.add(owner)
+    return frozenset(parts)
+
+
 def _controlled_children(parent, target):
     """Direct Word table/row/cell children, including simple SDT containers.
 
@@ -757,7 +786,11 @@ def inspect_docx(path: Path) -> DocxInspection:
                 notices.append(f"{len(risky)} embedded object/macro parts were not opened or executed.")
             for part in parts:
                 relations = _relations(archive, part)
-                external = sum(not target for target, _ in relations.values())
+                # External hyperlinks carry no package content. Only linked
+                # payloads (images, objects) were never fetched and may be
+                # missing content, so only they raise a reading notice.
+                external = sum(not target and kind.rsplit("/", 1)[-1] != "hyperlink"
+                               for target, kind in relations.values())
                 if external:
                     notices.append(f"{part}: {external} external or unsafe relationships were not fetched.")
                 stack, position, nodes = [], 0, 0

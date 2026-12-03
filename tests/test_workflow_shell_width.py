@@ -68,7 +68,7 @@ def test_browser_network_boundary_is_exact_loopback_only():
 def test_hosted_shell_job_is_separate_mandatory_and_bounded():
     workflow=(ROOT/'.github/workflows/adaptive-workspaces.yml').read_text()
     job=workflow.split('\n  workflow-shell-width:\n',1)[1]
-    assert 'timeout-minutes: 50' in job and 'timeout-minutes: 20' in job
+    assert 'timeout-minutes: 75' in job and 'timeout-minutes: 45' in job
     assert 'timeout-minutes: 26' in job and 'timeout-minutes: 3' in job
     assert "ci_native_test_budget.py --minutes 25 <<'NATIVE_TEST'" in job
     assert 'python scripts/qa_workflow_shell_width.py' in job

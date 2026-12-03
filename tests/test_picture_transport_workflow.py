@@ -23,13 +23,17 @@ def test_transport_and_protocol_changes_trigger_both_browser_workflows():
 def test_progress_setup_and_tests_have_separate_bounded_budgets():
     workflow = Path('.github/workflows/adaptive-workspaces.yml').read_text()
     progress = workflow.split('\n  synthetic-progress-photos:', 1)[1].split('\n  synthetic-history:', 1)[0]
-    assert '    timeout-minutes: 45\n' in progress
+    assert '    timeout-minutes: 70\n' in progress
     steps = re.split(r'^      - name: ', progress, flags=re.MULTILINE)[1:]
-    setup, browser, evidence = steps
-    assert not re.search(r'^        if:', setup, flags=re.MULTILINE)
+    pw_cache, apt_cache, setup, browser, evidence = steps
+    assert pw_cache.startswith('Restore Playwright browser cache\n')
+    assert 'key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1\n' in pw_cache
+    assert apt_cache.startswith('Restore apt package cache\n')
+    assert 'key: apt-archives-ubuntu-24.04-lo-writer-' in apt_cache
+    assert not re.search(r'^        if:', pw_cache + apt_cache + setup, flags=re.MULTILINE)
     assert not re.search(r'^        if:', browser, flags=re.MULTILINE)
     assert setup.startswith('Install locked app and native Progress photos harness\n')
-    assert '        timeout-minutes: 20\n' in setup
+    assert '        timeout-minutes: 45\n' in setup
     assert 'sudo apt-get update -qq' in setup
     assert 'sudo apt-get install -y --no-install-recommends libreoffice-writer' in setup
     assert 'python -m pip install -r requirements-dev.lock' in setup
