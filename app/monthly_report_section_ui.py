@@ -1099,6 +1099,14 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     "Your file isn't damaged and is kept. Choose a template below or upload a smaller copy.")
             else:
                 st.warning("Automatic native artwork interpretation is blocked: " + str(exc))
+    content_only = False
+    if (automatic_view and source_view is not None and state is not None
+            and not state.profile.imported_from):
+        # The saved design has no source pin (a master design). An uploaded
+        # report then contributes content only: no source-view save, so the
+        # design identity is never rebound to the uploaded file.
+        source_view = None
+        content_only = True
     if source_view is not None and not automatic_view:
         from app.monthly_report_operational_source import verify_inspection
         try:
@@ -1287,6 +1295,17 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     st.session_state[p + "_cover_before_identical_reuse"] = original_cover_plan
                 else:
                     st.session_state.pop(p + "_cover_before_identical_reuse", None)
+        if content_only and "cover" in seed:
+            from app.monthly_report_start_import import unresolved_cover_artwork
+            cover_items = next((section.items for section in section_reviews(inspection)
+                                if section.key == "cover"), ())
+            if (any(item.kind == "unsupported" for item in cover_items)
+                    or unresolved_cover_artwork(cover_items)):
+                # Unreadable cover artwork cannot be certified, and a content
+                # import must not replace the saved design. Keep the saved
+                # cover design; the manager can still change this choice.
+                seed["cover"] = dict(seed["cover"], action="Leave this section out",
+                                     omit=True, approved=True, questions=[])
         st.session_state[p + "_section_plans"] = seed
         st.session_state[p + "_analysis_signature"] = seed_signature
     intent = "Automatic starting report"
