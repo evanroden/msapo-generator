@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 from hashlib import sha256
 from io import BytesIO
+import json
 
 from docx import Document
 from docx.oxml.ns import qn
@@ -171,6 +172,30 @@ def test_changed_reference_asset_does_not_seed_partial_pictures(monkeypatch, tmp
     assert not assets
     assert all(not next(block for block in fresh.blocks if block.key == key).asset_hashes for key in KEYS)
     assert any("integrity check" in text for text in warnings)
+
+
+@pytest.mark.parametrize("change", ["site-relation", "picture-mapping"])
+def test_changed_saved_reference_review_never_seeds_candidates(monkeypatch, tmp_path, change):
+    source = build_reference_report(tmp_path / "invented-reference.docx")
+    imported = _save(_start_reference(monkeypatch, tmp_path, source))
+    review_path = (library._profile_path(CONTRACT, imported.profile.key) / "imports"
+                   / (imported.profile.imported_from + ".json"))
+    review = json.loads(review_path.read_text())
+    if change == "site-relation":
+        review["inferred_source"]["site_relation"] = "other"
+    else:
+        organization = next(plan for plan in review["section_plans"] if plan["key"] == "organization")
+        image_ref = next(block for block in imported.blocks if block.key == "org_chart").asset_provenance[0][1][0]
+        organization["destinations"][image_ref.rsplit(":", 1)[-1]] = "after_hours_workflow"
+    replacement = tmp_path / "changed-review.json"
+    replacement.write_text(json.dumps(review))
+    replacement.replace(review_path)
+    warnings = []
+    monkeypatch.setattr("app.monthly_report_guided.st.warning", warnings.append)
+    fresh, assets = _fresh(_other_profile())
+    assert not assets
+    assert all(not next(block for block in fresh.blocks if block.key == key).asset_hashes for key in KEYS)
+    assert any("review" in text.casefold() for text in warnings)
 
 
 def test_missing_master_cover_frame_refuses_the_carried_photo(monkeypatch, tmp_path):

@@ -41,10 +41,10 @@ def _manifest(contract):
         raise library.LibraryError("Saved reference artwork candidates have an invalid contract or revision.")
     for record in value["items"].values():
         if (not isinstance(record, dict)
-                or set(record) != {"contract", "profile", "period", "source", "block"}
+                or set(record) != {"contract", "profile", "period", "source", "block", "review"}
                 or any(not isinstance(item, str) for item in record.values())
                 or _contract(record["contract"]) != _contract(contract)
-                or not _DIGEST.fullmatch(record["source"]) or not _DIGEST.fullmatch(record["block"])):
+                or any(not _DIGEST.fullmatch(record[key]) for key in ("source", "block", "review"))):
             raise library.LibraryError("Saved reference artwork candidates have invalid source evidence.")
         library._valid_key(record["profile"])
         _period(record["period"])
@@ -113,7 +113,50 @@ def _contribution(contract, profile, period, digest):
             or source.profile.contract != contract or source.profile.key != profile):
         raise library.LibraryError("Reference artwork has no matching accepted Starting Report contribution.")
     _verify_original(contract, profile, digest)
-    return source
+    path = library._profile_path(contract, profile)
+    manifest = library._read(path / "manifest.json")
+    if manifest.get("import_review") == digest and "import_source_view" in manifest:
+        review = manifest.get("import_source_view_review")
+    else:
+        review = library._read(path / "imports" / (digest + ".json"))
+    if (not isinstance(review, dict) or review.get("sha256") != digest or review.get("period") != period.key
+            or not isinstance(review.get("actor"), str) or not review["actor"].strip()):
+        raise library.LibraryError("The saved reference artwork review no longer matches its source and month.")
+    return source, review
+
+
+def _review_binding(review, source, picture):
+    """Recheck source-site scope and each exact image's accepted destination."""
+    inferred = review.get("inferred_source")
+    sites = inferred.get("source_sites") if isinstance(inferred, dict) else None
+    if (not isinstance(sites, list) or not sites or any(not isinstance(site, dict)
+            or not isinstance(site.get("key"), str) or not site["key"] for site in sites)):
+        raise library.LibraryError("The reference artwork review has no verified source sites.")
+    source_keys = {site["key"] for site in sites}
+    target_keys = {site.key for site in source.profile.facilities}
+    relation = "same" if source_keys == target_keys else "subset" if source_keys < target_keys else "other"
+    if (len(source_keys) != len(sites) or relation not in ("same", "subset")
+            or inferred.get("site_relation") != relation):
+        raise library.LibraryError("The reference artwork review no longer matches the selected sites.")
+    items, plans = review.get("items"), review.get("section_plans")
+    if not isinstance(items, list) or not isinstance(plans, list):
+        raise library.LibraryError("The reference artwork review has no accepted image mappings.")
+    evidence = []
+    for index in range(len(picture.asset_hashes)):
+        context = asset_context(picture, index)
+        item_id = context[0].rsplit(":", 1)[-1]
+        matching = [item for item in items if isinstance(item, dict) and item.get("id") == item_id]
+        decisions = [plan for plan in plans if isinstance(plan, dict)
+                     and isinstance(plan.get("destinations"), dict) and item_id in plan["destinations"]]
+        if (len(matching) != 1 or matching[0].get("kind") != "image" or len(decisions) != 1
+                or decisions[0]["destinations"][item_id] != picture.key
+                or not isinstance(decisions[0].get("action"), str)
+                or "omit" in decisions[0]["action"].casefold()
+                or "leave out" in decisions[0]["action"].casefold()):
+            raise library.LibraryError("The reference artwork review no longer matches an accepted picture destination.")
+        evidence.append((matching[0], decisions[0].get("key"), decisions[0].get("target"),
+                         decisions[0]["action"], picture.key))
+    return hashlib.sha256(library._json((relation, sorted(source_keys), evidence))).hexdigest()
 
 
 def remember_reference(draft, *, source_sha):
@@ -128,7 +171,7 @@ def remember_reference(draft, *, source_sha):
     # The profile lock prevents an overlapping import from swapping its
     # contribution between verification and the contract's first-fill write.
     with library._locked(path), library._locked(origin_path):
-        source = _contribution(draft.profile.contract, draft.profile.key, draft.period, source_sha)
+        source, review = _contribution(draft.profile.contract, draft.profile.key, draft.period, source_sha)
         if source != draft:
             raise library.RevisionConflict("The saved Starting Report contribution changed before artwork was recorded.")
         additions = {}
@@ -143,7 +186,8 @@ def remember_reference(draft, *, source_sha):
                 library.read_asset(source.profile.contract, source.profile.key, reference)
             additions[block.key] = {"contract": source.profile.contract, "profile": source.profile.key,
                                     "period": source.period.key, "source": source_sha,
-                                    "block": _block_digest(block)}
+                                    "block": _block_digest(block),
+                                    "review": _review_binding(review, source, picture)}
         if not additions:
             return
         state = _manifest(source.profile.contract)
@@ -178,11 +222,13 @@ def apply_candidates(draft, assets, *, initial_profile_state):
         identity = (record["contract"], record["profile"], record["period"], record["source"])
         if identity not in origins:
             origins[identity] = _contribution(identity[0], identity[1], _period(identity[2]), identity[3])
-        source = origins[identity]
+        source, review = origins[identity]
         original = next((item for item in source.blocks if item.key == key), None)
         if (original is None or not _included(source, key) or _block_digest(original) != record["block"]
                 or (picture := _picture(original, record["source"])) is None):
             raise library.LibraryError("The saved reference artwork changed. Review the original before reusing it.")
+        if _review_binding(review, source, picture) != record["review"]:
+            raise library.LibraryError("The saved reference artwork review changed. Review the original before reusing it.")
         for reference in picture.asset_hashes:
             prepared[reference] = library.read_asset(identity[0], identity[1], reference)
         updates[key] = picture
