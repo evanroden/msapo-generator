@@ -12,7 +12,7 @@ from app import monthly_report_library as library
 from app.monthly_report_asset_review import pending_asset_indexes, preserve_asset_reviews
 from app.monthly_report_docx import normalize_report_image
 from app.monthly_report_cover_images import image_byte_limit
-from app.monthly_report_image_upload import image_upload_limit
+from app.monthly_report_image_upload import image_upload_limit, read_photo_upload
 from app.monthly_report_upload_limits import uploader_limit_mib
 from app.monthly_report_editor import _signature
 from app.monthly_report_model import OrgChartNode, ReportTable
@@ -814,7 +814,7 @@ def edit_photos(draft, block, prefix, assets, field, *, show_preview=True):
             pending = {}
             try:
                 for upload in uploads:
-                    normalized = normalize_report_image(upload.getvalue(), Path(upload.name).suffix)
+                    normalized = normalize_report_image(read_photo_upload(upload), Path(upload.name).suffix)
                     reference = library.asset_reference(normalized.data, normalized.extension)
                     if not has_human_asset(block, reference):
                         pending[reference] = normalized.data
