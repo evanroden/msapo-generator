@@ -210,7 +210,7 @@ def accepted_thermal_capacity_tables(plans):
 
 def _section_card(section, path, inspection, period, prefix, field, plans, first, *, cover_photo_ids=(),
                   cover_design_available=False, source_name="Uploaded Word report", source_view=None, profile=None,
-                  independent_template=False, native_art_size_limited=False):
+                  independent_template=False, native_art_size_limited=False, content_only=False):
     p = prefix + "_section_" + section.key
     old = plans.get(section.key, {})
     if section.key == "other":
@@ -533,12 +533,19 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                             st.warning(f"Cover artwork {number} could not be displayed; it remains in the original Word file.")
                     if len(unknown) > 4:
                         st.caption(f"{len(unknown) - 4} more unassigned cover images remain in this original.")
-                    blocking.append(
-                        "Cover artwork 1" + (f" and {len(unknown) - 1} more images have" if len(unknown) > 1 else " has") +
-                        " no confirmed photograph or logo role. Repair it in the original Word "
-                        "file and upload it again. " + cover_recovery +
-                        " These images will not be silently dropped or assigned a guessed role."
-                    )
+                    if content_only:
+                        # The saved design supplies the cover page; its logos come from the
+                        # logo library. Only the identified cover photograph is copied.
+                        plan["cover_art_left_behind"] = True
+                        st.caption("Other cover artwork in this upload is left behind; it stays in the original. "
+                                   "The cover design and logos come from this report.")
+                    else:
+                        blocking.append(
+                            "Cover artwork 1" + (f" and {len(unknown) - 1} more images have" if len(unknown) > 1 else " has") +
+                            " no confirmed photograph or logo role. Repair it in the original Word "
+                            "file and upload it again. " + cover_recovery +
+                            " These images will not be silently dropped or assigned a guessed role."
+                        )
             if action == actions[1] and section.key != "other":
                 _replacement_pictures(section, p, plan)
             elif plan["new_assets"]:
@@ -571,7 +578,12 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                                  or plan.get("new_assets"))
                 plan["unsupported_reviewed"] = preserved
                 if not preserved:
-                    if section.key == "cover":
+                    if section.key == "cover" and content_only:
+                        plan["cover_art_left_behind"] = True
+                        plan["unsupported_reviewed"] = True
+                        st.caption("Old cover wording and contents drawings are left behind; they stay in the original. "
+                                   "The cover design comes from this report.")
+                    elif section.key == "cover":
                         unread = tuple(i for i in section.items if i.kind == "unsupported")
                         if native_art_size_limited:
                             blocking.append(
@@ -1099,6 +1111,16 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     "Your file isn't damaged and is kept. Choose a template below or upload a smaller copy.")
             else:
                 st.warning("Automatic native artwork interpretation is blocked: " + str(exc))
+    content_only = False
+    if (automatic_view and source_view is not None and state is not None
+            and not state.profile.imported_from):
+        # The saved design has no source pin. An uploaded report then
+        # contributes content only: no source-view save, so the design
+        # identity is never rebound to the uploaded file. A pinned design
+        # keeps its source-view path: a content-only save would move the
+        # saved original that its native rendering is verified against.
+        source_view = None
+        content_only = True
     if source_view is not None and not automatic_view:
         from app.monthly_report_operational_source import verify_inspection
         try:
@@ -1237,7 +1259,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             # A damaged catalog never grants automatic artwork classification.
             trusted_brand_refs = ()
     from app.monthly_report_designs import source_for
-    native_design = source_for(candidate) is not None
+    # A content-only import leaves page art (section dividers) to the saved design.
+    native_design = source_for(candidate) is not None or content_only
     native_art_review = None
     native_art_pending = False
     if (source_view is not None and state is not None
@@ -1497,7 +1520,7 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                           independent_template=bool(fallback_template),
                           native_art_size_limited=native_art_size_limited,
                           source_name=upload.name if upload is not None else "Saved original Word report",
-                          source_view=source_view, profile=candidate)
+                          source_view=source_view, profile=candidate, content_only=content_only)
     with st.expander("Review what will be carried across (optional)", key=p + "_check_import", on_change="rerun") as details:
         if details.open:
             from app.monthly_report_carryover_summary import render_carryover_summary
