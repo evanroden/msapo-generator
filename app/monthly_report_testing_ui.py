@@ -57,13 +57,29 @@ def _select_fixture():
 
 
 def _working_report(saved):
-    profile = fixture.profile()
-    prefix = "report_guided_" + _signature((fixture.CONTRACT, profile.key, fixture.PERIOD.key))
-    draft = st.session_state.get(prefix + "_draft", saved.draft)
-    if ((draft.profile.contract, draft.profile.key, draft.period) !=
-            (fixture.CONTRACT, profile.key, fixture.PERIOD)):
+    # Export what the editor is showing. The guided editor records its
+    # current draft key each run; after the operator derives a report for a
+    # different site set, that draft — not the fixture-profile draft — is
+    # the working report. Silently exporting the stale fixture draft hid
+    # every edit made under the derived profile.
+    key = st.session_state.get("monthly_current_draft_key")
+    draft = st.session_state.get(key) if isinstance(key, str) else None
+    if draft is None or (draft.profile.contract, draft.period) != (fixture.CONTRACT, fixture.PERIOD):
+        profile = fixture.profile()
+        prefix = "report_guided_" + _signature((fixture.CONTRACT, profile.key, fixture.PERIOD.key))
+        draft = st.session_state.get(prefix + "_draft", saved.draft)
+    if (draft.profile.contract, draft.period) != (fixture.CONTRACT, fixture.PERIOD):
         raise ValueError("The current QA editor does not match this isolated fixture.")
     return draft
+
+
+def _working_revision(working, saved):
+    saved_draft = getattr(saved, "draft", None)
+    if saved_draft is None or saved_draft.profile.key == working.profile.key:
+        return saved.revision
+    snapshot = library.load_snapshot(
+        working.profile.contract, working.profile.key, working.period)
+    return snapshot.revision if snapshot else 0
 
 
 def _qa_asset_loader(draft, live_storage_root):
@@ -178,7 +194,7 @@ def _generation_part_changes(request, working):
 
 def _generation_context(saved, generation):
     working = _working_report(saved)
-    return {"generation": generation, "revision": saved.revision,
+    return {"generation": generation, "revision": _working_revision(working, saved),
             "fingerprint": working.fingerprint,
             "part_hashes": _generation_parts(working),
             "identity": (working.profile.contract, working.profile.key, working.period.key)}
@@ -186,7 +202,7 @@ def _generation_context(saved, generation):
 
 def _generation_matches(request, working, saved, generation):
     return (isinstance(request, dict) and request.get("generation") == generation
-            and request.get("revision") == saved.revision
+            and request.get("revision") == _working_revision(working, saved)
             and request.get("identity") == (working.profile.contract, working.profile.key, working.period.key)
             and request.get("fingerprint") == working.fingerprint)
 
@@ -533,7 +549,7 @@ def render(browser_token: str, browser_timezone: str, field, move, live_storage_
                     # never silently retry or accept a different draft.
                     diagnosed = {**request, "part_changes": _generation_part_changes(request, working),
                                  "current_fingerprint": working.fingerprint,
-                                 "current_revision": saved.revision,
+                                 "current_revision": _working_revision(working, saved),
                                  "current_generation": current_generation}
                     _finish_generation(diagnosed, "rejected", "The report changed after this generation request. "
                                        "Review the current report and choose Generate QA Word and PDF again.")

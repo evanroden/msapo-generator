@@ -429,13 +429,16 @@ def _render_capacity_source(draft, block, prefix, field, context, state):
     unverified_image = inspection.used_reader and any(
         table.page in inspection.content.source.needs_vision for table in tables)
     first_fill = capacity.first_fill_tables(state, tables)
+    # A known layout change is a review decision, not a failed first fill.
+    conflicts = capacity.schema_conflicts(state, tables)
     # A formula without a trustworthy saved result may be corrected in the
     # editor, but the unreviewed import must not become shared standing data.
     unresolved_formula = any("capacity formula cells without trusted cached results" in notice
                              for notice in inspection.notices)
     if unresolved_formula:
         st.info("Check the named formula cells against the original and correct their values before applying reusable capacity.")
-    if first_fill and not unresolved and actor and not unverified_image and not unresolved_formula:
+    if (first_fill and not conflicts and not unresolved and actor
+            and not unverified_image and not unresolved_formula):
         # The same reviewed values pass the existing atomic version/provenance
         # validator, without a routine "Save to contract" decision.
         try:
@@ -474,7 +477,6 @@ def _render_capacity_source(draft, block, prefix, field, context, state):
         _reload_conflict(prefix, profile)
         return draft, block
     mode = "merge"
-    conflicts = capacity.schema_conflicts(state, tables)
     if conflicts:
         choice = st.selectbox(
             "These tables use different columns from the saved capacity data",
