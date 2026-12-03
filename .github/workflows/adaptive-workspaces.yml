@@ -853,8 +853,6 @@ jobs:
           python scripts/qa_monthly_preparer_navigation.py
           NATIVE_TEST
       - name: Native Training and issue text with real exports and deliberate clear/reentry
-        env:
-          MSAPO_QA_ACTIVITY_PAIR: ${{ github.head_ref == 'test/1240-activity-recovery-probe' && '1' || '0' }}
         if: ${{ !cancelled() }}
         timeout-minutes: 26
         run: |
