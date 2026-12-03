@@ -12,7 +12,7 @@ from app.image_open import open_image
 from app import monthly_report_library as library
 from app.monthly_report_content_policy import contains_price, table_has_pricing
 from app.monthly_report_docx import normalize_report_image
-from app.monthly_report_image_upload import image_upload_limit
+from app.monthly_report_image_upload import image_upload_limit, read_photo_upload
 from app.monthly_report_cover_images import image_byte_limit, read_picture_upload, normalize_cover_photo
 from app.monthly_report_upload_limits import uploader_limit_mib, byte_limit_label, docx_size_error
 from app.monthly_report_editor import _grid, _key, _signature
@@ -154,7 +154,7 @@ def _replacement_pictures(section, p, plan):
                     raw = read_picture_upload(upload, cover_photo=True)
                     replacements[slot] = normalize_cover_photo(raw, Path(upload.name).suffix)
                 else:
-                    replacements[slot] = normalize_report_image(upload.getvalue(), Path(upload.name).suffix, line_art=section.key == "organization" or slot.endswith("logo"))
+                    replacements[slot] = normalize_report_image(read_photo_upload(upload), Path(upload.name).suffix, line_art=section.key == "organization" or slot.endswith("logo"))
             except (ValueError, OSError) as exc:
                 if is_cover_photo:
                     from app.monthly_report_cover_ui import _picture_error
