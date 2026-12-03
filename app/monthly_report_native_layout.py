@@ -871,6 +871,56 @@ def _data_row(element, continuation):
     return _plain_row(header)
 
 
+def _emphasize_preserved_capacity(element, item, table, removed=()):
+    """Style exact, unmerged source rows without rebuilding their geometry."""
+    selected = {index for index, cells in table.bold_rows
+                if 0 <= index < len(table.rows) and tuple(table.rows[index]) == tuple(cells)}
+    if not selected:
+        return
+    failure = "The source capacity table cannot safely show the selected site's rows. Review its table layout before generating this report."
+    native_rows = element.findall(qn("w:tr")) if element.tag == qn("w:tbl") else []
+    roles = getattr(item, "table_row_roles", ())
+    start = getattr(item, "table_header_row", 0)
+    positions = [index for index in range(start, len(item.rows))
+                 if index >= len(roles) or roles[index] != "repeated_header"][1:]
+    source_width = len(item.rows[start]) if 0 <= start < len(item.rows) else 0
+    kept_columns = [index for index in range(source_width) if index not in removed]
+    if (len(native_rows) != len(item.rows) or len(positions) != len(table.rows)
+            or len(kept_columns) != len(table.columns) or len(set(removed)) != len(removed)
+            or any(type(index) is not int or not 0 <= index < source_width for index in removed)):
+        raise NativeLayoutError(failure)
+    planned = []
+    forbidden = {qn("w:drawing"), qn("w:pict"), qn("w:tbl"), qn("w:ins"), qn("w:del"),
+                 qn("w:moveFrom"), qn("w:moveTo"), qn("w:rPrChange")}
+    for index, position in enumerate(positions):
+        row = native_rows[position]
+        properties = row.find(qn("w:trPr"))
+        if properties is not None and any(properties.find(qn("w:" + name)) is not None
+                                          for name in ("gridBefore", "gridAfter")):
+            raise NativeLayoutError(failure)
+        cells = row.findall(qn("w:tc"))
+        if len(cells) != source_width or len(kept_columns) != len(table.rows[index]):
+            raise NativeLayoutError(failure)
+        for cell in cells:
+            props = cell.find(qn("w:tcPr"))
+            if (props is not None and any(props.find(qn("w:" + name)) is not None
+                                          for name in ("gridSpan", "vMerge"))
+                    or any(node.tag in forbidden for node in cell.iter())):
+                raise NativeLayoutError(failure)
+        retained = [cells[column] for column in kept_columns]
+        if any(_text(cell).strip() != str(value).strip()
+               for cell, value in zip(retained, table.rows[index])):
+            raise NativeLayoutError(failure)
+        planned.append((index, retained))
+    # Validate every row before touching any formatting. The source original
+    # stays immutable, and each style change belongs to its exact saved row.
+    from docx.text.run import Run
+    for index, cells in planned:
+        for cell in cells:
+            for run in cell.iter(qn("w:r")):
+                Run(run, None).bold = index in selected
+
+
 def _table(element, columns, rows, *, physical_indices=(), continuation=False, keep_all_rows_intact=False,
            template=None, preserve_band_geometry=False, bold_rows=()):
     """Write current rows into a native table.
@@ -1511,6 +1561,10 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     neighbors = [other for other in inspection.items
                                  if other.part == item.part and other.position == item.position]
                     if all(other.kind == "table" for other in neighbors):
+                        if block.key == "thermal_capacity" and getattr(table, "bold_rows", ()):
+                            if not 1 <= item.position <= len(document.element.body):
+                                raise NativeLayoutError("The source capacity table cannot safely show the selected site's rows. Review its table layout before generating this report.")
+                            _emphasize_preserved_capacity(document.element.body[item.position - 1], item, table, removed)
                         preserved_table_refs.add(table.reference)
                         unchanged_items.add(item.id)
                         if removed:

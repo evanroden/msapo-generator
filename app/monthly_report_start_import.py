@@ -940,6 +940,9 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
     )
     blocks = []
     for block in mapped.blocks:
+        if profile is not None and block.key == "thermal_capacity":
+            from app.monthly_report_capacity import emphasize_imported_reference
+            block = emphasize_imported_reference(profile, block, source_sha=inspection.sha256)
         block = normalize_asset_reviews(block)
         contexts = dict(block.asset_provenance)
         unreviewed = {asset_fingerprint(block, index) for index, ref in enumerate(block.asset_hashes)

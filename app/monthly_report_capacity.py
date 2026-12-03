@@ -1018,6 +1018,45 @@ def selected_site_keys(profile):
     return wanted
 
 
+def emphasize_imported_reference(profile, block, *, source_sha):
+    """Mark only exact selected-site rows in accepted native capacity tables.
+
+    Keep the imported cells, source references and table anchors unchanged.
+    An ambiguous site column, unrecognized table or unmatched site never
+    creates an emphasis assertion; manual edits later retire it by row value.
+    """
+    if (block.key != "thermal_capacity" or block.source == "Omit" or not block.extra_tables
+            or not isinstance(source_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", source_sha)):
+        return block
+    prefix = f"docx:{source_sha}:"
+    def site_column(table):
+        sites = [index for index, name in enumerate(table.columns) if _SITE.search(name)]
+        if (len(sites) == 1 and table.reference.startswith(prefix)
+                and table.reference in block.references and _thermal_content("", table.columns, table.rows)):
+            return sites[0]
+        return None
+
+    if not any(site_column(table) is not None for table in block.extra_tables):
+        return block
+    facilities = contract_facilities(profile)
+    wanted = selected_site_keys(profile)
+    tables = []
+    for table in block.extra_tables:
+        column = site_column(table)
+        if column is None:
+            tables.append(table)
+            continue
+        bold = tuple((index, row) for index, row in enumerate(table.rows)
+                     if column < len(row) and match_site(row[column], facilities) in wanted)
+        if not bold:
+            tables.append(table)
+            continue
+        tables.append(EmphasizedTable(table.columns, table.rows, table.reference,
+                                      anchor=getattr(table, "anchor", ""),
+                                      lead=getattr(table, "lead", ""), bold_rows=bold))
+    return replace(block, extra_tables=tuple(tables))
+
+
 def capacity_block(profile, state=None):
     state = state or load_capacity(profile.contract)
     if state is None:
