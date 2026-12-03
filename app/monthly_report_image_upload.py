@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from io import BytesIO
 
+from app.image_open import open_image
 from app.monthly_report_cover_images import MAX_COVER_PHOTO_BYTES, image_byte_limit, read_picture_upload
 from app.monthly_report_size_limits import limit_bytes
 
@@ -31,7 +32,7 @@ def shrink_image(raw: bytes, limit: int) -> bytes | None:
     """
     try:
         from PIL import Image
-        with Image.open(BytesIO(raw)) as image:
+        with open_image(BytesIO(raw), formats=("JPEG", "PNG", "TIFF", "BMP", "WEBP")) as image:
             if image.format not in ("JPEG", "PNG", "TIFF", "BMP", "WEBP"):
                 return None
             if getattr(image, "n_frames", 1) > 1:
