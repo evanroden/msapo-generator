@@ -257,6 +257,76 @@ def exercise_text_edits(page):
         live.checkpoint(label + " reentry survives reload", True)
 
 
+def exercise_activity_pair(page):
+    """Compare rushed and acknowledged native edits; synthetic loopback only."""
+    field = page.get_by_role("textbox", name="Activity summary", exact=True)
+    warning_text = "Your earlier edit was interrupted by a newer version"
+    warning = page.get_by_text(warning_text, exact=False)
+    idle = """() => document.querySelector('[data-testid="stApp"]')
+        ?.getAttribute('data-test-script-state') === 'notRunning'"""
+
+    def digest(wording):
+        return sha256(wording.encode()).hexdigest()
+
+    def durable(wording):
+        return page.get_by_text("QA durable Activity SHA256: " + digest(wording), exact=True)
+
+    def reload():
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_function(READY, timeout=20000)
+
+    evidence = live.EVIDENCE.setdefault("activity_pair", [])
+    for arm in ("durable-first", "idle-apply", "idle-reload"):
+        row = {"arm": arm, "recovery": "not_exercised"}
+        evidence.append(row)
+        first, second = (f"Synthetic {arm} {part}" for part in ("FIRST", "SECOND"))
+        expect(durable(field.input_value())).to_have_count(1)
+        field.fill(first)
+        field.press("Tab")
+        page.wait_for_function(idle, timeout=20000)
+        if arm == "durable-first":
+            expect(durable(first)).to_have_count(1)
+            expect(field).to_have_value(first)
+        # Do not await a journal receipt in idle-only arms: that would
+        # serialize the exact timing window this probe is meant to observe.
+        field.fill(second)
+        field.press("Tab")
+        row["second_sha"] = digest(second)
+        try:
+            page.wait_for_function("""({sha, warning}) =>
+                document.body.textContent.includes('QA durable Activity SHA256: ' + sha)
+                || document.body.innerText.includes(warning)
+            """, arg={"sha": row["second_sha"], "warning": warning_text}, timeout=20000)
+            page.wait_for_function(idle, timeout=20000)
+        finally:
+            row["callbacks"] = page.get_by_text("QA Activity callback", exact=False).all_text_contents()
+            row["warning"] = warning.is_visible()
+            if field.count() == 1:
+                row["editor_sha"] = digest(field.input_value(timeout=2000))
+            row["durable"] = page.get_by_text("QA durable Activity SHA256:", exact=False).all_text_contents()
+        if row["warning"]:
+            assert arm != "durable-first", "A durably acknowledged first edit still produced a conflict"
+            expect(field).to_have_value(first)
+            expect(page.get_by_text(second, exact=True)).to_be_visible()
+            expect(durable(first)).to_have_count(1)
+            if arm == "idle-reload":
+                reload()
+                expect(field).to_have_value(first)
+                expect(durable(first)).to_have_count(1)
+                row["recovery"] = "pending_after_reload" if warning.is_visible() else "gone_after_reload"
+                if row["recovery"] == "pending_after_reload":
+                    expect(page.get_by_text(second, exact=True)).to_be_visible()
+                continue
+            page.get_by_role("button", name="Apply interrupted edit", exact=True).click()
+            row["recovery"] = "explicit_apply"
+        expect(durable(second)).to_have_count(1)
+        expect(field).to_have_value(second)
+        reload()
+        expect(field).to_have_value(second)
+        expect(durable(second)).to_have_count(1)
+        row["second_durable_after_reload"] = True
+
+
 def exercise(browser_type, name):
     live.ROOT = OUT / name
     live.ROOT.mkdir(parents=True, exist_ok=True)
@@ -296,6 +366,8 @@ def exercise(browser_type, name):
         exercise_text_edits(page)
         expect(page.get_by_role("textbox", name="Activity summary", exact=True)).to_have_value(activity)
         export_and_check(page, "restored-native-text")
+        if os.environ.get("MSAPO_QA_ACTIVITY_PAIR") == "1":
+            exercise_activity_pair(page)
         expect(page.get_by_text("Monthly DOM blocked external attempts: 0", exact=True)).to_be_visible()
         live.checkpoint("no external browser requests", not attempts)
         live.screenshot(page, "final-synthetic-output")
