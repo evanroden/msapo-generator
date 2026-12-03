@@ -158,3 +158,20 @@ def test_unknown_or_corrupt_schema_never_resets_saved_library(profile):
     with pytest.raises(library.LibraryError, match="Unsupported"):
         library.save_profile(profile, expected_revision=1, actor="Synthetic Editor", confirmed=True)
     assert path.read_bytes() == before
+
+
+def test_latest_saved_profile_prefers_newest_snapshot(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    north, multi = synthetic_profiles()[0], synthetic_profiles()[1]
+    library.save_profile(north, expected_revision=0, actor="Synthetic Editor", confirmed=True)
+    library.save_profile(multi, expected_revision=0, actor="Synthetic Editor", confirmed=True)
+    assert library.latest_saved_profile("Demonstration") is None
+    counter = {"n": 0}
+    def _stamp():
+        counter["n"] += 1
+        return f"2026-09-01T00:00:{counter['n']:02d}+00:00"
+    monkeypatch.setattr(library, "_now", _stamp)
+    library.save_snapshot(synthetic_draft(north, ReportPeriod(2026, 9)), expected_revision=0)
+    assert library.latest_saved_profile("Demonstration").key == north.key
+    library.save_snapshot(synthetic_draft(multi, ReportPeriod(2026, 9)), expected_revision=0)
+    assert library.latest_saved_profile("Demonstration").key == multi.key

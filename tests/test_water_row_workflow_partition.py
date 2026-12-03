@@ -44,22 +44,119 @@ def _before_system_appearance_additions(text):
     return text.replace(artifact, '')
 
 
+_INSTALL_RESILIENCE_LANES = {
+    # lane: (apt cache set, new job timeout, original job timeout, original install timeout)
+    'preview-first-paint': ('deps', 55, 30, 20),
+    'synthetic-work-order-rows': ('lo-full', 70, 45, 20),
+    'literal-labels': ('deps', 70, 45, 20),
+    'import-picture-alt': ('deps', 55, 30, 20),
+    'synthetic-progress-photos': ('lo-writer', 70, 45, 20),
+    'synthetic-history': ('lo-writer', 75, 50, 20),
+    'cover-first-display': ('lo-full', 70, 45, 20),
+    'synthetic-dom': ('lo-writer-calc', 92, 67, 20),
+    'water-row-output': ('lo-writer-calc', 60, 15, 5),
+    'fresh-water': ('lo-writer-calc', 60, 15, 5),
+    'synthetic-contact': ('lo-writer-calc', 70, 45, 20),
+    'training-date': ('lo-writer-calc', 75, 50, 20),
+    'monthly-site-geometry': ('deps', 65, 40, 20),
+    'workflow-shell-width': ('deps', 75, 50, 20),
+}
+
+_PLAYWRIGHT_CACHE_STEP = (
+    '      - name: Restore Playwright browser cache\n'
+    '        uses: actions/cache@v4\n'
+    '        with:\n'
+    '          path: ~/.cache/ms-playwright\n'
+    '          key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1\n'
+)
+
+
+def _apt_cache_step(apt_set):
+    return (
+        '      - name: Restore apt package cache\n'
+        '        uses: actions/cache@v4\n'
+        '        with:\n'
+        '          path: ~/.cache/apt-archives\n'
+        f"          key: apt-archives-ubuntu-24.04-{apt_set}-${{{{ hashFiles('.github/workflows/*.yml') }}}}\n"
+        '          restore-keys: |\n'
+        f'            apt-archives-ubuntu-24.04-{apt_set}-\n'
+        '            apt-archives-ubuntu-24.04-\n'
+    )
+
+
+_APT_CACHE_WIRING = (
+    '          mkdir -p ~/.cache/apt-archives/partial\n'
+    '          printf \'Dir::Cache::Archives "%s/.cache/apt-archives";\\n\' "$HOME" | sudo tee /etc/apt/apt.conf.d/99msapo-apt-cache >/dev/null\n'
+)
+
+
+def before_install_resilience(text):
+    """Reverse only the exact install-cache additions, restoring prior bytes.
+
+    Slow-mirror evidence (Adaptive run 46736383420): install steps timed out
+    at ~100 kB/s mirror draws before any test ran, failing every step on
+    missing browsers. Each browser-harness job now restores the Playwright
+    and apt caches before installing and allows 45 minutes for a cold-cache
+    install; job timeouts rose by the install delta (synthetic-dom 67->92
+    on the budget-patch base, so the budget reversal below still applies).
+    Reversing exactly those additions must reproduce the pre-resilience
+    workflow byte for byte; any weakened cache key, timeout, or lane set
+    is rejected here.
+    """
+    head, sep, rest = text.partition('jobs:\n')
+    assert sep
+    lanes, order = {}, []
+    for part in re.split(r'(?=^  [a-z][a-z-]+:\n)', rest, flags=re.M):
+        if not part.strip():
+            continue
+        name = re.match(r'  ([\w-]+):', part).group(1)
+        assert name not in lanes, f'duplicate lane {name}'
+        lanes[name] = part
+        order.append(name)
+    assert set(lanes) == set(_INSTALL_RESILIENCE_LANES), (
+        f'lane set changed: {sorted(set(lanes) ^ set(_INSTALL_RESILIENCE_LANES))}')
+    for name, (apt_set, new_job, old_job, old_install) in _INSTALL_RESILIENCE_LANES.items():
+        lane = lanes[name]
+        assert lane.count(_PLAYWRIGHT_CACHE_STEP) == 1, name
+        assert lane.count(_apt_cache_step(apt_set)) == 1, name
+        assert lane.count(_APT_CACHE_WIRING) == 1, name
+        assert lane.count('        timeout-minutes: 45\n') == 1, name
+        assert lane.count(f'    timeout-minutes: {new_job}\n') == 1, name
+        lane = lane.replace(_PLAYWRIGHT_CACHE_STEP, '')
+        lane = lane.replace(_apt_cache_step(apt_set), '')
+        lane = lane.replace(_APT_CACHE_WIRING, '')
+        lane = lane.replace('        timeout-minutes: 45\n', f'        timeout-minutes: {old_install}\n')
+        lane = lane.replace(f'    timeout-minutes: {new_job}\n', f'    timeout-minutes: {old_job}\n')
+        lanes[name] = lane
+    return head + sep + ''.join(lanes[name] for name in order)
+
+
 def before_dom_runtime_allowance(text):
-    """Reverse only the exact 60-second aggregate increase, with command caps intact."""
+    """Reverse only the exact 7-minute aggregate increase, with command caps intact.
+
+    Slow-runner evidence (Adaptive run 46736383420): synthetic-dom's native
+    steps cumulated ~23m16s before the final About step (~2m48s), exhausting
+    the 26-minute aggregate deadline during that step on two attempts. The
+    aggregate deadline rises to 32 minutes; every per-command cap stays 25
+    and the job timeout rises by the same formula (20 setup + 32 + 15).
+    """
     start = text.index('  synthetic-dom:\n')
     boundary = re.search(r'\n  [a-z][a-z-]+:', text[start + 1:])
     assert boundary is not None
     end = start + 1 + boundary.start()
     lane = text[start:end]
-    changed = '--minutes 26 --command-minutes 25'
+    changed = '--minutes 32 --command-minutes 25'
     assert lane.count(changed) == 15
     assert '--minutes 25' not in lane
-    assert '    timeout-minutes: 60\n' in lane
+    assert lane.count('    timeout-minutes: 67\n') == 1
     assert lane.count('        timeout-minutes: 26\n') == 15
-    return text[:start] + lane.replace(changed, '--minutes 25') + text[end:]
+    lane = lane.replace(changed, '--minutes 25')
+    lane = lane.replace('    timeout-minutes: 67\n', '    timeout-minutes: 60\n')
+    return text[:start] + lane + text[end:]
 
 
 def validate_partition(text):
+    text = before_install_resilience(text)
     text = before_dom_runtime_allowance(text)
     text = _before_system_appearance_additions(text)
     text = _before_compact_portrait_additions(text)
@@ -126,8 +223,8 @@ def test_exact_workflow_partition_preserves_all_commands_pins_and_gates():
 
 @pytest.mark.parametrize(('old','new'), [
     ('  water-row-output:', '  optional-water-row:'),
-    ('    timeout-minutes: 15', '    timeout-minutes: 16'),
-    ('        timeout-minutes: 5', '        timeout-minutes: 20'),
+    ('    timeout-minutes: 60', '    timeout-minutes: 16'),
+    ('        timeout-minutes: 45', '        timeout-minutes: 5'),
     ('--minutes 8', '--minutes 9'),
     ('--minutes 25', '--minutes 26'),
     ('chromium webkit', 'chromium'),

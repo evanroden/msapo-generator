@@ -205,9 +205,22 @@ def route_pages(contents, profile=None, *, period=None, overrides=None, owned=No
                 section = next((name for name, slot, _ in _HEADINGS if slot == override), "activity")
                 base = (source.id, source.filename, number, section)
             if destination is None:
-                result.append(PageRoute(*base, None,
-                                        "reference" if section != "unclassified" else "review",
-                                        "Use the corresponding structured report editor; this source page is retained."))
+                if section == "unclassified":
+                    # A selected page whose classification names no section
+                    # has no structured editor to hold it, so it used to
+                    # vanish from the Add with no warning. A reviewed page
+                    # goes to the general activity home instead; an
+                    # unreviewed one keeps its destination so the Add fails
+                    # closed ("Check page N ...") until it is reviewed,
+                    # exactly like a headed page.
+                    if page_allowed(source, number, profile=profile, destination="improvements"):
+                        result.append(PageRoute(*base, "improvements", "ready"))
+                    else:
+                        result.append(PageRoute(*base, "improvements", "review",
+                                                "Confirm this page and caption before inclusion."))
+                else:
+                    result.append(PageRoute(*base, None, "reference",
+                                            "Use the corresponding structured report editor; this source page is retained."))
                 continue
             if not page_allowed(source, number, profile=profile, destination=destination):
                 if financial:
@@ -236,9 +249,16 @@ def batch_destinations(choices, section_page_owners=(), omitted=(), selected=Non
     def still_selected(choice):
         return selected is None or choice.page in selected.get(choice.source_id, ())
 
+    # A reviewed water page that the Water section's page manager owns used
+    # to be excluded from the Activity Add entirely, so it never reached the
+    # output through that flow even though the manual Water path has no
+    # date/site gate. A ready delegated water page now goes through; an
+    # unreviewed one stays with the Water manager, and an omitted water
+    # section is still never switched back on (the #959 invariant).
     return [(choice.source_id, choice.destination, choice.page) for choice in choices
             if choice.destination
             and (choice.action in {"ready", "review"}
                  or (choice.action == "retained" and choice.destination not in omitted
                      and still_selected(choice)))
-            and not (choice.source_id in section_page_owners and choice.destination == "water_reports")]
+            and not (choice.source_id in section_page_owners and choice.destination == "water_reports"
+                     and (choice.action != "ready" or choice.destination in omitted))]

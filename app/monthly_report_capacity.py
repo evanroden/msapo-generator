@@ -218,6 +218,115 @@ def _candidate(table, source, page, facilities, context=""):
                          source.filename, source.suffix, page, site_column)
 
 
+def import_candidates(entries, source, facilities, *, context=""):
+    """Reviewed import tables become capacity candidates under manual-file rules.
+
+    entries are (name, columns, rows, page) tuples from approved import plans;
+    page is the table's item number in its source inspection, matching how the
+    native Word capacity path numbers docx tables. The
+    thermal filter, header detection and site matching stay the shared
+    _candidate semantics, so an accepted import table and an uploaded capacity
+    file are judged identically. Rows without a matched site keep an empty
+    site key; the caller's guards decide whether the table may auto-fill.
+    """
+    from app.monthly_report_sources import SourceTable
+    found = []
+    for name, columns, rows, page in entries:
+        candidate = _candidate(SourceTable(name, tuple(columns), tuple(rows)), source, page,
+                               facilities, context)
+        if candidate is not None:
+            found.append(candidate)
+    return tuple(found)
+
+
+def import_feed_allowed(analysis, inspection, actor):
+    """Whether the import-review Continue may feed accepted tables into the store.
+
+    Mirrors the manual flow's trust boundaries: a named actor, a same-or-subset
+    site relation between source and target, no reader fallback on the source,
+    and no formula notices on the inspection.
+    """
+    return bool(actor and actor.strip()
+                and getattr(analysis, "site_relation", "") in ("same", "subset")
+                and not getattr(inspection, "used_reader", False)
+                and not any("formula" in str(notice).casefold()
+                            for notice in getattr(inspection, "notices", ())))
+
+
+def _matched_import_tables(entries, source, facilities):
+    """Site-matched import tables plus the count of rows with no known site."""
+    candidates = import_candidates(entries, source, facilities)
+    unmatched = sum(1 for table in candidates for key in table.site_keys if not key)
+    matched = tuple(
+        replace(table,
+                rows=tuple(row for row, key in zip(table.rows, table.site_keys) if key),
+                site_keys=tuple(key for key in table.site_keys if key))
+        for table in candidates)
+    return tuple(table for table in matched if table.rows), unmatched
+
+
+def first_fill_from_import(profile, entries, source, *, actor):
+    """First-fill the reusable store from accepted import tables.
+
+    Returns (saved state or None, unmatched-row count). Only rows matched to a
+    known site may fill genuinely missing entries; existing rows, provenance
+    and other sites stay untouched. Store validation and revision conflicts
+    raise to the caller, which keeps the import intact and reports the skip.
+    """
+    matched, unmatched = _matched_import_tables(entries, source, contract_facilities(profile))
+    current = load_capacity(profile.contract)
+    first_fill = first_fill_tables(current, matched)
+    if not first_fill:
+        return None, unmatched
+    saved = save_capacity(profile, first_fill,
+                          expected_revision=current.revision if current else 0,
+                          actor=actor,
+                          reviewed_fingerprint=review_fingerprint(first_fill),
+                          mode="merge")
+    return saved, unmatched
+
+
+def preview_first_fill(profile, entries, source):
+    """The store state an accepted import feed would publish, without saving.
+
+    Returns (unsaved preview state or None, unmatched-row count) from the same
+    matching and first-fill rules as first_fill_from_import, so a draft block
+    refreshed from the preview matches what the later durable publish stores.
+    Nothing is written; the preview exists so the report save can complete
+    before any standing capacity row is published.
+    """
+    matched, unmatched = _matched_import_tables(entries, source, contract_facilities(profile))
+    current = load_capacity(profile.contract)
+    first_fill = first_fill_tables(current, matched)
+    if not first_fill:
+        return None, unmatched
+    # First-fill additions never displace occupied rows, so the merge result
+    # is the current tables plus the additions; save_capacity confirms that.
+    merged = tuple(current.tables if current else ()) + first_fill
+    preview = CapacityState(directory.canonical_contract(profile.contract),
+                            (current.revision if current else 0) + 1, merged, "", "")
+    return preview, unmatched
+
+
+def publish_first_fill_after_save(profile, entries, source, *, actor, save):
+    """Save the accepted import first; only its success may publish the store.
+
+    save() runs the durable report save; its rejection (digest mismatch,
+    revision conflict, validation) raises unchanged, so a rejected import
+    never writes standing capacity rows. Once the save stands, a store-side
+    failure no longer raises: it is returned as an error string for the caller
+    to report, because the saved report is the truth and the store can be
+    repaired from it. Returns (saved state or None, unmatched count, error or
+    None).
+    """
+    save()
+    try:
+        saved, unmatched = first_fill_from_import(profile, entries, source, actor=actor)
+        return saved, unmatched, None
+    except (ValueError, OSError, library.RevisionConflict) as exc:
+        return None, 0, str(exc)
+
+
 def _docx_tables(profile, source):
     """Native Word table rows, numbered like ingest's items; a cell stays one cell.
 
@@ -226,9 +335,9 @@ def _docx_tables(profile, source):
     items between tables supply only the following table's title/site context.
     """
     from app.monthly_report_import import inspect_docx
-    from app.monthly_report_sources import _path
+    from app.monthly_report_sources import _existing_original_path
     try:
-        inspected = inspect_docx(_path(profile, source.sha256, source.suffix))
+        inspected = inspect_docx(_existing_original_path(profile, source.sha256, source.suffix))
     except (ImportError, OSError, ValueError):
         return ()
     found, headings = [], []
@@ -811,6 +920,24 @@ def can_refresh_capacity(profile, block):
                  if (match := re.match(r"^capacity:(\d+):", reference))}
     if len(revisions) != 1:
         return False
-    original = capacity_block(profile, load_capacity(profile.contract, next(iter(revisions))))
+    try:
+        original = capacity_block(profile, load_capacity(profile.contract, next(iter(revisions))))
+    except (library.LibraryError, OSError, ValueError):
+        # A pin whose revision is missing or unreadable cannot be verified, so
+        # the block is not refreshable. Report readability never depends on it.
+        return False
     return original is not None and all(getattr(original, key) == getattr(block, key)
                                        for key in ("text", "rows", "extra_tables", "asset_hashes", "org_nodes", "references"))
+
+
+def report_only_block(profile, state):
+    """Preview content for the saved report, without standing-store pins.
+
+    The store revision a preview predicts does not exist until the durable
+    publish lands, and a concurrent save can make the published revision or
+    content different. A saved report must never carry capacity: references
+    it cannot verify, so the report keeps the reviewed values as its own
+    content, unpinned; refresh eligibility then comes only from real saves.
+    """
+    block = capacity_block(profile, state)
+    return None if block is None else replace(block, references=())

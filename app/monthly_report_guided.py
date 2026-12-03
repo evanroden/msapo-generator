@@ -15,7 +15,7 @@ from app.memory import (record_report_preferences, record_report_preparer,
 from app.monthly_report_busy_ui import recover_render_busy
 from app.monthly_report_checks import preflight
 from app.monthly_report_docx import estimate_bytes, estimated_output_ranges, generate_report, normalize_report_image
-from app.monthly_report_editor import _grid, _signature, _typed_table
+from app.monthly_report_editor import _grid, _key, _signature, _typed_table
 from app.monthly_report_model import (ReportDraft, ResolvedBlock,
                                      layout_blocks, profile_sections, picture_replacement_references)
 from app.monthly_report_setup import MONTHLY_BLOCKS, WorkOrderRolloverError, merge_blocks, month_selector, new_month_draft, suggested_period
@@ -1300,6 +1300,19 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
             block = render_capital_master(draft, block, prefix)
         if spec.key in MONTHLY_EDIT_KEYS:
             block = _review_carried_update(block, period, prefix)
+        if spec.key == "proposals":
+            from app.monthly_report_structured_uploads import (
+                changed_proposal_rows, clear_proposal_row_review,
+                prune_proposal_row_reviews,
+            )
+            block = prune_proposal_row_reviews(block)
+            for position, (identity, row) in enumerate(changed_proposal_rows(block)):
+                st.warning(
+                    f"Proposal {identity} changed in a re-uploaded file. "
+                    "Confirm its decision and whether it belongs in this report.")
+                if st.button(f"Confirm proposal {identity} decision",
+                             key=f"{prefix}_proposal_review_{identity}_{position}"):
+                    block = clear_proposal_row_review(block, identity, row)
         blocks[spec.key] = block
     return draft, blocks
 
@@ -1456,6 +1469,8 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         return
     profiles = library.list_profiles(contract)
     completed_setup = st.session_state.pop("report_setup_done", None)
+    from app.monthly_report_capacity_ui import render_pending_feed_notice
+    render_pending_feed_notice()
     remembered = last_profile if last_contract == contract else ""
     returning = any(p.key == remembered for p in profiles) and not completed_setup
     suggested_sites = ()
@@ -1464,6 +1479,30 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         from app.monthly_report_start_import import source_sites
         suggested_sites = tuple(s.key for s in source_sites(
             entry_stage[2], site_choices(contract, profiles)))
+    # Previous reports for this contract suggest the site set even without an
+    # entry upload, and a starting report that lands after site selection
+    # re-suggests from its own detected sites (recorded by section setup).
+    # Suggestions only: the operator corrects before saving, and the
+    # remembered profile still wins as the seed inside select_sites.
+    # The previous report only completes a set the operator has started:
+    # its sites are suggested only when one of them is already checked, so
+    # a newest saved report for other sites never silently joins a new
+    # selection (which would stop the selection matching its own saved
+    # profile and hide the editor).
+    from app.monthly_report_start_ui import derive_suggested_sites, site_choices
+    stored_sites = tuple(st.session_state.get("monthly_suggested_sites_" + _signature(contract), ()) or ())
+    stored_digest = st.session_state.get("monthly_suggested_sites_digest_" + _signature(contract), "") or ""
+    seed = next((p for p in profiles if p.key == (completed_setup or remembered)), None)
+    source_digest = entry_stage[2].sha256 if entry_stage else stored_digest
+    source_suffix = "_source_" + source_digest[:16] if source_digest and not seed else ""
+    site_prefix = "report_sites_" + _key(contract)
+    selected_sites = tuple(
+        f.key for f in site_choices(contract, profiles)
+        if st.session_state.get(site_prefix + "_" + f.key + source_suffix))
+    suggested_sites = derive_suggested_sites(
+        previous_profile=library.latest_saved_profile(contract),
+        entry_sites=suggested_sites, stored_sites=stored_sites,
+        selected_sites=selected_sites)
     initial_sites_open = st.session_state.setdefault(
         "report_sites_initially_open_" + _signature(contract),
         not returning and not bool(suggested_sites))
@@ -1476,7 +1515,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             render_details_action=lambda candidate, existing: _render_report_details_action(
                 candidate, existing, period, browser_token),
             suggested_sites=suggested_sites,
-            source_digest=entry_stage[2].sha256 if entry_stage else "")
+            source_digest=entry_stage[2].sha256 if entry_stage else stored_digest)
     # Caption wrapping must not change the space above the next site press.
     # Keep one native keyed container after the chooser, before either early
     # return, with all identity text in normal document flow (no nested scroll).
@@ -1595,7 +1634,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             from app.monthly_report_designs import pin
             pinned_profile = pin(profile, latest_master=True)
             try:
-                draft = new_month_draft(prior_draft, period, profile=pinned_profile)
+                draft = new_month_draft(prior_draft, period, profile=pinned_profile, fresh_proposals=True)
             except WorkOrderRolloverError as exc:
                 st.error(f"The previous work-order grid needs review before starting this month: {exc} Your saved reports are unchanged.")
                 return
@@ -1908,6 +1947,9 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     from app.monthly_report_issues import apply_issue_action, acknowledge_issue_controls
     draft = apply_issue_action(draft, prefix)
     st.session_state[draft_key] = draft
+    # The editor's current working draft, for tools that export what the
+    # operator is looking at (QA generation) rather than a fixed identity.
+    st.session_state["monthly_current_draft_key"] = draft_key
     from app.monthly_report_followups import acknowledge_followup_controls
     acknowledge_followup_controls(draft, prefix)
     acknowledge_issue_controls(draft, prefix)
@@ -2125,9 +2167,6 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                 + ". Wide planning ranges; actual sizes appear after creation.")
             if sizes_forecast.reason or sizes_forecast.pdf_reason:
                 st.caption(sizes_forecast.reason or sizes_forecast.pdf_reason)
-            if any(size and size.high > 15 * 1024 * 1024
-                   for size in (sizes_forecast.word, sizes_forecast.pdf)):
-                st.caption("This range crosses the 15 MB target; only the finished files confirm their size.")
         # Read-only preflight receipt; no draft or workflow changes.
         st.markdown('<span class="epc-review-attention-source" data-count="' +
                     str(len(checks)) + '" aria-hidden="true"></span>', unsafe_allow_html=True)
@@ -2232,7 +2271,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             st.caption(f"Word estimate: about {readable_bytes(word_min)}–{readable_bytes(word_max)}")
             st.caption(f"PDF estimate: about {readable_bytes(pdf_min)}–{readable_bytes(pdf_max)}")
             st.caption("Method: tracked text/image bytes with Word (0.1–7×) and PDF (0.05–6×) "
-                   "margins for packaging and conversion; check actual sizes against 15 MB.")
+                   "margins for packaging and conversion; actual sizes appear after creation.")
         st.caption("Creating files also attempts to save a shared version.")
         if blocked_reason:
             st.caption(blocked_reason)
@@ -2341,8 +2380,6 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             if package.pdf:
                 sizes += " · Actual PDF: " + readable_bytes(len(package.pdf))
             st.caption(sizes)
-            if max(len(package.docx), len(package.pdf or b"")) > 15 * 1024 * 1024:
-                st.warning("The finished report exceeds the 15 MB target. You can reduce selected attachment pages or use denser photo layouts, then generate it again.")
             st.download_button("Download DOCX", package.docx, file_name=package.docx_name,
                                key=prefix + "_docx", on_click="ignore")
             if package.pdf:

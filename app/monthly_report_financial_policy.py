@@ -140,6 +140,25 @@ OUTPUT_PRICE_BLOCK = "Remove pricing before including this content in a client r
 OUTPUT_UNREADABLE_BLOCK = "Review the unreadable source page as non-financial before including it."
 
 
+# Bare balance labels are ambiguous outside a receivable section (e.g. air
+# balance). Within AR, use the existing bounded price-value recognizer with
+# an explicit monetary label. Dates, identifiers and technical units retain
+# its existing negative controls.
+_AR_BALANCE_LABEL = re.compile(
+    r"\b(?:(?:outstanding|open|unpaid|remaining|aged|invoice)\s+)?balance\b",
+    re.I,
+)
+
+
+def _contains_output_amount(text, destination):
+    from app.monthly_report_content_policy import contains_price
+
+    if contains_price(text):
+        return True
+    return bool(destination and _is_receivable_locator(destination)
+                and contains_price(_AR_BALANCE_LABEL.sub("Amount", text)))
+
+
 def financial_output_gate(*, text="", table_pricing=False, source=None, page=None,
                           profile=None, destination=None, output_captions=(),
                           artwork_reviewed=None):
@@ -152,9 +171,10 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
     Native artwork callers supply a suitability result only after checking the
     exact original occurrence inventory. This function does not read pixels.
     """
-    from app.monthly_report_content_policy import contains_price, page_status, page_fingerprint
+    from app.monthly_report_content_policy import page_status, page_fingerprint
 
-    if table_pricing or contains_price(text) or any(contains_price(c) for c in output_captions):
+    if (table_pricing or _contains_output_amount(text, destination)
+            or any(_contains_output_amount(c, destination) for c in output_captions)):
         return FinancialDecision(False, OUTPUT_PRICE_BLOCK)
     if artwork_reviewed is False:
         return FinancialDecision(False, OUTPUT_UNREADABLE_BLOCK)
@@ -171,7 +191,8 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
         return FinancialDecision(allowed, "Existing scoped financial-page review." if allowed else
                                  "Remove or renew the existing financial-page review.")
     page_text = source.page_texts[page - 1]
-    if contains_price(page_text) or contains_price(dict(source.captions).get(page, "")):
+    if (_contains_output_amount(page_text, destination)
+            or _contains_output_amount(dict(source.captions).get(page, ""), destination)):
         return FinancialDecision(False, OUTPUT_PRICE_BLOCK)
     unreadable = page in source.needs_vision or not page_text.strip()
     status, _ = page_status(page_text, unreadable=page in source.needs_vision)

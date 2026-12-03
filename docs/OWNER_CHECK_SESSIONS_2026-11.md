@@ -8,6 +8,8 @@ workflow: monthly_report_and_related_process_control
 
 # Owner acceptance in six synthetic sessions — November 2026
 
+**SUPERSEDED — use the [December owner session](OWNER_CHECK_SESSIONS_2026-12.md).** Retained for historical evidence only.
+
 **Scope:** 87 open `needs-owner-check` issues as queried on 2026-11-15, using each issue's latest substantive close-out checklist (later progress comments are not substituted for close-out). These are **instructions, not test results or closure authorization**. Every issue is assigned to exactly one numbered step; other sessions may exercise the same underlying behavior without claiming that issue again. Do not close or relabel anything from this plan. If only part of a step is run, record that issue as **partial**, not settled.
 
 **Acceptance boundaries:** Check the deployed **current** About SHA and successful relevant CI before doing served acceptance; a historical pinned SHA in a close-out comment is evidence context, not a claim that today serves it. Keep screenshots and files synthetic. Do not introduce any customer, contractor or contact data, prices or client-branded files. **No client-facing report may contain monetary columns or pixels.** Do not launch paid AI/reader calls, send email, mutate production masters or directory data, change hosting/auth/API mode, or use genuine private reports. Visual Word/PDF checks require opening the *downloaded* files (not just the draft preview); record tested renderer, browser and device. Phone-width emulation is not a physical touch or screen-reader check.

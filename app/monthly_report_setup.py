@@ -223,6 +223,20 @@ def _contains_narrative_fragment(text: str, fragment: str) -> bool:
     return False
 
 
+def _new_extra_tables(existing, incoming):
+    """Incoming tables not already carried, by content or by source item.
+
+    A table keeps its source reference and rows when headings are added to
+    it (for example positional headings on a headerless continuation).
+    Appending the original beside the edited copy would carry that source
+    item twice. A table with the same reference but different rows is a
+    distinct edit and stays on the generic merge path.
+    """
+    carried = {(t.reference, t.rows) for t in existing.extra_tables if t.reference}
+    return tuple(t for t in incoming.extra_tables
+                 if t not in existing.extra_tables and (t.reference, t.rows) not in carried)
+
+
 def merge_blocks(existing: ResolvedBlock | None, incoming: ResolvedBlock) -> ResolvedBlock:
     """Append evidence to a partial draft. Never substitute it for another editor's work."""
     if existing is None or existing.source == "Omit":
@@ -243,7 +257,7 @@ def merge_blocks(existing: ResolvedBlock | None, incoming: ResolvedBlock) -> Res
                    rows=existing.rows + tuple(r for r in incoming.rows if r not in existing.rows),
                    asset_hashes=images, asset_captions=captions,
                    references=tuple(dict.fromkeys((*existing.references, *incoming.references))),
-                   extra_tables=existing.extra_tables + tuple(t for t in incoming.extra_tables if t not in existing.extra_tables),
+                   extra_tables=existing.extra_tables + _new_extra_tables(existing, incoming),
                    org_nodes=existing.org_nodes or incoming.org_nodes,
                    photos_per_page=existing.photos_per_page if existing.asset_hashes else incoming.photos_per_page,
                    ai_written=existing.ai_written or incoming.ai_written, reviewed_fingerprint="", client_reviewed_fingerprint="")
@@ -374,7 +388,8 @@ def merge_drafts(existing: ReportDraft | None, incoming: ReportDraft) -> ReportD
         merged = merge_blocks(old_blocks.get(block.key), block)
         if spec and spec.type == "image_page" and len(merged.asset_hashes) > 1:
             raise ValueError(
-                "Independent picture occurrences target a single-image item. "
+                "Independent picture occurrences target a single-image item "
+                f"({block.key}: {len(merged.asset_hashes)} pictures). "
                 "Keep the existing report unchanged and explicitly choose its incoming page "
                 "before importing again; no picture or saved report was replaced."
             )
@@ -484,8 +499,12 @@ def _carry_period_content(block: ResolvedBlock, period: ReportPeriod) -> Resolve
                    reviewed_fingerprint="", client_reviewed_fingerprint=""))
 
 
-def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None) -> ReportDraft:
+def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, fresh_proposals: bool = False) -> ReportDraft:
     """Carry a month forward only for the *same* saved contract and site set.
+
+    ``fresh_proposals`` starts Pending & Declined Proposals empty, as a new
+    month's report holds only that month's proposals. Only left-out proposals
+    stay as tombstones so a later import cannot recreate them.
 
     A changed title, confirmed alias or pinned design may be carried forward;
     a reused key with changed membership may not. Validate before the same-month
@@ -511,6 +530,8 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None) -
     draft = canonical_issues(draft)
     from app.monthly_report_followups import seed_followups
     follow_ups = seed_followups(draft)
+    if fresh_proposals:
+        follow_ups = tuple(item for item in follow_ups if item.category != "proposal" or not item.included)
     carried_keys = {"equipment_issues", "proposals"}
     from app.monthly_report_training import new_month_training
     from app.monthly_report_subcontractor_standing import rollover_subcontractor_block
@@ -530,12 +551,12 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None) -
         _carry_period_content(preserve_asset_reviews(b, ResolvedBlock(
                       b.key, "Omit" if b.key in carried_keys and b.source == "Omit" else "This month",
                       photos_per_page=b.photos_per_page,
-                      asset_hashes=b.asset_hashes if b.key in carried_keys else (),
-                      asset_captions=b.asset_captions if b.key in carried_keys else (),
+                      asset_hashes=b.asset_hashes if b.key in carried_keys and not (fresh_proposals and b.key == "proposals") else (),
+                      asset_captions=b.asset_captions if b.key in carried_keys and not (fresh_proposals and b.key == "proposals") else (),
                       references=(tuple(ref for ref in b.references
                                         if not ref.startswith("issue-statement-removed:"))
                                   if b.key == "equipment_issues" else
-                                  b.references if b.key in carried_keys and b.asset_hashes else ()),
+                                  b.references if b.key in carried_keys and b.asset_hashes and not (fresh_proposals and b.key == "proposals") else ()),
                       extra_tables=tuple(cleared(t) for t in b.extra_tables))), draft.period)
         if b.key in MONTHLY_BLOCKS or b.key in carried_keys else _carry_period_content(b, draft.period) for b in draft.blocks)
     # Keep evidence backing carried content at its original date and hash;

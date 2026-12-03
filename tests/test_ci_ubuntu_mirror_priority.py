@@ -94,6 +94,41 @@ def test_each_native_setup_prefers_existing_mirror_before_dependency_fetch():
         assert "      - 'tests/test_ci_ubuntu_mirror_priority.py'" in paths
 
 
+def test_browser_harness_installs_restore_caches_with_consistent_playwright_version():
+    """Slow apt mirrors must not eat the install budget: caches restore first.
+
+    Adaptive run 46736383420: install steps timed out at ~100 kB/s mirror
+    draws before any test ran, failing every step on missing browsers.
+    Every in-scope browser-harness job restores the Playwright and apt
+    caches before installing, the cache key pins the exact Playwright
+    version the install step requests, the apt cache is wired before any
+    fetch, and the cold-cache install allowance is 45 minutes.
+    """
+    workflows = ('adaptive-workspaces', 'fixture-cleanup', 'native-capital-row-cards',
+                 'monthly-simplicity', 'monthly-period-first-paint')
+    jobs = 0
+    for name in workflows:
+        text = Path(f'.github/workflows/{name}.yml').read_text()
+        versions = set(re.findall(r'playwright==(\d+\.\d+\.\d+)', text))
+        keys = set(re.findall(r'key: ms-playwright-ubuntu-24\.04-(\d+\.\d+\.\d+)-chromium-webkit-v1', text))
+        assert versions and versions == keys, name
+        lanes = re.split(r'^  [a-z][a-z-]+:\n', text.split('\njobs:', 1)[1], flags=re.MULTILINE)[1:]
+        for lane in lanes:
+            if 'playwright install --with-deps' not in lane:
+                continue
+            jobs += 1
+            assert lane.count('uses: actions/cache@v4') == 2
+            assert lane.count('key: ms-playwright-ubuntu-24.04-') == 1
+            assert lane.count('key: apt-archives-ubuntu-24.04-') == 1
+            assert lane.count('        timeout-minutes: 45\n') == 1
+            install = lane.index('- name: Install')
+            assert lane.index('Restore Playwright browser cache') < install
+            assert lane.index('Restore apt package cache') < install
+            assert lane.count('mkdir -p ~/.cache/apt-archives/partial') == 1
+            assert lane.index('mkdir -p ~/.cache/apt-archives/partial') < lane.index('playwright install --with-deps')
+    assert jobs == 18
+
+
 def test_pytest_renderer_setup_is_bounded_and_preserves_packages_and_trust():
     workflow = Path('.github/workflows/tests.yml').read_text()
     job = workflow.split('\n  pytest:', 1)[1].split('\n  container:', 1)[0]

@@ -84,6 +84,16 @@ def default_slot(section):
     return next((b.key for b in spec.blocks if b.type in ("rich_text", "stock_text")), spec.blocks[0].key)
 
 
+def _undecided_slot(plan, item, known):
+    # "Keep in this section" stores no destination. A suggested section-title
+    # slot is a single-picture slot the reviewer did not choose, so it must not
+    # be inherited here (#1275); it would collide with the picture that has it.
+    if (plan["target"] == item.section and item.suggested_slot in known
+            and not item.suggested_slot.startswith("divider_")):
+        return item.suggested_slot
+    return default_slot(plan["target"])
+
+
 def table_without_prices(item):
     from app.monthly_report_word_table_bands import typed_data_rows
     rows = typed_data_rows(item, item.table_header_row)
@@ -187,22 +197,28 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
             # A different-site source deliberately contributes only recognized
             # branding, never its foreign photos/drawings. Keep that existing
             # exclusion semantics distinct from certifying unread same-site art.
+            # A subset source is not foreign: its covered-site content is
+            # admitted through the normal review (contract-wide pictures
+            # once; contact rows site-scoped to the covered sites), while a
+            # disjoint ("other") source stays excluded here.
+            relation = plan.get("source_site_relation")
             foreign_excluded = bool(
                 plan.get("automatic") and plan.get("source_sha256") == inspection.sha256
-                and plan.get("source_site_relation") == "other"
+                and relation == "other"
                 and not any(plan.get(key) for key in ("new_assets", "preserved_assets", "page_layout", "auto_native_diagrams"))
                 and all(items[identity].kind == "image"
                         and items[identity].suggested_slot in ("brand_logo", "client_logo")
                         and plan.get("destinations", {}).get(identity) == items[identity].suggested_slot
                         for identity in plan.get("selected", ()))
             )
-            if not foreign_excluded and any(item.kind == "unsupported" for item in cover.items):
+            left_behind = bool(plan.get("cover_art_left_behind"))
+            if not foreign_excluded and not left_behind and any(item.kind == "unsupported" for item in cover.items):
                 # A photograph upload is not a replacement for a different
                 # unread Word drawing. No supported Cover whole-page recovery
                 # exists here; only explicit omission can keep an existing
                 # report's design without certifying that source artwork.
                 raise ValueError("Unread cover artwork must be repaired in the original Word file, or left out using the existing report’s saved cover design. A new cover photograph cannot replace it.")
-            if not foreign_excluded and any(item.id not in kept_native for item in unresolved_cover_artwork(cover.items, native_furniture_ids=furniture_ids)):
+            if not foreign_excluded and not left_behind and any(item.id not in kept_native for item in unresolved_cover_artwork(cover.items, native_furniture_ids=furniture_ids)):
                 raise ValueError("Cover artwork has no confirmed photograph or logo role. Repair the original Word file or use the existing report’s saved cover design.")
             if plan.get("cover_photo_omitted"):
                 from app.monthly_report_start_import import cover_photo_candidates
@@ -279,9 +295,7 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                 picture = items[image_id]
                 slot = plan.get("destinations", {}).get(image_id)
                 if not slot:
-                    slot = (picture.suggested_slot
-                            if plan["target"] == picture.section and picture.suggested_slot in known
-                            else default_slot(plan["target"]))
+                    slot = _undecided_slot(plan, picture, known)
                 return slot
             picture_titles = {image_id: title for image_id, title in picture_titles.items()
                               if _titled_slot(image_id) in single_image}
@@ -292,7 +306,7 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
             item = items[identity]
             slot = plan.get("destinations", {}).get(identity)
             if not slot:
-                slot = item.suggested_slot if plan["target"] == item.section and item.suggested_slot in known else default_slot(plan["target"])
+                slot = _undecided_slot(plan, item, known)
             if slot not in known or item.kind == "unsupported":
                 raise ValueError("A section contains content that needs a replacement before it can be included.")
             reference = f"docx:{inspection.sha256}:{item.id}"

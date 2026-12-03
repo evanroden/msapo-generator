@@ -301,6 +301,51 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
     return tuple(retained.values()), removed
 
 
+
+def persist_reference_capital(draft, *, source_sha, expected_revision):
+    """Persist an accepted native reference's capital rows without a second approval.
+
+    Call only at the accepted reference-import boundary, on the original
+    imported draft before merging report edits. The importer must establish
+    contract/site scope and provide its verified DOCX digest. This operation
+    does not rewrite the report, publish omitted content, retire missing
+    rows, or grant authority to a different contract. Ambiguous mappings,
+    changed priorities, and stale revisions still require resolution.
+    """
+    blocks = [block for block in draft.blocks if block.key == "capital_renewal"]
+    if not blocks:
+        return None
+    if len(blocks) != 1:
+        raise ValueError("Reference capital table identity is ambiguous.")
+    block = blocks[0]
+    if block.source == "Omit" or not block.rows:
+        return None
+    # An omitted section can retain its native rows for later report-local
+    # restoration. Retained rows are not authorization to publish defaults.
+    if not any(
+        section.included
+        and section.key not in draft.omitted_sections
+        and section.key not in draft.profile.excluded_sections
+        and any(part.key == "capital_renewal" for part in section.blocks)
+        for section in draft.sections
+    ):
+        return None
+    if (not isinstance(source_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", source_sha)
+            or len(block.references) != 1
+            or not block.references[0].startswith("docx:" + source_sha + ":")):
+        raise ValueError("Capital rows must belong to the accepted reference source.")
+    master = load_capital_master(draft.profile.contract)
+    if type(expected_revision) is not int or expected_revision != master.revision:
+        from app.monthly_report_library import RevisionConflict
+        raise RevisionConflict("Capital defaults changed. Reload before saving reference rows.")
+    items, removed = reviewed_capital_items(draft, block, master)
+    if removed:
+        raise ValueError("A reference upload cannot retire existing capital rows.")
+    return save_capital_master(
+        draft.profile, items, expected_revision=expected_revision,
+        actor=draft.prepared_by, confirmed=True)
+
+
 def use_approved_capital(draft, block, master, *, replace_existing=False):
     if block.key != "capital_renewal":
         raise ValueError("Choose the Section 9 capital table.")

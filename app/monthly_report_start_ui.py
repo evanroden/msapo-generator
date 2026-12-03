@@ -149,23 +149,38 @@ def identity_summary(profile):
     return name + scope + sites
 
 
+def derive_suggested_sites(*, previous_profile=None, entry_sites=(), stored_sites=(), selected_sites=None):
+    """Site keys suggested from previous reports plus an uploaded reference report.
+
+    Order-preserving union: the previous report's sites first, then the
+    uploaded file's detected sites, then any already-staged upload's sites.
+    Suggestions only: the operator still corrects before saving, and a
+    remembered profile still wins as the seed inside select_sites.
+
+    The previous report only completes a set the operator has started: when
+    selected_sites is given, its sites are suggested only if the operator
+    has already selected at least one of them. A previous report the
+    operator has not touched never injects its sites into a new selection.
+    Entry and stored sites come from the operator's own upload, so they are
+    always suggested.
+    """
+    previous_sites = tuple(f.key for f in previous_profile.facilities) if previous_profile is not None else ()
+    if selected_sites is not None and not set(previous_sites) & set(selected_sites):
+        previous_sites = ()
+    return tuple(dict.fromkeys((*previous_sites, *entry_sites, *stored_sites)))
+
+
 def select_sites(contract, profiles, remembered, field, completed=None, *, render_details_action=None,
                  suggested_sites=(), source_digest=""):
     options = site_choices(contract, profiles)
     prefix = "report_sites_" + _key(contract)
-    # Keep the exact obsolete review identity recoverable, not every site
-    # whose name happens to mention testing. This only filters presentation;
-    # profiles, source identity, originals and snapshot history stay intact.
+    # The exact obsolete review identity never appears in site selection. This
+    # only filters presentation; profiles, source identity, originals and
+    # snapshot history stay intact.
     from app.contracts import RRH_CONTRACT
-    retired = tuple(site for site in options if contract == RRH_CONTRACT
-                    and site.key == "rrh-tester-ux-review-2026-10-09")
-    if retired:
-        with st.expander("Retired test reports"):
-            restore = st.checkbox("Show the retired RRH test site",
-                                  key=prefix + "_show_retired_test_site",
-                                  help="Opens the old review site and its saved reports without changing or deleting them.")
-        if not restore:
-            options = tuple(site for site in options if site not in retired)
+    options = tuple(site for site in options
+                    if not (contract == RRH_CONTRACT
+                            and site.key == "rrh-tester-ux-review-2026-10-09"))
     if completed:
         st.session_state[prefix + "_new_site"] = ""
     seed = next((p for p in profiles if p.key == (completed or remembered)), None)

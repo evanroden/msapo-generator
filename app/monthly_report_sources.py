@@ -41,6 +41,7 @@ from app.monthly_latency_spans import measure_span, record_span
 from app.monthly_report_docx import ReportImage, normalize_report_image
 from app.monthly_report_import import inspect_docx, read_import_image
 from app.monthly_report_model import ReportProfile, ReportSource, ResolvedBlock
+from app.monthly_report_size_limits import limit_bytes
 from app.monthly_report_upload_limits import byte_limit_label, source_size_error
 from app.monthly_report_streamed_upload import StagedUpload
 from app.monthly_report_latency_trace import mark, span, traced
@@ -50,8 +51,8 @@ CLASSIFICATIONS = (
     "Vendor service", "Water treatment", "Improvement / training photo", "CMMS export",
     "MBCx", "Utility results", "Proposal / quote", "Capital renewal", "Training", "Reference only",
 )
-MAX_FILE_BYTES = 30 * 1024 * 1024
-MAX_REPORT_BYTES = 180 * 1024 * 1024
+MAX_FILE_BYTES = limit_bytes("MSAPO_MAX_SOURCE_FILE_MB", 100)
+MAX_REPORT_BYTES = limit_bytes("MSAPO_MAX_SOURCE_REPORT_MB", 400)
 MAX_SOURCES = 50
 MAX_REPORT_TEXT = 800_000
 MAX_PAGES = 500
@@ -101,8 +102,60 @@ def file_size_limit(suffix: str) -> int:
     return docx_import.MAX_DOCX_BYTES if suffix.casefold() == ".docx" else MAX_FILE_BYTES
 
 
+def _original_candidates(profile: ReportProfile, digest: str, suffix: str) -> tuple[Path, ...]:
+    """Locations an immutable original may durably occupy, in trust order.
+
+    Manual source uploads and restorations write ``sources/``; an accepted
+    report import retains its verified original under ``imports/`` and in the
+    shared object pool. Readers verify size and digest at open regardless of
+    which location serves the bytes.
+    """
+    primary = _path(profile, digest, suffix)
+    candidates = [primary]
+    imported = library._profile_path(profile.contract, profile.key) / "imports" / (digest + suffix)
+    if imported != primary:
+        candidates.append(imported)
+    from app.monthly_report_objects import object_path
+    pooled = object_path(primary)
+    if pooled is not None:
+        candidates.append(pooled)
+    return tuple(candidates)
+
+
+def _pool_recovery_ok(profile: ReportProfile, digest: str) -> bool:
+    """True when this profile keeps a durable local trace of the digest.
+
+    The shared object pool is content-addressed across profiles, so an
+    ungated pool read would let one profile open another's original by hash
+    alone. Only a profile whose own tree names the digest (an import
+    retention, a prepared derivative, saved metadata) may recover bytes from
+    the pool; a foreign profile sees a missing original.
+    """
+    base = library._profile_path(profile.contract, profile.key)
+    if not base.is_dir():
+        return False
+    needle = "*" + digest.casefold() + "*"
+    return next(base.rglob(needle), None) is not None
+
+
+def _existing_original_path(profile: ReportProfile, digest: str, suffix: str) -> Path:
+    """The first durable location holding this original, or the canonical one."""
+    candidates = _original_candidates(profile, digest, suffix)
+    for candidate in candidates:
+        # Presence only: is_file() would require st_mode from stat, but a
+        # racing read only guarantees a size; every candidate is a file path
+        # by construction.
+        if candidate.exists():
+            if candidate == candidates[-1] and len(candidates) > 1 and not _pool_recovery_ok(profile, digest):
+                # The pooled copy is a same-profile backup only; without a
+                # local trace of the digest this profile never owned it.
+                continue
+            return candidate
+    return candidates[0]
+
+
 def source_bytes(profile: ReportProfile, source: ReportSource, *, _digests: ContentDigests | None = None) -> bytes:
-    path = _path(profile, source.sha256, source.suffix)
+    path = _existing_original_path(profile, source.sha256, source.suffix)
     limit = file_size_limit(source.suffix)
     if path.stat().st_size > limit:
         raise ValueError("Saved source exceeds the file limit. " + source_size_error(source.suffix, limit))
@@ -124,7 +177,7 @@ def _stream_verified_original(profile: ReportProfile, source: ReportSource) -> N
     For a check whose bytes are not needed: reading the whole original to hash
     it held a 100 MiB DOCX in memory at once (128 MiB peak, Codex on #955).
     """
-    path = _path(profile, source.sha256, source.suffix)
+    path = _existing_original_path(profile, source.sha256, source.suffix)
     limit = file_size_limit(source.suffix)
     if path.stat().st_size > limit:
         raise ValueError("Saved source exceeds the file limit. " + source_size_error(source.suffix, limit))
@@ -237,8 +290,15 @@ def suggest_facts(source: ReportSource, profile: ReportProfile) -> ReportSource:
         value for number, value in enumerate(source.page_texts, 1)
         if number not in uncertain_pdf_pages)
     sample = (source.filename + "\n" + text[:30_000]).casefold()
+    # A bare "work order" in a document is not a CMMS export: the CMMS
+    # structured editor only handles tabular exports, and a PDF that merely
+    # mentions work orders is prose, not a data export. "cmms" and "task
+    # code" still count for any file type.
+    cmms_terms = ("cmms", "task code")
+    if source.suffix in (".csv", ".xlsx"):
+        cmms_terms += ("work order",)
     patterns = (("Water treatment", ("water treatment", "conductivity", "water analysis")),
-                ("CMMS export", ("work order", "cmms", "task code")),
+                ("CMMS export", cmms_terms),
                 ("MBCx", ("mbcx", "commissioning")),
                 ("Utility results", ("utility results", "utility analysis", "utility consumption", "utility scorecard", "energy consumption")),
                 ("Proposal / quote", ("proposal", "quotation", "quote")),

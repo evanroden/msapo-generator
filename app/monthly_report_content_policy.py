@@ -18,7 +18,7 @@ _MONEY = re.compile(
 _PRICE_LABEL = re.compile(
     r"\b(?:unit\s+price|pricing|prices?|costs?|(?:hourly|billing|labor|labour)\s+rates?|"
     r"subtotal|(?:grand|invoice|proposal|quote|project)\s+total|total\s+(?:amount|charges?|due)|"
-    r"balance\s+due|amount(?:\s+(?:due|quoted))?|labor\s+charges?|material\s+charges?|sales\s+tax|"
+    r"invoice\s+balance|balance\s+due|amount(?:\s+(?:due|quoted))?|labor\s+charges?|material\s+charges?|sales\s+tax|"
     r"(?:quoted|quotation|invoice|proposal|quote)\s+amount|(?:project|proposal|quote)\s+(?:budget|fee)|"
     r"budget|fees?|quotations?|quote[ds]?|estimated\s+(?:repair|replacement)|estimates?|est\.?|"
     r"NTE|not[\s-]+to[\s-]+exceed)(?!\w)", re.I)
@@ -384,7 +384,34 @@ def schema_price_columns(columns, rows, *, kinds=()):
     return tuple(excluded)
 
 
-def table_has_pricing(columns, rows, *, work_orders=False):
+def table_has_pricing(columns, rows, *, work_orders=False, destination=None):
+    """Check client tables; an explicit AR destination identifies bare financial headings.
+
+    The destination must be the current output block, not the source label.
+    Default behavior remains unchanged for existing non-AR callers.
+    """
+    if destination:
+        from app.monthly_report_financial_policy import _is_receivable_locator
+        if _is_receivable_locator(destination):
+            headings = tuple(" ".join(str(c).casefold().split())
+                             for c in logical_table_columns(columns))
+            # AR is a status-only view. These exact headers describe money in
+            # this destination even without an invoice or currency heading.
+            # Do not reinterpret explicitly technical headings or status counts.
+            monetary = {
+                "balance", "balance due", "outstanding balance", "open balance",
+                "unpaid balance", "remaining balance", "aged balance",
+                "current balance", "current", "total", "grand total",
+                "payment", "payments", "payment amount", "amount paid",
+                "credit", "credits", "credit amount", "aged total", "aging total",
+            }
+            indexes = (i for i, title in enumerate(headings)
+                       if title in monetary or re.fullmatch(
+                           r"\d+\s*[-–]\s*\d+(?:\s*days?)?|\d+\s*\+(?:\s*days?)?",
+                           title))
+            if any(i < len(row) and re.search(r"\d", row[i])
+                   for i in indexes for row in rows):
+                return True
     if ambiguous_price_columns(columns, rows) and any(any(str(cell).strip() for cell in row) for row in rows):
         return True
     if any(contains_price("\t".join(row)) for row in rows):
@@ -407,7 +434,7 @@ def price_free_table(spec: "BlockSpec", block: "ResolvedBlock") -> tuple["BlockS
     cells with no supplied header get neutral headers instead of being lost.
     Callers must explain the removed columns before saving this revised draft.
     """
-    from app.monthly_report_model import ColumnSpec
+    from app.monthly_report_model import ColumnSpec, folded_continuation_indices
 
     removed = []
 
@@ -443,8 +470,29 @@ def price_free_table(spec: "BlockSpec", block: "ResolvedBlock") -> tuple["BlockS
             columns.append(ColumnSpec(key, headings[n]))
         updated_spec = replace(spec, columns=tuple(columns[n] for n in indexes))
     tables = []
-    for table in block.extra_tables:
+    consumed = folded_continuation_indices(block.extra_tables)
+    header_width = 0
+    header_excluded = ()
+    for position, table in enumerate(block.extra_tables):
+        if position in consumed:
+            # A folded fragment renders under its header table's schema, so
+            # removing that table's pricing columns must clear the matching
+            # fragment cells too; otherwise the price survives under a
+            # neutral heading. The fragment stays headerless and keeps
+            # folding into the filtered header table.
+            if header_excluded is None:
+                continue  # Its header table was removed whole; so is it.
+            indexes = tuple(n for n in range(header_width) if n not in header_excluded)
+            rows = tuple(tuple(row[n] if n < len(row) else "" for n in indexes)
+                         for row in table.rows)
+            tables.append(replace(table, rows=rows))
+            continue
         headings, indexes, rows = filter_rows(table.columns, table.rows)
+        header_width = len(headings)
+        # None marks a header table removed whole (every column priced);
+        # its fragments have no surviving schema to fold into.
+        header_excluded = (None if headings and not indexes else
+                           tuple(n for n in range(len(headings)) if n not in indexes))
         if indexes:
             tables.append(replace(table, columns=tuple(headings[n] for n in indexes), rows=rows))
         elif not headings:
@@ -465,6 +513,12 @@ def page_status(text, *, unreadable=False):
     if sum(term in normalized for term in _LEGAL_TERMS) >= 2:
         return "legal", "Contract/legal terms — leave out of the monthly report"
     words = re.findall(r"[A-Za-z]+", text)
+    # Glyph junk (stray ligature letters such as "fi") and footer-only text
+    # such as "Page 3 of 7" carry no report content: treat them as blank.
+    footer_free = re.sub(r"\b(?:page|pg)\s*\d+(?:\s*(?:of|/)\s*\d+)?\b", " ", text, flags=re.I)
+    if not re.search(r"\d", footer_free) and all(
+            w.casefold() in {"fi", "fl", "ff", "ffi", "ffl", "st"} for w in re.findall(r"[A-Za-z]+", footer_free)):
+        words = []
     if not words:
         return ("review", "Image or unreadable page — inspect before including") if unreadable else ("blank", "No report content found")
     if len(words) < 35 and re.search(r"\b(?:signature|signed by|authorized by|accepted by|approved by)\b", normalized) and not re.search(r"\b(?:work|repair|inspected|finding|result|equipment|service performed)\b", normalized):
