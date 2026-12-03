@@ -10,7 +10,7 @@ def test_preview_mount_gate_preserves_all_existing_native_jobs():
     text = (ROOT / '.github/workflows/adaptive-workspaces.yml').read_text()
     validate_workflow(text)
     job = ''.join(parse_jobs(text)['preview-first-paint'])
-    for required in ('timeout-minutes: 30', 'timeout-minutes: 20',
+    for required in ('timeout-minutes: 55', 'timeout-minutes: 45',
                      'timeout-minutes: 6', '--minutes 5', 'timeout-minutes: 3',
                      'python scripts/qa_preview_first_paint.py', 'if: always()',
                      'playwright==1.58.0', 'chromium webkit',

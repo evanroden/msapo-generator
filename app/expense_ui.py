@@ -1280,9 +1280,12 @@ def _render_receipt(
                     source_currency=analysis.currency,
                 )
             )
-        if _foreign_receipt(analysis):
-            reviews = tuple(usd_review_signature(item) for item in items)
-            review_key = 'expense_usd_review_' + token + '_' + hashlib.sha256(repr(reviews).encode()).hexdigest()[:24]
+        foreign = _foreign_receipt(analysis)
+        reviews = tuple(usd_review_signature(item) for item in items) if foreign else ()
+        review_key = ('expense_usd_review_' + token + '_' +
+                      hashlib.sha256(repr(reviews).encode()).hexdigest()[:24]) if foreign else ""
+        _retire_changed_usd_review(token, review_key)
+        if foreign:
             valid_amounts = all(parse_expense_amount(item.amount) is not None for item in items)
             approved = field_with_help(st.checkbox, 
                 "I entered the approved U.S.-dollar amounts for this receipt",
@@ -1329,6 +1332,29 @@ def _render_receipt(
             f"tool-read receipt total of ${analyzed_total:,.2f}."
         )
     return items
+
+
+def _retire_changed_usd_review(token: str, review_key: str) -> None:
+    """Retain only a continuously current receipt approval, including its mirror.
+
+    A prior fingerprint may return after an amount/date/currency change. The
+    additive draft mirror must not resurrect its old checked widget. A change
+    (including a transition to ordinary USD) retires all prior review keys
+    for this receipt, without touching other receipts or descriptive fields.
+    """
+    marker = f"expense_usd_review_active_{token}"
+    if st.session_state.get(marker) == review_key:
+        return
+    prefix = f"expense_usd_review_{token}_"
+    snapshot = dict(st.session_state.get("expense_draft_snapshot", {}) or {})
+    for key in list(st.session_state):
+        if key.startswith(prefix):
+            st.session_state.pop(key, None)
+    for key in list(snapshot):
+        if key.startswith(prefix):
+            snapshot.pop(key, None)
+    st.session_state["expense_draft_snapshot"] = snapshot
+    st.session_state[marker] = review_key
 
 
 def _detected_item_entries(

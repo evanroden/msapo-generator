@@ -22,6 +22,7 @@ from app.monthly_report_import_ui import _stage
 from app.monthly_report_model import (
     Facility,
     ReportProfile,
+    ReportSource,
     known_sections,
 )
 from app.monthly_report_section_help import section_help
@@ -191,9 +192,25 @@ def _explicit_quote_price_risk(section, inspection):
                for item in section.items)
 
 
+def accepted_thermal_capacity_tables(plans):
+    """Tables accepted into the thermal capacity slot for the Continue feed.
+
+    A section left out of the report keeps its reviewed tables dormant so a
+    later restore can pick them up again, and a table missing from the
+    section's selection is a deliberate exclusion. Only an included section's
+    explicitly selected tables may feed the reusable capacity store.
+    """
+    return tuple(
+        (item_id, table) for plan in plans.values()
+        if not plan.get("omit")
+        for item_id, table in plan.get("tables", {}).items()
+        if item_id in plan.get("selected", ())
+        and plan.get("destinations", {}).get(item_id) == "thermal_capacity")
+
+
 def _section_card(section, path, inspection, period, prefix, field, plans, first, *, cover_photo_ids=(),
                   cover_design_available=False, source_name="Uploaded Word report", source_view=None, profile=None,
-                  independent_template=False, native_art_size_limited=False):
+                  independent_template=False, native_art_size_limited=False, content_only=False):
     p = prefix + "_section_" + section.key
     old = plans.get(section.key, {})
     if section.key == "other":
@@ -301,6 +318,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
             # rebuilt by the normal review path when the section is restored.
             plan["texts"] = dict(old.get("texts", {}))
             plan["tables"] = dict(old.get("tables", {}))
+            plan["destinations"] = dict(old.get("destinations", {}))
             if "combined_text_ids" in old:
                 plan["combined_text_ids"] = list(old["combined_text_ids"])
             if section.key == "cover":
@@ -414,6 +432,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                     if table is not None:
                         plan["tables"][item.id] = table
                         plan["selected"].append(item.id)
+                        plan["destinations"][item.id] = old.get("destinations", {}).get(item.id, item.suggested_slot)
                     continue
                 table = old.get("tables", {}).get(item.id, table)
                 if table:
@@ -430,6 +449,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                         blocking.append("Name each table column before including these records.")
                         plan["tables"][item.id] = table
                         plan["selected"].append(item.id)
+                        plan["destinations"][item.id] = old.get("destinations", {}).get(item.id, item.suggested_slot)
                         continue
                     # Headings are source content, not unique cell identities.
                     # Number only colliding display labels; keep the saved schema
@@ -452,6 +472,10 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                         blocking.append(f"A table cell still contains pricing. Choose ‘{guide.edit}’ above and remove it.")
                     plan["tables"][item.id] = table
                     plan["selected"].append(item.id)
+                    # Keep the seeded table destination (for example the scorecards
+                    # thermal capacity slot) across card rebuilds, mirroring the
+                    # pictures branch below; the import-review Continue feed reads it.
+                    plan["destinations"][item.id] = old.get("destinations", {}).get(item.id, item.suggested_slot)
             from app.monthly_report_picture_cards import review_pictures
             pictures = [i for i in items if i.kind == "image" and i.id not in kept_native]
             if (old.get("automatic") and old.get("source_sha256") == inspection.sha256
@@ -509,12 +533,19 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                             st.warning(f"Cover artwork {number} could not be displayed; it remains in the original Word file.")
                     if len(unknown) > 4:
                         st.caption(f"{len(unknown) - 4} more unassigned cover images remain in this original.")
-                    blocking.append(
-                        "Cover artwork 1" + (f" and {len(unknown) - 1} more images have" if len(unknown) > 1 else " has") +
-                        " no confirmed photograph or logo role. Repair it in the original Word "
-                        "file and upload it again. " + cover_recovery +
-                        " These images will not be silently dropped or assigned a guessed role."
-                    )
+                    if content_only:
+                        # The saved design supplies the cover page; its logos come from the
+                        # logo library. Only the identified cover photograph is copied.
+                        plan["cover_art_left_behind"] = True
+                        st.caption("Other cover artwork in this upload is left behind; it stays in the original. "
+                                   "The cover design and logos come from this report.")
+                    else:
+                        blocking.append(
+                            "Cover artwork 1" + (f" and {len(unknown) - 1} more images have" if len(unknown) > 1 else " has") +
+                            " no confirmed photograph or logo role. Repair it in the original Word "
+                            "file and upload it again. " + cover_recovery +
+                            " These images will not be silently dropped or assigned a guessed role."
+                        )
             if action == actions[1] and section.key != "other":
                 _replacement_pictures(section, p, plan)
             elif plan["new_assets"]:
@@ -547,7 +578,12 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                                  or plan.get("new_assets"))
                 plan["unsupported_reviewed"] = preserved
                 if not preserved:
-                    if section.key == "cover":
+                    if section.key == "cover" and content_only:
+                        plan["cover_art_left_behind"] = True
+                        plan["unsupported_reviewed"] = True
+                        st.caption("Old cover wording and contents drawings are left behind; they stay in the original. "
+                                   "The cover design comes from this report.")
+                    elif section.key == "cover":
                         unread = tuple(i for i in section.items if i.kind == "unsupported")
                         if native_art_size_limited:
                             blocking.append(
@@ -1075,6 +1111,16 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     "Your file isn't damaged and is kept. Choose a template below or upload a smaller copy.")
             else:
                 st.warning("Automatic native artwork interpretation is blocked: " + str(exc))
+    content_only = False
+    if (automatic_view and source_view is not None and state is not None
+            and not state.profile.imported_from):
+        # The saved design has no source pin. An uploaded report then
+        # contributes content only: no source-view save, so the design
+        # identity is never rebound to the uploaded file. A pinned design
+        # keeps its source-view path: a content-only save would move the
+        # saved original that its native rendering is verified against.
+        source_view = None
+        content_only = True
     if source_view is not None and not automatic_view:
         from app.monthly_report_operational_source import verify_inspection
         try:
@@ -1213,7 +1259,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             # A damaged catalog never grants automatic artwork classification.
             trusted_brand_refs = ()
     from app.monthly_report_designs import source_for
-    native_design = source_for(candidate) is not None
+    # A content-only import leaves page art (section dividers) to the saved design.
+    native_design = source_for(candidate) is not None or content_only
     native_art_review = None
     native_art_pending = False
     if (source_view is not None and state is not None
@@ -1473,7 +1520,7 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                           independent_template=bool(fallback_template),
                           native_art_size_limited=native_art_size_limited,
                           source_name=upload.name if upload is not None else "Saved original Word report",
-                          source_view=source_view, profile=candidate)
+                          source_view=source_view, profile=candidate, content_only=content_only)
     with st.expander("Review what will be carried across (optional)", key=p + "_check_import", on_change="rerun") as details:
         if details.open:
             from app.monthly_report_carryover_summary import render_carryover_summary
@@ -1734,6 +1781,40 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 draft = apply_defaults(replace(draft, blocks=tuple(blocks.values()),
                                                sections=tuple(replace(s, included=True) for s in draft.sections)),
                                        assets, skip_slots=consumed_logo_slots)
+                # Accepted thermal capacity tables also first-fill the reusable
+                # store, so the next report starts from the reviewed values.
+                # A rejected Continue must never leave standing capacity rows
+                # behind: the draft block refreshes from an unsaved preview of
+                # the fill here, and the durable publish runs only after
+                # save_report_setup succeeds below.
+                thermal_tables = accepted_thermal_capacity_tables(plans)
+                from app import monthly_report_capacity as capacity
+                feed_allowed = bool(thermal_tables) and capacity.import_feed_allowed(analysis, inspection, actor)
+                capacity_entries, capacity_source = (), None
+                capacity_feed_notice = None
+                if feed_allowed:
+                    try:
+                        capacity_source = ReportSource(id="", filename=Path(path).name,
+                                                       sha256=inspection.sha256, suffix=Path(path).suffix.lower())
+                        scorecards_title = next((s.title for s in known_sections() if s.key == "scorecards"),
+                                                "Monthly Scorecards")
+                        item_numbers = {item.id: number for number, item in enumerate(inspection.items, 1)}
+                        capacity_entries = tuple((scorecards_title, table.columns, table.rows,
+                                                  item_numbers.get(item_id, 1)) for item_id, table in thermal_tables)
+                        preview, _ = capacity.preview_first_fill(profile, capacity_entries, capacity_source)
+                        if preview is not None:
+                            refreshed = capacity.report_only_block(profile, preview)
+                            present_capacity = next((b for b in draft.blocks if b.key == "thermal_capacity"), None)
+                            if refreshed and (present_capacity is None
+                                              or capacity.can_refresh_capacity(profile, present_capacity)):
+                                content = tuple(refreshed if b.key == "thermal_capacity" else b
+                                                for b in draft.blocks)
+                                if not any(b.key == "thermal_capacity" for b in content):
+                                    content += (refreshed,)
+                                draft = replace(draft, blocks=content)
+                    except (ValueError, OSError) as capacity_exc:
+                        feed_allowed = False
+                        capacity_feed_notice = "The reusable thermal capacity was not updated: " + str(capacity_exc)
                 review = {"sha256": inspection.sha256, "intent": intent, "period": period.key, "image_review_scope": p,
                           "inferred_source": asdict(analysis),
                           "items": [asdict(i) for i in inspection.items],
@@ -1746,12 +1827,31 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 review["section_plans"] = [dict(plan, tables={k: asdict(v) for k, v in plan.get("tables", {}).items()}) for plan in review["section_plans"]]
                 if decisions:
                     review["single_image_replacements"] = dict(decisions)
+                if capacity_feed_notice:
+                    review["capacity_feed_notice"] = capacity_feed_notice
                 guard = snapshot_guard(profile, period, current.revision if current else 0,
                                        current.draft.fingerprint if current else "") if decisions else nullcontext()
-                with guard:
+                def commit_import():
                     library.save_report_setup(profile, draft, path, review, assets=tuple(assets.items()),
                                               expected_revision=state.revision if state else 0, actor=actor, confirmed=True,
                                               snapshot_revision=current.revision if current else 0, source_draft=source_draft, source_view=source_view)
+                with guard:
+                    if feed_allowed:
+                        # Only a durable accepted save may publish standing capacity.
+                        _, unmatched, capacity_error = capacity.publish_first_fill_after_save(
+                            profile, capacity_entries, capacity_source, actor=actor, save=commit_import)
+                        if capacity_error:
+                            capacity_feed_notice = "The reusable thermal capacity was not updated: " + capacity_error
+                        elif unmatched:
+                            capacity_feed_notice = (f"{unmatched} capacity row(s) had no matched site; they were not copied "
+                                                    "to the reusable store. Add them in Monthly Scorecards.")
+                    else:
+                        commit_import()
+                if capacity_feed_notice:
+                    # st.rerun() below discards a transient st.info, which would
+                    # hide genuine capacity loss. Carry the notice to the
+                    # post-save render, which shows it once as a warning.
+                    st.session_state["report_capacity_feed_notice"] = capacity_feed_notice
                 decisions.clear()
                 st.session_state[incarnation_key] = uuid4().hex
                 st.session_state["report_resume_import"] = (contract, profile.key, period.key)

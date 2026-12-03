@@ -407,7 +407,7 @@ def price_free_table(spec: "BlockSpec", block: "ResolvedBlock") -> tuple["BlockS
     cells with no supplied header get neutral headers instead of being lost.
     Callers must explain the removed columns before saving this revised draft.
     """
-    from app.monthly_report_model import ColumnSpec
+    from app.monthly_report_model import ColumnSpec, folded_continuation_indices
 
     removed = []
 
@@ -443,8 +443,29 @@ def price_free_table(spec: "BlockSpec", block: "ResolvedBlock") -> tuple["BlockS
             columns.append(ColumnSpec(key, headings[n]))
         updated_spec = replace(spec, columns=tuple(columns[n] for n in indexes))
     tables = []
-    for table in block.extra_tables:
+    consumed = folded_continuation_indices(block.extra_tables)
+    header_width = 0
+    header_excluded = ()
+    for position, table in enumerate(block.extra_tables):
+        if position in consumed:
+            # A folded fragment renders under its header table's schema, so
+            # removing that table's pricing columns must clear the matching
+            # fragment cells too; otherwise the price survives under a
+            # neutral heading. The fragment stays headerless and keeps
+            # folding into the filtered header table.
+            if header_excluded is None:
+                continue  # Its header table was removed whole; so is it.
+            indexes = tuple(n for n in range(header_width) if n not in header_excluded)
+            rows = tuple(tuple(row[n] if n < len(row) else "" for n in indexes)
+                         for row in table.rows)
+            tables.append(replace(table, rows=rows))
+            continue
         headings, indexes, rows = filter_rows(table.columns, table.rows)
+        header_width = len(headings)
+        # None marks a header table removed whole (every column priced);
+        # its fragments have no surviving schema to fold into.
+        header_excluded = (None if headings and not indexes else
+                           tuple(n for n in range(len(headings)) if n not in indexes))
         if indexes:
             tables.append(replace(table, columns=tuple(headings[n] for n in indexes), rows=rows))
         elif not headings:
