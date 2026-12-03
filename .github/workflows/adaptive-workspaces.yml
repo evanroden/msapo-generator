@@ -373,7 +373,7 @@ concurrency:
 jobs:
   preview-first-paint:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -381,10 +381,25 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements-dev.lock
+      - name: Restore Playwright browser cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-archives-ubuntu-24.04-deps-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            apt-archives-ubuntu-24.04-deps-
+            apt-archives-ubuntu-24.04-
       - name: Install locked app and preview mount browser harness
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          mkdir -p ~/.cache/apt-archives/partial
+          printf 'Dir::Cache::Archives "%s/.cache/apt-archives";\n' "$HOME" | sudo tee /etc/apt/apt.conf.d/99msapo-apt-cache >/dev/null
           python -m pip install -r requirements-dev.lock
           python scripts/patch_streamlit_frontend.py
           python -m pip install playwright==1.58.0
@@ -407,7 +422,7 @@ jobs:
   synthetic-work-order-rows:
     runs-on: ubuntu-24.04
     # Separate new acceptance, not an extension of any existing job's budget.
-    timeout-minutes: 45
+    timeout-minutes: 70
     env:
       FONTCONFIG_FILE: ${{ github.workspace }}/runtime/fonts.conf
     steps:
@@ -417,10 +432,25 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements-dev.lock
+      - name: Restore Playwright browser cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-archives-ubuntu-24.04-lo-full-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            apt-archives-ubuntu-24.04-lo-full-
+            apt-archives-ubuntu-24.04-
       - name: Install locked app and work-order row browser harness
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          mkdir -p ~/.cache/apt-archives/partial
+          printf 'Dir::Cache::Archives "%s/.cache/apt-archives";\n' "$HOME" | sudo tee /etc/apt/apt.conf.d/99msapo-apt-cache >/dev/null
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc fonts-dejavu-core fonts-crosextra-carlito fonts-crosextra-caladea
           python -m pip install -r requirements-dev.lock
@@ -444,7 +474,7 @@ jobs:
           if-no-files-found: warn
   literal-labels:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -452,10 +482,25 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements-dev.lock
+      - name: Restore Playwright browser cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-archives-ubuntu-24.04-deps-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            apt-archives-ubuntu-24.04-deps-
+            apt-archives-ubuntu-24.04-
       - name: Install locked app and literal-label browser harness
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          mkdir -p ~/.cache/apt-archives/partial
+          printf 'Dir::Cache::Archives "%s/.cache/apt-archives";\n' "$HOME" | sudo tee /etc/apt/apt.conf.d/99msapo-apt-cache >/dev/null
           python -m pip install -r requirements-dev.lock
           python scripts/patch_streamlit_frontend.py
           python -m pip install playwright==1.58.0
@@ -479,7 +524,7 @@ jobs:
     runs-on: ubuntu-24.04
     # This five-minute journey has its own aggregate deadline. The frozen
     # literal-label job keeps its original ten-minute budget and all evidence.
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -487,10 +532,25 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements-dev.lock
+      - name: Restore Playwright browser cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-archives-ubuntu-24.04-deps-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            apt-archives-ubuntu-24.04-deps-
+            apt-archives-ubuntu-24.04-
       - name: Install locked app and imported-picture browser harness
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          mkdir -p ~/.cache/apt-archives/partial
+          printf 'Dir::Cache::Archives "%s/.cache/apt-archives";\n' "$HOME" | sudo tee /etc/apt/apt.conf.d/99msapo-apt-cache >/dev/null
           python -m pip install -r requirements-dev.lock
           python scripts/patch_streamlit_frontend.py
           python -m pip install playwright==1.58.0
@@ -514,7 +574,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Package transfer time is not browser test time. Keep both separately
     # bounded, including the original 15-minute ceiling for the two tests.
-    timeout-minutes: 45
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -522,10 +582,25 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements-dev.lock
+      - name: Restore Playwright browser cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-archives-ubuntu-24.04-lo-writer-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            apt-archives-ubuntu-24.04-lo-writer-
+            apt-archives-ubuntu-24.04-
       - name: Install locked app and native Progress photos harness
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          mkdir -p ~/.cache/apt-archives/partial
+          printf 'Dir::Cache::Archives "%s/.cache/apt-archives";\n' "$HOME" | sudo tee /etc/apt/apt.conf.d/99msapo-apt-cache >/dev/null
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libreoffice-writer
           python -m pip install -r requirements-dev.lock
@@ -551,7 +626,7 @@ jobs:
           if-no-files-found: warn
   synthetic-history:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -559,10 +634,25 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements-dev.lock
+      - name: Restore Playwright browser cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-archives-ubuntu-24.04-lo-writer-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            apt-archives-ubuntu-24.04-lo-writer-
+            apt-archives-ubuntu-24.04-
       - name: Install locked app and history browser harness
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          mkdir -p ~/.cache/apt-archives/partial
+          printf 'Dir::Cache::Archives "%s/.cache/apt-archives";\n' "$HOME" | sudo tee /etc/apt/apt.conf.d/99msapo-apt-cache >/dev/null
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libreoffice-writer
           python -m pip install -r requirements-dev.lock
@@ -587,7 +677,7 @@ jobs:
   cover-first-display:
     runs-on: ubuntu-24.04
     # Keep the new real-converter suite out of the long synthetic-dom job.
-    timeout-minutes: 45
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -598,10 +688,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Restore Playwright browser cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-archives-ubuntu-24.04-lo-full-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            apt-archives-ubuntu-24.04-lo-full-
+            apt-archives-ubuntu-24.04-
       - name: Install locked app, converter and browser harness
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          mkdir -p ~/.cache/apt-archives/partial
+          printf 'Dir::Cache::Archives "%s/.cache/apt-archives";\n' "$HOME" | sudo tee /etc/apt/apt.conf.d/99msapo-apt-cache >/dev/null
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc fonts-dejavu-core fonts-crosextra-carlito fonts-crosextra-caladea
           python -m pip install -r requirements-dev.lock
@@ -627,7 +732,7 @@ jobs:
           if-no-files-found: warn
   synthetic-dom:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 92
     steps:
       - uses: actions/checkout@v4
         with:
@@ -640,10 +745,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Restore Playwright browser cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-archives-ubuntu-24.04-lo-writer-calc-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            apt-archives-ubuntu-24.04-lo-writer-calc-
+            apt-archives-ubuntu-24.04-
       - name: Install locked app and browser harness
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          mkdir -p ~/.cache/apt-archives/partial
+          printf 'Dir::Cache::Archives "%s/.cache/apt-archives";\n' "$HOME" | sudo tee /etc/apt/apt.conf.d/99msapo-apt-cache >/dev/null
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc
           python -m pip install -r requirements-dev.lock
@@ -653,13 +773,13 @@ jobs:
       - name: Apply exact locked scalar date compatibility repair
         timeout-minutes: 26
         run: |
-          python scripts/ci_native_test_budget.py --minutes 26 --command-minutes 25 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 32 --command-minutes 25 <<'NATIVE_TEST'
           python scripts/patch_streamlit_date_input.py
           NATIVE_TEST
       - name: Pure geometry and real Streamlit DOM
         timeout-minutes: 26
         run: |
-          python scripts/ci_native_test_budget.py --minutes 26 --command-minutes 25 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 32 --command-minutes 25 <<'NATIVE_TEST'
           node --test tests/workspace_geometry_test.cjs
           node --test tests/preview_view_lifecycle_test.cjs
           node --test tests/preview_commit_gate_test.cjs
@@ -669,7 +789,7 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 26
         run: |
-          python scripts/ci_native_test_budget.py --minutes 26 --command-minutes 25 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 32 --command-minutes 25 <<'NATIVE_TEST'
           python scripts/qa_sidebar_navigation.py
           NATIVE_TEST
       - name: Upload native sidebar evidence immediately, including first failures
@@ -685,28 +805,28 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 26
         run: |
-          python scripts/ci_native_test_budget.py --minutes 26 --command-minutes 25 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 32 --command-minutes 25 <<'NATIVE_TEST'
           python scripts/qa_expense_adaptive.py
           NATIVE_TEST
       - name: Actual Purchase order workflow with isolated synthetic inputs
         if: ${{ !cancelled() }}
         timeout-minutes: 26
         run: |
-          python scripts/ci_native_test_budget.py --minutes 26 --command-minutes 25 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 32 --command-minutes 25 <<'NATIVE_TEST'
           python scripts/qa_po_adaptive.py
           NATIVE_TEST
       - name: Actual Monthly workflow with isolated synthetic inputs
         if: ${{ !cancelled() }}
         timeout-minutes: 26
         run: |
-          python scripts/ci_native_test_budget.py --minutes 26 --command-minutes 25 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 32 --command-minutes 25 <<'NATIVE_TEST'
           python scripts/qa_browser_diagnostics.py qa_monthly_adaptive.py
           NATIVE_TEST
       - name: Source correction links reach native controls and persist after reload
         if: ${{ !cancelled() }}
         timeout-minutes: 26
         run: |
-          python scripts/ci_native_test_budget.py --minutes 26 --command-minutes 25 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 32 --command-minutes 25 <<'NATIVE_TEST'
           python scripts/qa_source_corrections.py
           NATIVE_TEST
       - name: Upload source correction evidence immediately, including first failures
@@ -722,35 +842,35 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 26
         run: |
-          python scripts/ci_native_test_budget.py --minutes 26 --command-minutes 25 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 32 --command-minutes 25 <<'NATIVE_TEST'
           python scripts/qa_monthly_site_pointer.py
           NATIVE_TEST
       - name: Prepared-by correction link reaches the native field by pointer and keyboard
         if: ${{ !cancelled() }}
         timeout-minutes: 26
         run: |
-          python scripts/ci_native_test_budget.py --minutes 26 --command-minutes 25 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 32 --command-minutes 25 <<'NATIVE_TEST'
           python scripts/qa_monthly_preparer_navigation.py
           NATIVE_TEST
       - name: Native Training and issue text with real exports and deliberate clear/reentry
         if: ${{ !cancelled() }}
         timeout-minutes: 26
         run: |
-          python scripts/ci_native_test_budget.py --minutes 26 --command-minutes 25 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 32 --command-minutes 25 <<'NATIVE_TEST'
           python scripts/qa_monthly_text_hydration.py
           NATIVE_TEST
       - name: Shared fixture upload and actual Starting report workflow
         if: ${{ !cancelled() }}
         timeout-minutes: 26
         run: |
-          python scripts/ci_native_test_budget.py --minutes 26 --command-minutes 25 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 32 --command-minutes 25 <<'NATIVE_TEST'
           python scripts/qa_browser_diagnostics.py qa_shared_fixture_testing.py
           NATIVE_TEST
       - name: Shared logo single-record replacement, stale review and restore
         if: ${{ !cancelled() }}
         timeout-minutes: 26
         run: |
-          python scripts/ci_native_test_budget.py --minutes 26 --command-minutes 25 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 32 --command-minutes 25 <<'NATIVE_TEST'
           python scripts/qa_single_logo_admin.py
           NATIVE_TEST
       - name: Upload shared-logo evidence immediately, including first failures
@@ -766,7 +886,7 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 26
         run: |
-          python scripts/ci_native_test_budget.py --minutes 26 --command-minutes 25 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 32 --command-minutes 25 <<'NATIVE_TEST'
           python scripts/qa_about_logo_refresh.py
           NATIVE_TEST
       - name: Upload About-logo evidence immediately, including first failures
@@ -783,14 +903,14 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.number == 249 && github.run_attempt == 1 }}
         timeout-minutes: 26
         run: |
-          python scripts/ci_native_test_budget.py --minutes 26 --command-minutes 25 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 32 --command-minutes 25 <<'NATIVE_TEST'
           python scripts/qa_fresh_native_owner_diagnostic.py --emit-gate
           NATIVE_TEST
       - name: One separate diagnostic-only WebKit native observer owner capture
         if: ${{ !cancelled() && steps.native_owner_request.outputs.enabled == 'true' }}
         timeout-minutes: 26
         run: |
-          python scripts/ci_native_test_budget.py --minutes 26 --command-minutes 25 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 32 --command-minutes 25 <<'NATIVE_TEST'
           python scripts/qa_fresh_native_owner_diagnostic.py
           NATIVE_TEST
       - name: Upload synthetic screenshots and geometry
@@ -829,7 +949,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Saved Water and row outputs have independent bounded workload.
     # DOM25 + fresh Water8 + saved Water/rows8 = 41 native minutes total.
-    timeout-minutes: 15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -842,10 +962,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Restore Playwright browser cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-archives-ubuntu-24.04-lo-writer-calc-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            apt-archives-ubuntu-24.04-lo-writer-calc-
+            apt-archives-ubuntu-24.04-
       - name: Install locked app and saved Water/row browser harness
-        timeout-minutes: 5
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          mkdir -p ~/.cache/apt-archives/partial
+          printf 'Dir::Cache::Archives "%s/.cache/apt-archives";\n' "$HOME" | sudo tee /etc/apt/apt.conf.d/99msapo-apt-cache >/dev/null
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc
           python -m pip install -r requirements-dev.lock
@@ -892,7 +1027,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Independent mandatory workload: no longer consumes the DOM lane's remainder.
     # This lane retains its own 8-minute native ceiling; DOM remains25.
-    timeout-minutes: 15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -905,10 +1040,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Restore Playwright browser cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-archives-ubuntu-24.04-lo-writer-calc-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            apt-archives-ubuntu-24.04-lo-writer-calc-
+            apt-archives-ubuntu-24.04-
       - name: Install locked app and fresh Water browser harness
-        timeout-minutes: 5
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          mkdir -p ~/.cache/apt-archives/partial
+          printf 'Dir::Cache::Archives "%s/.cache/apt-archives";\n' "$HOME" | sudo tee /etc/apt/apt.conf.d/99msapo-apt-cache >/dev/null
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc
           python -m pip install -r requirements-dev.lock
@@ -934,7 +1084,7 @@ jobs:
 
   synthetic-contact:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
         with:
@@ -947,10 +1097,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Restore Playwright browser cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-archives-ubuntu-24.04-lo-writer-calc-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            apt-archives-ubuntu-24.04-lo-writer-calc-
+            apt-archives-ubuntu-24.04-
       - name: Install locked app and browser harness
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          mkdir -p ~/.cache/apt-archives/partial
+          printf 'Dir::Cache::Archives "%s/.cache/apt-archives";\n' "$HOME" | sudo tee /etc/apt/apt.conf.d/99msapo-apt-cache >/dev/null
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc
           python -m pip install -r requirements-dev.lock
@@ -982,7 +1147,7 @@ jobs:
 
   training-date:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -993,10 +1158,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Restore Playwright browser cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-archives-ubuntu-24.04-lo-writer-calc-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            apt-archives-ubuntu-24.04-lo-writer-calc-
+            apt-archives-ubuntu-24.04-
       - name: Install locked app and browser harness
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          mkdir -p ~/.cache/apt-archives/partial
+          printf 'Dir::Cache::Archives "%s/.cache/apt-archives";\n' "$HOME" | sudo tee /etc/apt/apt.conf.d/99msapo-apt-cache >/dev/null
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc
           python -m pip install -r requirements-dev.lock
@@ -1020,7 +1200,7 @@ jobs:
 
   monthly-site-geometry:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -1028,10 +1208,25 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements-dev.lock
+      - name: Restore Playwright browser cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-archives-ubuntu-24.04-deps-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            apt-archives-ubuntu-24.04-deps-
+            apt-archives-ubuntu-24.04-
       - name: Install locked app and site-geometry browser harness
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          mkdir -p ~/.cache/apt-archives/partial
+          printf 'Dir::Cache::Archives "%s/.cache/apt-archives";\n' "$HOME" | sudo tee /etc/apt/apt.conf.d/99msapo-apt-cache >/dev/null
           python -m pip install -r requirements-dev.lock
           python scripts/patch_streamlit_frontend.py
           python -m pip install playwright==1.58.0
@@ -1054,7 +1249,7 @@ jobs:
 
   workflow-shell-width:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -1062,10 +1257,25 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements-dev.lock
+      - name: Restore Playwright browser cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-ubuntu-24.04-1.58.0-chromium-webkit-v1
+      - name: Restore apt package cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: apt-archives-ubuntu-24.04-deps-${{ hashFiles('.github/workflows/*.yml') }}
+          restore-keys: |
+            apt-archives-ubuntu-24.04-deps-
+            apt-archives-ubuntu-24.04-
       - name: Install locked app and shell-width browser harness
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          mkdir -p ~/.cache/apt-archives/partial
+          printf 'Dir::Cache::Archives "%s/.cache/apt-archives";\n' "$HOME" | sudo tee /etc/apt/apt.conf.d/99msapo-apt-cache >/dev/null
           python -m pip install -r requirements-dev.lock
           python scripts/patch_streamlit_metadata.py
           python scripts/patch_streamlit_frontend.py

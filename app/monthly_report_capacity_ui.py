@@ -80,8 +80,11 @@ def _finish(prefix, profile, context):
 
 def _reload_conflict(prefix, profile, tables=()):
     """Show the current affected rows before accepting a new shared base."""
-    if not st.session_state.get(prefix + "_capacity_conflict"):
+    conflict = st.session_state.get(prefix + "_capacity_conflict")
+    if not conflict:
         return
+    if isinstance(conflict, str):
+        st.warning(conflict)
     latest = capacity.load_capacity(profile.contract)
     revision = latest.revision if latest else 0
     affected = {key for table in tables for key in table.site_keys if key}
@@ -170,6 +173,19 @@ def _saved_capacity_caption(profile, state):
 
 
 _LOAD_SHARED_CAPACITY = object()
+
+
+def render_pending_feed_notice():
+    """Show a carried import-feed failure once, after the post-Continue rerun.
+
+    The source-import Continue handler ends in st.rerun(), which discards a
+    transient st.info. Unsaved capacity rows are genuine content loss, so the
+    handler carries the failure in session state and this render surfaces it
+    exactly once as a warning.
+    """
+    notice = st.session_state.pop("report_capacity_feed_notice", None)
+    if notice:
+        st.warning(notice)
 
 
 def render_capacity_scope(profile, block, state=_LOAD_SHARED_CAPACITY):
@@ -491,8 +507,10 @@ def _render_capacity_source(draft, block, prefix, field, context, state):
                 st.info("The contract data is saved. Your existing report's edited capacity content has been kept.")
             st.success(f"Capacity saved for {site_count} sites. Other sites can now reuse their tables.")
         except library.RevisionConflict as exc:
-            st.warning(str(exc))
-            st.session_state[prefix + "_capacity_conflict"] = True
+            # Remove the stale Apply action in the same interaction, retaining
+            # the uploaded grid and the conflict message for the review screen.
+            st.session_state[prefix + "_capacity_conflict"] = str(exc) or True
+            st.rerun()
         except (ValueError, OSError) as exc:
             st.warning(str(exc))
     _reload_conflict(prefix, profile, tables)

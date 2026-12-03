@@ -165,7 +165,7 @@ pricing, template instructions, unreviewed new pictures or AI wording, and
 stale-month warnings. Blank sections are allowed. No blanket standing-information
 confirmation is required.
 
-**Generate DOCX and PDF** also saves a report version. Aim for files under 15 MB.
+**Generate DOCX and PDF** also saves a report version. There is no size limit; actual sizes appear after creation.
 If PDF conversion fails, the completed DOCX remains available. The tool does not
 send email.
 

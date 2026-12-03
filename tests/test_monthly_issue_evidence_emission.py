@@ -146,7 +146,11 @@ def test_missing_original_unreviewed_page_and_price_caption_refuse_without_loss(
     # The first render creates cached print rasters. Removing the original
     # must still refuse the next render, not silently reuse those derivatives.
     assert len(_paragraphs(_build_docx(draft))[0].inline_shapes) == 6
-    sources._path(draft.profile, first.sha256, first.suffix).unlink()
+    # Remove every durable copy (manual, import-retained, and pooled) so the
+    # render faces a truly absent original.
+    for candidate in sources._original_candidates(draft.profile, first.sha256, first.suffix):
+        if candidate.exists():
+            candidate.unlink()
     with pytest.raises(ValueError, match="unavailable"):
         _build_docx(draft)
     assert sources.source_bytes(draft.profile, second) == originals["beta.pdf"]

@@ -1,5 +1,6 @@
 """One source manager, with direct re-entry for specific file problems."""
 from dataclasses import replace
+from app.monthly_report_source_choice_labels import source_choice_labels
 
 import streamlit as st
 
@@ -246,7 +247,7 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
             if st.session_state[selection_key] not in ordered:
                 st.session_state[selection_key] = ids[0]
             requested = st.selectbox("File to review", ids,
-                format_func=lambda identity: ordered[identity].filename, key=selection_key)
+                format_func=source_choice_labels({identity: source.filename for identity, source in ordered.items()}).get, key=selection_key)
             # Every retained file has its own actionable card, but all edits
             # continue through the one mounted native form and page workspace.
             # The Edit callback changes only the existing file selector; the

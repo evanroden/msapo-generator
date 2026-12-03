@@ -12,7 +12,7 @@ from app import monthly_report_sources as sources
 from app.monthly_report_content_policy import page_fingerprint, page_status, page_allowed
 from app.monthly_report_model import used_block_keys
 from app.monthly_report_source_readiness import (
-    _INFORMATIONAL_NOTICES, unresolved_reading_notices,
+    _INFORMATIONAL_NOTICES, _retained_item_notice, gating_reading_notices,
 )
 from app.monthly_report_source_scope import _covered_use, _source_id, source_uses
 
@@ -349,9 +349,9 @@ def source_manifest(draft, source, content=None):
             "Exact cited fact in accepted text." if match else
             "Extracted fact has no exact accepted report destination.")
 
-    remaining = Counter(unresolved_reading_notices(source))
+    remaining = Counter(gating_reading_notices(draft.profile, source))
     for index, notice in enumerate(source.notices, 1):
-        if notice in _INFORMATIONAL_NOTICES:
+        if notice in _INFORMATIONAL_NOTICES or _retained_item_notice(notice):
             state, reason = "not_relevant", "Informational reader description."
         elif remaining[notice]:
             remaining[notice] -= 1

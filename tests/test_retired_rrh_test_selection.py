@@ -1,4 +1,4 @@
-"""Exact retired test identity is hidden, with deliberate non-destructive access."""
+"""Exact retired test identity never appears in site selection; saved profile intact."""
 from dataclasses import replace
 from app import monthly_report_library as library
 from app.contracts import RRH_CONTRACT
@@ -9,7 +9,7 @@ KEY = 'rrh-tester-ux-review-2026-10-09'
 TITLE = 'RRH Tester – UX Review 2026-10-09'
 
 
-def test_retired_site_is_hidden_until_requested_and_saved_profile_unchanged(monkeypatch, tmp_path):
+def test_retired_site_never_appears_and_saved_profile_unchanged(monkeypatch, tmp_path):
     monthly(monkeypatch, tmp_path, saved=False)
     profile = replace(synthetic_profiles()[0], contract=RRH_CONTRACT, key=KEY,
                       title=TITLE, facilities=(Facility(KEY, TITLE),))
@@ -18,16 +18,12 @@ def test_retired_site_is_hidden_until_requested_and_saved_profile_unchanged(monk
     app = monthly(monkeypatch, tmp_path, saved=False)
     assert not app.exception
     assert not any(item.key and item.key.endswith('_' + KEY) for item in app.checkbox)
-    show = next(item for item in app.checkbox if item.label == 'Show the retired RRH test site')
-    show.check().run()
+    assert not any(item.label == 'Show the retired RRH test site' for item in app.checkbox)
+    assert not any('Retired test reports' in item.label for item in app.expander)
+    app.run()
     assert not app.exception
-    assert any(item.key and item.key.endswith('_' + KEY) and not item.value for item in app.checkbox)
-    next(item for item in app.checkbox if item.key and item.key.endswith('_' + KEY)).check().run()
-    assert not app.exception
-    assert any('Site: ' + TITLE in item.value.replace(chr(92), '') for item in app.caption)
-    assert library.load_profile(RRH_CONTRACT, KEY) == before
-    next(item for item in app.checkbox if item.label == 'Show the retired RRH test site').uncheck().run()
     assert not any(item.key and item.key.endswith('_' + KEY) for item in app.checkbox)
+    assert not any('Site: ' + TITLE in item.value.replace(chr(92), '') for item in app.caption)
     assert library.load_profile(RRH_CONTRACT, KEY) == before
 
 

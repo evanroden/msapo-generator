@@ -92,7 +92,7 @@ def fake_stale_stat(monkeypatch, path, visible_size):
 
     def old_size(self, *args, **kwargs):
         if self == path:
-            return SimpleNamespace(st_size=visible_size)
+            return SimpleNamespace(st_size=visible_size, st_mode=0o100644)
         return original_stat(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", old_size)
@@ -214,7 +214,11 @@ def test_real_small_docx_uses_128_mib_byte_cap_without_allocating_it(profile, mo
 
 def test_missing_source_remains_a_missing_source_not_an_empty_success(profile):
     source, path, raw = ingest_csv(profile)
-    path.unlink()
+    # An original is only missing when no durable location holds it: the
+    # sources/ copy, an import retention, and the shared object pool.
+    for copy in sources._original_candidates(profile, source.sha256, source.suffix):
+        if copy.exists():
+            copy.unlink()
     with pytest.raises(FileNotFoundError):
         sources.source_bytes(profile, source)
     assert source.sha256 == sha256(raw).hexdigest()

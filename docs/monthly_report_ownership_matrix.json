@@ -102,7 +102,7 @@
           "supports": "Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration."
         },
         {
-          "url": "https://github.com/evanroden/msapo-generator/issues/470",
+          "url": "https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7264455377",
           "kind": "owner_intake",
           "supports": "Owner decision 29 November 2026 (Q2): Tier 1 \"Branding\" is ENFRA organisation branding only. Client branding is never, ever consistent across different contracts."
         }
@@ -154,7 +154,7 @@
           "supports": "Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration."
         },
         {
-          "url": "https://github.com/evanroden/msapo-generator/issues/470",
+          "url": "https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7264455377",
           "kind": "owner_intake",
           "supports": "Owner decision 29 November 2026 (Q2): Tier 1 \"Branding\" is ENFRA organisation branding only; client branding is never, ever consistent across different contracts."
         }
@@ -213,7 +213,7 @@
           "supports": "Owner decision 28 November 2026: exact design of each section is reusable across all reports for all contracts."
         },
         {
-          "url": "https://github.com/evanroden/msapo-generator/issues/470",
+          "url": "https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7264455377",
           "kind": "owner_intake",
           "supports": "Owner decision 29 November 2026 (Q4): reports must not deviate from the planned design; asset managers may edit the downloaded final product outside the tool, and neither is explained or listed in the tool. Anyone may install a new design version; access to the tool is already regulated in Azure."
         }
@@ -270,7 +270,7 @@
           "supports": "Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration."
         },
         {
-          "url": "https://github.com/evanroden/msapo-generator/issues/470",
+          "url": "https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7264455377",
           "kind": "owner_intake",
           "supports": "Owner decision 29 November 2026: the cover photograph is generally the same for all sites in a contract \u2014 usually a picture of the administration building for the entire contract; shown once."
         }
@@ -446,7 +446,7 @@
           "supports": "Owner decision 28 November 2026: which sections should be selected is reusable across all reports for the entire contract."
         },
         {
-          "url": "https://github.com/evanroden/msapo-generator/issues/470",
+          "url": "https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7264455377",
           "kind": "owner_intake",
           "supports": "Owner decision 29 November 2026 (Q3): anyone can change the set of sections included in a report; the tool remembers which sections are included in that report going forward; the tool recognizes and implements which sections were selected or not included when the reference report is uploaded. A change does not affect other contracts' reports, other sites' reports on the same contract, or previously submitted reports."
         }
@@ -560,7 +560,7 @@
           "supports": "Requests an ownership/carryover decision record; does not approve every proposed rule or authorize migration."
         },
         {
-          "url": "https://github.com/evanroden/msapo-generator/issues/470",
+          "url": "https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7264455377",
           "kind": "owner_intake",
           "supports": "Owner decision 29 November 2026 (Q5): keep the directory refresh and narrow auto-keep paths exactly as observed under Tier 3; the report's contact matrix is not frozen once set."
         }
@@ -739,7 +739,7 @@
           "supports": "Merged #686 implements explicit contract-scoped roster publication and selective reuse; this records code behavior, not broad policy signoff."
         },
         {
-          "url": "https://github.com/evanroden/msapo-generator/issues/470",
+          "url": "https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7264455377",
           "kind": "owner_intake",
           "supports": "Owner decision 29 November 2026 (Q6): effective dates and publisher authority are not necessary. Roster and status are the same table: preferred subcontractors by work area type, with contact name, email and phone number, and a checkbox for whether ENFRA has an active MSA with them."
         }
@@ -835,7 +835,7 @@
           "supports": "Merged #684 supplies a revisioned, site-scoped approval/selection API; a user-facing master editor remains outside that PR."
         },
         {
-          "url": "https://github.com/evanroden/msapo-generator/issues/470",
+          "url": "https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7264455377",
           "kind": "owner_intake",
           "supports": "Owner decision 29 November 2026 (Q7): capital items are saved and used from the uploaded reference report. Anyone can do anything in the tool \u2014 never worry about people having \"approval\" for changes, since access to the tool is already regulated in Azure."
         }
@@ -1694,7 +1694,7 @@
     "q1_answer": "Each site has its own relevant numbers, and every report shows all of the numbers for all of the sites, with the relevant row for the relevant site highlighted (or rows, if the report includes multiple sites).",
     "new_row_anchors_verified_against": "4b74c799ac97df4dceda3e68ff7f4654ebb9edd4",
     "open_questions_carried": [],
-    "owner_decision_2026_11_29": "https://github.com/evanroden/msapo-generator/issues/470",
+    "owner_decision_2026_11_29": "https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7264455377",
     "owner_decision_2026_11_29_summary": "Cover photo is Tier 2 (contract-wide, generally the same for all sites in a contract, usually the administration building); Capital Renewal is Tier 2; the subcontractor roster and subcontractor status are the same table, Tier 3; Q2 Tier 1 Branding is ENFRA organisation branding only; Q3 anyone can change a report's section set, the tool remembers that report's set going forward, and the tool recognizes and implements the reference report's section selection on upload; Q4 reports must not deviate from the planned design and anyone may install a new design version; Q5 keep the directory refresh and narrow auto-keep paths as observed; Q6 effective dates and publisher authority are not necessary; Q7 capital items are saved and used from the uploaded reference report; Q8 worked examples use real contract and site names. Anyone can do anything in the tool, since access is already regulated in Azure. Tester and example data must not be included anywhere in the Render or Azure tool, especially in site selection boxes.",
     "q2_answer": "Tier 1 \"Branding\" is ENFRA organisation branding only; client branding is never, ever consistent across different contracts.",
     "q3_answer": "Anyone can change the set of sections included in a report; the tool remembers which sections are included in that report going forward; the tool recognizes and implements which sections were selected or not included when the reference report is uploaded. A change does not affect other contracts' reports, other sites' reports on the same contract, or previously submitted reports.",
