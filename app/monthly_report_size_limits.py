@@ -14,6 +14,6 @@ def limit_bytes(name: str, default_mb: int) -> int:
     raw = os.environ.get(name, "").strip()
     try:
         value = int(float(raw) * MB) if raw else 0
-    except ValueError:
+    except (ValueError, OverflowError):
         value = 0
     return value if value > 0 else default_mb * MB
