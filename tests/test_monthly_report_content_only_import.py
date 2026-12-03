@@ -29,7 +29,7 @@ render_section_setup(profile.contract, period, 'Synthetic Operator', _field, sta
     assert not app.exception, app.exception
     assert not any("_section_plans" in k and "_view_" in k for k in app.session_state.filtered_state)
     # The sample cover holds unreadable pictures: the cover starts on the saved design.
-    assert [r.value for r in app.radio] == ["Leave this section out"], [r.value for r in app.radio]
+    assert [r.value for r in app.radio] == ["Keep and review"], [r.value for r in app.radio]
     before = {b.key: b for b in (library.load_snapshot(profile.contract, profile.key, period) or
                                  type("S", (), {"blocks": ()})()).blocks if b.key.startswith("cover")}
     button = next(b for b in app.button if b.label == "Continue to this month’s updates")
@@ -41,6 +41,10 @@ render_section_setup(profile.contract, period, 'Synthetic Operator', _field, sta
     saved = library.load_profile(profile.contract, profile.key)
     assert saved.profile.imported_from == "", "the saved design must not be rebound to the upload"
     loaded = library.load_imported_draft(profile.contract, profile.key)
+    # The cover photograph is copied from the upload (nothing existed before the import).
+    assert not before, before
+    photo = next(b for b in loaded.blocks if b.key == "cover_photo")
+    assert len(photo.asset_hashes) == 1
     assert loaded is not None and loaded.profile.imported_from == ""
     after = {b.key: b for b in loaded.blocks if b.key.startswith("cover")}
     assert all(after.get(key) == block for key, block in before.items()), "saved cover design must be untouched"
