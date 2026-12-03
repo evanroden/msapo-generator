@@ -39,11 +39,26 @@ def organization_plan(tmp_path, count):
     return pictures, automatic_section_plans(inspection, analysis)["organization"]
 
 
-def test_two_charts_are_asked_about_not_stacked_on_the_org_chart_page(tmp_path):
+def test_two_charts_one_defaults_and_the_conflict_is_named(tmp_path):
     pictures, plan = organization_plan(tmp_path, 2)
     assert len(pictures) == 2
-    assert not set(pictures) & set(plan["selected"])
-    assert "A picture's purpose is not clear." in plan["questions"]
+    # Only the best match (document order, neither chart suggested) may
+    # default to the single-picture org chart page; the other stays
+    # unassigned, and the question names the actual conflict.
+    assert plan["destinations"].get(pictures[0]) == "org_chart"
+    assert pictures[1] not in plan["selected"]
+    assert "Two pictures are set as organization chart; choose one." in plan["questions"]
+    assert "A picture's purpose is not clear." not in plan["questions"]
+    assert not plan["approved"]
+
+
+def test_three_charts_still_default_exactly_one(tmp_path):
+    pictures, plan = organization_plan(tmp_path, 3)
+    assert len(pictures) == 3
+    defaulted = [item_id for item_id in plan["selected"] if plan["destinations"].get(item_id) == "org_chart"]
+    assert defaulted == [pictures[0]]
+    assert not set(pictures[1:]) & set(plan["selected"])
+    assert "3 pictures are set as organization chart; choose one." in plan["questions"]
     assert not plan["approved"]
 
 

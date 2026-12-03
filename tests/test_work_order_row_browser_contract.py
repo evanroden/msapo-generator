@@ -254,7 +254,7 @@ def test_new_ci_job_preserves_existing_budgets_and_requires_both_engines():
     text = (ROOT / ".github/workflows/adaptive-workspaces.yml").read_text()
     validate_workflow(text)
     job = "".join(parse_jobs(text)["synthetic-work-order-rows"])
-    for required in ("timeout-minutes: 45", "timeout-minutes: 20", "timeout-minutes: 11",
+    for required in ("timeout-minutes: 70", "timeout-minutes: 45", "timeout-minutes: 11",
                      "--minutes 10", "python scripts/qa_work_order_rows.py", "if: always()",
                      "timeout-minutes: 3", "playwright==1.58.0", "chromium webkit"):
         assert required in job

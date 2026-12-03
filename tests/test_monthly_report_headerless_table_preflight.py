@@ -44,9 +44,19 @@ def test_populated_headerless_table_blocks_create_and_keeps_source_rows():
     assert source.reference == "original:page:7"
 
 
-def test_second_headerless_table_is_identified_without_blocking_healthy_sibling():
+def test_width_matching_headerless_fragment_folds_without_blocking():
+    """A same-width headerless fragment is a continuation, not a defect (#1256)."""
     good = ReportTable(("Asset", "Status"), (("PUMP-01", "Open"),), "original:1")
-    bad = ReportTable((), (("BOILER-02", "Replace"),), "original:2")
+    continuation = ReportTable((), (("BOILER-02", "Replace"),), "original:2")
+    block = ResolvedBlock("capital_renewal", "This month", extra_tables=(good, continuation))
+    assert _missing(_draft(block)) == ()
+    assert block.extra_tables == (good, continuation)
+    assert good.rows == (("PUMP-01", "Open"),)
+
+
+def test_mismatched_headerless_table_is_identified_without_blocking_healthy_sibling():
+    good = ReportTable(("Asset", "Status"), (("PUMP-01", "Open"),), "original:1")
+    bad = ReportTable((), (("BOILER-02", "Replace", "urgent"),), "original:2")
     block = ResolvedBlock("capital_renewal", "This month", extra_tables=(good, bad))
     checks = _missing(_draft(block))
     assert len(checks) == 1
@@ -60,7 +70,13 @@ def test_reviewed_headings_restore_complete_word_output_without_rewriting_rows()
     raw = ReportTable((), (("BOILER-02", "Replace"),), "original:2")
     block = ResolvedBlock("capital_renewal", "This month",
                           text="Independent report note.", extra_tables=(good, raw))
-    assert _missing(_draft(block))
+    # A same-width headerless fragment renders folded into its header table.
+    assert _missing(_draft(block)) == ()
+    folded = Document(BytesIO(assemble_docx(
+        _draft(block), acknowledged_fingerprint=_draft(block).fingerprint)))
+    assert len(folded.tables) == 1
+    assert tuple(c.text for c in folded.tables[0].rows[1].cells) == ("PUMP-01", "Open")
+    assert tuple(c.text for c in folded.tables[0].rows[2].cells) == ("BOILER-02", "Replace")
     corrected = replace(raw, columns=("Asset", "Recommendation"))
     ready = _draft(replace(block, extra_tables=(good, corrected)))
     assert _missing(ready) == ()
@@ -95,6 +111,64 @@ def test_omitted_and_excluded_sections_keep_the_original_without_blocking():
         assert _missing(draft) == ()
         assert draft.blocks[0].extra_tables == (raw,)
     assert _missing(_draft(block))  # Re-inclusion restores the review gate.
+
+
+def test_folded_continuation_price_under_pricing_heading_blocks():
+    """A bare numeric continuation cell inherits the header table's pricing schema (#1270).
+
+    The headed table's Cost column is empty in its own rows and the headerless
+    fragment carries a bare number with no schema of its own, so per-table
+    pricing checks see no price. The renderer folds the fragment under "Cost",
+    so the folded view must be priced-checked as one table.
+    """
+    headed = ReportTable(("Asset", "Cost"), (("Pump", ""),), "original:1")
+    continuation = ReportTable((), (("Boiler", "50000"),), "original:2")
+    block = ResolvedBlock("capital_renewal", "This month",
+                          extra_tables=(headed, continuation))
+    draft = _draft(block)
+    pricing = [c for c in preflight(draft) if c.code == "pricing" and c.blocking]
+    assert pricing
+    assert _missing(draft) == ()  # The fold itself is not a headings defect.
+    with pytest.raises(ValueError, match="(?i)pricing"):
+        assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint)
+
+
+def test_folded_continuation_non_numeric_cell_still_renders():
+    """Control: a non-numeric continuation cell keeps the #1256 fold behavior."""
+    headed = ReportTable(("Asset", "Cost"), (("Pump", ""),), "original:1")
+    continuation = ReportTable((), (("Boiler", "TBD"),), "original:2")
+    block = ResolvedBlock("capital_renewal", "This month",
+                          extra_tables=(headed, continuation))
+    draft = _draft(block)
+    assert not [c for c in preflight(draft) if c.code == "pricing" and c.blocking]
+    assert _missing(draft) == ()
+    output = Document(BytesIO(assemble_docx(
+        draft, acknowledged_fingerprint=draft.fingerprint)))
+    assert len(output.tables) == 1
+    assert tuple(c.text for c in output.tables[0].rows[2].cells) == ("Boiler", "TBD")
+
+
+def test_price_free_correction_removes_folded_continuation_price_cell():
+    """Removing pricing columns must also clear the folded fragment's price cell."""
+    from app.monthly_report_content_policy import price_free_table
+    section = next(s for s in default_sections() if s.key == "capital")
+    spec = next(s for s in section.blocks if s.key == "capital_renewal")
+    headed = ReportTable(("Asset", "Cost"), (("Pump", ""),), "original:1")
+    continuation = ReportTable((), (("Boiler", "50000"),), "original:2")
+    block = ResolvedBlock("capital_renewal", "This month",
+                          extra_tables=(headed, continuation))
+    _, corrected, removed = price_free_table(spec, block)
+    assert removed == ("Cost",)
+    draft = _draft(corrected)
+    assert not [c for c in preflight(draft) if c.code == "pricing" and c.blocking]
+    output = Document(BytesIO(assemble_docx(
+        draft, acknowledged_fingerprint=draft.fingerprint)))
+    rendered = [tuple(c.text for c in row.cells)
+                for table in output.tables for row in table.rows]
+    assert ("Boiler",) in rendered
+    assert all("50000" not in cell for row in rendered for cell in row)
+    # The source tables are immutable inputs.
+    assert block.extra_tables == (headed, continuation)
 
 
 def test_wide_rows_and_pricing_remain_independent_blockers():
