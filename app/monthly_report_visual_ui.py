@@ -11,6 +11,7 @@ import streamlit as st
 from app import monthly_report_library as library
 from app.monthly_report_asset_review import pending_asset_indexes, preserve_asset_reviews
 from app.monthly_report_docx import normalize_report_image
+from app.monthly_report_cover_images import image_byte_limit
 from app.monthly_report_image_upload import image_upload_limit
 from app.monthly_report_upload_limits import uploader_limit_mib
 from app.monthly_report_editor import _signature
@@ -615,7 +616,7 @@ def edit_contacts(draft, spec, block, prefix, assets, field, *, show_preview=Tru
             upload = st.file_uploader(
                 "Replacement facility contact page",
                 type=["png", "jpg", "jpeg", "heic", "heif", "webp"],
-                max_upload_size=uploader_limit_mib(image_upload_limit()),
+                max_upload_size=uploader_limit_mib(image_byte_limit()),
                 key=p + "_page_upload",
             )
             st.caption("A replacement changes all contact-page pictures in this report. The org chart and outage procedures stay as they are.")
