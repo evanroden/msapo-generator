@@ -80,3 +80,47 @@ def test_oversized_original_is_kept(tmp_path, monkeypatch):
     monkeypatch.setattr(lib, "_qa_path_guard", lambda path: None)
     name = images.keep_original(b"original-bytes")
     assert name and (tmp_path / "originals" / name).read_bytes() == b"original-bytes"
+
+
+def _jpeg(size=(400, 300), exif_orientation=None):
+    from io import BytesIO
+    from PIL import Image
+    out = BytesIO()
+    image = Image.new("RGB", size, (200, 30, 30))
+    exif = Image.Exif()
+    if exif_orientation:
+        exif[0x0112] = exif_orientation
+    image.save(out, "JPEG", exif=exif)
+    return out.getvalue()
+
+
+def test_shrink_applies_exif_orientation():
+    from io import BytesIO
+    from PIL import Image
+    shrunk = images.shrink_image(_jpeg((400, 300), 6), 10 * 1024 * 1024)
+    assert Image.open(BytesIO(shrunk)).size == (300, 400)
+
+
+def test_shrink_rejects_animated_and_huge_images(monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    frames = [Image.new("RGB", (40, 40), c) for c in ((255, 0, 0), (0, 255, 0))]
+    out = BytesIO()
+    frames[0].save(out, "WEBP", save_all=True, append_images=frames[1:], duration=50)
+    assert images.shrink_image(out.getvalue(), 1024 * 1024) is None
+    monkeypatch.setattr(images, "_MAX_PIXELS", 100)
+    assert images.shrink_image(_jpeg(), 1024 * 1024) is None
+
+
+def test_normalize_report_image_keeps_oversized_photo_original(tmp_path, monkeypatch):
+    import app.monthly_report_library as lib
+    import app.monthly_report_docx as docx
+    monkeypatch.setattr(lib, "_root", lambda: tmp_path)
+    monkeypatch.setattr(lib, "_qa_path_guard", lambda path: None)
+    monkeypatch.setattr(docx, "image_byte_limit", lambda cover_photo=False: 1000)
+    raw = _jpeg((600, 400))
+    assert len(raw) > 1000
+    docx.normalize_report_image(raw, ".jpg")
+    kept = list((tmp_path / "originals").glob("*.orig"))
+    assert len(kept) == 1 and kept[0].read_bytes() == raw
+    assert list((tmp_path / "originals" / "index").glob("*.json"))
