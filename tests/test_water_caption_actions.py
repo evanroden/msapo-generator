@@ -152,3 +152,17 @@ def test_nontext_caption_payload_is_rejected_without_mutation(monkeypatch, tmp_p
     request = _request(content, block, "review", 42)
     with pytest.raises(ValueError, match="could not be recovered"):
         apply_page_request((content,), {block.key: block}, request)
+
+
+@pytest.mark.parametrize('caption', ['Native saved caption', ''])
+def test_included_caption_native_default_matches_current_key_without_new_identity(monkeypatch, tmp_path, caption):
+    """The real browser remount oracle is qa_source_caption_remount.py."""
+    app = _included_editor(monkeypatch, tmp_path)
+    editor = next(w for w in app.text_input if w.label == 'Page caption')
+    identity = editor.proto.id
+    editor.set_value(caption).run()
+    editor = next(w for w in app.text_input if w.label == 'Page caption')
+    assert editor.proto.default == caption
+    assert editor.proto.id == identity
+    assert editor.value == caption
+    assert app.session_state['test_blocks']['water_reports'].asset_captions == (caption,)

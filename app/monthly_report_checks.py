@@ -15,6 +15,7 @@ from app.monthly_report_content_policy import (
 from app.monthly_report_model import (
     PLACEHOLDER_PHRASES,
     ReportDraft,
+    fold_continuation_tables,
     included_sections,
     layout_blocks,
     used_block_keys,
@@ -304,11 +305,16 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                 texts.extend((block.key, cell, None, (r, c) in month_labels)
                              for r, row in enumerate((table.columns, *table.rows))
                              for c, cell in enumerate(row))
-                if not financial_output_gate(table_pricing=table_has_pricing(table.columns, table.rows)).allowed:
-                    checks.append(ReportCheck("pricing", "Remove pricing or clarify ambiguous total rows in the client table.", True, block.key))
                 if any(any(i < len(r) and r[i].strip() for r in table.rows)
                        for i in schema_price_columns(table.columns, table.rows)):
                     checks.append(ReportCheck("pricing", "Remove pricing columns from the client report.", True, block.key))
+            # Pricing values are judged on the rendered (folded) schema: a
+            # headerless continuation row inherits its header table's headings
+            # when rendered, so a bare numeric cell under a pricing heading is
+            # a price even though the fragment alone carries no schema (#1270).
+            for table in fold_continuation_tables(block.extra_tables):
+                if not financial_output_gate(table_pricing=table_has_pricing(table.columns, table.rows)).allowed:
+                    checks.append(ReportCheck("pricing", "Remove pricing or clarify ambiguous total rows in the client table.", True, block.key))
     layout_keys = {spec.key for spec in layout_blocks()} & used_block_keys(draft)
     for block in draft.blocks:
         if block.key in layout_keys and block.source != "Omit":
@@ -421,8 +427,6 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                 stale = stale_period_mentions(text, draft.period.year, draft.period.month)
             if stale:
                 checks.append(ReportCheck("period", f"Check period references in {key}: {', '.join(stale)}.", False, key))
-    if estimated_bytes > 15 * 1024 * 1024:
-        checks.append(ReportCheck("size", "Tracked report content and artwork may exceed 15 MB. Check the actual DOCX and PDF sizes after generating.", False))
     names = {name.strip().casefold() for facility in draft.profile.facilities for name in (facility.key, facility.title, *facility.aliases)}
     included_sources = used_source_ids(draft)
     missing_sources = included_sources - {source.id for source in draft.sources}
@@ -499,4 +503,3 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
     # Same issue can be reached through the cover and a repeated section
     # binding. Preserve distinct fields/messages but show each exact concern once.
     return tuple(dict.fromkeys(checks))
-

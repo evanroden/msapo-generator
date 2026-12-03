@@ -76,8 +76,8 @@ def test_geometry_job_is_separate_mandatory_and_bounded():
     from pathlib import Path
     workflow = Path('.github/workflows/adaptive-workspaces.yml').read_text()
     job = workflow.split('\n  monthly-site-geometry:\n', 1)[1]
-    assert 'timeout-minutes: 40\n' in job
-    assert 'timeout-minutes: 20\n' in job
+    assert 'timeout-minutes: 65\n' in job
+    assert 'timeout-minutes: 45\n' in job
     assert 'timeout-minutes: 11\n' in job
     assert "ci_native_test_budget.py --minutes 10 <<'NATIVE_TEST'" in job
     assert 'python scripts/qa_monthly_site_geometry.py' in job
