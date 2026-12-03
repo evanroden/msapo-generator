@@ -210,7 +210,7 @@ def accepted_thermal_capacity_tables(plans):
 
 def _section_card(section, path, inspection, period, prefix, field, plans, first, *, cover_photo_ids=(),
                   cover_design_available=False, source_name="Uploaded Word report", source_view=None, profile=None,
-                  independent_template=False, native_art_size_limited=False):
+                  independent_template=False, native_art_size_limited=False, content_only=False):
     p = prefix + "_section_" + section.key
     old = plans.get(section.key, {})
     if section.key == "other":
@@ -533,12 +533,19 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                             st.warning(f"Cover artwork {number} could not be displayed; it remains in the original Word file.")
                     if len(unknown) > 4:
                         st.caption(f"{len(unknown) - 4} more unassigned cover images remain in this original.")
-                    blocking.append(
-                        "Cover artwork 1" + (f" and {len(unknown) - 1} more images have" if len(unknown) > 1 else " has") +
-                        " no confirmed photograph or logo role. Repair it in the original Word "
-                        "file and upload it again. " + cover_recovery +
-                        " These images will not be silently dropped or assigned a guessed role."
-                    )
+                    if content_only:
+                        # The saved design supplies the cover page; its logos come from the
+                        # logo library. Only the identified cover photograph is copied.
+                        plan["cover_art_left_behind"] = True
+                        st.caption("Other cover artwork in this upload is left behind; it stays in the original. "
+                                   "The cover design and logos come from this report.")
+                    else:
+                        blocking.append(
+                            "Cover artwork 1" + (f" and {len(unknown) - 1} more images have" if len(unknown) > 1 else " has") +
+                            " no confirmed photograph or logo role. Repair it in the original Word "
+                            "file and upload it again. " + cover_recovery +
+                            " These images will not be silently dropped or assigned a guessed role."
+                        )
             if action == actions[1] and section.key != "other":
                 _replacement_pictures(section, p, plan)
             elif plan["new_assets"]:
@@ -571,7 +578,12 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                                  or plan.get("new_assets"))
                 plan["unsupported_reviewed"] = preserved
                 if not preserved:
-                    if section.key == "cover":
+                    if section.key == "cover" and content_only:
+                        plan["cover_art_left_behind"] = True
+                        plan["unsupported_reviewed"] = True
+                        st.caption("Old cover wording and contents drawings are left behind; they stay in the original. "
+                                   "The cover design comes from this report.")
+                    elif section.key == "cover":
                         unread = tuple(i for i in section.items if i.kind == "unsupported")
                         if native_art_size_limited:
                             blocking.append(
@@ -1297,17 +1309,6 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     st.session_state[p + "_cover_before_identical_reuse"] = original_cover_plan
                 else:
                     st.session_state.pop(p + "_cover_before_identical_reuse", None)
-        if content_only and "cover" in seed:
-            from app.monthly_report_start_import import unresolved_cover_artwork
-            cover_items = next((section.items for section in section_reviews(inspection)
-                                if section.key == "cover"), ())
-            if (any(item.kind == "unsupported" for item in cover_items)
-                    or unresolved_cover_artwork(cover_items)):
-                # Unreadable cover artwork cannot be certified, and a content
-                # import must not replace the saved design. Keep the saved
-                # cover design; the manager can still change this choice.
-                seed["cover"] = dict(seed["cover"], action="Leave this section out",
-                                     omit=True, approved=True, questions=[])
         st.session_state[p + "_section_plans"] = seed
         st.session_state[p + "_analysis_signature"] = seed_signature
     intent = "Automatic starting report"
@@ -1518,7 +1519,7 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                           independent_template=bool(fallback_template),
                           native_art_size_limited=native_art_size_limited,
                           source_name=upload.name if upload is not None else "Saved original Word report",
-                          source_view=source_view, profile=candidate)
+                          source_view=source_view, profile=candidate, content_only=content_only)
     with st.expander("Review what will be carried across (optional)", key=p + "_check_import", on_change="rerun") as details:
         if details.open:
             from app.monthly_report_carryover_summary import render_carryover_summary
