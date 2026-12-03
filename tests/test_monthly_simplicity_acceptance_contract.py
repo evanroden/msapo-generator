@@ -16,7 +16,7 @@ def test_new_gate_runs_on_every_pr_without_weakening_existing_gates():
     assert "paths:" not in workflow and "workflow_dispatch:" not in workflow
     assert "permissions:\n  contents: read" in workflow
     assert "jobs:\n  monthly-simplicity:" in workflow
-    assert "timeout-minutes: 35" in workflow
+    assert "timeout-minutes: 60" in workflow
     assert "continue-on-error" not in workflow and "|| true" not in workflow
     assert "requirements-dev.lock playwright==1.58.0" in workflow
     assert "patch_streamlit_frontend.py" in workflow and "patch_streamlit_date_input.py" in workflow

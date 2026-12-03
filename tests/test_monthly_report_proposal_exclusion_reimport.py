@@ -1,13 +1,16 @@
 """A73 synthetic source-table decisions, privacy and exclusion replay."""
 from dataclasses import asdict, replace
+import csv
+import io
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from app import monthly_report_library as library
 from app.monthly_report_followups import seed_followups
 from app.monthly_report_model import (
-    ReportDraft, ReportPeriod, ReportTable, ResolvedBlock,
+    BlockSpec, ColumnSpec, ReportDraft, ReportPeriod, ReportTable, ResolvedBlock,
     default_sections, synthetic_profiles,
 )
 from app.monthly_report_setup import new_month_draft
@@ -26,12 +29,37 @@ ROWS = (
     ("P-4", "Synthetic Airflow", "Replace damper", "Declined", "$4,444", "$40", "$4,444"),
     ("P-5", "Synthetic Controls", "Investigate controls", "Awaiting review", "$5,555", "$50", "$5,555"),
 )
+DESIGN_COLUMNS = ("Project Number", "Facility", "Vendor", "Work Description", "Status", "Technical Notes")
 
 
 def initial_draft():
     section = next(s for s in default_sections() if s.key == "proposals")
     block = ResolvedBlock("proposals", "This month",
                           extra_tables=(ReportTable(COLUMNS, ROWS, reference="synthetic:table"),))
+    return ReportDraft(synthetic_profiles()[0], SEPTEMBER, "Synthetic Reviewer", (section,), (block,))
+
+
+def _csv_mapped_rows(rows):
+    """Drive the served CSV path: CSV text -> source table -> mapped design rows."""
+    from app.monthly_report_sources import _csv_table
+    from app.monthly_report_structured_uploads import mapped_rows
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(COLUMNS)
+    writer.writerows(rows)
+    table = _csv_table(buffer.getvalue())
+    return mapped_rows(SimpleNamespace(tables=(table,)), "proposals", DESIGN_COLUMNS)
+
+
+def _csv_draft(rows):
+    """A proposals draft whose block rows come from the CSV "Add proposal file"
+    path: the six-column selected design ("Project Number", ...) as the section
+    spec, with rows mapped from the CSV source table."""
+    section = next(s for s in default_sections() if s.key == "proposals")
+    spec = BlockSpec("proposals", "table", columns=tuple(
+        ColumnSpec(f"qa-{i}", heading) for i, heading in enumerate(DESIGN_COLUMNS)))
+    section = replace(section, blocks=(spec,))
+    block = ResolvedBlock("proposals", "This month", rows=_csv_mapped_rows(rows))
     return ReportDraft(synthetic_profiles()[0], SEPTEMBER, "Synthetic Reviewer", (section,), (block,))
 
 
@@ -115,6 +143,57 @@ def test_changed_source_row_is_flagged_not_duplicated_on_reimport(tmp_path, monk
     changed_rows = (ROWS[0], ROWS[1], changed_row, ROWS[3], ROWS[4])
     changed_block = replace(reopened.blocks[0],
                             extra_tables=(ReportTable(COLUMNS, changed_rows, reference="synthetic:table"),))
+    following = new_month_draft(replace(reopened, blocks=(changed_block,)), NOVEMBER)
+    # One physical row, one item: the changed row must not duplicate.
+    assert len(following.follow_ups) == len(ROWS)
+    p3 = [item for item in following.follow_ups if "P-3" in item.text]
+    assert len(p3) == 1
+    stale, = p3
+    assert problems(stale, following)
+    assert "Review note: retain bracket" in stale.text
+    assert stale.evidence_note == "Operator confirmed revised status"
+    if change == "scope":
+        # The refreshed wording replaces the stale scope; the old scope must
+        # not print alongside the new one.
+        assert "Replace damper and motor" in stale.text
+        assert "Replace damper; " not in stale.text
+
+
+@pytest.mark.parametrize("change", ["scope", "status"])
+def test_csv_changed_source_row_is_flagged_not_duplicated_on_reimport(tmp_path, monkeypatch, change):
+    """#1170 verdict #5 Part C: the CSV "Add proposal file" path must re-key a
+    changed row by its Proposal ID exactly like the native-table path.
+
+    The CSV's "Proposal ID" column fills the design's "Project Number" column,
+    so the seeded item text carries the ID and seed_followups pairs the changed
+    row with the saved item instead of minting a second item for one proposal.
+    """
+    from app.monthly_report_followups import confirmation, problems
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "data"))
+    prior = _csv_draft(ROWS)
+    current = new_month_draft(prior, OCTOBER)
+    assert [item.status for item in current.follow_ups] == [
+        "not_confirmed", "approved", "pending", "declined", "not_confirmed",
+    ]
+    assert all("Project Number: P-" in item.text for item in current.follow_ups)
+    changed = tuple(
+        replace(item, text=item.text + "; Review note: retain bracket",
+                status="on_hold", evidence_note="Operator confirmed revised status",
+                reviewed_fingerprint=confirmation(item, OCTOBER))
+        if index == 2 else replace(item, reviewed_fingerprint=confirmation(item, OCTOBER))
+        for index, item in enumerate(current.follow_ups)
+    )
+    current = replace(current, follow_ups=changed)
+    library.save_snapshot(current, expected_revision=0)
+    reopened = library.load_snapshot(current.profile.contract, current.profile.key, current.period).draft
+    if change == "scope":
+        changed_row = ("P-3", "Synthetic Airflow", "Replace damper and motor",
+                       "Pending", "$3,333", "$30", "$3,333")
+    else:
+        changed_row = ("P-3", "Synthetic Airflow", "Replace damper",
+                       "Declined", "$3,333", "$30", "$3,333")
+    changed_rows = (ROWS[0], ROWS[1], changed_row, ROWS[3], ROWS[4])
+    changed_block = replace(reopened.blocks[0], rows=_csv_mapped_rows(changed_rows))
     following = new_month_draft(replace(reopened, blocks=(changed_block,)), NOVEMBER)
     # One physical row, one item: the changed row must not duplicate.
     assert len(following.follow_ups) == len(ROWS)

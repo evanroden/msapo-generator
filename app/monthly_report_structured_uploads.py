@@ -41,6 +41,19 @@ PREFERRED_HEADINGS = {
 }
 
 
+_DESIGN_FIELD_ALIASES = {
+    # The report design's identifier column and a source's identifier column
+    # can use different names for the same proposal number ("Project Number"
+    # in the selected design, "Proposal ID" in a vendor CSV). An exact header
+    # still wins over an alias; the alias only fills a column that would
+    # otherwise stay blank for the operator to review. Titles are normalized
+    # the same way as in mapped_rows ("Proposal #" collapses to "proposal",
+    # which is not an identifier, so it is deliberately not listed here).
+    "project number": ("proposal id", "proposal number", "proposal no", "project no"),
+    "proposal id": ("project number", "project no"),
+}
+
+
 def _heading_score(destination_column, heading):
     """Prefer explicit descriptions over weak project/proposal/work aliases."""
     normalized = " ".join(re.findall(r"[a-z0-9]+", str(heading).casefold()))
@@ -177,6 +190,10 @@ def mapped_rows(content, destination, table_columns=None):
                     score = _heading_score(semantic, header)
                 else:
                     score = 100 if source_title == target else 0
+                    if score == 0:
+                        # An identifier column can be headed differently in
+                        # the design and in the source; see _DESIGN_FIELD_ALIASES.
+                        score = 90 if source_title in _DESIGN_FIELD_ALIASES.get(target, ()) else 0
                 if score > 0:
                     scored.append((-score, index))
             indexes.append(min(scored)[1] if scored else None)
