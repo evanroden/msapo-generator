@@ -43,6 +43,13 @@ def _slot(**_kwargs):
     yield
 
 
+def test_pdf_estimator_refuses_an_oversized_raster_header(tmp_path):
+    path = tmp_path / "synthetic.docx"
+    path.write_bytes(_oversized_header_docx())
+    with pytest.raises(renderer._PDFMemoryBudget):
+        renderer._pdf_decoded_image_budget(path)
+
+
 def test_oversized_raster_header_is_refused_before_pdf_backend(monkeypatch, tmp_path):
     path = tmp_path / "synthetic.docx"
     original = _oversized_header_docx()

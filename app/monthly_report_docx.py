@@ -1034,8 +1034,12 @@ def _pdf_decoded_image_budget(path):
                         # Writer can keep an input raster and conversion copy
                         # live together; animations may contain multiple frames.
                         total += 8 * width * height * frames
-            except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError,
-                    Image.DecompressionBombError):
+            except Image.DecompressionBombError as exc:
+                # A rejected raster header is not an unknown vector: treating
+                # its small compressed size as a working-set estimate would
+                # admit a potentially enormous decoded image.
+                raise _PDFMemoryBudget() from exc
+            except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError):
                 # Preserve unsupported vectors without decoding. Reserve a
                 # substantial working allowance rather than assuming zero.
                 total += max(64 * 1024 * 1024, 8 * info.file_size)
