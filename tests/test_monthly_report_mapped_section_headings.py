@@ -68,3 +68,20 @@ def test_edited_away_unknown_headings_do_not_return_in_native_output(monkeypatch
     assert "UTILITY CHEMISTRY REVIEW" not in text
     assert "OTHER OPERATING NOTES" not in text
     assert text.count("Synthetic water treatment and operating checks were completed.") == 1
+
+
+def test_mapping_a_partial_source_does_not_infer_other_sections_were_omitted(monkeypatch, tmp_path):
+    source = _unrecognized_water_reference(tmp_path)
+    document = Document(source)
+    for paragraph in tuple(document.paragraphs):
+        if paragraph.text in {"4 MBCx Reports", "Synthetic commissioning status is retained for layout coverage."}:
+            paragraph._element.getparent().remove(paragraph._element)
+    document.save(source)
+
+    app = _start_unrecognized_water(monkeypatch, tmp_path, source)
+    next(c for c in app.selectbox if c.label == "Where should this content appear?").set_value("water").run()
+    draft = _save(app)
+
+    assert next(section for section in draft.sections if section.key == "water").included
+    assert next(section for section in draft.sections if section.key == "mbcx").included
+    assert "mbcx" not in draft.omitted_sections
