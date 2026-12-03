@@ -366,8 +366,18 @@ def exercise(browser_type, name):
         exercise_text_edits(page)
         expect(page.get_by_role("textbox", name="Activity summary", exact=True)).to_have_value(activity)
         export_and_check(page, "restored-native-text")
-        if os.environ.get("MSAPO_QA_ACTIVITY_PAIR") == "1":
-            exercise_activity_pair(page)
+        # Temporary selector for the diagnostic draft. Remove this selector
+        # before integrating the probe into the normal synthetic suite.
+        draft_ci = (os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+                    and os.environ.get("GITHUB_HEAD_REF") == "test/1240-activity-recovery-probe")
+        if os.environ.get("MSAPO_QA_ACTIVITY_PAIR") == "1" or draft_ci:
+            try:
+                exercise_activity_pair(page)
+            finally:
+                summary = [{key: value for key, value in row.items()
+                            if key in {"arm", "warning", "recovery", "second_durable_after_reload"}}
+                           for row in live.EVIDENCE.get("activity_pair", [])]
+                print("Synthetic Activity pair: " + json.dumps(summary), flush=True)
         expect(page.get_by_text("Monthly DOM blocked external attempts: 0", exact=True)).to_be_visible()
         live.checkpoint("no external browser requests", not attempts)
         live.screenshot(page, "final-synthetic-output")
