@@ -14,6 +14,7 @@ from app.monthly_report_size_limits import limit_bytes
 # re-encoded to fit the 30 MiB storage cap before it is kept.
 MAX_REPORT_IMAGE_UPLOAD_BYTES = limit_bytes("MSAPO_MAX_REPORT_IMAGE_MB", 100)
 _SHRINK_MIN_EDGE = 2000
+_MAX_PIXELS = 40_000_000  # keeps decode memory bounded on a 512 MB host
 
 
 def image_upload_limit(*, cover_photo: bool = False) -> int:
@@ -33,11 +34,16 @@ def shrink_image(raw: bytes, limit: int) -> bytes | None:
         with Image.open(BytesIO(raw)) as image:
             if image.format not in ("JPEG", "PNG", "TIFF", "BMP", "WEBP"):
                 return None
+            if getattr(image, "n_frames", 1) > 1:
+                return None  # animated: a static re-encode would drop frames
+            if image.width * image.height > _MAX_PIXELS:
+                return None
             if "A" in image.getbands() or (image.mode in ("P", "LA", "PA") and "transparency" in image.info):
                 return None
             if image.format == "JPEG":
                 image.draft("RGB", (max(image.width // 2, _SHRINK_MIN_EDGE), max(image.height // 2, _SHRINK_MIN_EDGE)))
-            work = image.convert("RGB")
+            from PIL import ImageOps
+            work = ImageOps.exif_transpose(image).convert("RGB")
         edge = max(work.size)
         while True:
             out = BytesIO()
@@ -53,12 +59,17 @@ def shrink_image(raw: bytes, limit: int) -> bytes | None:
 
 
 def keep_original(raw: bytes) -> str | None:
-    """Keep the uploaded original, content-addressed, beside the library. Returns its name."""
-    import hashlib
+    """Keep an oversized original, content-addressed, with an index line. Returns its name."""
+    import hashlib, json, time
     try:
         from app.monthly_report_library import _atomic_write, _root
         name = hashlib.sha256(raw).hexdigest() + ".orig"
-        _atomic_write(_root() / "originals" / name, raw)
+        target = _root() / "originals" / name
+        if not target.exists():
+            _atomic_write(target, raw)
+            entry = {"original": name, "bytes": len(raw), "saved_at": int(time.time())}
+            index = _root() / "originals" / "index" / (name + ".json")
+            _atomic_write(index, json.dumps(entry, sort_keys=True).encode())
         return name
     except Exception:
         return None
@@ -77,6 +88,7 @@ def read_photo_upload(upload) -> bytes:
         original = bytes(upload.getvalue())
         shrunk = shrink_image(original, limit)
         if shrunk is None or keep_original(original) is None:
-            return read_picture_upload(upload)
+            raise ValueError("This image is over the 30 MiB storage cap and could not be reduced safely. "
+                             "Export a smaller copy; your current artwork is unchanged.")
         return shrunk
     return read_picture_upload(upload)
