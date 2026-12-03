@@ -120,11 +120,14 @@ def _proposal_identity(text):
     """The stable source identity of a proposal row, if it carries one.
 
     A Proposal ID survives a scope or status change, so it pairs a changed
-    source row with the saved item it replaces; wording alone cannot.
+    source row with the saved item it replaces; wording alone cannot. The
+    identifier column is headed "Proposal ID" in a native source table and
+    "Project Number" in the selected report design; both spellings name the
+    same proposal number.
     """
     for part in re.split(r";\s*|\n", text or ""):
         label, _, value = part.partition(":")
-        if label.strip().casefold() == "proposal id" and value.strip():
+        if label.strip().casefold() in {"proposal id", "project number"} and value.strip():
             return value.strip()
     return ""
 

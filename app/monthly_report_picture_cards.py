@@ -141,6 +141,9 @@ def review_pictures(images, section, path, prefix, scope, field, old, plan, bloc
         review_cover_gallery(images, path, prefix, old, plan)
         return
     options = picture_options(section, allow_branding=allow_branding)
+    # Placeholder radio value for a picture whose default role was already
+    # taken: it must be deliberately resolved, and it blocks approval below.
+    PENDING = "pending_review"
     from app.monthly_report_model import known_sections
     # A full-page picture slot (org chart, each workflow, contact matrix)
     # holds one picture; two choices there would print on the same page.
@@ -150,14 +153,18 @@ def review_pictures(images, section, path, prefix, scope, field, old, plan, bloc
     # Choices are copied into the section plan before widgets disappear on a
     # page change. A new widget is restored from this durable session plan.
     choices = {}
+    restored = {}
     for item in images:
         previous = old.get("destinations", {}).get(item.id)
+        is_restored = False
         if "picture_roles" in old:
             selected = old["picture_roles"].get(item.id, "")
+            is_restored = True
         elif "picture_choices" in old and item.id not in old["picture_choices"]:
             selected = ""
         elif previous:
             selected = previous
+            is_restored = True
         elif small_artwork(item):
             selected = ""
         elif item.suggested_slot in options and (item.suggested_slot not in single or
@@ -165,7 +172,30 @@ def review_pictures(images, section, path, prefix, scope, field, old, plan, bloc
             selected = item.suggested_slot
         else:
             selected = "" if section == "cover" else "org_chart" if section == "organization" else "keep"
-        choices[item.id] = selected if selected in options else ""
+        restored[item.id] = is_restored
+        choices[item.id] = selected if (selected in options or selected == PENDING) else ""
+    # Defaults never violate the one-picture-per-page rule: the best picture
+    # keeps each single-use role. A displaced picture starts as an explicit
+    # not-reviewed-yet placeholder, never as a silent "Leave out": the section
+    # stays blocked below until every picture gets a deliberate role or a
+    # deliberate exclusion. A duplicate that comes from a saved version keeps
+    # both saved choices visible instead; the blocking validation then asks
+    # the reviewer to choose just one picture.
+    used_single = {}
+    for item in images:
+        chosen = choices[item.id]
+        if chosen not in single:
+            continue
+        keeper = used_single.get(chosen)
+        if keeper is None:
+            used_single[chosen] = item.id
+        elif restored.get(item.id) and restored.get(keeper):
+            continue
+        elif restored.get(item.id):
+            choices[keeper] = PENDING
+            used_single[chosen] = item.id
+        else:
+            choices[item.id] = PENDING
     st.write("Pictures found in your report")
     st.caption(image_replacement_guidance(section))
     if section == "cover":
@@ -195,7 +225,11 @@ def review_pictures(images, section, path, prefix, scope, field, old, plan, bloc
                 if choices[item.id]:
                     blocking.append(f"Picture {index} could not be displayed. Leave it out or supply a clear replacement.")
             role_key = field(prefix + "_role_" + item.id, choices[item.id])
-            choices[item.id] = st.radio("Use this picture", list(options), format_func=options.get,
+            radio_options = list(options)
+            if st.session_state[role_key] == PENDING:
+                radio_options.append(PENDING)
+            choices[item.id] = st.radio("Use this picture", radio_options,
+                format_func=lambda value: options.get(value, "Not reviewed yet"),
                 key=role_key, horizontal=True, on_change=_choose_role,
                 args=(item.id, role_key, choices, plan, prefix, single))
             with st.expander("Help me check the date or read small text"):
@@ -208,6 +242,9 @@ def review_pictures(images, section, path, prefix, scope, field, old, plan, bloc
     plan["picture_choices"] = [identity for identity, slot in choices.items() if slot]
     for index, item in enumerate(images, 1):
         slot = choices[item.id]
+        if slot == PENDING:
+            blocking.append(f"Choose where picture {index} belongs, or leave it out.")
+            continue
         if not slot:
             continue
         plan["selected"].append(item.id)

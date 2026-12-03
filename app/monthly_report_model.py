@@ -154,6 +154,40 @@ class ReportTable:
     reference: str = ""
 
 
+def _continuation_fold(extra_tables):
+    """Fold headerless continuation fragments into their header table.
+
+    A source table split across pages is imported as one table with the
+    column header and one or more continuation tables whose rows repeat the
+    shape without repeating the header. A fragment folds into the preceding
+    folded table only when every row matches that table's width and it holds
+    real content; anything else stays separate. Source identity stays in the
+    plan and review record; only the rendered view merges. Returns the
+    folded tables and the original indices that were folded away.
+    """
+    folded = []
+    consumed = set()
+    for index, table in enumerate(extra_tables):
+        if (not table.columns and table.rows and folded
+                and all(len(row) == len(folded[-1].columns) for row in table.rows)
+                and any(cell is not None and str(cell).strip() for row in table.rows for cell in row)):
+            folded[-1] = replace(folded[-1], rows=folded[-1].rows + tuple(table.rows))
+            consumed.add(index)
+            continue
+        folded.append(table)
+    return folded, consumed
+
+
+def fold_continuation_tables(extra_tables):
+    """The renderable view of imported tables with continuations merged."""
+    return _continuation_fold(extra_tables)[0]
+
+
+def folded_continuation_indices(extra_tables):
+    """Indices of fragments a fold absorbs, so checks do not flag them."""
+    return _continuation_fold(extra_tables)[1]
+
+
 @dataclass(frozen=True)
 class BandedWorkOrderTable(ReportTable):
     # The physical master reference alone does not prove a site's identity

@@ -555,8 +555,13 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             for attr, label in (("actions", "Actions"), ("findings", "Findings"), ("recommendations", "Recommendations"),
                                 ("follow_ups", "Follow-ups"), ("out_of_limit", "Out-of-limit readings")):
                 changes[attr] = st.text_area(label, key=field(p + "_" + attr, getattr(source, attr)), height=70)
-        for notice in source.notices:
+        from app.monthly_report_source_readiness import gating_reading_notices
+        blocking_notices = gating_reading_notices(profile, source)
+        for notice in blocking_notices:
             st.warning(notice)
+        folded = len(source.notices) - len(blocking_notices)
+        if folded:
+            st.caption(f"{folded} stored reading note(s) describe normal extraction; they never block review.")
         delegated_pages = selected in section_page_owners
         if delegated_pages:
             from app.monthly_report_page_context_ui import open_report_page_task
@@ -1076,8 +1081,13 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
                 changes[attr] = st.text_input(label, key=field(p + "_" + attr, getattr(source, attr)))
             from app.monthly_report_source_scope import preserve_descriptive_scope
             source = preserve_descriptive_scope(source, replace(source, **changes), profile)
-    for notice in source.notices:
+    from app.monthly_report_source_readiness import gating_reading_notices
+    blocking_notices = gating_reading_notices(profile, source)
+    for notice in blocking_notices:
         st.warning(notice)
+    folded = len(source.notices) - len(blocking_notices)
+    if folded:
+        st.caption(f"{folded} stored reading note(s) describe normal extraction; they never block review.")
     undecided = [n for n in _undecided_pages(content, source) if (source.id, n) not in existing]
     if auto_include:
         # Once all this source's decisions are complete, an included PDF is
