@@ -35,6 +35,14 @@ def synthetic_pdf(name, pages=3, *, rotated=False):
         return document.tobytes()
 
 
+
+def remove_every_original(profile, source):
+    """An original is only missing when no durable location holds it: the
+    sources/ copy, an import retention, and the shared object pool."""
+    for copy in sources._original_candidates(profile, source.sha256, source.suffix):
+        if copy.exists():
+            copy.unlink()
+
 def setup_app(tmp_path, monkeypatch, *, missing=False):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     profile = synthetic_profiles()[0]
@@ -53,7 +61,7 @@ def setup_app(tmp_path, monkeypatch, *, missing=False):
         references=(sources.source_reference(b, 2),))
     draft = replace(draft_for(""), sources=(a, b), follow_ups=(first, second))
     if missing:
-        sources._path(profile, a.sha256, a.suffix).unlink()
+        remove_every_original(profile, a)
     app = AppTest.from_string(SCRIPT, default_timeout=20)
     app.session_state["draft"] = draft
     app.run()
@@ -143,7 +151,7 @@ def test_cached_thumbnail_cannot_hide_missing_saved_original(tmp_path, monkeypat
     app, (alpha, beta), originals = setup_app(tmp_path, monkeypatch)
     before = app.session_state["draft"]
     assert list(tmp_path.rglob("1-preview.json"))
-    sources._path(before.profile, alpha.sha256, alpha.suffix).unlink()
+    remove_every_original(before.profile, alpha)
     app.run()
     assert not app.exception
     assert any("Restore the saved original" in warning.value for warning in app.warning)

@@ -6,6 +6,7 @@ import json
 
 import streamlit as st
 
+from app.monthly_report_source_choice_labels import source_choice_labels
 from app import monthly_report_sources as sources
 from app.monthly_report_cmms import CMMSMapping, map_cmms, month_window
 from app.monthly_report_model import ReportPeriod, ReportProfile
@@ -71,20 +72,20 @@ def _sync_source_fields(source, prefix, field, *, caption_defaults=None):
                     st.session_state[key] = caption
         st.session_state[defaults_key] = dict(caption_defaults)
     previous = st.session_state.get(prefix + "_canonical_view")
-    if previous is None or previous == source:
+    if previous is not None and previous == source:
         return
     attributes = ("classification", "vendor", "work_order",
                   "actions", "findings", "recommendations", "follow_ups", "out_of_limit")
     for attr in attributes:
-        if getattr(previous, attr) != getattr(source, attr):
+        if previous is None or getattr(previous, attr) != getattr(source, attr):
             st.session_state[field(prefix + "_" + attr, getattr(source, attr))] = getattr(source, attr)
-    if previous.tags != source.tags:
+    if previous is None or previous.tags != source.tags:
         value = ", ".join(source.tags)
         st.session_state[field(prefix + "_tags", value)] = value
-    if previous.selected_pages != source.selected_pages:
+    if previous is None or previous.selected_pages != source.selected_pages:
         value = list(source.selected_pages)
         st.session_state[field(prefix + "_pages", value)] = value
-    before, after = dict(previous.captions), dict(source.captions)
+    before, after = (dict(previous.captions) if previous is not None else {}), dict(source.captions)
     for number in set(before) | set(after):
         if before.get(number) != after.get(number):
             value = after.get(number, (caption_defaults or {}).get(number, f"{source.filename} · page/item {number}"))
@@ -92,6 +93,26 @@ def _sync_source_fields(source, prefix, field, *, caption_defaults=None):
             active = st.session_state.get(prefix + "_caption_widget_keys", {}).get(number)
             if active is not None:
                 st.session_state[active] = value
+    # A caption widget can also exist with no caption in either the previous or
+    # the current source (the page was never captioned). When this view has no
+    # canonical view yet, or the canonical source changed, a blank value there
+    # is a stale value restored from an earlier task, not a delivered edit:
+    # the cloud browser keeps session state between tasks, and no operator
+    # input has been delivered through this view against the current source.
+    # Refresh it from the generated default, so the page review below does not
+    # consume the blank as a caption and erase the report's page caption.
+    # When the canonical view still matches the source, the early return above
+    # already preserved any pending input, including a deliberate blank.
+    for key in tuple(st.session_state.keys()):
+        marker = prefix + "_caption_"
+        if not key.startswith(marker) or not key[len(marker):].isdigit():
+            continue
+        number = int(key[len(marker):])
+        if number in after:
+            continue
+        value = (caption_defaults or {}).get(number, f"{source.filename} · page/item {number}")
+        if value and not st.session_state.get(key):
+            st.session_state[key] = value
 
 def _remember_delivered_source_edit(prefix, before, after):
     """Record only an edit captured by this full render, never a saved waiver."""
@@ -492,7 +513,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
         selected = next(iter(by_id))
         st.write("Reviewing " + by_id[selected].source.filename)
     else:
-        selected = st.selectbox("File to review", list(by_id), format_func=lambda v: by_id[v].source.filename, key=selection_key)
+        selected = st.selectbox("File to review", list(by_id), format_func=source_choice_labels({v: c.source.filename for v, c in by_id.items()}).get, key=selection_key)
     content, source = by_id[selected], by_id[selected].source
     p = key + "_" + selected
     # An absent source caption inherits the already attached page's caption.
@@ -534,8 +555,13 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             for attr, label in (("actions", "Actions"), ("findings", "Findings"), ("recommendations", "Recommendations"),
                                 ("follow_ups", "Follow-ups"), ("out_of_limit", "Out-of-limit readings")):
                 changes[attr] = st.text_area(label, key=field(p + "_" + attr, getattr(source, attr)), height=70)
-        for notice in source.notices:
+        from app.monthly_report_source_readiness import gating_reading_notices
+        blocking_notices = gating_reading_notices(profile, source)
+        for notice in blocking_notices:
             st.warning(notice)
+        folded = len(source.notices) - len(blocking_notices)
+        if folded:
+            st.caption(f"{folded} stored reading note(s) describe normal extraction; they never block review.")
         delegated_pages = selected in section_page_owners
         if delegated_pages:
             from app.monthly_report_page_context_ui import open_report_page_task
@@ -808,7 +834,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             if st.session_state[cmms_key] not in {c.source.id for c in cmms_contents}:
                 st.session_state[cmms_key] = cmms_contents[0].source.id
             chosen = st.selectbox("CMMS source", [c.source.id for c in cmms_contents],
-                                  format_func=lambda v: next(c.source.filename for c in cmms_contents if c.source.id == v),
+                                  format_func=source_choice_labels({c.source.id: c.source.filename for c in cmms_contents}).get,
                                   key=cmms_key)
             candidate = next(c for c in cmms_contents if c.source.id == chosen)
             _, mapped = _cmms(candidate, profile, period, key + "_cmms_" + chosen, field)
@@ -948,7 +974,11 @@ def _included_page_controls(source, page, prefix, field, blocks, preview_ok, con
                           block.source == "Omit"))[:20]
     caption_key = field(p + f"_caption_{page}_" + context, current_caption)
     st.session_state.setdefault(p + "_caption_widget_keys", {})[page] = caption_key
-    caption = st.text_input("Page caption", key=caption_key)
+    # A mirror-restored key can outlive its unmounted browser input. Supply
+    # the same value as the native default too, so remount does not paint an
+    # empty field while the server still holds the saved caption. An explicit
+    # blank and a delivered pending edit remain the keyed value.
+    caption = st.text_input("Page caption", value=st.session_state[caption_key], key=caption_key)
     if caption != current_caption:
         block, source = revise_included_page(block, source, page, "caption", caption=caption,
                                             all_sources=tuple(c.source for c in contents))
@@ -1051,8 +1081,13 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
                 changes[attr] = st.text_input(label, key=field(p + "_" + attr, getattr(source, attr)))
             from app.monthly_report_source_scope import preserve_descriptive_scope
             source = preserve_descriptive_scope(source, replace(source, **changes), profile)
-    for notice in source.notices:
+    from app.monthly_report_source_readiness import gating_reading_notices
+    blocking_notices = gating_reading_notices(profile, source)
+    for notice in blocking_notices:
         st.warning(notice)
+    folded = len(source.notices) - len(blocking_notices)
+    if folded:
+        st.caption(f"{folded} stored reading note(s) describe normal extraction; they never block review.")
     undecided = [n for n in _undecided_pages(content, source) if (source.id, n) not in existing]
     if auto_include:
         # Once all this source's decisions are complete, an included PDF is
@@ -1314,7 +1349,7 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
                 st.session_state[choice_key] = next(iter(choices))
             # Exact source identities, never filenames, select reusable originals.
             # Showing this chooser is not approval or an automatic route.
-            filenames = {identity: item.source.filename for identity, item in choices.items()}
+            filenames = source_choice_labels({identity: item.source.filename for identity, item in choices.items()})
             chosen = st.selectbox("Saved file", list(choices), format_func=filenames.get, key=choice_key)
             if st.button("Use in " + title, key=local_key + "_use_saved"):
                 bindings[chosen] = destination
@@ -1403,7 +1438,7 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
         selected = next(iter(choices))
         st.caption(choices[selected].source.filename)
     else:
-        selected = st.selectbox("File to review", list(choices), format_func=lambda v: choices[v].source.filename, key=selected_key)
+        selected = st.selectbox("File to review", list(choices), format_func=source_choice_labels({v: c.source.filename for v, c in choices.items()}).get, key=selected_key)
     if choices[selected].source.suffix == ".pdf":
         from app.monthly_report_section_uploads import preflight_whole_pdf
         try:
