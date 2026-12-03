@@ -1585,8 +1585,12 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                          if not section.appendix}
         observed_sections = {item.section for item in inspection.items
                              if item.part == "word/document.xml" and item.section in core_sections}
+        mapped_slots = {mapping.slot for mapping in mappings}
+        mapped_sections = {section.key for section in default_sections()
+                           if any(block.key in mapped_slots for block in section.blocks)}
         source_omissions = (tuple(section.key for section in default_sections()
-                                  if not section.appendix and section.key not in observed_sections)
+                                  if not section.appendix and section.key not in observed_sections
+                                  and section.key not in mapped_sections)
                             if state is None and len(observed_sections) >= len(core_sections) - 1
                             else ())
         # A starting report's section selection is evidence about this report,
