@@ -1851,8 +1851,9 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                         '<span class="epc-navigation-attention" role="status" aria-live="polite" hidden></span>'
                         '<span class="epc-section-progress" role="status" aria-live="polite">Cover</span>'
                         '<button type="button" class="epc-section-next" disabled>Next</button></span>', unsafe_allow_html=True)
-        from app.monthly_report_section_inclusion import render_section_preferences
-        section_choices = render_section_preferences(draft, prefix, field)
+        from app.monthly_report_section_inclusion import render_section_summary
+        render_section_summary(draft, prefix)
+        section_choices = {}
         with workspace_section("monthly_cover", "Cover"):
             editor_column, preview_column = workspace_columns("monthly_cover")
             with editor_column:
@@ -1914,8 +1915,11 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                 heading = f"{numbered.number}. {title}" if numbered else title
                 st.subheader(heading, anchor="report-section-" + section.key,
                              help=editor_section_heading_help(section.key))
+                from app.monthly_report_section_inclusion import render_section_inclusion
+                section_choices[section.key] = render_section_inclusion(
+                    draft, section, prefix, field)
                 if not section.included:
-                    st.caption("Not included in this report. Its content is kept; check the box to restore it.")
+                    st.caption("Not included in this report. Its content is kept; check the box above to restore it.")
                     continue
                 guidance = editor_section_guidance(section.key)
                 if guidance:
