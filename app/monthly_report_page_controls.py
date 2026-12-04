@@ -187,14 +187,108 @@ def revise_included_page(block, source, number, action, *, caption=None, all_sou
     return (approve_asset(updated, index) if action == "review" else updated), source
 
 
-def apply_page_request(contents, blocks, request, profile=None):
+def _move_included_page(contents, blocks, content, block, number, destination, caption, profile, period):
+    """Relocate one included page by explicit action; every gate re-checked.
+
+    The page keeps its caption, review receipts and selection; only its
+    section changes. Any refusal raises before a draft change is returned,
+    so the caller's draft stays exactly as it was.
+    """
+    from app import monthly_report_sources as sources
+    from app.monthly_report_auto_page_routing import route_pages
+    from app.monthly_report_section_uploads import included_pages, SECTION_UPLOADS, SOURCE_ROUTE_PREFIX
+    from app.monthly_report_setup import merge_blocks
+
+    source = content.source
+    if destination not in sources.PAGE_DESTINATIONS:
+        raise ValueError("Choose a report section to move this page to. No pages were changed.")
+    if destination == block.key:
+        raise ValueError(f"Page {number} is already in this section. No pages were changed.")
+    index = page_asset_index(block, source.id, number)
+    if index is None:
+        raise ValueError("This artwork is not mapped to one source page. Use its included-picture editor; no pages were changed.")
+    if included_pages(blocks).get((source.id, number), set()) != {block.key}:
+        raise ValueError("This page has conflicting ownership in more than one section. Review its placement before moving it; no pages were changed.")
+    moved_hash = block.asset_hashes[index]
+    for other_key, other in blocks.items():
+        # Provenance alone can miss a duplicated picture whose copy carries
+        # the page reference without provenance; the same image bytes backed
+        # by this page's reference in another section is also a conflict.
+        if (other_key != block.key and other_key in sources.PAGE_DESTINATIONS
+                and moved_hash in other.asset_hashes
+                and any(page_identity(ref) == (source.id, number) for ref in other.references)):
+            raise ValueError("This page has conflicting ownership in more than one section. Review its placement before moving it; no pages were changed.")
+    target = blocks.get(destination)
+    if target is not None and target.source == "Omit" and (
+            retained_page_section_omission(target) or target.asset_hashes or target.text.strip()
+            or target.rows or target.extra_tables or target.ai_paragraphs or target.org_nodes
+            or any(c.strip() for c in target.asset_captions)):
+        raise ValueError("That section is left out of this report with retained content. Include that section first, then move the page; no pages were changed.")
+    # The human caption travels with the page. A delivered caption edit syncs
+    # first, so the gate oracle below refuses until the new caption is
+    # reviewed, exactly like a fresh inclusion.
+    effective = caption if caption is not None else included_page_caption(block, source, number)
+    if dict(source.captions).get(number) != effective:
+        block, source = revise_included_page(block, source, number, "caption", caption=effective,
+                                             all_sources=tuple(c.source for c in contents),
+                                             profile=profile)
+        index = page_asset_index(block, source.id, number)
+        if index is None:
+            raise ValueError("This artwork is not mapped to one source page. Use its included-picture editor; no pages were changed.")
+    moved_content = replace(content, source=source)
+    routes = route_pages((moved_content,), profile, period=period,
+                         overrides={source.id: destination}, owned={})
+    route = next((r for r in routes if r.page == number), None)
+    if route is None or route.action != "ready" or route.destination != destination:
+        reason = route.reason if route is not None and route.reason else "Review this page before including it."
+        raise ValueError(f"Page {number} cannot move to the chosen section. {reason} No pages were changed.")
+    removed_context = {ref for ref in asset_context(block, index) if ref in block.references}
+    retained_context = {ref for n in range(len(block.asset_hashes)) if n != index
+                        for ref in asset_context(block, n)}
+    removed = remove_saved_picture(block, index)
+    # The moved page's own reference now belongs to the target block; a
+    # reference no remaining picture backs must not linger in the old block
+    # unless retained native content is still cited through it. Native
+    # contributions are discovered through block.references, so dropping the
+    # last citation of a source would silently orphan that content's
+    # provenance; a reference another remaining citation covers is dropped.
+    discarded = removed_context - retained_context
+    if discarded:
+        native = bool(block.text.strip() or block.rows or block.extra_tables
+                      or block.ai_paragraphs or block.org_nodes)
+        if native:
+            cited = {identity[0] for ref in removed.references if ref not in discarded
+                     if (identity := page_identity(ref)) is not None}
+            discarded = {ref for ref in discarded
+                         if not ((identity := page_identity(ref)) is not None
+                                 and identity[0] not in cited)}
+        if discarded:
+            removed = replace(removed, references=tuple(ref for ref in removed.references if ref not in discarded))
+    if block.key in SECTION_UPLOADS and not any(
+            identity == source.id for identity, _ in included_pages({block.key: removed})):
+        # The source's last page supplied the durable route after a reload.
+        route_ref = SOURCE_ROUTE_PREFIX + ":".join((block.key, source.id, source.sha256))
+        removed = replace(removed, references=tuple(dict.fromkeys((*removed.references, route_ref))))
+    prepared = sources.prepare_pages(profile, (moved_content,), ((source.id, destination, number),))
+    incoming = next(b for b in prepared if b.key == destination)
+    merged = merge_blocks(target, incoming)
+    if target is not None and target.source == "Omit":
+        # An empty left-out slot receives the page as retained content; the
+        # move never switches a deliberately omitted section back on.
+        merged = replace(merged, source="Omit")
+    updated = tuple(replace(c, source=source) if c.source.id == source.id else c for c in contents)
+    return updated, {block.key: removed, destination: merged}
+
+
+def apply_page_request(contents, blocks, request, profile=None, assets=None, period=None):
     """A stale callback never acts on a different source or newer draft page."""
     fields = ("source_id", "source_fingerprint", "block_key", "block_fingerprint", "action")
     if (not isinstance(request, dict) or any(not isinstance(request.get(k), str) for k in fields)
             or type(request.get("number")) is not int
             or ("caption" in request and not isinstance(request["caption"], str))
-            or request["action"] not in {"omit", "review", "earlier", "later", "caption"}
-            or (request.get("action") == "caption" and "caption" not in request)):
+            or request["action"] not in {"omit", "review", "earlier", "later", "caption", "move"}
+            or (request.get("action") == "caption" and "caption" not in request)
+            or (request.get("action") == "move" and not isinstance(request.get("destination"), str))):
         raise ValueError("This page action could not be recovered. Your report is unchanged; choose the page action again.")
     source_id, key, number = request["source_id"], request["block_key"], request["number"]
     matches = [c for c in contents if c.source.id == source_id]
@@ -204,6 +298,10 @@ def apply_page_request(contents, blocks, request, profile=None):
             or block.fingerprint != request["block_fingerprint"]
             or content.source.fingerprint != request["source_fingerprint"]):
         raise ValueError("This page changed after the action was opened. Your current report is unchanged; review the page again.")
+    if request["action"] == "move":
+        return _move_included_page(contents, blocks, content, block, number,
+                                   request["destination"], request.get("caption"),
+                                   profile, period)
     revised, source = revise_included_page(block, content.source, number, request["action"],
                                            caption=request.get("caption"),
                                            all_sources=tuple(c.source for c in contents),
