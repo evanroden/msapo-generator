@@ -226,9 +226,15 @@ def _move_included_page(contents, blocks, content, block, number, destination, c
         raise ValueError("That section is left out of this report with retained content. Include that section first, then move the page; no pages were changed.")
     # The human caption travels with the page. A delivered caption edit syncs
     # first, so the gate oracle below refuses until the new caption is
-    # reviewed, exactly like a fresh inclusion.
+    # reviewed, exactly like a fresh inclusion. An auto-attached page has no
+    # materialized caption entry and its receipt covers the blank
+    # fingerprint; when the effective caption is already the block's, do
+    # not materialize it into the source, or the receipt would stop
+    # matching and every such move would refuse.
     effective = caption if caption is not None else included_page_caption(block, source, number)
-    if dict(source.captions).get(number) != effective:
+    captions = dict(source.captions)
+    if captions.get(number) != effective and (
+            number in captions or effective != included_page_caption(block, source, number)):
         block, source = revise_included_page(block, source, number, "caption", caption=effective,
                                              all_sources=tuple(c.source for c in contents),
                                              profile=profile)
@@ -298,6 +304,27 @@ def apply_page_request(contents, blocks, request, profile=None, assets=None, per
             or block.fingerprint != request["block_fingerprint"]
             or content.source.fingerprint != request["source_fingerprint"]):
         raise ValueError("This page changed after the action was opened. Your current report is unchanged; review the page again.")
+    if request.get("caption") == "" and request["action"] != "caption":
+        # A blank delivery must not silently erase a caption. The live
+        # browser can deliver an empty caption-widget value when the widget
+        # remounts, even though the operator's caption is intact in the
+        # source and block; reviewing that blank (the served Step 7 loss)
+        # erases it everywhere downstream. Move, omit and reorder never
+        # clear a caption, so a blank delivered with them is treated as no
+        # caption delivery. A review honors a blank delivered from a
+        # reviewed state (the operator cleared the box and clicked Include
+        # in one submission), but not when a caption edit is already
+        # pending in the source: that blank contradicts the edited caption
+        # the operator is re-including. A genuine clear in that state first
+        # revises inline, leaving the page unreviewed with a blank source
+        # caption, so the follow-up review clears normally.
+        source = content.source
+        pending_edit = (dict(source.client_page_reviews).get(number)
+                        != page_fingerprint(source, number))
+        if included_page_caption(block, source, number) and (
+                request["action"] != "review"
+                or (pending_edit and dict(source.captions).get(number))):
+            request = {k: v for k, v in request.items() if k != "caption"}
     if request["action"] == "move":
         return _move_included_page(contents, blocks, content, block, number,
                                    request["destination"], request.get("caption"),

@@ -915,7 +915,20 @@ def _select_review_file(key, identity):
     st.session_state[key] = identity
 
 
-def _queue_page_action(key, source, block, number, action, caption_key=None, scope=None, destination_key=None):
+def _delivered_caption(delivered, rendered):
+    """Resolve a caption delivered with a page action.
+
+    An absent delivery (the caption widget is not part of this submission)
+    falls back to the caption rendered with the button, so the action
+    carries the caption the operator saw. A delivered value, including a
+    deliberate blank from clearing the box in the same submission, is
+    honored as delivered; apply_page_request guards the blank-delivery
+    loss case where it contradicts a pending caption edit.
+    """
+    return rendered if delivered is None else delivered
+
+
+def _queue_page_action(key, source, block, number, action, caption_key=None, scope=None, destination_key=None, rendered_caption=None):
     st.session_state[key] = {
         "source_id": source.id, "source_fingerprint": source.fingerprint,
         "block_key": block.key, "block_fingerprint": block.fingerprint,
@@ -924,8 +937,10 @@ def _queue_page_action(key, source, block, number, action, caption_key=None, sco
     # Streamlit installs submitted widget values before invoking callbacks.
     # Capture the delivered caption, not the prior render's source object.
     # Absence is not an intentional clear; invalid payloads fail validation.
-    if caption_key is not None and caption_key in st.session_state:
-        st.session_state[key]["caption"] = st.session_state[caption_key]
+    delivered = st.session_state[caption_key] if caption_key is not None and caption_key in st.session_state else None
+    caption = _delivered_caption(delivered, rendered_caption)
+    if caption is not None:
+        st.session_state[key]["caption"] = caption
     if destination_key is not None and destination_key in st.session_state:
         st.session_state[key]["destination"] = st.session_state[destination_key]
 
@@ -1038,24 +1053,25 @@ def _included_page_controls(source, page, prefix, field, blocks, preview_ok, con
     keep, omit = st.columns(2)
     keep.button("Review retained page" if block.source == "Omit" else "Include page", key=p + "_included_keep_" + stamp,
                 disabled=blocked or not preview_ok, on_click=_queue_page_action,
-                args=(request_key, source, block, page, "review", caption_key, scope))
+                args=(request_key, source, block, page, "review", caption_key, scope, None, caption))
     omit.button("Remove retained page from this section" if block.source == "Omit" else "Exclude page", key=p + "_included_omit_" + stamp,
-                on_click=_queue_page_action, args=(request_key, source, block, page, "omit", caption_key, scope))
+                on_click=_queue_page_action, args=(request_key, source, block, page, "omit", caption_key, scope, None, caption))
     if len(block.asset_hashes) > 1:
         earlier, later = st.columns(2)
         earlier.button("Move page earlier", key=p + "_earlier_" + stamp, disabled=index == 0,
-                       on_click=_queue_page_action, args=(request_key, source, block, page, "earlier", caption_key, scope))
+                       on_click=_queue_page_action, args=(request_key, source, block, page, "earlier", caption_key, scope, None, caption))
         later.button("Move page later", key=p + "_later_" + stamp, disabled=index == len(block.asset_hashes) - 1,
-                     on_click=_queue_page_action, args=(request_key, source, block, page, "later", caption_key, scope))
+                     on_click=_queue_page_action, args=(request_key, source, block, page, "later", caption_key, scope, None, caption))
     # One explicit action relocates this included page, caption and review
     # intact; passive routing and re-import never move it.
     _move_page_controls(source, page, prefix, field, block, destination, scope,
-                        context=context, stamp=stamp, blocked=blocked, caption_key=caption_key)
+                        context=context, stamp=stamp, blocked=blocked, caption_key=caption_key,
+                        rendered_caption=caption)
     return source, True
 
 
 def _move_page_controls(source, page, prefix, field, block, destination, scope, *,
-                        context, stamp, blocked, caption_key=None):
+                        context, stamp, blocked, caption_key=None, rendered_caption=None):
     """Relocate one included page by explicit action; never by routing.
 
     Shared by the auto-include page manager and the Monthly activity /
@@ -1076,7 +1092,7 @@ def _move_page_controls(source, page, prefix, field, block, destination, scope, 
     move_to.selectbox("Move page to", move_options, format_func=move_labels.get, key=move_key)
     move.button("Move page", key=p + "_move_" + stamp, disabled=blocked,
                 on_click=_queue_page_action,
-                args=(prefix + "_page_edit", source, block, page, "move", caption_key, scope, move_key))
+                args=(prefix + "_page_edit", source, block, page, "move", caption_key, scope, move_key, rendered_caption))
 
 
 def _render_section_page_review(profile, content, prefix, field, blocks, *, period, auto_include=False, contents=(),
@@ -1221,7 +1237,8 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
                            or page_site_conflicts(source.page_texts[page - 1], profile))
                 stamp = _signature((scope, block.fingerprint, source.fingerprint, page))[:16]
                 _move_page_controls(source, page, prefix, field, block, destination, scope,
-                                    context=stamp, stamp=stamp, blocked=blocked)
+                                    context=stamp, stamp=stamp, blocked=blocked,
+                                    rendered_caption=caption)
     else:
         captions = dict(source.captions)
         default_caption = captions.get(page, f"{source.filename} · page/item {page}")
