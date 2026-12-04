@@ -29,7 +29,11 @@ from app import monthly_report_upload_ui as ui
 from app import monthly_report_qa_fixture as fixture
 from app.monthly_report_content_policy import page_allowed, page_fingerprint
 from app.monthly_report_editor import _signature
+from app.monthly_report_model import ReportPeriod
+from app.monthly_report_page_controls import page_asset_index
+from app.monthly_report_section_uploads import prepare_section_pages
 from test_monthly_report_qa_ui import visit
+from test_monthly_report_section_uploads import reviewed_content
 
 CAPTION = "QA caption for Water page one"
 
@@ -221,3 +225,125 @@ def test_genuine_batch_caption_clear_and_deselect_still_apply(monkeypatch, tmp_p
     pages_box.set_value([2]).run()
     src = _water_source(app)
     assert src.selected_pages == (2,), "genuine deselect must still apply"
+
+
+# --- Inherited report captions survive page switches (PR #1321 review) ---
+#
+# An attached page's effective caption can be inherited from the report
+# block ("Figure 1") while its own source caption is blank (native import,
+# picture-editor edit). Refreshing that page's inactive caption widget
+# from the per-page source map alone seeded the filename default, and the
+# readback then overwrote the inherited report caption merely because the
+# operator selected a different page. Inactive widgets must be refreshed
+# from the effective caption their view displays.
+
+INHERITED = "Figure 1"
+
+SECTION_APP = '''
+import streamlit as st
+from app.monthly_report_upload_ui import _render_section_page_review
+from app.monthly_report_ui import _field
+profile = st.session_state["profile"]
+period = st.session_state["period"]
+content = st.session_state["evidence"][0]
+blocks = st.session_state["blocks"]
+revised = _render_section_page_review(
+    profile, content, "test_prefix", _field, blocks,
+    period=period, auto_include=True, contents=(content,),
+    editor_prefix="test_prefix", destination="water_reports")
+st.session_state["evidence"] = (revised,)
+st.session_state["blocks"] = blocks
+'''
+
+BATCH_APP = '''
+import streamlit as st
+from app.monthly_report_upload_ui import render_uploads
+from app.monthly_report_ui import _field
+profile = st.session_state["profile"]
+period = st.session_state["period"]
+st.session_state["test_prefix_evidence"] = st.session_state["evidence"]
+srcs, additions, _specs = render_uploads(
+    profile, period, "test_prefix", _field,
+    attached_blocks=st.session_state["blocks"])
+st.session_state["manager_sources"] = srcs
+'''
+
+
+def _inherited_caption_state(monkeypatch, tmp_path):
+    """Both pages in Water; page 2's report caption is block-only inherited."""
+    from dataclasses import replace
+    profile, content = reviewed_content(monkeypatch, tmp_path, pages=2)
+    source = replace(content.source, facility=profile.facilities[0].title,
+                     captions=((1, INHERITED),), selected_pages=(1, 2))
+    source = replace(source, client_page_reviews=tuple(
+        (n, page_fingerprint(source, n)) for n in (1, 2)))
+    content = replace(content, source=source)
+    assert all(page_allowed(source, n, profile=profile) for n in (1, 2))
+    block = prepare_section_pages(profile, (content,), "water_reports", {})["water_reports"]
+    assert page_asset_index(block, source.id, 2) == 1
+    block = replace(block, asset_captions=(INHERITED, INHERITED))
+    return profile, content, {"water_reports": block}
+
+
+def _caption_box(app):
+    return next(w for w in app.text_input if w.label == "Page caption")
+
+
+def test_section_page_switch_preserves_inherited_report_caption(monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+    profile, content, blocks = _inherited_caption_state(monkeypatch, tmp_path)
+    app = AppTest.from_string(SECTION_APP, default_timeout=60)
+    app.session_state["profile"] = profile
+    app.session_state["period"] = ReportPeriod(2026, 9)
+    app.session_state["evidence"] = (content,)
+    app.session_state["blocks"] = blocks
+    app.session_state["test_prefix_" + content.source.id + "_edit_page_reviews"] = True
+    app.run()
+    assert not app.exception, app.exception
+    page_box = lambda: next(w for w in app.selectbox if w.label == "Page to review")
+    page_box().set_value(2).run()
+    assert not app.exception, app.exception
+    assert _caption_box(app).value == INHERITED
+    page_box().set_value(1).run()
+    assert not app.exception, app.exception
+    page_box().set_value(2).run()
+    assert not app.exception, app.exception
+    block = app.session_state["blocks"]["water_reports"]
+    assert block.asset_captions[1] == INHERITED, \
+        "switching pages overwrote the inherited report caption"
+    src = app.session_state["evidence"][0].source
+    assert dict(src.captions).get(2) != f"{src.filename} · page/item 2"
+    assert _caption_box(app).value == INHERITED
+
+
+def test_batch_page_switch_preserves_inherited_report_caption(monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+    profile, content, blocks = _inherited_caption_state(monkeypatch, tmp_path)
+    app = AppTest.from_string(BATCH_APP, default_timeout=60)
+    app.session_state["profile"] = profile
+    app.session_state["period"] = ReportPeriod(2026, 9)
+    app.session_state["evidence"] = (content,)
+    app.session_state["blocks"] = blocks
+    app.run()
+    assert not app.exception, app.exception
+    preview = lambda: next(w for w in app.selectbox if w.label == "Preview page / item")
+    preview().set_value(2).run()
+    assert not app.exception, app.exception
+    assert _caption_box(app).value == INHERITED
+    preview().set_value(1).run()
+    assert not app.exception, app.exception
+    # Page 2's caption widget unmounted while page 1 previewed; simulate
+    # the browser cleanup + mirror reseed restoring a stale blank.
+    p = "test_prefix_evidence_" + content.source.id
+    app.session_state[p + "_caption_2"] = ""
+    try:
+        live = set(app.session_state[p + "_live_widgets"])
+    except Exception:
+        live = set()
+    app.session_state[p + "_live_widgets"] = frozenset(
+        key for key in live if not key.endswith("_caption_2"))
+    preview().set_value(2).run()
+    assert not app.exception, app.exception
+    src = next(s for s in app.session_state["manager_sources"] if s.id == content.source.id)
+    assert dict(src.captions).get(2) != "", "stale blank overwrote the inherited caption"
+    assert _caption_box(app).value == INHERITED
