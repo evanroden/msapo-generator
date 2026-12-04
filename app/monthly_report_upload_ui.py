@@ -92,7 +92,14 @@ def _sync_source_fields(source, prefix, field, *, caption_defaults=None):
     # matches: a stale blank caption or empty page selection restored after
     # a page moved sections must not erase the caption or deselect the page
     # (the served Step 7 loss). Widgets live in the previous pass keep their
-    # delivered values, including a deliberate blank or deselection.
+    # delivered values, including a deliberate blank or deselection. The
+    # seed is the effective caption this view displays for the page — its
+    # source caption, else the inherited report caption in caption_defaults,
+    # else the filename default — never the per-page map alone, which would
+    # replace an inherited report caption with the filename default when
+    # the operator merely switches pages. Every caption widget key the
+    # session already holds is refreshed, including pages whose caption
+    # exists only as an inherited report value.
     live = st.session_state.get(prefix + "_live_widgets", frozenset())
     before_captions = dict(previous.captions) if previous is not None else {}
     after_captions = dict(source.captions)
@@ -100,7 +107,10 @@ def _sync_source_fields(source, prefix, field, *, caption_defaults=None):
     pages_key = prefix + "_pages"
     if pages_key not in live:
         st.session_state[field(pages_key, list(source.selected_pages))] = list(source.selected_pages)
-    for number in set(before_captions) | set(after_captions) | set(active_keys):
+    caption_marker = prefix + "_caption_"
+    plain_numbers = {int(key[len(caption_marker):]) for key in st.session_state
+                     if key.startswith(caption_marker) and key[len(caption_marker):].isdigit()}
+    for number in set(before_captions) | set(after_captions) | set(active_keys) | plain_numbers:
         value = after_captions.get(number, (caption_defaults or {}).get(
             number, f"{source.filename} · page/item {number}"))
         key = prefix + f"_caption_{number}"
@@ -1165,8 +1175,24 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
     section_omitted = auto_include and retained_page_section_omission(blocks.get(destination))
     p = prefix + "_" + source.id
     widget_source = _page_widget_source(source, p, refresh_prefix)
-    _sync_source_fields(source, p, field)
     image_pages = sources.image_numbers(content)
+    # An included page's effective caption inherits the report block's
+    # value when its own source caption is absent (included_page_caption).
+    # Hand those inherited values to the widget sync so an inactive
+    # caption widget refreshes from the caption this view displays, not
+    # the filename default the per-page source map alone would seed;
+    # seeding the default let a mere page switch overwrite an inherited
+    # report caption through the readback below.
+    caption_defaults = {}
+    destination_block = blocks.get(destination)
+    if destination_block is not None:
+        from app.monthly_report_page_controls import page_asset_index
+        for number in image_pages:
+            index = page_asset_index(destination_block, source.id, number)
+            if index is not None:
+                caption_defaults[number] = (destination_block.asset_captions[index]
+                                            if index < len(destination_block.asset_captions) else "")
+    _sync_source_fields(source, p, field, caption_defaults=caption_defaults)
     existing = included_pages(blocks)
     included_here = tuple(n for n in image_pages if (source.id, n) in existing)
     native_auto_screen = any(

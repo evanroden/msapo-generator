@@ -310,7 +310,10 @@ globalThis.ENFRASourceReviewNavigation = {
         function click(event) {
             if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
             const button=event.target?.closest?.('button');
-            const pageContext=button?.closest?.('[class*="st-key-monthly_source_page_correction_"]')?.querySelector?.('.enfra-source-page-correction');
+            // The page-context container key is view-scoped
+            // (st-key-<scope>_source_page_correction_<id>) so two sections
+            // can review one page; match the scoped suffix, not one scope.
+            const pageContext=button?.closest?.('[class*="st-key-"][class*="_source_page_correction_"]')?.querySelector?.('.enfra-source-page-correction');
             if(pageContext?.dataset?.returnTarget==='report-section-water') {
                 const section=app.querySelector('#report-section-water');
                 if(section) {
