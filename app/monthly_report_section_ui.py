@@ -871,6 +871,14 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
     upload_epoch = st.session_state.get(upload_epoch_key, 0)
     upload_key = prefix + "_upload" + (f"_v{upload_epoch}" if upload_epoch else "")
 
+    uploader_changed_key = prefix + "_uploader_user_changed"
+
+    def _mark_uploader_changed():
+        # Streamlit fires this only for a user's choose/clear action. A
+        # rerun that merely fails to mount the uploader (so its bytes are
+        # discarded) does not, and must not cancel a pending review.
+        st.session_state[uploader_changed_key] = True
+
     def _remove_loaded_file():
         # Streamlit file uploaders cannot be assigned an empty widget value.
         # Rotate only the unsaved picker identity; never touch saved reports.
@@ -959,7 +967,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                                            not bool(st.session_state.get(prefix + "_stage")))):
                     st.caption("Upload an earlier or unfinished Word report. Its original is unchanged.")
                     upload = st.file_uploader("Starting report", type=["docx"],
-                                              key=upload_key, **starting_upload_options())
+                                              key=upload_key, on_change=_mark_uploader_changed,
+                                              **starting_upload_options())
                     if optional_import:
                         _open_saved_original()
     if (entry_active and upload is not None
@@ -974,6 +983,7 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
     # source must be inspected. An error leaves the existing staged draft
     # intact and presents one explicit Retry, not repeated heavy parsing.
     if upload is not None:
+        st.session_state.pop(uploader_changed_key, None)
         digest = hashlib.sha256(upload.getvalue()).hexdigest()
         staged = st.session_state.get(prefix + "_stage")
         loaded_hash = staged[2].sha256 if staged else ""
@@ -1024,7 +1034,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
         # An unchanged native uploader after a successful save is not.
         st.session_state.pop(prefix + "_committed_upload_digest", None)
         previous = st.session_state.get(prefix + "_stage")
-        if previous and previous[0]:
+        user_cleared = bool(st.session_state.pop(uploader_changed_key, False))
+        if previous and previous[0] and user_cleared:
             # Removing the uploader's file cancels its unsaved review too.
             # An explicitly opened saved original has no temporary handle and
             # remains available through its independent action below.
