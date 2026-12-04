@@ -567,3 +567,72 @@ def test_genuine_caption_clear_still_clears_and_reviews(monkeypatch, tmp_path):
     assert dict(source.captions)[1] == ""
     assert page_allowed(source, 1)
     assert app.session_state["test_blocks"]["water_reports"].asset_captions[0] == ""
+
+
+def test_move_preserves_block_only_handwritten_caption(monkeypatch, tmp_path):
+    """A caption held only on the block (no source caption entry) travels.
+
+    prepare_pages rebuilds captions from source.captions, falling back to
+    the auto "filename · page/item N" default. Skipping the caption sync
+    whenever the effective caption already equals the block's therefore
+    loses a hand-written block-only caption on Move. Only the auto default
+    may skip the sync; a hand-written caption is materialized into the
+    source and its review receipt carried to the new fingerprint, because
+    the caption itself did not change.
+    """
+    profile, contents, blocks = _setup(monkeypatch, tmp_path)
+    content = contents[0]
+    blank = replace(content.source, captions=())
+    block_only_source = replace(blank, client_page_reviews=tuple(
+        (n, page_fingerprint(blank, n)) for n in (1, 2)))
+    block_only_block = replace(blocks["water_reports"],
+                               asset_captions=(P1_CAPTION, P2_CAPTION))
+    block_only = replace(content, source=block_only_source)
+    assert 1 not in dict(block_only_source.captions)
+    assert page_allowed(block_only_source, 1, profile=profile, destination="water_reports")
+
+    updated, changes = _apply((block_only, contents[1]),
+                              {**blocks, "water_reports": block_only_block},
+                              _move(block_only, block_only_block, 1, "mbcx_report"), profile)
+    blocks = {**blocks, **changes}
+    mbcx = blocks["mbcx_report"]
+    assert P1_CAPTION in mbcx.asset_captions
+    assert f"{content.source.filename} · page/item 1" not in mbcx.asset_captions
+    assert _owners(blocks)[(content.source.id, 1)] == {"mbcx_report"}
+    assert blocks["water_reports"].asset_captions == (P2_CAPTION,)
+    source = next(c.source for c in updated if c.source.id == content.source.id)
+    # The caption is materialized and the receipt carried: the page is
+    # still reviewed, under the fingerprint of its unchanged caption.
+    assert dict(source.captions)[1] == P1_CAPTION
+    assert dict(source.client_page_reviews)[1] == page_fingerprint(source, 1)
+    assert page_allowed(source, 1, profile=profile, destination="mbcx_report")
+    moved = mbcx.asset_captions.index(P1_CAPTION)
+    assert moved not in pending_asset_indexes(mbcx, tuple(c.source for c in updated))
+    # Delivering the rendered caption unchanged is not an edit: it moves.
+    profile, contents, blocks = _setup(monkeypatch, tmp_path)
+    content = contents[0]
+    blank = replace(content.source, captions=())
+    block_only_source = replace(blank, client_page_reviews=tuple(
+        (n, page_fingerprint(blank, n)) for n in (1, 2)))
+    block_only_block = replace(blocks["water_reports"],
+                               asset_captions=(P1_CAPTION, P2_CAPTION))
+    block_only = replace(content, source=block_only_source)
+    updated, changes = _apply((block_only, contents[1]),
+                              {**blocks, "water_reports": block_only_block},
+                              _move(block_only, block_only_block, 1, "mbcx_report",
+                                    caption=P1_CAPTION), profile)
+    assert P1_CAPTION in changes["mbcx_report"].asset_captions
+    # A delivered caption change still refuses until re-reviewed, and a
+    # priced block-only caption is exposed to the gate, not laundered.
+    with pytest.raises(ValueError, match="cannot move|Review"):
+        _apply((block_only, contents[1]),
+               {**blocks, "water_reports": block_only_block},
+               _move(block_only, block_only_block, 1, "mbcx_report",
+                     caption="Revised trend caption"), profile)
+    priced_block = replace(block_only_block,
+                           asset_captions=("Replacement quote $1,200", P2_CAPTION))
+    with pytest.raises(ValueError, match="cannot move"):
+        _apply((block_only, contents[1]),
+               {**blocks, "water_reports": priced_block},
+               _move(block_only, priced_block, 1, "mbcx_report"), profile)
+    assert _owners({**blocks, "water_reports": priced_block})[(content.source.id, 1)] == {"water_reports"}
