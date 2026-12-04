@@ -244,7 +244,7 @@ def route_pages(contents, profile=None, *, period=None, overrides=None, owned=No
     return tuple(result)
 
 
-def batch_destinations(choices, section_page_owners=(), omitted=(), selected=None):
+def batch_destinations(choices, section_page_owners=(), omitted=(), selected=None, explicit=()):
     """Pages to prepare in this batch.
 
     Ready and review pages are new additions. A retained page already belongs
@@ -262,6 +262,11 @@ def batch_destinations(choices, section_page_owners=(), omitted=(), selected=Non
     reason names the conflict, and the re-merge keeps the page in its current
     section under that warning). An untouched source's included pages already
     sit in the draft; re-preparing them would only churn the addition.
+
+    `explicit` names sources the operator explicitly included in this Add
+    (the file open in the source manager). Their retained pages re-merge so
+    a merge conflict surfaces as an error instead of silently keeping the
+    current report; omitted destinations and deselected pages still win.
     """
     def still_selected(choice):
         return selected is None or choice.page in selected.get(choice.source_id, ())
@@ -269,6 +274,7 @@ def batch_destinations(choices, section_page_owners=(), omitted=(), selected=Non
     active_sources = {choice.source_id for choice in choices
                       if choice.action in {"ready", "review"}
                       or (choice.action == "retained" and choice.reason)}
+    active_sources.update(explicit)
 
     # A reviewed water page that the Water section's page manager owns used
     # to be excluded from the Activity Add entirely, so it never reached the

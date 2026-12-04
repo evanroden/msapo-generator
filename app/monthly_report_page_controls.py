@@ -247,10 +247,23 @@ def _move_included_page(contents, blocks, content, block, number, destination, c
                         for ref in asset_context(block, n)}
     removed = remove_saved_picture(block, index)
     # The moved page's own reference now belongs to the target block; a
-    # reference no remaining picture backs must not linger in the old block.
+    # reference no remaining picture backs must not linger in the old block
+    # unless retained native content is still cited through it. Native
+    # contributions are discovered through block.references, so dropping the
+    # last citation of a source would silently orphan that content's
+    # provenance; a reference another remaining citation covers is dropped.
     discarded = removed_context - retained_context
     if discarded:
-        removed = replace(removed, references=tuple(ref for ref in removed.references if ref not in discarded))
+        native = bool(block.text.strip() or block.rows or block.extra_tables
+                      or block.ai_paragraphs or block.org_nodes)
+        if native:
+            cited = {identity[0] for ref in removed.references if ref not in discarded
+                     if (identity := page_identity(ref)) is not None}
+            discarded = {ref for ref in discarded
+                         if not ((identity := page_identity(ref)) is not None
+                                 and identity[0] not in cited)}
+        if discarded:
+            removed = replace(removed, references=tuple(ref for ref in removed.references if ref not in discarded))
     if block.key in SECTION_UPLOADS and not any(
             identity == source.id for identity, _ in included_pages({block.key: removed})):
         # The source's last page supplied the durable route after a reload.
