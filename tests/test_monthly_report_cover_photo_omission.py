@@ -258,11 +258,10 @@ def test_normal_starting_no_photo_cannot_publish_over_current_human_photo(monkey
 
 
 def test_whole_cover_omission_with_no_body_contribution_keeps_open_report(monkeypatch, tmp_path):
-    from test_monthly_report_cover_art_recovery import existing_app
-    from test_monthly_report_starting_review_recovery import drawing_report, continue_button
-    source, _ = drawing_report(tmp_path, "cover")
+    from test_monthly_report_cover_art_recovery import existing_app, drawing_only_report
+    from test_monthly_report_starting_review_recovery import continue_button
+    source = drawing_only_report(tmp_path, body=False)
     app, working, _, _, _ = existing_app(monkeypatch, tmp_path, source)
-    next(radio for radio in app.radio if radio.label == "What would you like to do?").set_value("Leave this section out").run()
     continue_button(app).click().run()
     assert not app.exception and not app.error
     assert library.load_imported_draft(working.profile.contract, working.profile.key) == working
