@@ -455,9 +455,14 @@ def exercise_activity_pressure(browser, route, errors):
             if control["compare_visible"]:
                 control["outcome"] = "checking_explicit_choice"
                 compare.click()
-                expect(a.get_by_text("Both pages changed", exact=False)).to_be_visible()
-                expect(a.get_by_text("Newer browser copy: " + winner, exact=True)).to_be_visible()
-                expect(a.get_by_text("This page: " + stale, exact=True)).to_be_visible()
+                conflict_path = "blocks[activity_summary].text"
+                expect(a.get_by_text("Both pages changed " + conflict_path, exact=True)).to_be_visible()
+                # The comparison renders values with repr, including quotes.
+                expect(a.get_by_text("Newer browser copy: " + repr(winner), exact=True)).to_be_visible()
+                expect(a.get_by_text("This page: " + repr(stale), exact=True)).to_be_visible()
+                decision = a.get_by_role("radiogroup", name="Resolve " + conflict_path, exact=True)
+                for option in ("Retain newer value", "Use this page value"):
+                    expect(decision.get_by_role("radio", name=option, exact=True)).to_be_visible()
                 control["outcome"] = "newer_kept_explicit_choice"
             else:
                 control["outcome"] = "newer_kept_acceptance_not_exercised"
