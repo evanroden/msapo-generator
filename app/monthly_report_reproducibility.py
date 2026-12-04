@@ -80,7 +80,13 @@ def canonical_input_manifest(draft, *, asset_loader=None):
 
     def visible_block(key):
         block = blocks.get(key)
-        return asdict(block) if block is not None and block.source != "Omit" else None
+        if block is None or block.source == "Omit":
+            return None
+        value = asdict(block)
+        # Legacy contact recovery is retained for an explicit private download;
+        # it is never rendered content or part of this visible-output evidence.
+        value.pop("contact_recovery", None)
+        return value
 
     manifest = {
         "schema": 1,

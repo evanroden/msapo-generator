@@ -3,6 +3,7 @@
 from dataclasses import asdict, replace
 from hashlib import sha256
 from io import BytesIO
+import json
 
 from PIL import Image
 import pytest
@@ -25,6 +26,21 @@ def test_contact_upgrade_keeps_reference_artwork_candidates(monkeypatch, tmp_pat
     original, verified = library.starting_contribution(
         CONTRACT, imported.profile.key, imported.period, imported.profile.imported_from)
     assert verified
+    if saved_format == "main":
+        # Recreate the pre-upgrade immutable contribution itself, including
+        # its content-addressed name, rather than only changing the registry.
+        profile_path = library._profile_path(CONTRACT, imported.profile.key)
+        profile_manifest = library._read(profile_path / "manifest.json")
+        entries = profile_manifest["starting_contributions"]
+        replay_key = imported.period.key + ":" + imported.profile.imported_from
+        contribution = library._read(profile_path / "imports" / (entries[replay_key] + ".contribution.json"))
+        for item in contribution["draft"]["blocks"]:
+            assert item.pop("contact_recovery") is None
+        raw = library._json(contribution)
+        reference = sha256(raw).hexdigest()
+        library._atomic_write(profile_path / "imports" / (reference + ".contribution.json"), raw)
+        entries[replay_key] = reference
+        library._atomic_write(profile_path / "manifest.json", library._json(profile_manifest))
     path = candidates._path(CONTRACT) / "manifest.json"
     manifest = library._read(path)
     for key, record in manifest["items"].items():
@@ -124,3 +140,17 @@ def test_contact_upgrade_keeps_contract_chart_reference_stable(monkeypatch, tmp_
     saved = charts.save_default(draft, block, {asset: raw}, scope="contract", expected_revision=0,
                                 expected_fingerprint=block.fingerprint, confirmed=True)
     assert saved.charts[0].block.references == (expected,)
+
+
+def test_retained_contact_cells_are_not_part_of_visible_assembly_evidence(monkeypatch, tmp_path):
+    from app.monthly_report_reproducibility import canonical_input_manifest
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    block = ResolvedBlock("contact_matrix", "This month")
+    draft = ReportDraft(profile(), ReportPeriod(2026, 9), "Synthetic Operator", default_sections(), (block,))
+    recovered = replace(block, contact_recovery=LegacyContactRecovery(
+        text="Private synthetic note", rows=(("Private synthetic contact",),)))
+    original = canonical_input_manifest(draft)
+    after = canonical_input_manifest(replace(draft, blocks=(recovered,)))
+    assert after == original
+    assert "Private synthetic" not in json.dumps(after)
