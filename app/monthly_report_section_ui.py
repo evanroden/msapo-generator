@@ -23,6 +23,7 @@ from app.monthly_report_import_ui import _stage
 from app.monthly_report_model import (
     Facility,
     ReportProfile,
+    default_sections,
     ReportSource,
     known_sections,
 )
@@ -1055,6 +1056,9 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
         _open_saved_original()
     staged = st.session_state.get(prefix + "_stage")
     if not staged:
+        notice = st.session_state.pop(prefix + "_reference_defaults_notice", "")
+        if notice:
+            st.warning(notice)
         st.session_state.pop(original_token_key, None)
         return False
     _, path, inspection = staged
@@ -1595,12 +1599,48 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     raise ValueError("Original DOCX changed during review. Analyze it again.")
         mapped, mappings = prepared_import
         profile = candidate if state else design_profile(candidate, inspection, mappings, mapped.overrides)
+        # A small partial source is not evidence that its missing master
+        # sections were deliberately left out.  A near-complete report is:
+        # when it names every standard section except one or more, retain only
+        # those explicit report choices.  This avoids turning a recovered
+        # partial upload into a permanently shortened report while preserving
+        # a full reference's deliberate section omission.
+        core_sections = {section.key for section in default_sections()
+                         if not section.appendix}
+        observed_sections = {item.section for item in inspection.items
+                             if item.part == "word/document.xml" and item.section in core_sections}
+        # Accepted mappings are evidence for their target sections, even
+        # when the original heading was not recognized. Keep the separate
+        # near-complete-source threshold based on observed headings.
+        mapped_slots = {mapping.slot for mapping in mappings}
+        mapped_sections = {section.key for section in default_sections()
+                           if any(block.key in mapped_slots for block in section.blocks)}
+        source_omissions = (tuple(section.key for section in default_sections()
+                                  if not section.appendix and section.key not in observed_sections
+                                  and section.key not in mapped_sections)
+                            if state is None and len(observed_sections) >= len(core_sections) - 1
+                            else ())
+        # A starting report's section selection is evidence about this report,
+        # not a design preference for every later report under the contract.
+        # Keep the inspected omissions long enough to put them on this draft,
+        # then clear the profile-level design exclusions before it is saved.
         profile = replace(profile, excluded_sections=())
         if fallback_template:
             from app.monthly_report_template_fallback import fallback_profile
             profile = fallback_profile(profile, fallback_template)
         draft = imported_draft(profile, period, actor, mapped)
-        draft = replace(draft, sections=tuple(replace(s, included=True) for s in draft.sections))
+        omitted = tuple(section.key for section in draft.sections
+                        if section.key in source_omissions)
+        # Preserve the historical complete starter skeleton for a partial
+        # source, while a full reference can explicitly leave named sections
+        # out of this one report.  ``omitted_sections`` owns that choice so a
+        # later report may include the same section again.
+        draft = replace(
+            draft,
+            sections=tuple(replace(section, included=section.key not in source_omissions)
+                           for section in draft.sections),
+            omitted_sections=omitted,
+        )
         if fallback_template:
             from app.monthly_report_template_fallback import validate_fallback_sections
             validate_fallback_sections(draft)
@@ -1779,8 +1819,11 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                         blocks.get("brand_logo"), cover_proof.get("automatic_brand_identity_refs", ()), assets)
                     if blocks["brand_logo"] is None:
                         blocks.pop("brand_logo")
-                draft = apply_defaults(replace(draft, blocks=tuple(blocks.values()),
-                                               sections=tuple(replace(s, included=True) for s in draft.sections)),
+                # Preserve a complete reference report's explicit per-report
+                # section omissions.  The capacity feed below consults its
+                # own accepted-plan inclusion gate, so it does not need to
+                # turn a deliberately omitted section back on.
+                draft = apply_defaults(replace(draft, blocks=tuple(blocks.values())),
                                        assets, skip_slots=consumed_logo_slots)
                 # Accepted thermal capacity tables also first-fill the reusable
                 # store, so the next report starts from the reviewed values.
@@ -1795,13 +1838,14 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 capacity_feed_notice = None
                 if feed_allowed:
                     try:
-                        capacity_source = ReportSource(id="", filename=Path(path).name,
+                        uploaded_filename = st.session_state.get(prefix + "_uploaded_filename", Path(path).name)
+                        capacity_source = ReportSource(id="", filename=Path(str(uploaded_filename)).name,
                                                        sha256=inspection.sha256, suffix=Path(path).suffix.lower())
-                        scorecards_title = next((s.title for s in known_sections() if s.key == "scorecards"),
-                                                "Monthly Scorecards")
-                        item_numbers = {item.id: number for number, item in enumerate(inspection.items, 1)}
-                        capacity_entries = tuple((scorecards_title, table.columns, table.rows,
-                                                  item_numbers.get(item_id, 1)) for item_id, table in thermal_tables)
+                        scopes = capacity.native_table_scopes(inspection)
+                        if any(item_id not in scopes for item_id, _ in thermal_tables):
+                            raise ValueError("The selected capacity table no longer matches its source. Review the report again.")
+                        capacity_entries = tuple((scopes[item_id][1], table.columns, table.rows,
+                                                  scopes[item_id][0]) for item_id, table in thermal_tables)
                         preview, _ = capacity.preview_first_fill(profile, capacity_entries, capacity_source)
                         if preview is not None:
                             refreshed = capacity.report_only_block(profile, preview)
@@ -1830,24 +1874,69 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     review["single_image_replacements"] = dict(decisions)
                 if capacity_feed_notice:
                     review["capacity_feed_notice"] = capacity_feed_notice
+                # Persist a pending attempt with the import itself. If the
+                # process stops after saving and before publication finishes,
+                # the saved review never implies that capacity was published.
+                capacity_attempt = uuid4().hex if feed_allowed else ""
+                if capacity_attempt:
+                    review["capacity_feed_attempt"] = capacity_attempt
                 guard = snapshot_guard(profile, period, current.revision if current else 0,
                                        current.draft.fingerprint if current else "") if decisions else nullcontext()
+                saved_setup = None
                 def commit_import():
-                    library.save_report_setup(profile, draft, path, review, assets=tuple(assets.items()),
-                                              expected_revision=state.revision if state else 0, actor=actor, confirmed=True,
-                                              snapshot_revision=current.revision if current else 0, source_draft=source_draft, source_view=source_view)
+                    nonlocal saved_setup
+                    saved_setup = library.save_report_setup(
+                        profile, draft, path, review, assets=tuple(assets.items()),
+                        expected_revision=state.revision if state else 0, actor=actor, confirmed=True,
+                        snapshot_revision=current.revision if current else 0, source_draft=source_draft, source_view=source_view)
                 with guard:
                     if feed_allowed:
                         # Only a durable accepted save may publish standing capacity.
-                        _, unmatched, capacity_error = capacity.publish_first_fill_after_save(
-                            profile, capacity_entries, capacity_source, actor=actor, save=commit_import)
+                        capacity_saved, unmatched, capacity_error = capacity.publish_first_fill_after_save(
+                            profile, capacity_entries, capacity_source, actor=actor, save=commit_import,
+                            source_path=lambda: library.imported_original(profile.contract, profile.key))
                         if capacity_error:
                             capacity_feed_notice = "The reusable thermal capacity was not updated: " + capacity_error
                         elif unmatched:
                             capacity_feed_notice = (f"{unmatched} capacity row(s) had no matched site; they were not copied "
                                                     "to the reusable store. Add them in Monthly Scorecards.")
+                        from app.monthly_report_capacity_publication import record_capacity_feed_outcome
+                        from app.monthly_report_render_jobs import RenderBusy
+                        outcome = ("failed" if capacity_error else "unmatched" if unmatched else
+                                   "updated" if capacity_saved is not None else "unchanged")
+                        try:
+                            record_capacity_feed_outcome(
+                                profile, period, inspection.sha256, saved_setup.revision, capacity_attempt,
+                                state=outcome, notice=capacity_feed_notice or "")
+                        except (ValueError, OSError, RenderBusy):
+                            capacity_feed_notice = ((capacity_feed_notice + " ") if capacity_feed_notice else "") + (
+                                "The capacity outcome could not be recorded in the saved review; "
+                                "its status may remain pending. Check the reusable capacity before continuing.")
                     else:
                         commit_import()
+                # Capital defaults remain committed only after the report and
+                # immutable original have a durable receipt.  Capacity uses
+                # the first-fill flow above; invoking the older promotion in
+                # addition to it would create a second competing source path.
+                if analysis.site_relation in ("same", "subset"):
+                    try:
+                        from app.monthly_report_reference_visuals import remember_reference
+                        remember_reference(source_draft, source_sha=inspection.sha256)
+                    except (ValueError, OSError, library.RevisionConflict) as exc:
+                        st.session_state[prefix + "_reference_defaults_notice"] = (
+                            "The reference report was saved, but its contract artwork candidates were not recorded: "
+                            + str(exc) + " The original and its picture reviews remain in this report.")
+                    try:
+                        from app.monthly_report_capital_master import load_capital_master
+                        from app.monthly_report_capital_ui import persist_reference_capital
+                        capital = load_capital_master(profile.contract)
+                        persist_reference_capital(source_draft, source_sha=inspection.sha256,
+                                                  expected_revision=capital.revision)
+                    except (ValueError, OSError, library.RevisionConflict) as exc:
+                        prior_notice = st.session_state.get(prefix + "_reference_defaults_notice", "")
+                        st.session_state[prefix + "_reference_defaults_notice"] = (prior_notice + " " if prior_notice else "") + (
+                            "The reference report was saved, but its Capital Renewal defaults were not changed: "
+                            + str(exc) + " Reopen the saved original and retry after reviewing the current contract version.")
                 if capacity_feed_notice:
                     # st.rerun() below discards a transient st.info, which would
                     # hide genuine capacity loss. Carry the notice to the

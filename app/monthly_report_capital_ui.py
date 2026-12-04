@@ -13,6 +13,7 @@ from app.monthly_report_capital_master import (
     save_capital_master, select_capital,
 )
 from app.monthly_report_content_policy import price_column, table_has_pricing
+from app.monthly_report_model import ColumnSpec
 from app.monthly_report_ui_text import literal
 
 
@@ -151,12 +152,28 @@ def _native_capital_items(draft, block, master, *, confirm_priority_changes=Fals
                 for parent in master.items):
             raise ValueError("A matching contract-wide capital item is approved. "
                              "Use the approved list to review a site exception.")
-        item = CapitalItem(
-            key=old.key if old else _row_id("import", source),
-            priority=level, recommendation=action, asset=equipment,
-            site_keys=(site.key,), extra_fields=extra,
-            source_reference=old.source_reference if old and old.source_reference else source,
-        )
+        # A newly imported historical table can update source wording, but it
+        # is never evidence that an already reviewed completion state, its
+        # recorded month, or a target date was removed.  Retain those fields
+        # (and any approved override metadata) when the unique site/item
+        # identity reconciles to a prior master row.
+        item = (replace(
+            old,
+            priority=level,
+            recommendation=action,
+            asset=equipment,
+            site_keys=(site.key,),
+            extra_fields=extra,
+            source_reference=old.source_reference or source,
+        ) if old is not None else CapitalItem(
+            key=_row_id("import", source),
+            priority=level,
+            recommendation=action,
+            asset=equipment,
+            site_keys=(site.key,),
+            extra_fields=extra,
+            source_reference=source,
+        ))
         if old is not None and old.priority != level and not confirm_priority_changes:
             raise ValueError("Approved capital priority changes need separate explicit confirmation.")
         if item.key in proposed:
@@ -318,8 +335,19 @@ def persist_reference_capital(draft, *, source_sha, expected_revision):
     if len(blocks) != 1:
         raise ValueError("Reference capital table identity is ambiguous.")
     block = blocks[0]
-    if block.source == "Omit" or not block.rows:
+    if block.source == "Omit":
         return None
+    if not block.rows:
+        # Starting Report preserves a native table in extra_tables so its
+        # original headings and cells remain in the report.  The contract
+        # master needs the same verified cells as a temporary native view;
+        # never rewrite the report block or flatten a second table into it.
+        original = block
+        draft, block = _reference_native_draft(draft, block)
+        if not block.rows:
+            if original.extra_tables or original.references:
+                raise ValueError("The reference Capital Renewal table could not be verified.")
+            return None
     # An omitted section can retain its native rows for later report-local
     # restoration. Retained rows are not authorization to publish defaults.
     if not any(
@@ -344,6 +372,50 @@ def persist_reference_capital(draft, *, source_sha, expected_revision):
     return save_capital_master(
         draft.profile, items, expected_revision=expected_revision,
         actor=draft.prepared_by, confirmed=True)
+
+
+def _reference_native_draft(draft, block):
+    """Expose one untouched Starting Report table to the native master reader.
+
+    ``build_section_import`` intentionally puts arbitrary native schemas in
+    ``extra_tables``. That preserves every column in the report itself. The
+    Capital master reader validates its input through block rows and matching
+    BlockSpec columns, so this creates an in-memory adapter only when one
+    exact verified DOCX table is present. Ambiguous/mixed tables remain
+    ineligible for automatic standing data.
+    """
+    if block.rows or len(block.extra_tables) != 1:
+        return draft, block
+    table = block.extra_tables[0]
+    if (not table.rows or not table.columns or table.reference not in block.references
+            or any(not isinstance(value, str) for value in table.columns)):
+        return draft, block
+    columns = tuple(ColumnSpec(f"imported_{index}", title)
+                    for index, title in enumerate(table.columns))
+    # Prose in the section has its own provenance reference.  Bind the
+    # in-memory native view to the one table reference, so downstream source
+    # checks remain exact rather than accepting a mixed section by accident.
+    adapted = replace(block, rows=table.rows, extra_tables=(),
+                      references=(table.reference,))
+    found = 0
+    sections = []
+    for section in draft.sections:
+        specs = []
+        for spec in section.blocks:
+            if spec.key == "capital_renewal":
+                found += 1
+                specs.append(replace(spec, columns=columns))
+            else:
+                specs.append(spec)
+        sections.append(replace(section, blocks=tuple(specs)))
+    if found != 1:
+        return draft, block
+    return replace(
+        draft,
+        sections=tuple(sections),
+        blocks=tuple(adapted if item.key == "capital_renewal" else item
+                     for item in draft.blocks),
+    ), adapted
 
 
 def use_approved_capital(draft, block, master, *, replace_existing=False):

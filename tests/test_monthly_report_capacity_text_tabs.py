@@ -418,11 +418,26 @@ def test_reviewed_correction_preserves_other_site_pins_history_and_revision_guar
     changed = capacity.save_capacity(profile, reviewed, expected_revision=1, actor="Synthetic Reviewer",
         reviewed_fingerprint=capacity.review_fingerprint(reviewed))
     assert changed.revision == 2
-    assert capacity.capacity_block(profile, changed).extra_tables[0].rows == (("", "Steam", "42000", "50000", "lb/hr"),)
+    north_block = capacity.capacity_block(profile, changed)
+    assert {row for table in north_block.extra_tables for row in table.rows} == {
+        ("", "Steam", "42000", "50000", "lb/hr"),
+        ("SH", "Chilled water", "800", "NR", "tons"),
+    }
+    assert any(getattr(table, "bold_rows", ()) == ((0, ("", "Steam", "42000", "50000", "lb/hr")),)
+               for table in north_block.extra_tables)
     south = replace(profile, key="south", title=SOUTH.title, facilities=(SOUTH,))
-    assert capacity.capacity_block(south, changed).extra_tables[0].rows == (("SH", "Chilled water", "800", "NR", "tons"),)
+    south_block = capacity.capacity_block(south, changed)
+    assert {row for table in south_block.extra_tables for row in table.rows} == {
+        ("", "Steam", "42000", "50000", "lb/hr"),
+        ("SH", "Chilled water", "800", "NR", "tons"),
+    }
+    assert any(getattr(table, "bold_rows", ()) == ((0, ("SH", "Chilled water", "800", "NR", "tons")),)
+               for table in south_block.extra_tables)
     assert capacity.resolve_capacity(north) is north
-    assert north.blocks[0].extra_tables[0].rows == EXPECTED
+    assert north.blocks[0].extra_tables[0].rows == (
+        *EXPECTED,
+        ("SH", "Chilled water", "800", "NR", "tons"),
+    )
     assert capacity.load_capacity(profile.contract, 1) == original
     assert library.load_snapshot(profile.contract, profile.key, north.period) == snapshot
     assert source_bytes(profile, inspection.content.source) == raw

@@ -483,6 +483,12 @@ def _initial_draft(state, period, prepared, *, assets=None):
     if assets is not None:
         from app.monthly_report_org_chart_defaults import apply_defaults as apply_chart_defaults
         draft = apply_chart_defaults(draft, assets, initial_profile_state=state)
+        try:
+            from app.monthly_report_reference_visuals import apply_candidates
+            draft = apply_candidates(draft, assets, initial_profile_state=state)
+        except (library.LibraryError, OSError) as exc:
+            st.warning("Saved reference artwork could not be included. Its original is unchanged; "
+                       "review or add the pictures in this report. " + str(exc))
     return draft
 
 
@@ -1276,6 +1282,8 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                 st.session_state[prefix + "_period_editor_refresh"] = True
             with capacity_scope:
                 render_capacity_scope(draft.profile, block)
+                from app.monthly_report_capacity_publication import render_saved_capacity_feed_audit
+                render_saved_capacity_feed_audit(draft.profile, draft.period)
             blocks[spec.key] = block
             continue
         if spec.key in ("contact_matrix", "subcontractor_matrix"):
