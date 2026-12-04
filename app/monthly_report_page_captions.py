@@ -15,7 +15,7 @@ class CaptionConflict:
     source_caption: str
 
 
-def synchronize_source_captions(blocks, previous_sources, current_sources, *, decision=None):
+def synchronize_source_captions(blocks, previous_sources, current_sources, *, decision=None, profile=None):
     """Capture delivered source changes without replacing independent wording.
 
     A stored source-caption base distinguishes a source update from a human
@@ -45,7 +45,8 @@ def synchronize_source_captions(blocks, previous_sources, current_sources, *, de
                 and (block.key, block.fingerprint) in decision.get("blocks", ()))
             if number in excluded:
                 block, _ = revise_included_page(block, source, number, "omit",
-                    caption=dict(source.captions).get(number), all_sources=current_sources)
+                    caption=dict(source.captions).get(number), all_sources=current_sources,
+                    profile=profile)
                 changed[key] = block
                 continue
             caption = dict(source.captions)[number]
@@ -65,16 +66,16 @@ def synchronize_source_captions(blocks, previous_sources, current_sources, *, de
                 instances[index] = replace(item, source_caption=baseline)
                 block = with_asset_instances(block, instances)
                 block, _ = revise_included_page(block, source, number, "caption", caption=caption,
-                                                all_sources=current_sources)
+                                                all_sources=current_sources, profile=profile)
             # The source Include callback publishes a new exact page review.
             # A known byte-identity change still needs actual page preparation.
-            submitted = (page_allowed(source, number) and
+            submitted = (page_allowed(source, number, profile=profile, destination=key) and
                 ((submitted_here and decision.get("action") == "keep")
                  or (prior_source is not None and prior_source.sha256 == source.sha256
                      and dict(prior_source.client_page_reviews).get(number)
                      != dict(source.client_page_reviews).get(number))))
             if submitted:
                 block, _ = revise_included_page(block, source, number, "review", caption=caption,
-                                                all_sources=current_sources)
+                                                all_sources=current_sources, profile=profile)
             changed[key] = block
     return changed, tuple(conflicts)

@@ -6,11 +6,12 @@ from test_cover_import_task_ui import current
 from test_monthly_report_ui import monthly
 
 
-def test_section_choices_are_a_single_closed_optional_task(monkeypatch, tmp_path):
+def test_section_controls_render_at_each_section_with_a_summary_panel(monkeypatch, tmp_path):
     app = monthly(monkeypatch, tmp_path)
     panels = [item for item in app.expander if item.label == "Report sections (optional)"]
     assert not app.exception
     assert len(panels) == 1 and panels[0].proto.expanded is False
+    assert any("sections included" in item.value for item in app.caption)
     sections = current(app).sections
     controls = [item for item in app.checkbox if item.label.startswith("Include ")
                 and item.label.endswith(" in this report")]
@@ -18,6 +19,26 @@ def test_section_choices_are_a_single_closed_optional_task(monkeypatch, tmp_path
     assert {item.label for item in controls} == {
         f"Include {section.title} in this report" for section in sections
     }
+    # Each control sits at its own section, not in the summary panel:
+    # in document order it follows that section's heading.
+    from streamlit.testing.v1.element_tree import Block
+
+    def path(root, target, trail=()):
+        if root is target:
+            return trail
+        if isinstance(root, Block):
+            for index, child in root.children.items():
+                found = path(child, target, (*trail, index))
+                if found is not None:
+                    return found
+        return None
+
+    headings = [item for item in app.subheader
+                if item.value.split(". ", 1)[-1] in
+                {s.title for s in sections} | {"Proposals", "Information requests (RFI)"}]
+    assert len(headings) == len(sections)
+    for heading, control in zip(headings, controls):
+        assert path(app._tree, heading) < path(app._tree, control)
     assert sum(item.label in ("Manage source files", "Done with source files")
                for item in app.button) == 1
     assert len([item for item in app.text_area if item.label == "Activity summary"]) == 1

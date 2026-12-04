@@ -51,6 +51,17 @@ def _undecided_pages(content, source):
             and exclusions.get(n) != page_fingerprint(source, n)]
 
 
+def _mark_widget_rendered(prefix, key):
+    """Record that this view mounted a widget in the current pass."""
+    st.session_state.setdefault(prefix + "_rendering_widgets", set()).add(key)
+
+
+def _rotate_live_widgets(prefix):
+    """Close a view pass: widgets mounted this pass become the live set."""
+    st.session_state[prefix + "_live_widgets"] = frozenset(
+        st.session_state.pop(prefix + "_rendering_widgets", ()))
+
+
 def _sync_source_fields(source, prefix, field, *, caption_defaults=None):
     """Refresh stale widgets when another section edited the canonical source.
 
@@ -72,6 +83,42 @@ def _sync_source_fields(source, prefix, field, *, caption_defaults=None):
                     st.session_state[key] = caption
         st.session_state[defaults_key] = dict(caption_defaults)
     previous = st.session_state.get(prefix + "_canonical_view")
+    # A widget that did not render in this view's previous pass cannot carry
+    # a delivered edit: the browser only delivers values for mounted inputs,
+    # so any session value it holds now is a restore/remount seed (the cloud
+    # browser cleans up unmounted widget state and the draft mirror reseeds
+    # it). Refresh such widgets from the canonical source before the
+    # readbacks below consume them, even when the canonical view still
+    # matches: a stale blank caption or empty page selection restored after
+    # a page moved sections must not erase the caption or deselect the page
+    # (the served Step 7 loss). Widgets live in the previous pass keep their
+    # delivered values, including a deliberate blank or deselection. The
+    # seed is the effective caption this view displays for the page — its
+    # source caption, else the inherited report caption in caption_defaults,
+    # else the filename default — never the per-page map alone, which would
+    # replace an inherited report caption with the filename default when
+    # the operator merely switches pages. Every caption widget key the
+    # session already holds is refreshed, including pages whose caption
+    # exists only as an inherited report value.
+    live = st.session_state.get(prefix + "_live_widgets", frozenset())
+    before_captions = dict(previous.captions) if previous is not None else {}
+    after_captions = dict(source.captions)
+    active_keys = st.session_state.get(prefix + "_caption_widget_keys", {})
+    pages_key = prefix + "_pages"
+    if pages_key not in live:
+        st.session_state[field(pages_key, list(source.selected_pages))] = list(source.selected_pages)
+    caption_marker = prefix + "_caption_"
+    plain_numbers = {int(key[len(caption_marker):]) for key in st.session_state
+                     if key.startswith(caption_marker) and key[len(caption_marker):].isdigit()}
+    for number in set(before_captions) | set(after_captions) | set(active_keys) | plain_numbers:
+        value = after_captions.get(number, (caption_defaults or {}).get(
+            number, f"{source.filename} · page/item {number}"))
+        key = prefix + f"_caption_{number}"
+        if key not in live:
+            st.session_state[field(key, value)] = value
+        active = active_keys.get(number)
+        if active is not None and active not in live:
+            st.session_state[active] = value
     if previous is not None and previous == source:
         return
     attributes = ("classification", "vendor", "work_order",
@@ -571,7 +618,9 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             pages, selected_pages = [], source.selected_pages
         else:
             pages = list(range(1, len(source.page_texts) + 1))
-            selected_pages = st.multiselect("Included pages / extracted items", pages, key=field(p + "_pages", list(source.selected_pages)),
+            pages_key = field(p + "_pages", list(source.selected_pages))
+            _mark_widget_rendered(p, pages_key)
+            selected_pages = st.multiselect("Included pages / extracted items", pages, key=pages_key,
                                            help="Readable technical pages are suggested. Pages with prices, legal terms, no useful content or unreadable images are not automatically included. Inspect image pages to decide. Originals remain saved.")
         changes["selected_pages"] = tuple(selected_pages)
         captions = dict(source.captions)
@@ -600,7 +649,9 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                         except (ValueError, OSError) as exc:
                             st.error(str(exc))
                 default_caption = captions.get(page, caption_defaults.get(page, f"{source.filename} · page/item {page}"))
-                caption = st.text_input("Page caption", key=field(p + f"_caption_{page}", default_caption))
+                caption_key = field(p + f"_caption_{page}", default_caption)
+                _mark_widget_rendered(p, caption_key)
+                caption = st.text_input("Page caption", key=caption_key)
                 if scope_draft is not None:
                     from app.monthly_report_manager_page_navigation import page_markup
                     from app.monthly_report_guided import _rich_text_scope
@@ -617,17 +668,23 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             kind, reason = page_status(source.page_texts[page-1], unreadable=page in source.needs_vision)
             blocked_content = kind in ("pricing", "legal", "blank", "signature")
             priced_caption = contains_price(caption)
-            blocked = blocked_content or priced_caption
-            if priced_caption:
+            from app.monthly_report_source_scope import page_site_conflicts
+            site_conflict = page_site_conflicts(source.page_texts[page-1], profile)
+            blocked = blocked_content or priced_caption or site_conflict
+            if site_conflict:
+                reason = "This page names a site outside this report's selected sites. Leave it out."
+            elif priced_caption:
                 reason = "Remove pricing from the caption before including this page."
             (st.warning if blocked else st.caption)(reason)
-            if blocked_content and page in selected_pages:
-                st.error("Leave this page out. Pages with prices, legal-only, blank or signature-only content cannot be included.")
+            if (blocked_content or site_conflict) and page in selected_pages:
+                st.error("Leave this page out. Pages with prices, legal-only, blank or signature-only content cannot be included."
+                         if blocked_content else
+                         "Leave this page out. It names a site outside this report's selected sites.")
             fingerprint = page_fingerprint(source, page)
             reviews = dict(source.client_page_reviews)
             st.caption("Include confirms that you checked this page and caption: relevant work, no prices, and no legal-only, blank or signature-only content. That review is kept until the page or caption changes.")
             left = _undecided_pages(content, source)
-            checked = sum(page_allowed(source, n) for n in source.selected_pages if n in sources.image_numbers(content))
+            checked = sum(page_allowed(source, n, profile=profile) for n in source.selected_pages if n in sources.image_numbers(content))
             st.caption(f"{checked} pages ready to include · {len(left)} pages still need a decision")
             if len(sources.image_numbers(content)) > 1:
                 st.caption("After each decision, the next unreviewed page opens.")
@@ -692,6 +749,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
         contents = tuple(by_id.values())
         st.session_state[key] = contents
         st.session_state[p + "_canonical_view"] = source
+        _rotate_live_widgets(p)
         # These changes were delivered through this same source editor after
         # its details form was rendered. Its next form submit compares against
         # this committed view; a separate source edit still fails the guard.
@@ -807,8 +865,16 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     # A retained page of a deliberately omitted section is never prepared
     # again: merging it would switch that section back on.
     omitted = {name for name, block in (attached_blocks or {}).items() if block.source == "Omit"}
-    selected = {item.source.id: frozenset(item.source.selected_pages) for item in contents}
-    destinations.extend(batch_destinations(choices, section_page_owners, omitted, selected))
+    page_selection = {item.source.id: frozenset(item.source.selected_pages) for item in contents}
+    # The file open in the manager is the operator's explicit Add selection:
+    # its retained pages re-merge on Add so a merge conflict surfaces as an
+    # error instead of silently keeping the current report. Untouched
+    # sources stay out of the addition. The acceptance signature below uses
+    # the canonical (non-explicit) set, so merely switching the open file
+    # never makes an unchanged selection look pending.
+    destinations.extend(batch_destinations(choices, section_page_owners, omitted, page_selection,
+                                           explicit={selected}))
+    canonical_destinations = batch_destinations(choices, section_page_owners, omitted, page_selection)
     for filename, identity, _ in route_controls:
         decisions = by_source[identity]
         grouped = defaultdict(list)
@@ -819,11 +885,14 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                 f"{labels.get(slot, slot)}: {', '.join(map(str, pages))}"
                 for slot, pages in grouped.items()))
         corrections = [decision for decision in decisions if decision.action in {"blocked", "review"}]
-        if corrections:
-            first = corrections[0]
-            st.warning(f"{filename} · page/item {first.page}: {first.reason}"
-                       + (f" ({len(corrections)-1} other pages need review in this file.)"
-                          if len(corrections) > 1 else ""))
+        retained_notes = [decision for decision in decisions
+                          if decision.action == "retained" and decision.reason]
+        for group in (corrections, retained_notes):
+            if group:
+                first = group[0]
+                st.warning(f"{filename} · page/item {first.page}: {first.reason}"
+                           + (f" ({len(group)-1} other pages need review in this file.)"
+                              if len(group) > 1 else ""))
     cmms_contents = [c for c in contents if (selected_source_id is None or c.source.id == selected_source_id)
                      and c.tables and c.source.classification == "CMMS export"
                      and any(i in c.source.selected_pages for i in range(1, len(c.tables)+1))]
@@ -843,7 +912,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                 specs.update((s.key, s) for s in mapped.specs)
                 st.caption("The selected spreadsheet totals and service calls will be added with the reviewed pages below.")
     signature = _signature((profile.contract, profile.key, period.key,
-        [content.source.fingerprint for content in contents], destinations,
+        [content.source.fingerprint for content in contents], canonical_destinations,
         {name: asdict(block) for name, block in blocks.items()},
         {name: asdict(spec) for name, spec in specs.items()}))
     pending = bool((accepted and accepted[0] != signature) or st.session_state.get(failure_key))
@@ -898,7 +967,20 @@ def _select_review_file(key, identity):
     st.session_state[key] = identity
 
 
-def _queue_page_action(key, source, block, number, action, caption_key=None, scope=None):
+def _delivered_caption(delivered, rendered):
+    """Resolve a caption delivered with a page action.
+
+    An absent delivery (the caption widget is not part of this submission)
+    falls back to the caption rendered with the button, so the action
+    carries the caption the operator saw. A delivered value, including a
+    deliberate blank from clearing the box in the same submission, is
+    honored as delivered; apply_page_request guards the blank-delivery
+    loss case where it contradicts a pending caption edit.
+    """
+    return rendered if delivered is None else delivered
+
+
+def _queue_page_action(key, source, block, number, action, caption_key=None, scope=None, destination_key=None, rendered_caption=None):
     st.session_state[key] = {
         "source_id": source.id, "source_fingerprint": source.fingerprint,
         "block_key": block.key, "block_fingerprint": block.fingerprint,
@@ -907,15 +989,19 @@ def _queue_page_action(key, source, block, number, action, caption_key=None, sco
     # Streamlit installs submitted widget values before invoking callbacks.
     # Capture the delivered caption, not the prior render's source object.
     # Absence is not an intentional clear; invalid payloads fail validation.
-    if caption_key is not None and caption_key in st.session_state:
-        st.session_state[key]["caption"] = st.session_state[caption_key]
+    delivered = st.session_state[caption_key] if caption_key is not None and caption_key in st.session_state else None
+    caption = _delivered_caption(delivered, rendered_caption)
+    if caption is not None:
+        st.session_state[key]["caption"] = caption
+    if destination_key is not None and destination_key in st.session_state:
+        st.session_state[key]["destination"] = st.session_state[destination_key]
 
 
 def _queue_section_inclusion(key, request):
     st.session_state[key] = request
 
 
-def _omitted_water_recovery(contents, blocks, local_key, prefix):
+def _omitted_water_recovery(contents, blocks, local_key, prefix, profile=None):
     from app.monthly_report_guided import _rich_text_scope
     from app.monthly_report_page_controls import (
         apply_omitted_section_request, omitted_section_ready, omitted_section_request, retained_water_omission,
@@ -925,7 +1011,7 @@ def _omitted_water_recovery(contents, blocks, local_key, prefix):
     request = st.session_state.pop(request_key, None)
     if request is not None:
         try:
-            changes = apply_omitted_section_request(contents, blocks, request, scope=scope)
+            changes = apply_omitted_section_request(contents, blocks, request, scope=scope, profile=profile)
         except ValueError as exc:
             st.warning(str(exc))
         else:
@@ -941,7 +1027,7 @@ def _omitted_water_recovery(contents, blocks, local_key, prefix):
     scope_copy = (f"all {len(block.asset_hashes)} retained {page_label} and any retained wording or tables"
                   if block.asset_hashes else "the retained wording and tables")
     st.caption(f"This action includes {scope_copy} in Water treatment. Other sections and original files stay unchanged.")
-    ready = omitted_section_ready(block, contents)
+    ready = omitted_section_ready(block, contents, profile=profile)
     if not ready:
         st.caption("Review every retained page before including this section. For unmapped artwork, use the attached-page replacement below to provide a clear included copy.")
     request = omitted_section_request(block, contents, scope=scope)
@@ -951,7 +1037,8 @@ def _omitted_water_recovery(contents, blocks, local_key, prefix):
 
 
 def _included_page_controls(source, page, prefix, field, blocks, preview_ok, contents, *,
-                            destination="water_reports", scope="", caption_source=None, navigation_prefix=None):
+                            destination="water_reports", scope="", caption_source=None, navigation_prefix=None,
+                            profile=None):
     """Edit the attached page beside its source, not in a second picture panel."""
     from app.monthly_report_page_controls import included_page_caption, page_asset_index, revise_included_page
     block = blocks.get(destination)
@@ -973,6 +1060,7 @@ def _included_page_controls(source, page, prefix, field, blocks, preview_ok, con
                           tuple(identity(ref) for ref in block.references), provenance,
                           block.source == "Omit"))[:20]
     caption_key = field(p + f"_caption_{page}_" + context, current_caption)
+    _mark_widget_rendered(p, caption_key)
     st.session_state.setdefault(p + "_caption_widget_keys", {})[page] = caption_key
     # A mirror-restored key can outlive its unmounted browser input. Supply
     # the same value as the native default too, so remount does not paint an
@@ -981,7 +1069,8 @@ def _included_page_controls(source, page, prefix, field, blocks, preview_ok, con
     caption = st.text_input("Page caption", value=st.session_state[caption_key], key=caption_key)
     if caption != current_caption:
         block, source = revise_included_page(block, source, page, "caption", caption=caption,
-                                            all_sources=tuple(c.source for c in contents))
+                                            all_sources=tuple(c.source for c in contents),
+                                            profile=profile)
         blocks[block.key] = block
     if navigation_prefix:
         st.session_state[navigation_prefix + "_page_navigation_origin"] = {
@@ -994,7 +1083,11 @@ def _included_page_controls(source, page, prefix, field, blocks, preview_ok, con
                                   page, caption_key, scope)
         if marker:
             st.markdown(marker, unsafe_allow_html=True)
-    if not page_allowed(source, page):
+    from app.monthly_report_source_scope import page_site_conflicts
+    site_conflict = page_site_conflicts(source.page_texts[page - 1], profile)
+    if site_conflict:
+        st.warning("This page names a site outside this report's selected sites. Remove it before export.")
+    elif not page_allowed(source, page, profile=profile, destination=destination):
         st.warning("This retained page changed since its review. Check the page and caption before including the section."
                    if block.source == "Omit" else
                    "This included page changed since its review. Check the page and caption, then include it again or leave it out.")
@@ -1003,24 +1096,56 @@ def _included_page_controls(source, page, prefix, field, blocks, preview_ok, con
     else:
         st.caption("Included in this report. Changes here do not alter the original file.")
     kind, reason = page_status(source.page_texts[page - 1], unreadable=page in source.needs_vision)
-    blocked = kind in ("pricing", "legal", "blank", "signature") or contains_price(caption)
+    blocked = kind in ("pricing", "legal", "blank", "signature") or contains_price(caption) or site_conflict
     if blocked:
-        st.warning("Remove pricing from the caption before including this page." if contains_price(caption) else reason)
+        st.warning("This page names a site outside this report's selected sites. Leave it out."
+                   if site_conflict else
+                   "Remove pricing from the caption before including this page." if contains_price(caption) else reason)
     stamp = _signature((scope, block.fingerprint, source.fingerprint, page))[:16]
     request_key = prefix + "_page_edit"
     keep, omit = st.columns(2)
     keep.button("Review retained page" if block.source == "Omit" else "Include page", key=p + "_included_keep_" + stamp,
                 disabled=blocked or not preview_ok, on_click=_queue_page_action,
-                args=(request_key, source, block, page, "review", caption_key, scope))
+                args=(request_key, source, block, page, "review", caption_key, scope, None, caption))
     omit.button("Remove retained page from this section" if block.source == "Omit" else "Exclude page", key=p + "_included_omit_" + stamp,
-                on_click=_queue_page_action, args=(request_key, source, block, page, "omit", caption_key, scope))
+                on_click=_queue_page_action, args=(request_key, source, block, page, "omit", caption_key, scope, None, caption))
     if len(block.asset_hashes) > 1:
         earlier, later = st.columns(2)
         earlier.button("Move page earlier", key=p + "_earlier_" + stamp, disabled=index == 0,
-                       on_click=_queue_page_action, args=(request_key, source, block, page, "earlier", caption_key, scope))
+                       on_click=_queue_page_action, args=(request_key, source, block, page, "earlier", caption_key, scope, None, caption))
         later.button("Move page later", key=p + "_later_" + stamp, disabled=index == len(block.asset_hashes) - 1,
-                     on_click=_queue_page_action, args=(request_key, source, block, page, "later", caption_key, scope))
+                     on_click=_queue_page_action, args=(request_key, source, block, page, "later", caption_key, scope, None, caption))
+    # One explicit action relocates this included page, caption and review
+    # intact; passive routing and re-import never move it.
+    _move_page_controls(source, page, prefix, field, block, destination, scope,
+                        context=context, stamp=stamp, blocked=blocked, caption_key=caption_key,
+                        rendered_caption=caption)
     return source, True
+
+
+def _move_page_controls(source, page, prefix, field, block, destination, scope, *,
+                        context, stamp, blocked, caption_key=None, rendered_caption=None):
+    """Relocate one included page by explicit action; never by routing.
+
+    Shared by the auto-include page manager and the Monthly activity /
+    Maintenance workspaces, so a page moved into any supported destination
+    keeps a supported return path through that section's page controls.
+    """
+    move_labels = {"vendor_reports": "Maintenance — ENFRA onsite work only",
+                   "water_reports": "Water treatment — chemical/service pages",
+                   "mbcx_report": "MBCx — commissioning report pages",
+                   "utility_analysis": "Monthly scorecards — utility results and charts",
+                   "improvements": "Monthly activity — vendor service reports and photos"}
+    move_options = tuple(name for name in sources.PAGE_DESTINATIONS if name != destination)
+    p = prefix + "_" + source.id
+    move_key = field(p + f"_move_to_{page}_" + context, move_options[0])
+    if st.session_state[move_key] not in move_options:
+        st.session_state[move_key] = move_options[0]
+    move_to, move = st.columns(2)
+    move_to.selectbox("Move page to", move_options, format_func=move_labels.get, key=move_key)
+    move.button("Move page", key=p + "_move_" + stamp, disabled=blocked,
+                on_click=_queue_page_action,
+                args=(prefix + "_page_edit", source, block, page, "move", caption_key, scope, move_key, rendered_caption))
 
 
 def _render_section_page_review(profile, content, prefix, field, blocks, *, period, auto_include=False, contents=(),
@@ -1039,6 +1164,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
     def finish(updated):
         _acknowledge_managed_page_edit(canonical_source, updated.source, refresh_prefix)
         st.session_state[p + "_source_details_baseline"] = updated.source.fingerprint
+        _rotate_live_widgets(p)
         if close_reviews:
             st.session_state[p + "_edit_page_reviews"] = False
             # The caller must keep every delivered editor value and attempt
@@ -1049,8 +1175,24 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
     section_omitted = auto_include and retained_page_section_omission(blocks.get(destination))
     p = prefix + "_" + source.id
     widget_source = _page_widget_source(source, p, refresh_prefix)
-    _sync_source_fields(source, p, field)
     image_pages = sources.image_numbers(content)
+    # An included page's effective caption inherits the report block's
+    # value when its own source caption is absent (included_page_caption).
+    # Hand those inherited values to the widget sync so an inactive
+    # caption widget refreshes from the caption this view displays, not
+    # the filename default the per-page source map alone would seed;
+    # seeding the default let a mere page switch overwrite an inherited
+    # report caption through the readback below.
+    caption_defaults = {}
+    destination_block = blocks.get(destination)
+    if destination_block is not None:
+        from app.monthly_report_page_controls import page_asset_index
+        for number in image_pages:
+            index = page_asset_index(destination_block, source.id, number)
+            if index is not None:
+                caption_defaults[number] = (destination_block.asset_captions[index]
+                                            if index < len(destination_block.asset_captions) else "")
+    _sync_source_fields(source, p, field, caption_defaults=caption_defaults)
     existing = included_pages(blocks)
     included_here = tuple(n for n in image_pages if (source.id, n) in existing)
     native_auto_screen = any(
@@ -1120,7 +1262,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         st.session_state[page_key] = image_pages[0]
     page_labels = {n: f"Page {n}" + (" · retained, left out" if section_omitted and (source.id, n) in existing
                   else " · already in report" if (source.id, n) in existing
-                  else " · reviewed, not in report" if n in source.selected_pages and page_allowed(source, n)
+                  else " · reviewed, not in report" if n in source.selected_pages and page_allowed(source, n, profile=profile, destination=destination)
                   else " · left out" if dict(source.client_page_exclusions).get(n) == page_fingerprint(source, n)
                   else " · needs review") for n in image_pages}
     page = st.selectbox("Page to review", image_pages, key=page_key, format_func=page_labels.get)
@@ -1134,25 +1276,44 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         st.error(str(exc))
     if st.session_state.get("_monthly_source_details_managed"):
         from app.monthly_report_page_context_ui import render_page_source_context
-        render_page_source_context(source, profile, refresh_prefix, page)
+        render_page_source_context(source, profile, refresh_prefix, page, scope=p)
     with st.expander("Text read from this page"):
         st.text(source.page_texts[page - 1][:12000] or "No native text on this page. Review the image above.")
     if (source.id, page) in existing:
         if auto_include:
             source, handled = _included_page_controls(source, page, prefix, field, blocks, preview_ok, contents,
                                                        destination=destination, scope=scope,
-                                                       caption_source=widget_source, navigation_prefix=refresh_prefix)
+                                                       caption_source=widget_source, navigation_prefix=refresh_prefix,
+                                                       profile=profile)
             if handled:
                 st.session_state[p + "_canonical_view"] = source
                 return finish(replace(content, source=source))
-        if not page_allowed(source, page):
+        if not page_allowed(source, page, profile=profile, destination=destination):
             st.warning("This included page changed since its review. Correct or remove it below, then review the current source before export.")
         else:
             st.caption("This page is already included. Remove it using the report pictures below, if needed.")
+        # Monthly activity and Maintenance have no auto-include page
+        # manager, but a page moved in still needs its return path: render
+        # the same Move controls when this section's block holds the page.
+        block = blocks.get(destination)
+        if block is not None:
+            from app.monthly_report_page_controls import included_page_caption, page_asset_index
+            if page_asset_index(block, source.id, page) is not None:
+                caption = included_page_caption(block, source, page)
+                kind, _ = page_status(source.page_texts[page - 1], unreadable=page in source.needs_vision)
+                from app.monthly_report_source_scope import page_site_conflicts
+                blocked = (kind in ("pricing", "legal", "blank", "signature")
+                           or contains_price(caption)
+                           or page_site_conflicts(source.page_texts[page - 1], profile))
+                stamp = _signature((scope, block.fingerprint, source.fingerprint, page))[:16]
+                _move_page_controls(source, page, prefix, field, block, destination, scope,
+                                    context=stamp, stamp=stamp, blocked=blocked,
+                                    rendered_caption=caption)
     else:
         captions = dict(source.captions)
         default_caption = captions.get(page, f"{source.filename} · page/item {page}")
         caption_key = field(p + f"_caption_{page}", default_caption)
+        _mark_widget_rendered(p, caption_key)
         caption = st.text_input("Page caption", key=caption_key)
         # Showing an unvisited page must not change a saved report. Keep the
         # generated suggestion local until an edit or explicit page decision.
@@ -1160,8 +1321,12 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
             captions[page] = caption
             source = replace(source, captions=tuple(sorted(captions.items())))
         kind, reason = page_status(source.page_texts[page - 1], unreadable=page in source.needs_vision)
-        blocked = kind in ("pricing", "legal", "blank", "signature") or contains_price(caption)
-        if contains_price(caption):
+        from app.monthly_report_source_scope import page_site_conflicts
+        site_conflict = page_site_conflicts(source.page_texts[page - 1], profile)
+        blocked = kind in ("pricing", "legal", "blank", "signature") or contains_price(caption) or site_conflict
+        if site_conflict:
+            reason = "This page names a site outside this report's selected sites. Leave it out."
+        elif contains_price(caption):
             reason = "Remove pricing from the caption before including this page."
         (st.warning if blocked else st.caption)(reason)
         st.caption("Include confirms that you checked this page and caption: relevant work, no prices, and no legal-only, blank or signature-only content.")
@@ -1214,7 +1379,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
                     if n in image_pages and n in source.selected_pages
                     and (source.id, n) not in existing)
                 request_key = prefix + "_auto_include"
-                if new_pages and all(page_allowed(source, n) for n in new_pages):
+                if new_pages and all(page_allowed(source, n, profile=profile, destination=destination) for n in new_pages):
                     st.session_state[request_key] = {
                         "source_id": source.id, "fingerprint": source.fingerprint,
                         "pages": new_pages,
@@ -1265,8 +1430,13 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
             if not isinstance(pending_edit, dict) or pending_edit.get("scope") != _rich_text_scope(prefix):
                 raise ValueError("This report changed after the page action was opened. Your current report is unchanged; review the page again.")
             before_page_edit = {content.source.id: content.source for content in contents}
-            contents, changes = apply_page_request(contents, blocks, pending_edit)
-        except ValueError as exc:
+            contents, changes = apply_page_request(contents, blocks, pending_edit, profile=profile,
+                                                   assets=assets, period=period)
+        except (ValueError, OSError) as exc:
+            # A storage failure while preparing a moved page (unreadable
+            # saved PDF, unwritable asset store) is a recoverable warning
+            # like every other preparation path; the draft is unchanged
+            # because apply_page_request returns changes atomically.
             st.warning(str(exc))
         else:
             blocks.update(changes)
@@ -1319,7 +1489,7 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
                 if identity in before and not assigned:
                     bindings[identity] = destination
                 elif assigned and destination not in assigned:
-                    messages.append("This file already belongs to another report section. Its pages and saved classification were kept there.")
+                    messages.append("This file already belongs to another report section. Its pages and saved classification were kept there. To move an included page to another section, use Move page in that section's page controls.")
             st.session_state[key] = contents
             st.session_state[key + "_section_routes"] = bindings
             st.session_state[local_key + "_messages"] = tuple(messages)
@@ -1361,7 +1531,7 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
         # Retained native wording/tables can outlive their source workspace.
         # Their explicit section choice must remain reachable without a file.
         if destination == "water_reports":
-            _omitted_water_recovery(contents, blocks, local_key, prefix)
+            _omitted_water_recovery(contents, blocks, local_key, prefix, profile=profile)
         return tuple(c.source for c in contents), {}, {}
     if destination == "water_reports":
         # A new, native-text Water PDF is the section's one-action path. Never
@@ -1507,11 +1677,11 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
     if st.session_state.pop(local_key + "_review_rerun", False):
         st.rerun()
     if destination == "water_reports":
-        _omitted_water_recovery(contents, blocks, local_key, prefix)
+        _omitted_water_recovery(contents, blocks, local_key, prefix, profile=profile)
     scoped = section_contents(contents, destination, bindings, blocks)
     pending = pending_pages(scoped, destination, blocks)
     by_id = {c.source.id: c for c in scoped}
-    ready = bool(pending) and all(page_allowed(by_id[identity].source, number) for identity, number in pending)
+    ready = bool(pending) and all(page_allowed(by_id[identity].source, number, profile=profile, destination=destination) for identity, number in pending)
     additions = {}
 
     if destination in AUTO_INCLUDE_PAGE_DESTINATIONS:

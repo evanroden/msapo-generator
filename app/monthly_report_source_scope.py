@@ -86,6 +86,26 @@ def reviewed_scope(source, profile):
     return None
 
 
+_PAGE_SITE_LABEL = re.compile(
+    r"(?im)^[ \t]*(?:facility|site|building)[ \t]*[:=][ \t]*([^\r\n]{1,160})")
+
+
+def page_site_conflicts(text, profile):
+    """True when a page's own site label falls outside the report scope.
+
+    A whole-file facility correction establishes scope for pages without
+    conflicting evidence; it never overrides a page's explicit site label.
+    Pages with no site label keep the existing file-scope flow, and a page
+    naming any of the report's selected sites is in scope.
+    """
+    if profile is None:
+        return False
+    names = {" ".join(name.casefold().split()) for facility in profile.facilities
+             for name in (facility.key, facility.title, *facility.aliases)}
+    return any(" ".join(label.casefold().split()) not in names
+               for label in _PAGE_SITE_LABEL.findall(text))
+
+
 def visual_source_scope_valid(source, profile, *, artwork_keys=()):
     """Source-site admission before publishing a reviewed reusable visual.
 

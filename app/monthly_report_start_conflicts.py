@@ -135,6 +135,45 @@ def apply_replacements(existing: ReportDraft, incoming: ReportDraft,
     return replace(existing, blocks=tuple(replacements.get(b.key, b) for b in existing.blocks))
 
 
+def single_image_merge_refusals(existing: ReportDraft | None, incoming: ReportDraft,
+                                previous: ReportDraft | None, *, verified: bool,
+                                handled=()) -> tuple[tuple[str, str], ...]:
+    """Save-time single-image refusals no control in this review can resolve.
+
+    Only the named page slots get an explicit comparison. Any other
+    single-image slot (the cover photo) with independent pictures on both
+    sides is refused by the ordinary merge guard at save time; surfacing that
+    refusal in the readiness gate keeps Continue from being a dead click. The
+    merge stays authoritative: these are its own refusals, raised by the same
+    three-way call the save makes.
+    """
+    if existing is None:
+        return ()
+    from app.monthly_report_model import layout_blocks
+    specs = {b.key: b for s in existing.sections for b in s.blocks} | {b.key: b for b in layout_blocks()}
+    refusals = []
+    for block in incoming.blocks:
+        if block.key in handled:
+            continue
+        spec = specs.get(block.key)
+        present = next((b for b in existing.blocks if b.key == block.key), None)
+        if spec is None or spec.type != "image_page" or present is None:
+            continue
+        narrow = lambda draft: (replace(draft, blocks=tuple(b for b in draft.blocks if b.key == block.key))
+                                if draft is not None else None)
+        try:
+            merge_starting_drafts(narrow(existing), narrow(incoming), narrow(previous), verified=verified)
+        except ValueError as exc:
+            message = str(exc)
+            if block.key == "cover_photo" and "single-image item" in message:
+                message = ("This upload's cover photo cannot join the cover photo already saved in this "
+                           "report. Nothing was changed. To use this upload's cover photo, first choose "
+                           "No cover photograph in this report's Cover section, then continue; otherwise "
+                           "keep the saved cover and clear this pending starting report review.")
+            refusals.append((block.key, message))
+    return tuple(refusals)
+
+
 @contextmanager
 def snapshot_guard(profile, period, expected_revision, expected_fingerprint):
     """Hold the existing snapshot writer lock through the final import commit.

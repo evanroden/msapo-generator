@@ -51,7 +51,14 @@ def test_empty_saved_report_can_reuse_approved_capacity_in_one_click(profile, mo
     assert block.extra_tables[0].columns == ("Facility", "Service", "Required capacity", "Available capacity", "Units")
     assert block.extra_tables[0].rows == (
         ("NH", "Chilled water", "1200", "1600", "tons"),
-        ("NH", "Steam", "40000", "50000", "lb/hr"))
+        ("NH", "Steam", "40000", "50000", "lb/hr"),
+        ("SH", "Chilled water", "800", "1000", "tons"),
+        ("SH", "Steam", "20000", "24000", "lb/hr"),
+    )
+    assert block.extra_tables[0].bold_rows == (
+        (0, block.extra_tables[0].rows[0]),
+        (1, block.extra_tables[0].rows[1]),
+    )
     assert capacity.load_capacity(profile.contract) == standing
     app.run()
     assert not any(b.label.startswith("Use approved capacity") for b in app.button)
@@ -131,7 +138,8 @@ def test_excluded_capacity_and_unknown_values_roll_forward_without_standing_muta
     rows = [tuple(cell.text for cell in row.cells) for table in document.tables for row in table.rows]
     assert ("NH", "Chilled water", "NR", "1600", "tons") in rows
     assert ("NH", "Steam", "40000", "50000", "lb/hr") in rows
-    assert all(row[0] != "SH" for row in rows if row)
+    assert ("SH", "Chilled water", "800", "1000", "tons") in rows
+    assert ("SH", "Steam", "20000", "24000", "lb/hr") in rows
 
 
 from conftest import requires_libreoffice

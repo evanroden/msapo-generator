@@ -700,6 +700,14 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 continue
             if section.key == "cover" and item.kind == "text" and slot != "footer_text":
                 continue  # The target report already supplies its cover title/date.
+            if (item.kind == "unsupported" and section.key == "cover"
+                    and "brand_logo" in preferred_logos and "client_logo" in preferred_logos):
+                # The cover design is not taken from the uploaded report: the
+                # ENFRA logo comes from saved branding and the client logo from
+                # the contract library. Drawings left behind need no review.
+                plan["unsupported_reviewed"] = True
+                plan["cover_art_left_behind"] = True
+                continue
             if item.kind == "unsupported":
                 # Never treat an unrendered source drawing as absent or as a
                 # harmless omission. The section requires safe preservation or
@@ -738,6 +746,22 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                     # they can contain amounts only in pixels.
                     from app.monthly_report_visual_preservation import VISUAL_SLOTS
                     slot = VISUAL_SLOTS.get(section.key, "")
+                if section.key == "organization" and slot == "org_chart" and any(
+                        other.kind == "unsupported" and other.section == "organization"
+                        for other in inspection.items):
+                    # The team chart is already a native Word chart on this
+                    # page, so two unlabeled pictures beside it are the
+                    # daytime and after-hours outage workflow charts, in
+                    # document order. The writer can swap them in the picture
+                    # choices; nothing is dropped.
+                    unlabeled = tuple(
+                        other.id for other in section.items
+                        if other.kind == "image" and other.id not in kept_native
+                        and not other.suggested_slot.startswith("divider_")
+                        and not small_artwork(other)
+                        and _picture_fallback_slot(section, other) == "org_chart")
+                    if len(unlabeled) == 2 and item.id in unlabeled:
+                        slot = ("business_hours_workflow", "after_hours_workflow")[unlabeled.index(item.id)]
                 colliders = tuple(
                     other for other in section.items
                     if other.kind == "image" and other.id not in kept_native
@@ -940,6 +964,9 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
     )
     blocks = []
     for block in mapped.blocks:
+        if profile is not None and block.key == "thermal_capacity":
+            from app.monthly_report_capacity import emphasize_imported_reference
+            block = emphasize_imported_reference(profile, block, source_sha=inspection.sha256)
         block = normalize_asset_reviews(block)
         contexts = dict(block.asset_provenance)
         unreviewed = {asset_fingerprint(block, index) for index, ref in enumerate(block.asset_hashes)

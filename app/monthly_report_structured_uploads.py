@@ -1230,7 +1230,7 @@ def reader_request(profile, contents, destination, page_refs=None, table_columns
             # An existing fingerprint-bound human page review is required.
             if (number in image_numbers
                     and (destination == "activity_summary" or number in source.needs_vision)
-                    and page_allowed(source, number)
+                    and page_allowed(source, number, profile=profile)
                     and not contains_private_contact(text)):
                 try:
                     image = sources.page_image(profile, content, number)

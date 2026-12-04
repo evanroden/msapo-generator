@@ -300,6 +300,18 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                         decision = financial_output_gate(
                             source=source, page=page, profile=draft.profile,
                             destination=block.key, output_captions=page_captions)
+                        from app.monthly_report_source_scope import page_site_conflicts
+                        if 1 <= page <= len(source.page_texts) and page_site_conflicts(
+                                source.page_texts[page - 1], draft.profile):
+                            # A whole-file site correction never overrides a
+                            # page's own site label; warning acknowledgement
+                            # cannot waive a wrong-site page into output.
+                            targets = tuple(picture_target(draft, block, n, source=source, page=page)
+                                            for n in range(len(block.asset_hashes))
+                                            if reference in asset_context(block, n))
+                            checks.append(ReportCheck("source_facility",
+                                f"Page {page} of {source.filename} names a site outside this report's selected sites. Leave that page out or remove its linked content.",
+                                True, block.key, targets))
                         if page not in source.selected_pages or not decision.allowed:
                             from app.monthly_report_mbcx_financial_pages import has_financial_page_review
                             targets = tuple(picture_target(draft, block, n, source=source, page=page)

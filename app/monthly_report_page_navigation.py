@@ -81,7 +81,7 @@ def queue_navigation(state, prefix, draft, contents, target, scope):
             from app.monthly_report_page_controls import apply_page_request
             try:
                 updated_contents, changes = apply_page_request(contents,
-                    {b.key: b for b in draft.blocks}, caption_receipt)
+                    {b.key: b for b in draft.blocks}, caption_receipt, profile=draft.profile)
             except (ValueError, KeyError):
                 return reject()
             updated = replace(draft, blocks=tuple(changes.get(b.key, b) for b in draft.blocks),

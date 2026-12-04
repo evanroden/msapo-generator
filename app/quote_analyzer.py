@@ -31,6 +31,9 @@ from app.config import ANTHROPIC_API_KEY, ANTHROPIC_MODEL, FACILITIES, alias_mat
 from app.equipment_policy import GROUP_A_PROMPT_LIST
 from app.job_numbers import UNITY_DISAMBIGUATION_GUIDANCE
 
+MAX_QUOTE_TEXT_BYTES = 256 * 1024
+
+
 SYSTEM_PROMPT = """\
 You are an expert construction and facilities project analyst supporting \
 multiple facilities-management contracts. Your job is to read a vendor quote and extract structured \
@@ -370,6 +373,14 @@ def _call_api_with_retry(client, quote_text: str, max_retries: int = 3, *, until
 
 def analyze_quote(quote_text: str) -> QuoteAnalysis:
     """Send quote text to the Anthropic API and return structured analysis."""
+    if (
+        len(quote_text) > MAX_QUOTE_TEXT_BYTES
+        or len(quote_text.encode("utf-8")) > MAX_QUOTE_TEXT_BYTES
+    ):
+        raise ValueError(
+            "Quote text exceeds 256 KiB. Upload a shorter quote or paste only "
+            "the relevant scope and pricing text, then try again."
+        )
     client = make_client(ANTHROPIC_API_KEY, max_retries=0, timeout=REQUEST_TIMEOUT_SECONDS)
     until = time.monotonic() + OPERATION_BUDGET_SECONDS
 

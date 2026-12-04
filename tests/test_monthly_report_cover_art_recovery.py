@@ -32,6 +32,20 @@ st.session_state['preview_draft']=proposed
 '''
 
 
+def drawing_only_report(tmp_path, *, body=True):
+    """A cover whose only unread content is a Word drawing, with no photograph."""
+    source, _ = drawing_report(tmp_path, "cover")
+    document = Document(source)
+    for node in list(document.element.body.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}drawing")):
+        run = node.getparent()
+        run.getparent().remove(run)
+    if body:
+        document.add_heading("Activity Summary", 1)
+        document.add_paragraph("Reviewed source valve update.")
+    document.save(source)
+    return source
+
+
 def existing_app(monkeypatch, tmp_path, source=None, *, missing_brand=False):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
     if source is None:
@@ -69,13 +83,18 @@ def existing_app(monkeypatch, tmp_path, source=None, *, missing_brand=False):
 
 @pytest.mark.parametrize("unknown_raster", [False, True])
 def test_existing_cover_omission_route_keeps_current_design_and_original(monkeypatch, tmp_path, unknown_raster):
-    source = small_art_report(tmp_path) if unknown_raster else None
+    source = small_art_report(tmp_path) if unknown_raster else drawing_only_report(tmp_path)
     app, working, saved, source, assets = existing_app(monkeypatch, tmp_path, source)
     assert not app.exception
-    assert continue_button(app).disabled
-    action = next(r for r in app.radio if r.label == "What would you like to do?")
-    assert "Use this report’s cover design" in action.options
-    action.set_value("Leave this section out").run()
+    if unknown_raster:
+        assert continue_button(app).disabled
+        action = next(r for r in app.radio if r.label == "What would you like to do?")
+        assert "Use this report’s cover design" in action.options
+        action.set_value("Leave this section out").run()
+    else:
+        # Both logos come from the saved library, so an unread cover drawing
+        # asks nothing and the current cover stays.
+        assert not app.radio
     assert not app.exception
     assert not continue_button(app).disabled
     assert app.session_state["working"] == working
@@ -354,8 +373,8 @@ def test_direct_builder_cannot_forge_cover_review_with_photo_or_generic_boolean(
 
 
 def test_saved_cover_choice_does_not_approve_a_later_upload(monkeypatch, tmp_path):
-    app, working, saved, source, _ = existing_app(monkeypatch, tmp_path)
-    next(r for r in app.radio if r.label == "What would you like to do?").set_value("Leave this section out").run()
+    app, working, saved, source, _ = existing_app(monkeypatch, tmp_path, drawing_only_report(tmp_path))
+    assert not app.radio
     assert not continue_button(app).disabled
     document = Document(source)
     document.add_paragraph("Changed source bytes require another source-bound decision.")
@@ -367,30 +386,22 @@ def test_saved_cover_choice_does_not_approve_a_later_upload(monkeypatch, tmp_pat
                         incoming if label == "Starting report" else real(label, *a, **kw))
     app.run()
     assert not app.exception
-    assert continue_button(app).disabled
-    assert next(r for r in app.radio if r.label == "What would you like to do?").value == "Keep and review"
+    assert not app.radio
+    assert not continue_button(app).disabled
     assert app.session_state["working"] == working
     assert library.load_profile(working.profile.contract, working.profile.key) == saved
 
 
 def test_current_cover_recovery_keeps_preview_truthful_and_can_be_reversed(monkeypatch, tmp_path):
-    app, working, saved, source, _ = existing_app(monkeypatch, tmp_path)
+    app, working, saved, source, _ = existing_app(monkeypatch, tmp_path, drawing_only_report(tmp_path))
     raw = source.read_bytes()
     current_photo = next(b for b in working.blocks if b.key == "cover_photo")
-    next(r for r in app.radio if r.label == "What would you like to do?").set_value("Leave this section out").run()
     app.run()
     assert not app.exception
     preview_photo = next(b for b in app.session_state["preview_draft"].blocks if b.key == "cover_photo")
     assert preview_photo == current_photo, "A deliberately omitted source photo was still proposed in the preview."
     assert not continue_button(app).disabled
-    assert not any(b.label == "No cover photograph" for b in app.button)
-    action = next(r for r in app.radio if r.label == "What would you like to do?")
-    assert action.value == "Leave this section out"
-    action.set_value("Keep and review").run()
-    app.run()
-    assert not app.exception
-    assert continue_button(app).disabled
-    assert sum(b.label == "No cover photograph" for b in app.button) == 1
+    assert not app.radio
     assert source.read_bytes() == raw
     assert app.session_state["working"] == working
     assert library.load_profile(working.profile.contract, working.profile.key) == saved
@@ -398,8 +409,7 @@ def test_current_cover_recovery_keeps_preview_truthful_and_can_be_reversed(monke
 
 def test_saved_cover_choice_does_not_waive_price_or_image_review(monkeypatch, tmp_path):
     from app.monthly_report_checks import preflight
-    app, working, _, _, _ = existing_app(monkeypatch, tmp_path)
-    next(r for r in app.radio if r.label == "What would you like to do?").set_value("Leave this section out").run()
+    app, working, _, _, _ = existing_app(monkeypatch, tmp_path, drawing_only_report(tmp_path))
     continue_button(app).click().run()
     assert not app.error and not app.exception
     imported = library.load_imported_draft(working.profile.contract, working.profile.key)

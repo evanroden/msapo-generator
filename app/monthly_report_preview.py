@@ -22,6 +22,7 @@ from app import monthly_report_render_jobs as monthly_render_jobs
 from app.monthly_report_checks import preflight
 from app.monthly_report_docx import _build_docx, _save, normalize_report_image
 from app.monthly_report_model import COVER_ASSET_KEYS, included_sections
+from app.monthly_report_size_limits import limit_bytes
 
 
 @dataclass(frozen=True)
@@ -52,7 +53,7 @@ def section_initial_page(pdf, section):
 
 
 MAX_PREVIEW_PAGES = 150
-MAX_PREVIEW_BYTES = 25 * 1024 * 1024
+MAX_PREVIEW_BYTES = limit_bytes('MSAPO_MAX_PREVIEW_MB', 50)
 # Previewing unfinished work is deliberate. These exceptions never apply to
 # assemble_docx/generate_report or remove the final-output review requirements.
 _REVIEW_CODES = {

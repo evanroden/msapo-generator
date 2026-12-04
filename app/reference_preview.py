@@ -15,14 +15,17 @@ import streamlit as st
 
 from app.monthly_report_preview_store import STORE
 from app.monthly_report_preview_view import render_view, viewport
+from app.monthly_report_size_limits import limit_bytes
+
+MAX_REFERENCE_PREVIEW_BYTES = limit_bytes('MSAPO_MAX_REFERENCE_PREVIEW_MB', 100)
 
 
 def reference_pdf(raw: bytes, filename: str) -> bytes:
     """Preserve PDF bytes; create bounded disposable copies for image sources."""
     if not isinstance(raw, bytes) or not raw:
         raise ValueError('No source bytes are available.')
-    if len(raw) > 30 * 1024 * 1024:
-        raise ValueError('This source exceeds the 30 MB preview input limit.')
+    if len(raw) > MAX_REFERENCE_PREVIEW_BYTES:
+        raise ValueError(f'This source exceeds the {MAX_REFERENCE_PREVIEW_BYTES // (1024 * 1024)} MB preview input limit.')
     if raw.startswith(b'%PDF-'):
         return raw
     # Reuse the approved receipt image/frame bounds, without invoking a reader.

@@ -1,4 +1,11 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+// Model a browser's [class*="..."] attribute-substring matching: a compound
+// selector matches only when every quoted substring appears in the class
+// attribute, exactly as querySelector/closest would evaluate it.
+function classMatch(node,selector) {
+    const parts=[...selector.matchAll(/\[class\*="([^"]*)"\]/g)].map(m=>m[1]);
+    return parts.length>0 && parts.every(part=>(node.className||'').includes(part));
+}
 function fixture() {
     const frames=new Map(),timers=new Map(),observers=new Set();let seq=0;
     const state={identity:'current-report'},workspace={dataset:{epcMode:'wide'},closest(){return this.stale?this:null;}};workspace._epcWorkspace=state;
@@ -414,8 +421,13 @@ for(const action of ['Water','source-warning'])test(`native ${action} takeover r
     const exact=exactManager(h);exact.reveal();await h.flush();
     const back=exact.parent.children.find(n=>n.className==='enfra-correction-return');
     const marker={dataset:{sourceId:'second',...(action==='Water'?{returnTarget:'report-section-water'}:{})}};
-    const wrapper={querySelector:()=>marker};
-    const button={closest:s=>s.includes(action==='Water'?'monthly_source_page_correction_':'monthly_source_warning_')?wrapper:null,
+    // The page-context container key is view-scoped (two sections can review
+    // one page), so Streamlit renders a st-key-<scope>_source_page_correction_
+    // class. Model real [class*="..."] matching against that scoped class.
+    const wrapper={className:action==='Water'
+        ?'st-key-report_guided_evidence_section_water_reports_source_page_correction_second'
+        :'st-key-monthly_source_warning_second',querySelector:()=>marker};
+    const button={closest:s=>s==='button'?button:classMatch(wrapper,s)?wrapper:null,
         getBoundingClientRect:()=>({top:400})};
     assert.equal(h.click({closest:s=>s==='button'?button:null}).prevented,false);
     assert.equal(h.state.sourceReviewReturn.source,'second');assert.equal(back.hidden,true);
@@ -501,12 +513,15 @@ for(const invalid of ['foreign','stale','retired','outside'])test(`invalid exact
     cleanup();
 });
 
-test('page correction keeps its native callback and returns to the same page task',async()=>{
+for(const scope of ['report_guided_evidence_section_water_reports','report_guided_evidence_section_mbcx_report'])
+test(`page correction keeps its native callback and returns to the same page task (${scope})`,async()=>{
     const h=fixture(),a=h.entries.first;let cleanup=h.install();
     const context={dataset:{sourceId:'first',returnTarget:'report-section-water'}};
-    const wrapper={querySelector:s=>s==='.enfra-source-page-correction'?context:null};
+    // View-scoped container key: st-key-<scope>_source_page_correction_<id>.
+    const wrapper={className:`st-key-${scope}_source_page_correction_first`,
+        querySelector:s=>s==='.enfra-source-page-correction'?context:null};
     const button={isConnected:true,parentElement:h.scroll,top:420,getBoundingClientRect(){return{top:this.top};},
-        closest:s=>s.includes('monthly_source_page_correction_')?wrapper:null,setAttribute(){},focus(){this.focused=true;}};
+        closest:s=>classMatch(wrapper,s)?wrapper:null,setAttribute(){},focus(){this.focused=true;}};
     const originalQuery=h.app.querySelector;
     h.app.querySelector=s=>s==='#report-section-water'?h.review:originalQuery(s);
     const target={closest:s=>s==='button'?button:null};

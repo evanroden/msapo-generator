@@ -534,8 +534,17 @@ def page_fingerprint(source, page):
 
 def page_allowed(source, page, *, profile=None, destination=None, output_captions=()):
     from app.monthly_report_financial_policy import financial_output_gate
-    return financial_output_gate(source=source, page=page, profile=profile,
-                                 destination=destination, output_captions=output_captions).allowed
+    if not financial_output_gate(source=source, page=page, profile=profile,
+                                 destination=destination, output_captions=output_captions).allowed:
+        return False
+    # A page naming a site outside the report scope keeps its site gate even
+    # after a whole-file facility correction; the financial gate above has
+    # already established that the page index is valid.
+    if profile is not None:
+        from app.monthly_report_source_scope import page_site_conflicts
+        if page_site_conflicts(source.page_texts[page - 1], profile):
+            return False
+    return True
 
 
 def suggested_pages(source):

@@ -20,32 +20,39 @@ def render_section_inclusion(draft, section, prefix, field):
     included = st.checkbox(
         "Include " + section.title + " in this report", value=section.included,
         key=field(prefix + "_section_included_" + section.key, section.included),
-        help="Uncheck a section that does not apply. Content is kept. Section and contents numbering update automatically.")
+        help="Uncheck to exclude this section from the report. Content is kept. Section and contents numbering update automatically.")
     # Render the old included section once more before applying a removal.
     # Native fields delivered with the checkbox click must reach their normal
     # collectors before those widgets disappear on the next rerun.
     return included
 
 
-def render_section_preferences(draft, prefix, field):
-    """Keep deliberate whole-section omissions out of routine editing.
+def render_section_summary(draft, prefix):
+    """Summarize whole-section choices; each section carries its own control.
 
-    Native controls stay mounted while the disclosure is closed. The caller
-    applies choices only after all section editors collect same-event text
-    and table changes, as the former in-section controls did.
+    The include checkbox renders at its section during editing, so the
+    operator excludes or restores a section where they are reading it.
+    This panel only reports the outcome and links to left-out sections.
+    The caller applies choices only after all section editors collect
+    same-event text and table changes.
     """
     import streamlit as st
 
-    omitted = sum(not section.included for section in draft.sections)
-    choices = {}
+    from app.monthly_report_section_help import editor_section_title
+
+    left_out = [section for section in draft.sections if not section.included]
     with st.expander("Report sections (optional)", expanded=False,
                      key=prefix + "_section_options_open", on_change="rerun"):
         st.caption(
-            f"{len(draft.sections) - omitted} sections included"
-            + (f" · {omitted} deliberately left out" if omitted else "")
-            + ". Only uncheck a section that does not apply. Its content and "
-              "saved history stay available; the report renumbers automatically."
+            f"{len(draft.sections) - len(left_out)} sections included"
+            + (f" · {len(left_out)} deliberately left out" if left_out else "")
+            + ". Each section below has its own Include checkbox; uncheck it "
+              "there to leave that section out. Its content and saved "
+              "history stay available; the report renumbers automatically."
         )
-        for section in draft.sections:
-            choices[section.key] = render_section_inclusion(draft, section, prefix, field)
-    return choices
+        if left_out:
+            links = " · ".join(
+                f"[{editor_section_title(section) or section.title}]"
+                f"(#report-section-{section.key})"
+                for section in left_out)
+            st.markdown("Left out: " + links)
