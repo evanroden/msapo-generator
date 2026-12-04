@@ -226,18 +226,32 @@ def _move_included_page(contents, blocks, content, block, number, destination, c
         raise ValueError("That section is left out of this report with retained content. Include that section first, then move the page; no pages were changed.")
     # The human caption travels with the page. A delivered caption edit syncs
     # first, so the gate oracle below refuses until the new caption is
-    # reviewed, exactly like a fresh inclusion. An auto-attached page has no
-    # materialized caption entry and its receipt covers the blank
-    # fingerprint; when the effective caption is already the block's, do
-    # not materialize it into the source, or the receipt would stop
-    # matching and every such move would refuse.
-    effective = caption if caption is not None else included_page_caption(block, source, number)
+    # reviewed, exactly like a fresh inclusion. prepare_pages rebuilds the
+    # caption from the source, regenerating the auto "filename · page/item
+    # N" default when the source has no caption entry, so only that auto
+    # default may skip the sync: materializing it would change the page
+    # fingerprint and orphan the receipt that covers the blank fingerprint.
+    # A hand-written caption held only on the block is materialized into
+    # the source instead, and its receipt carried to the new fingerprint:
+    # the caption itself is unchanged, only recorded where prepare_pages
+    # reads it, so the page stays reviewed (and the gate now sees the real
+    # caption).
+    included = included_page_caption(block, source, number)
+    effective = caption if caption is not None else included
     captions = dict(source.captions)
+    delivered_change = caption is not None and caption != included
+    auto_caption = f"{source.filename} · page/item {number}"
     if captions.get(number) != effective and (
-            number in captions or effective != included_page_caption(block, source, number)):
+            delivered_change or number in captions or effective != auto_caption):
+        carry = (not delivered_change
+                 and dict(source.client_page_reviews).get(number) == page_fingerprint(source, number))
         block, source = revise_included_page(block, source, number, "caption", caption=effective,
                                              all_sources=tuple(c.source for c in contents),
                                              profile=profile)
+        if carry:
+            reviews = dict(source.client_page_reviews)
+            reviews[number] = page_fingerprint(source, number)
+            source = replace(source, client_page_reviews=tuple(sorted(reviews.items())))
         index = page_asset_index(block, source.id, number)
         if index is None:
             raise ValueError("This artwork is not mapped to one source page. Use its included-picture editor; no pages were changed.")
