@@ -23,7 +23,7 @@ container key was scoped by source only. It is now scoped by view too.
 """
 from io import BytesIO
 
-import fitz
+import pymupdf
 
 from app import monthly_report_upload_ui as ui
 from app import monthly_report_qa_fixture as fixture
@@ -44,7 +44,7 @@ def _prefix():
 
 
 def _pdf(pages):
-    with fitz.open() as pdf:
+    with pymupdf.open() as pdf:
         for lines in pages:
             page = pdf.new_page()
             y = 60
