@@ -15,13 +15,14 @@ from lxml import etree
 from app.image_open import open_image
 from app.monthly_report_xml_parser import parse_xml
 from PIL import Image, ImageChops, ImageStat
+from app.monthly_report_size_limits import limit_bytes
 
 VERSION = 4
 LEGACY_DEFAULT = {"version": 1, "cover_zero_origin": False}
 VERSION_TWO_DEFAULT = {"version": 2, "cover_zero_origin": False, "divider_wrap_none": False}
 VERSION_THREE_DEFAULT = {"version": 3, "cover_zero_origin": False, "divider_wrap_none": False, "divider_white_text": False}
 DEFAULT = {**VERSION_THREE_DEFAULT, "version": VERSION, "cover_metrics": []}
-MAX_PDF_BYTES = 30 * 1024 * 1024
+MAX_PDF_BYTES = limit_bytes('MSAPO_MAX_RENDER_PROFILE_PDF_MB', 100)
 NS = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
       "wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
       "a": "http://schemas.openxmlformats.org/drawingml/2006/main",

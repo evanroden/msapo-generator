@@ -204,7 +204,10 @@ def test_valid_corrected_capacity_prints_once_in_actual_generic_word_table(profi
     block = capacity.capacity_block(profile, state)
     assert block is not None
     assert len(block.extra_tables) == 1
-    assert block.extra_tables[0].rows == (("NH", "East", "Steam", "0", "NR", "lb/hr"),)
+    assert block.extra_tables[0].rows == (
+        ("NH", "East", "Steam", "0", "NR", "lb/hr"),
+        ("SH", "East", "Steam", "0", "NR", "lb/hr"),
+    )
     section = next(s for s in default_sections() if s.key == "scorecards")
     draft = ReportDraft(profile, ReportPeriod(2026, 9), "Synthetic Editor",
                         (section,), (block,), synthetic=True)
@@ -213,7 +216,7 @@ def test_valid_corrected_capacity_prints_once_in_actual_generic_word_table(profi
     rows = [tuple(cell.text for cell in row.cells)
             for table in document.tables for row in table.rows]
     assert rows.count(("NH", "East", "Steam", "0", "NR", "lb/hr")) == 1
-    assert not any("SH" in cell for row in rows for cell in row)
+    assert rows.count(("SH", "East", "Steam", "0", "NR", "lb/hr")) == 1
     assert sources.source_bytes(profile, inspection.content.source) == GOOD
 
 

@@ -300,7 +300,7 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
     for number, notice in enumerate(source.notices, 1):
         page = passage_notice_page(notice, page_count)
         acknowledged = (page is not None and
-                        ((page in source.selected_pages and page_allowed(source, page))
+                        ((page in source.selected_pages and page_allowed(source, page, profile=draft.profile))
                          or dict(source.client_page_exclusions).get(page) == page_fingerprint(source, page)))
         informational = notice in _INFORMATIONAL_NOTICES
         add(f"notice:{number}", "notice", page if page is not None else 0, notice,

@@ -9,6 +9,7 @@ import streamlit as st
 from app import contracts, monthly_report_directory as directory
 from app.monthly_report_editor import _grid, _signature
 from app.monthly_report_ui_text import literal
+from app.monthly_report_upload_limits import uploader_limit_mib
 
 
 def contract_choices():
@@ -287,7 +288,7 @@ def _render_directory(field):
         contract_contacts = _edit_contract_contacts(state.contract_contacts, prefix)
         raw, source_sha, sheet_name = None, state.source_sha256, state.source_sheet
     else:
-        upload = st.file_uploader("Contract / site directory workbook", type=["xlsx"], max_upload_size=30, key="report_directory_upload")
+        upload = st.file_uploader("Contract / site directory workbook", type=["xlsx"], max_upload_size=uploader_limit_mib(directory.MAX_UPLOAD_BYTES), key="report_directory_upload")
         st.caption("A confirmed import keeps the uploaded workbook file for 30 days for checking, then deletes it. "
                    "The reviewed contacts and directory history stay.")
         if st.button("Read workbook", disabled=upload is None, key="report_directory_read"):

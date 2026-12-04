@@ -14,7 +14,7 @@ from app.monthly_report_content_policy import (
     contains_price, page_allowed, page_fingerprint, page_status,
 )
 from app.monthly_report_mbcx_financial_pages import has_financial_page_review
-from app.monthly_report_source_scope import reviewed_scope
+from app.monthly_report_source_scope import page_site_conflicts, reviewed_scope
 
 
 # A heading must be at the start of a real line. Passing references to a
@@ -61,6 +61,13 @@ _CLASSIFICATION = {
 }
 _PAGE_DESTINATIONS = frozenset({"vendor_reports", "water_reports", "mbcx_report",
                                 "utility_analysis", "improvements"})
+_SECTION_LABELS = {
+    "vendor_reports": "Maintenance",
+    "water_reports": "Water treatment",
+    "mbcx_report": "MBCx",
+    "utility_analysis": "Monthly scorecards",
+    "improvements": "Monthly activity",
+}
 
 
 @dataclass(frozen=True)
@@ -106,13 +113,7 @@ def _valid_site(source, profile):
 
 def _page_site_ok(text, profile):
     """An explicit foreign page-level site label overrides a mixed-file hint."""
-    if profile is None:
-        return True
-    known = {" ".join(name.casefold().split()) for facility in profile.facilities
-             for name in (facility.key, facility.title, *facility.aliases)}
-    labels = re.findall(
-        r"(?im)^[ \t]*(?:facility|site|building)[ \t]*[:=][ \t]*([^\r\n]{1,160})", text)
-    return all(" ".join(label.casefold().split()) in known for label in labels)
+    return not page_site_conflicts(text, profile)
 
 
 def _valid_period(source, period):
@@ -167,8 +168,17 @@ def route_pages(contents, profile=None, *, period=None, overrides=None, owned=No
                     result.append(PageRoute(source.id, source.filename, number, section,
                                             None, "blocked", "Existing page has conflicting destinations; review ownership."))
                 else:
+                    owner_key = next(iter(owner))
+                    reason = ""
+                    if override is not None and override != owner_key:
+                        # An explicit file destination never moves an included
+                        # page; say so instead of silently keeping it.
+                        reason = (f"Page {number} is already included in "
+                                  f"{_SECTION_LABELS.get(owner_key, owner_key)}. Changing the file "
+                                  "destination does not move included pages; use Move page in that "
+                                  "section's page controls to move it.")
                     result.append(PageRoute(source.id, source.filename, number, section,
-                                            next(iter(owner)), "retained"))
+                                            owner_key, "retained", reason))
                 continue
             base = (source.id, source.filename, number, section)
             if not site_ok or not _page_site_ok(text, profile):
@@ -234,7 +244,7 @@ def route_pages(contents, profile=None, *, period=None, overrides=None, owned=No
     return tuple(result)
 
 
-def batch_destinations(choices, section_page_owners=(), omitted=(), selected=None):
+def batch_destinations(choices, section_page_owners=(), omitted=(), selected=None, explicit=()):
     """Pages to prepare in this batch.
 
     Ready and review pages are new additions. A retained page already belongs
@@ -245,9 +255,26 @@ def batch_destinations(choices, section_page_owners=(), omitted=(), selected=Non
     and so does a retained page the operator has since deselected: preparing
     it would fail the whole addition. `selected` maps a source id to its
     selected page numbers.
+
+    A retained page is re-prepared only when this batch is actively changing
+    its source: the source has a ready/review page here, or an explicit file
+    destination conflicts with the page's current section (the retained
+    reason names the conflict, and the re-merge keeps the page in its current
+    section under that warning). An untouched source's included pages already
+    sit in the draft; re-preparing them would only churn the addition.
+
+    `explicit` names sources the operator explicitly included in this Add
+    (the file open in the source manager). Their retained pages re-merge so
+    a merge conflict surfaces as an error instead of silently keeping the
+    current report; omitted destinations and deselected pages still win.
     """
     def still_selected(choice):
         return selected is None or choice.page in selected.get(choice.source_id, ())
+
+    active_sources = {choice.source_id for choice in choices
+                      if choice.action in {"ready", "review"}
+                      or (choice.action == "retained" and choice.reason)}
+    active_sources.update(explicit)
 
     # A reviewed water page that the Water section's page manager owns used
     # to be excluded from the Activity Add entirely, so it never reached the
@@ -259,6 +286,6 @@ def batch_destinations(choices, section_page_owners=(), omitted=(), selected=Non
             if choice.destination
             and (choice.action in {"ready", "review"}
                  or (choice.action == "retained" and choice.destination not in omitted
-                     and still_selected(choice)))
+                     and still_selected(choice) and choice.source_id in active_sources))
             and not (choice.source_id in section_page_owners and choice.destination == "water_reports"
                      and (choice.action != "ready" or choice.destination in omitted))]

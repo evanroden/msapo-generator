@@ -79,7 +79,7 @@ def omitted_section_request(block, contents, *, scope=""):
                                     for content in contents if content.source.id in identities))}
 
 
-def omitted_section_ready(block, contents):
+def omitted_section_ready(block, contents, profile=None):
     """Reviewing one retained page never approves its omitted companions."""
     if block is None or block.source != "Omit":
         return False
@@ -95,25 +95,26 @@ def omitted_section_ready(block, contents):
                 identity, number = pair
                 source = sources.get(identity)
                 if (source is None or number not in source.selected_pages
-                        or not 1 <= number <= len(source.page_texts) or not page_allowed(source, number)):
+                        or not 1 <= number <= len(source.page_texts)
+                        or not page_allowed(source, number, profile=profile, destination=block.key)):
                     return False
     return not pending_asset_indexes(block, tuple(sources.values()))
 
 
-def apply_omitted_section_request(contents, blocks, request, *, scope=""):
+def apply_omitted_section_request(contents, blocks, request, *, scope="", profile=None):
     """Include all retained section content only after a distinct scoped choice."""
     key = request.get("block_key") if isinstance(request, dict) else None
     block = blocks.get(key) if isinstance(key, str) else None
     if (block is None or block.source != "Omit"
             or request != omitted_section_request(block, contents, scope=scope)):
         raise ValueError("This section changed after the inclusion action was opened. Your report is unchanged; review the retained pages again.")
-    if not omitted_section_ready(block, contents):
+    if not omitted_section_ready(block, contents, profile=profile):
         raise ValueError("Review every retained page before including this section. It remains left out of this report.")
     included = replace(block, source="This month", reviewed_fingerprint="", client_reviewed_fingerprint="")
     return {block.key: preserve_asset_reviews(block, included)}
 
 
-def revise_included_page(block, source, number, action, *, caption=None, all_sources=()):
+def revise_included_page(block, source, number, action, *, caption=None, all_sources=(), profile=None):
     """Return an atomic draft/source change without changing the original bytes."""
     index = page_asset_index(block, source.id, number)
     if index is None:
@@ -125,7 +126,8 @@ def revise_included_page(block, source, number, action, *, caption=None, all_sou
     # receipt baseline is checked by apply_page_request before either change.
     if caption is not None and action != "caption":
         block, source = revise_included_page(block, source, number, "caption",
-                                             caption=caption, all_sources=all_sources)
+                                             caption=caption, all_sources=all_sources,
+                                             profile=profile)
     if action == "omit":
         reviews, exclusions = dict(source.client_page_reviews), dict(source.client_page_exclusions)
         reviews.pop(number, None)
@@ -176,7 +178,7 @@ def revise_included_page(block, source, number, action, *, caption=None, all_sou
         source = replace(source, selected_pages=tuple(sorted(set((*source.selected_pages, number)))),
                          client_page_reviews=tuple(sorted(reviews.items())),
                          client_page_exclusions=tuple(sorted(exclusions.items())))
-        if not page_allowed(source, number):
+        if not page_allowed(source, number, profile=profile, destination=block.key):
             raise ValueError("This page or caption cannot be included. Correct it or leave this page out.")
     context = tuple(source if s.id == source.id else s for s in all_sources)
     if not any(s.id == source.id for s in context):
@@ -185,14 +187,128 @@ def revise_included_page(block, source, number, action, *, caption=None, all_sou
     return (approve_asset(updated, index) if action == "review" else updated), source
 
 
-def apply_page_request(contents, blocks, request):
+def _move_included_page(contents, blocks, content, block, number, destination, caption, profile, period):
+    """Relocate one included page by explicit action; every gate re-checked.
+
+    The page keeps its caption, review receipts and selection; only its
+    section changes. Any refusal raises before a draft change is returned,
+    so the caller's draft stays exactly as it was.
+    """
+    from app import monthly_report_sources as sources
+    from app.monthly_report_auto_page_routing import route_pages
+    from app.monthly_report_section_uploads import included_pages, SECTION_UPLOADS, SOURCE_ROUTE_PREFIX
+    from app.monthly_report_setup import merge_blocks
+
+    source = content.source
+    if destination not in sources.PAGE_DESTINATIONS:
+        raise ValueError("Choose a report section to move this page to. No pages were changed.")
+    if destination == block.key:
+        raise ValueError(f"Page {number} is already in this section. No pages were changed.")
+    index = page_asset_index(block, source.id, number)
+    if index is None:
+        raise ValueError("This artwork is not mapped to one source page. Use its included-picture editor; no pages were changed.")
+    if included_pages(blocks).get((source.id, number), set()) != {block.key}:
+        raise ValueError("This page has conflicting ownership in more than one section. Review its placement before moving it; no pages were changed.")
+    moved_hash = block.asset_hashes[index]
+    for other_key, other in blocks.items():
+        # Provenance alone can miss a duplicated picture whose copy carries
+        # the page reference without provenance; the same image bytes backed
+        # by this page's reference in another section is also a conflict.
+        if (other_key != block.key and other_key in sources.PAGE_DESTINATIONS
+                and moved_hash in other.asset_hashes
+                and any(page_identity(ref) == (source.id, number) for ref in other.references)):
+            raise ValueError("This page has conflicting ownership in more than one section. Review its placement before moving it; no pages were changed.")
+    target = blocks.get(destination)
+    if target is not None and target.source == "Omit" and (
+            retained_page_section_omission(target) or target.asset_hashes or target.text.strip()
+            or target.rows or target.extra_tables or target.ai_paragraphs or target.org_nodes
+            or any(c.strip() for c in target.asset_captions)):
+        raise ValueError("That section is left out of this report with retained content. Include that section first, then move the page; no pages were changed.")
+    # The human caption travels with the page. A delivered caption edit syncs
+    # first, so the gate oracle below refuses until the new caption is
+    # reviewed, exactly like a fresh inclusion. prepare_pages rebuilds the
+    # caption from the source, regenerating the auto "filename · page/item
+    # N" default when the source has no caption entry, so only that auto
+    # default may skip the sync: materializing it would change the page
+    # fingerprint and orphan the receipt that covers the blank fingerprint.
+    # A hand-written caption held only on the block is materialized into
+    # the source instead, and its receipt carried to the new fingerprint:
+    # the caption itself is unchanged, only recorded where prepare_pages
+    # reads it, so the page stays reviewed (and the gate now sees the real
+    # caption).
+    included = included_page_caption(block, source, number)
+    effective = caption if caption is not None else included
+    captions = dict(source.captions)
+    delivered_change = caption is not None and caption != included
+    auto_caption = f"{source.filename} · page/item {number}"
+    if captions.get(number) != effective and (
+            delivered_change or number in captions or effective != auto_caption):
+        carry = (not delivered_change
+                 and dict(source.client_page_reviews).get(number) == page_fingerprint(source, number))
+        block, source = revise_included_page(block, source, number, "caption", caption=effective,
+                                             all_sources=tuple(c.source for c in contents),
+                                             profile=profile)
+        if carry:
+            reviews = dict(source.client_page_reviews)
+            reviews[number] = page_fingerprint(source, number)
+            source = replace(source, client_page_reviews=tuple(sorted(reviews.items())))
+        index = page_asset_index(block, source.id, number)
+        if index is None:
+            raise ValueError("This artwork is not mapped to one source page. Use its included-picture editor; no pages were changed.")
+    moved_content = replace(content, source=source)
+    routes = route_pages((moved_content,), profile, period=period,
+                         overrides={source.id: destination}, owned={})
+    route = next((r for r in routes if r.page == number), None)
+    if route is None or route.action != "ready" or route.destination != destination:
+        reason = route.reason if route is not None and route.reason else "Review this page before including it."
+        raise ValueError(f"Page {number} cannot move to the chosen section. {reason} No pages were changed.")
+    removed_context = {ref for ref in asset_context(block, index) if ref in block.references}
+    retained_context = {ref for n in range(len(block.asset_hashes)) if n != index
+                        for ref in asset_context(block, n)}
+    removed = remove_saved_picture(block, index)
+    # The moved page's own reference now belongs to the target block; a
+    # reference no remaining picture backs must not linger in the old block
+    # unless retained native content is still cited through it. Native
+    # contributions are discovered through block.references, so dropping the
+    # last citation of a source would silently orphan that content's
+    # provenance; a reference another remaining citation covers is dropped.
+    discarded = removed_context - retained_context
+    if discarded:
+        native = bool(block.text.strip() or block.rows or block.extra_tables
+                      or block.ai_paragraphs or block.org_nodes)
+        if native:
+            cited = {identity[0] for ref in removed.references if ref not in discarded
+                     if (identity := page_identity(ref)) is not None}
+            discarded = {ref for ref in discarded
+                         if not ((identity := page_identity(ref)) is not None
+                                 and identity[0] not in cited)}
+        if discarded:
+            removed = replace(removed, references=tuple(ref for ref in removed.references if ref not in discarded))
+    if block.key in SECTION_UPLOADS and not any(
+            identity == source.id for identity, _ in included_pages({block.key: removed})):
+        # The source's last page supplied the durable route after a reload.
+        route_ref = SOURCE_ROUTE_PREFIX + ":".join((block.key, source.id, source.sha256))
+        removed = replace(removed, references=tuple(dict.fromkeys((*removed.references, route_ref))))
+    prepared = sources.prepare_pages(profile, (moved_content,), ((source.id, destination, number),))
+    incoming = next(b for b in prepared if b.key == destination)
+    merged = merge_blocks(target, incoming)
+    if target is not None and target.source == "Omit":
+        # An empty left-out slot receives the page as retained content; the
+        # move never switches a deliberately omitted section back on.
+        merged = replace(merged, source="Omit")
+    updated = tuple(replace(c, source=source) if c.source.id == source.id else c for c in contents)
+    return updated, {block.key: removed, destination: merged}
+
+
+def apply_page_request(contents, blocks, request, profile=None, assets=None, period=None):
     """A stale callback never acts on a different source or newer draft page."""
     fields = ("source_id", "source_fingerprint", "block_key", "block_fingerprint", "action")
     if (not isinstance(request, dict) or any(not isinstance(request.get(k), str) for k in fields)
             or type(request.get("number")) is not int
             or ("caption" in request and not isinstance(request["caption"], str))
-            or request["action"] not in {"omit", "review", "earlier", "later", "caption"}
-            or (request.get("action") == "caption" and "caption" not in request)):
+            or request["action"] not in {"omit", "review", "earlier", "later", "caption", "move"}
+            or (request.get("action") == "caption" and "caption" not in request)
+            or (request.get("action") == "move" and not isinstance(request.get("destination"), str))):
         raise ValueError("This page action could not be recovered. Your report is unchanged; choose the page action again.")
     source_id, key, number = request["source_id"], request["block_key"], request["number"]
     matches = [c for c in contents if c.source.id == source_id]
@@ -202,8 +318,34 @@ def apply_page_request(contents, blocks, request):
             or block.fingerprint != request["block_fingerprint"]
             or content.source.fingerprint != request["source_fingerprint"]):
         raise ValueError("This page changed after the action was opened. Your current report is unchanged; review the page again.")
+    if request.get("caption") == "" and request["action"] != "caption":
+        # A blank delivery must not silently erase a caption. The live
+        # browser can deliver an empty caption-widget value when the widget
+        # remounts, even though the operator's caption is intact in the
+        # source and block; reviewing that blank (the served Step 7 loss)
+        # erases it everywhere downstream. Move, omit and reorder never
+        # clear a caption, so a blank delivered with them is treated as no
+        # caption delivery. A review honors a blank delivered from a
+        # reviewed state (the operator cleared the box and clicked Include
+        # in one submission), but not when a caption edit is already
+        # pending in the source: that blank contradicts the edited caption
+        # the operator is re-including. A genuine clear in that state first
+        # revises inline, leaving the page unreviewed with a blank source
+        # caption, so the follow-up review clears normally.
+        source = content.source
+        pending_edit = (dict(source.client_page_reviews).get(number)
+                        != page_fingerprint(source, number))
+        if included_page_caption(block, source, number) and (
+                request["action"] != "review"
+                or (pending_edit and dict(source.captions).get(number))):
+            request = {k: v for k, v in request.items() if k != "caption"}
+    if request["action"] == "move":
+        return _move_included_page(contents, blocks, content, block, number,
+                                   request["destination"], request.get("caption"),
+                                   profile, period)
     revised, source = revise_included_page(block, content.source, number, request["action"],
                                            caption=request.get("caption"),
-                                           all_sources=tuple(c.source for c in contents))
+                                           all_sources=tuple(c.source for c in contents),
+                                           profile=profile)
     return (tuple(replace(c, source=source) if c.source.id == source_id else c for c in contents),
             {key: revised})

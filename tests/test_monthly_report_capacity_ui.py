@@ -48,7 +48,12 @@ def test_upload_reviews_and_saves_all_sites_once(profile, monkeypatch):
     assert not app.checkbox
     assert not any(b.label.startswith("Save capacity") for b in app.button)
     assert {s for t in capacity.load_capacity(profile.contract).tables for s in t.site_keys} == {"north", "south"}
-    assert len(app.session_state["test_block"].extra_tables[0].rows) == 2
+    block = app.session_state["test_block"]
+    assert len(block.extra_tables[0].rows) == 4
+    assert block.extra_tables[0].bold_rows == (
+        (0, block.extra_tables[0].rows[0]),
+        (1, block.extra_tables[0].rows[1]),
+    )
     app.run()
     assert not app.exception
     assert capacity.load_capacity(profile.contract).revision == 1
@@ -124,7 +129,8 @@ def test_saved_contract_capacity_uses_secondary_edit_control_and_preserves_versi
     assert next(item for item in app.expander if item.label == "Capacity source and reusable data").proto.expanded is True
     # app_for stubs st.file_uploader and therefore emits no native widget delta.\n    # The real uploader and stable identity are verified by the re-entry test below.
     assert any("Edit this report’s capacity values in the table above" in item.value for item in app.caption)
-    assert any(item.value == "Capacity · reused for these sites" for item in app.caption)
+    assert any(item.value == "Capacity · reused contract rows; this report's sites are emphasized"
+               for item in app.caption)
     assert "Previously saved report versions stay unchanged" in app.toggle("test_capacity_change").proto.help
     assert next(item for item in app.toggle
                 if item.label == "Correct existing reusable capacity").value is False

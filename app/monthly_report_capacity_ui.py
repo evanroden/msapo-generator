@@ -139,30 +139,32 @@ def _capacity_file(prefix):
 
 
 def _saved_capacity_caption(profile, state):
-    """Describe only persisted rows matching this report's actual sites.
+    """Describe the contract comparison and this report's emphasized rows.
 
     This is a read-only inventory. It never promotes shared values into a
-    manually edited or historical report, and never exposes another site's
-    saved source filename through a contract-wide count.
+    manually edited or historical report.  The generated report deliberately
+    shows every contract site, so the caption must not imply that its row
+    count is limited to the selected facilities.
     """
     if state is None:
         return "Reusable capacity · none saved for this contract"
-    selected = capacity.capacity_block(profile, state)
-    if selected is None:
-        return "Reusable capacity · none saved for these sites"
-    count = sum(len(table.rows) for table in selected.extra_tables)
-    # A source reference identifies original table bytes, NOT a later saved
-    # per-site subset. Two independently saved subsets may carry that same
-    # reference with different filenames. Resolve the actual saved site rows
-    # before exposing any source filename in this report's inventory.
+    count = sum(len(table.rows) for table in state.tables)
+    if not count:
+        return "Reusable capacity · none saved for this contract"
     wanted = capacity.selected_site_keys(profile)
+    emphasized = sum(site in wanted for table in state.tables for site in table.site_keys)
+    # A source reference identifies original table bytes, NOT a later saved
+    # per-site subset.  The report shows the contract comparison, but its
+    # inventory must not disclose another site's source filename; limit those
+    # labels to the rows this report itself emphasises.
     sources = tuple(dict.fromkeys(
         table.source_filename for table in state.tables
         if table.source_filename and any(site in wanted for site in table.site_keys)
     ))
     date = literal(str(state.updated_at).split("T", 1)[0])
-    summary = (f"Reusable capacity · {count} saved row{'s' if count != 1 else ''} "
-               f"for these sites · version {state.revision} · updated {date}")
+    summary = (f"Reusable capacity · {count} saved contract row{'s' if count != 1 else ''} · "
+               f"{emphasized} row{'s' if emphasized != 1 else ''} emphasized for this report · "
+               f"version {state.revision} · updated {date}")
     if sources:
         shown = ", ".join(literal(name[:80] + "…" if len(name) > 80 else name)
                           for name in sources[:2])
@@ -200,7 +202,8 @@ def render_capacity_scope(profile, block, state=_LOAD_SHARED_CAPACITY):
         state = capacity.load_capacity(profile.contract)
     if _has_values(block):
         reused = capacity.can_refresh_capacity(profile, block)
-        st.caption("Capacity · reused for these sites" if reused else "Capacity · this report only")
+        st.caption("Capacity · reused contract rows; this report's sites are emphasized"
+                   if reused else "Capacity · this report only")
         st.caption("Table edits apply to this report. Reusable-site corrections are below.")
     else:
         st.caption("Capacity · this report only")
@@ -230,7 +233,7 @@ def render_capacity(draft, block, prefix, field, *, show_scope=True):
     # can_refresh_capacity rejects omitted blocks and manual overrides.
     approved = capacity.capacity_block(profile, state) if state is not None else None
     if approved is None:
-        st.caption("No approved reusable thermal capacity for these sites. "
+        st.caption("No approved reusable thermal capacity for this contract. "
                    "Enter report-only values or upload a capacity source below.")
     elif approved == block:
         # Do not reload historical revisions on every no-op editor rerun.

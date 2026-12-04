@@ -227,11 +227,16 @@ def preflight_whole_pdf(profile, content, destination, blocks, assets=None, *,
         raise ValueError("Select a PDF and its report section to check whole-document capacity.")
     owners = included_pages(blocks)
     source_id = content.source.id
-    if any(identity == source_id and any(slot != destination for slot in slots)
-           for (identity, _), slots in owners.items()):
-        raise ValueError("This PDF already has pages in another section. Review it there; no pages were added.")
     images = sources.image_numbers(content)
     incoming = tuple(n for n in images if (source_id, n) not in owners)
+    # A source split across sections by an explicit page move still has a
+    # meaningful remaining capacity in a section it already has pages in;
+    # a PDF whose pages live only in other sections points the operator at
+    # its owning section instead.
+    slots = {slot for (identity, _), owned in owners.items()
+             if identity == source_id for slot in owned}
+    if slots and destination not in slots:
+        raise ValueError("This PDF already has pages in another section. Review it there; no pages were added.")
     existing = sum(len(block.asset_hashes) for key, block in blocks.items()
                    if key in sources.PAGE_DESTINATIONS)
     capacity = WholePdfPreflight(
@@ -269,18 +274,30 @@ def prepare_section_pages(profile, contents, destination, blocks, assets=None, *
     if destination not in SECTION_UPLOADS:
         raise ValueError("Unknown report section for uploaded pages.")
     owners = included_pages(blocks)
-    for content in contents:
-        elsewhere = {slot for (identity, _), slots in owners.items()
-                     if identity == content.source.id for slot in slots if slot != destination}
-        if elsewhere:
-            raise ValueError(f"{content.source.filename} already has pages in another section. Use its existing section to update it; no duplicate pages were added.")
     pending = set(pending_pages(contents, destination, blocks))
     if only_pages is not None:
         requested = set(only_pages)
+        # Ownership is per page: a page another section already owns can
+        # never be prepared here (an explicit Move relocates it), while
+        # unowned pages of a source split across sections stay preparable.
+        by_id = {c.source.id: c for c in contents}
+        for identity, number in sorted(requested):
+            if owners.get((identity, number), set()) - {destination}:
+                filename = by_id[identity].source.filename if identity in by_id else "This file"
+                raise ValueError(f"{filename} page {number} is already included in another section. Use Move page there to relocate it; no duplicate pages were added.")
         if not requested or not requested.issubset(pending):
             raise ValueError(
                 "The reviewed page selection changed. Reopen that page and choose Include again.")
         pending = requested
+    # A source extends a section it already has pages in (split across
+    # sections by an explicit move) or starts fresh in a section. A source
+    # whose pages live only in other sections refuses here instead of
+    # silently splitting further: its existing section owns its updates.
+    for content in contents:
+        slots = {slot for (identity, _), owned in owners.items()
+                 if identity == content.source.id for slot in owned}
+        if slots and destination not in slots:
+            raise ValueError(f"{content.source.filename} already has pages in another section. Use its existing section to update it; no duplicate pages were added.")
     if not pending:
         return {}
     existing_count = sum(len(block.asset_hashes) for key, block in blocks.items()

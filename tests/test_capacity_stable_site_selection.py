@@ -66,6 +66,11 @@ def values(block):
     return tuple(row[-2] for table in block.extra_tables for row in table.rows) if block else ()
 
 
+def emphasized_values(block):
+    return tuple(row[-2] for table in block.extra_tables
+                 for _, row in getattr(table, "bold_rows", ())) if block else ()
+
+
 @pytest.mark.parametrize("facility, expected", (
     (Facility("north", "North Hospital"), ("111",)),
     (Facility("north", "North Campus", ("North Hospital",)), ("111",)),
@@ -79,22 +84,29 @@ def values(block):
 def test_known_keys_win_and_only_unambiguous_legacy_names_fall_back(shared, facility, expected):
     profile = replace(PROFILE, facilities=(facility,))
     before = asdict(shared)
-    assert values(capacity.capacity_block(profile)) == expected
+    block = capacity.capacity_block(profile)
+    # Every report compares the whole contract; only the selected or safely
+    # resolved identity receives the row-emphasis marker.
+    assert values(block) == (("111", "999", "333") if expected else ())
+    assert emphasized_values(block) == expected
     assert asdict(shared) == before
 
 
 def test_multiple_selected_sites_keep_their_keys_without_adding_a_name_match(shared):
     profile = replace(PROFILE, facilities=(*PROFILE.facilities, EAST), scope_type="multi_site")
     block = capacity.capacity_block(profile)
-    assert values(block) == ("111", "333")
-    assert not any("south-table" in reference for reference in block.references)
+    assert values(block) == ("111", "999", "333")
+    assert emphasized_values(block) == ("111", "333")
+    assert any("south-table" in reference for reference in block.references)
     assert directory.suggest_contact_bindings(
         directory.load_directory(CONTRACT), profile.facilities) == {"north": "north", "east": "east"}
 
 
 def test_unambiguous_legacy_and_known_sites_can_be_selected_together(shared):
     profile = replace(PROFILE, facilities=(Facility("import-key", "NC"), SOUTH), scope_type="multi_site")
-    assert values(capacity.capacity_block(profile)) == ("111", "999")
+    block = capacity.capacity_block(profile)
+    assert values(block) == ("111", "999", "333")
+    assert emphasized_values(block) == ("111", "999")
 
 
 def test_retired_known_key_keeps_its_saved_rows_without_retargeting_a_reused_name(shared, monkeypatch):
@@ -102,15 +114,18 @@ def test_retired_known_key_keeps_its_saved_rows_without_retargeting_a_reused_nam
     retired = replace(current, sites=(replace(SITES[0], active=False), *SITES[1:]))
     monkeypatch.setattr(directory, "load_directory", lambda contract: retired)
     assert directory.suggest_contact_bindings(retired, PROFILE.facilities) == {"north": ""}
-    assert values(capacity.capacity_block(PROFILE)) == ("111",)
+    block = capacity.capacity_block(PROFILE)
+    assert values(block) == ("111", "999", "333")
+    assert emphasized_values(block) == ("111",)
     from app.monthly_report_capacity_ui import _saved_capacity_caption
     caption = _saved_capacity_caption(PROFILE, shared)
-    assert "1 saved row for these sites" in caption
+    assert "3 saved contract rows" in caption
+    assert "1 row emphasized for this report" in caption
     assert "south" not in caption
     assert capacity.load_capacity(CONTRACT) == shared
 
 
-def test_first_fill_and_native_word_table_exclude_the_other_site(shared):
+def test_first_fill_and_native_word_table_show_the_contract_comparison(shared):
     initial = report()
     resolved = capacity.resolve_capacity(initial)
     document = Document()
@@ -123,9 +138,11 @@ def test_first_fill_and_native_word_table_exclude_the_other_site(shared):
     output_rows = tuple(tuple(cell.text for cell in row.cells)
                         for table in output.tables for row in table.rows)
     assert ("Steam", "North Campus", "Steam", "111", "lb/hr") in output_rows
-    assert all("999" not in row for row in output_rows)
+    assert ("Steam", "North Hospital", "Steam", "999", "lb/hr") in output_rows
+    assert ("Steam", "East Campus", "Steam", "333", "lb/hr") in output_rows
     assert initial.blocks[0].extra_tables == ()
-    assert values(resolved.blocks[0]) == ("111",)
+    assert values(resolved.blocks[0]) == ("111", "999", "333")
+    assert emphasized_values(resolved.blocks[0]) == ("111",)
 
 
 APP = '''
@@ -153,7 +170,8 @@ def test_actual_capacity_inventory_never_discloses_other_site_filename(shared, b
         assert app.session_state["draft"] == current
         if visible:
             inventory, = (item.value for item in app.caption if item.value.startswith("Reusable capacity"))
-            assert "1 saved row for these sites" in inventory
+            assert "3 saved contract rows" in inventory
+            assert "1 row emphasized for this report" in inventory
             assert "north" in inventory
             assert "south" not in inventory
             assert "east" not in inventory
@@ -200,7 +218,8 @@ def test_saved_reopened_directory_rename_preserves_sources_history_and_word(monk
     profile = library.load_profile(CONTRACT, PROFILE.key).profile
     assert profile == PROFILE  # A directory rename does not rewrite saved profiles.
     filled = capacity.resolve_capacity(report(profile))
-    assert values(filled.blocks[0]) == ("111",)
+    assert values(filled.blocks[0]) == ("111", "999")
+    assert emphasized_values(filled.blocks[0]) == ("111",)
     saved = library.save_snapshot(filled, expected_revision=0, entered_editor="Synthetic reviewer")
     reopened = library.load_snapshot(CONTRACT, PROFILE.key, filled.period)
     assert reopened == saved
@@ -208,7 +227,7 @@ def test_saved_reopened_directory_rename_preserves_sources_history_and_word(monk
         acknowledged_fingerprint=reopened.draft.fingerprint)))
     rows = tuple(tuple(cell.text for cell in row.cells) for table in document.tables for row in table.rows)
     assert any("111" in row for row in rows)
-    assert all("999" not in row for row in rows)
+    assert any("999" in row for row in rows)
     manual = replace(filled, blocks=(replace(filled.blocks[0], text="Keep report-only correction"),))
     library.save_snapshot(manual, expected_revision=1, entered_editor="Synthetic reviewer")
     assert library.load_snapshot_version(CONTRACT, PROFILE.key, filled.period, 1) == saved

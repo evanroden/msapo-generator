@@ -54,7 +54,7 @@ def test_reused_scope_matches_historical_table_and_changes_after_override(profil
     app.session_state["test_draft"] = draft(profile, pinned)
     app.run()
     assert not app.exception
-    assert any(x.value == "Capacity · reused for these sites" for x in app.caption)
+    assert any(x.value == "Capacity · reused contract rows; this report's sites are emphasized" for x in app.caption)
     assert app.session_state["test_block"] == pinned
     changed_table = replace(pinned.extra_tables[0], rows=(
         (*pinned.extra_tables[0].rows[0][:2], "NR", *pinned.extra_tables[0].rows[0][3:]),
@@ -118,10 +118,12 @@ def test_direct_capacity_table_precedes_its_one_source_task(profile, monkeypatch
     assert len(grids) == 1
     source, = [w for w in app.get("file_uploader") if w.label == "Thermal capacity file"]
     assert _path(app._tree, grids[0]) < _path(app._tree, source)
-    scope = next(x for x in app.caption if x.value == "Capacity · reused for these sites")
+    scope = next(x for x in app.caption
+                 if x.value == "Capacity · reused contract rows; this report's sites are emphasized")
     inventory = next(x for x in app.caption
                      if x.value.startswith("Reusable capacity ·"))
-    assert "2 saved rows for these sites" in inventory.value
+    assert "4 saved contract rows" in inventory.value
+    assert "2 rows emphasized for this report" in inventory.value
     assert _path(app._tree, scope) < _path(app._tree, grids[0])
     assert _path(app._tree, inventory) < _path(app._tree, grids[0])
 
@@ -222,7 +224,8 @@ def test_ordered_first_fill_refreshes_the_single_report_table_after_commit(profi
     assert block == capacity.capacity_block(profile)
     report_grid, = [w for w in app.dataframe if w.key.startswith("test_edit_thermal_capacity_")]
     assert report_grid.value.iloc[0]["Required capacity"] == "1200"
-    assert any("2 saved rows for these sites" in c.value and
+    assert any("4 saved contract rows" in c.value and
+               "2 rows emphasized for this report" in c.value and
                "version 1" in c.value for c in app.caption), (
         "The production ordered section must show the acknowledged first-fill "
         "capacity on its first settled run, without an extra rerun.")
@@ -233,8 +236,8 @@ def test_ordered_first_fill_refreshes_the_single_report_table_after_commit(profi
     assert capacity.load_capacity(profile.contract).revision == 1
 
 
-def test_saved_capacity_summary_is_visible_for_selected_sites_only(profile, monkeypatch):
-    """The visible inventory must not imply an automatic manual/report update."""
+def test_saved_capacity_summary_shows_contract_rows_and_report_emphasis(profile, monkeypatch):
+    """The visible inventory never implies an automatic manual/report update."""
     from app.monthly_report_model import Facility
     monkeypatch.setattr(ui.st, "file_uploader", lambda *args, **kwargs: None)
     state = saved(profile)
@@ -246,22 +249,25 @@ def test_saved_capacity_summary_is_visible_for_selected_sites_only(profile, monk
     lines = [c.value for c in app.caption if c.value.startswith("Reusable capacity ·")]
     assert len(lines) == 1
     line = lines[0]
-    assert "2 saved rows for these sites" in line
+    assert "4 saved contract rows" in line
+    assert "2 rows emphasized for this report" in line
     assert f"version {state.revision}" in line
     assert ui.literal(state.updated_at.split("T", 1)[0]) in line
     assert "capacity" in line and "source:" in line
     assert app.session_state["test_draft"] == before
     assert capacity.load_capacity(profile.contract) == state
 
-    # A different site's saved rows are not evidence for this report. Do not
-    # disclose a foreign site's source filename or count as reusable here.
+    # An unmatched report still sees the contract comparison, but no row is
+    # presented as belonging to its selected sites.
     unknown = replace(profile, key="elsewhere", title="Elsewhere",
                       facilities=(Facility("elsewhere", "Elsewhere"),))
     app.session_state["test_draft"] = draft(unknown)
     app.run()
     assert not app.exception
     lines = [c.value for c in app.caption if c.value.startswith("Reusable capacity ·")]
-    assert lines == ["Reusable capacity · none saved for these sites"]
+    assert len(lines) == 1
+    assert "4 saved contract rows" in lines[0]
+    assert "0 rows emphasized for this report" in lines[0]
     assert capacity.load_capacity(profile.contract) == state
 
 
@@ -284,7 +290,8 @@ def test_capacity_summary_empty_and_manual_scope_remain_truthful(profile, monkey
     app.run()
     assert not app.exception
     assert any(c.value == "Capacity · this report only" for c in app.caption)
-    assert any("2 saved rows for these sites" in c.value for c in app.caption)
+    assert any("4 saved contract rows" in c.value and
+               "2 rows emphasized for this report" in c.value for c in app.caption)
     assert app.session_state["test_draft"] == unchanged
     assert capacity.load_capacity(profile.contract) == state
 
@@ -298,7 +305,8 @@ def test_first_fill_inventory_updates_on_first_settled_render(profile, monkeypat
     assert not app.exception
     state = capacity.load_capacity(profile.contract)
     assert state.revision == 1
-    assert len([c for c in app.caption if "2 saved rows for these sites" in c.value]) == 1
+    assert len([c for c in app.caption if "4 saved contract rows" in c.value and
+                "2 rows emphasized for this report" in c.value]) == 1
     assert any(f"version {state.revision}" in c.value and
                c.value.startswith("Reusable capacity ·") for c in app.caption)
     assert app.session_state["test_block"] == capacity.capacity_block(profile, state)
@@ -324,14 +332,16 @@ def test_saved_capacity_subsets_with_same_source_reference_do_not_leak_other_fil
         south_table.id, south_table.source_sha256)
     shared = replace(original, tables=(north_table, south_table))
     north_summary = ui._saved_capacity_caption(profile, shared)
-    assert "2 saved rows" in north_summary
+    assert "4 saved contract rows" in north_summary
+    assert "2 rows emphasized for this report" in north_summary
     assert ui.literal("north-only.csv") in north_summary
     assert ui.literal("south-only.csv") not in north_summary
 
     south_profile = replace(profile, key="south", title="South Hospital",
                             facilities=(Facility("south", "South Hospital", ("SH",)),))
     south_summary = ui._saved_capacity_caption(south_profile, shared)
-    assert "2 saved rows" in south_summary
+    assert "4 saved contract rows" in south_summary
+    assert "2 rows emphasized for this report" in south_summary
     assert ui.literal("south-only.csv") in south_summary
     assert ui.literal("north-only.csv") not in south_summary
     # The regression is read-only; persisted history is untouched.

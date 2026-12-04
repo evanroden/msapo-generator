@@ -174,6 +174,12 @@ def test_four_choices_retire_after_revision_source_change_or_upload_removal(comb
             if label != 'Starting report':
                 return real(label, *args, **kwargs)
             if state['raw'] is None:
+                # A user removing the upload fires the uploader's on_change in
+                # the real app; this mock bypasses the widget, so record that
+                # explicit choice the way the callback would.
+                for key in tuple(ui.st.session_state):
+                    if key.endswith('_stage'):
+                        ui.st.session_state[key[:-6] + '_uploader_user_changed'] = True
                 return None
             result = BytesIO(state['raw'])
             result.name, result.size = 'same-filename.docx', len(result.getvalue())

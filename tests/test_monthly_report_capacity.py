@@ -10,7 +10,7 @@ import pytest
 
 from app import monthly_report_capacity as capacity
 from app import monthly_report_directory as directory, monthly_report_library as library
-from app.monthly_report_model import Facility, ReportDraft, ReportPeriod, ReportProfile, ReportTable, ResolvedBlock, default_sections
+from app.monthly_report_model import EmphasizedTable, Facility, ReportDraft, ReportPeriod, ReportProfile, ReportTable, ResolvedBlock, default_sections
 
 
 @pytest.fixture
@@ -44,11 +44,20 @@ def test_one_upload_populates_first_reports_for_all_contract_sites(profile):
     north = capacity.resolve_capacity(draft(profile))
     south_profile = replace(profile, key="south", title="South Hospital", facilities=(Facility("south-report-key", "SH"),))
     south = capacity.resolve_capacity(draft(south_profile))
-    assert len(north.blocks[0].extra_tables[0].rows) == 2
+    assert len(north.blocks[0].extra_tables[0].rows) == 4
     assert north.blocks[0].extra_tables[0].rows[0] == ("NH", "Chilled water", "1200", "1600", "tons")
-    assert south.blocks[0].extra_tables[0].rows[0] == ("SH", "Chilled water", "800", "1000", "tons")
+    assert south.blocks[0].extra_tables[0].rows[2] == ("SH", "Chilled water", "800", "1000", "tons")
     assert "Required capacity" in south.blocks[0].extra_tables[0].columns
     assert "Available capacity" in south.blocks[0].extra_tables[0].columns
+    assert isinstance(north.blocks[0].extra_tables[0], EmphasizedTable)
+    assert north.blocks[0].extra_tables[0].bold_rows == (
+        (0, north.blocks[0].extra_tables[0].rows[0]),
+        (1, north.blocks[0].extra_tables[0].rows[1]),
+    )
+    assert south.blocks[0].extra_tables[0].bold_rows == (
+        (2, south.blocks[0].extra_tables[0].rows[2]),
+        (3, south.blocks[0].extra_tables[0].rows[3]),
+    )
     assert capacity._root(profile.contract).joinpath("sources", hashlib.sha256(CSV).hexdigest() + ".csv").read_bytes() == CSV
 
 
