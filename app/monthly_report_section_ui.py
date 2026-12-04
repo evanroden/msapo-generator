@@ -1687,7 +1687,9 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             base = prior_import
         return mapped, profile, draft, previous, verified, consumed_logo_slots, current, base
 
-    from app.monthly_report_start_conflicts import LABELS, image_conflicts, apply_replacements, snapshot_guard
+    from app.monthly_report_start_conflicts import (
+        LABELS, image_conflicts, apply_replacements, single_image_merge_refusals, snapshot_guard,
+    )
     replacement_key = prefix + "_image_replacements"
     incarnation_key = prefix + "_image_conflict_incarnation"
     incarnation = st.session_state.setdefault(incarnation_key, uuid4().hex)
@@ -1714,7 +1716,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     snapshot_revision=current.revision if current else 0,
                     incarnation=incarnation)
 
-    has_page = any(slot in LABELS for plan in plans.values()
+    has_page = any(slot in LABELS or slot == "cover_photo"
+                   for plan in plans.values()
                    for slot in (*plan.get("destinations", {}).values(),
                                 *(slot for slot, _ in plan.get("new_assets", ())),
                                 *(slot for slot, _ in plan.get("preserved_assets", ()))))
@@ -1769,6 +1772,12 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                             st.rerun()
                 if any(decisions.get(conflict.slot) != conflict.binding for conflict in conflicts):
                     todo.append("Compare the different report pages above. Keeping the current page leaves this incoming report unimported.")
+            # A single-image collision this review has no control for (the cover
+            # photo) refuses at save time otherwise, making Continue a dead click.
+            for slot, refusal in single_image_merge_refusals(
+                    base, incoming_draft, previous, verified=verified,
+                    handled={conflict.slot for conflict in conflicts}):
+                todo.append(refusal)
         except (ValueError, OSError, RenderBusy) as exc:
             decisions.clear()
             st.session_state[incarnation_key] = uuid4().hex
