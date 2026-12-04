@@ -746,6 +746,22 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                     # they can contain amounts only in pixels.
                     from app.monthly_report_visual_preservation import VISUAL_SLOTS
                     slot = VISUAL_SLOTS.get(section.key, "")
+                if section.key == "organization" and slot == "org_chart" and any(
+                        other.kind == "unsupported" and other.section == "organization"
+                        for other in inspection.items):
+                    # The team chart is already a native Word chart on this
+                    # page, so two unlabeled pictures beside it are the
+                    # daytime and after-hours outage workflow charts, in
+                    # document order. The writer can swap them in the picture
+                    # choices; nothing is dropped.
+                    unlabeled = tuple(
+                        other.id for other in section.items
+                        if other.kind == "image" and other.id not in kept_native
+                        and not other.suggested_slot.startswith("divider_")
+                        and not small_artwork(other)
+                        and _picture_fallback_slot(section, other) == "org_chart")
+                    if len(unlabeled) == 2 and item.id in unlabeled:
+                        slot = ("business_hours_workflow", "after_hours_workflow")[unlabeled.index(item.id)]
                 colliders = tuple(
                     other for other in section.items
                     if other.kind == "image" and other.id not in kept_native
