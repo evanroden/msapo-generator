@@ -113,15 +113,32 @@ def test_switching_between_sections_keeps_unchanged_assemblies(report, writer):
     assert cache.stats()["bytes"] <= cache.MAX_TOTAL_BYTES
 
 
-def test_total_byte_budget_evicts_old_sections_without_cross_owner_reuse(report, writer):
+def test_total_byte_budget_evicts_old_sections_without_cross_owner_reuse(report, writer, monkeypatch):
+    # Sized well below any deployable budget so the defaults cannot
+    # invalidate the scenario when the limits move.
+    monkeypatch.setattr(cache, "MAX_ENTRY_BYTES", 64 * 1024)
+    monkeypatch.setattr(cache, "MAX_TOTAL_BYTES", 96 * 1024)
     with cache.owner_scope("visitor-a"):
-        cache.remember(("first",), b"a" * (cache.MAX_TOTAL_BYTES // 2))
-        cache.remember(("second",), b"b" * (cache.MAX_TOTAL_BYTES // 2 + 1))
+        cache.remember(("first",), b"a" * 48 * 1024)
+        cache.remember(("second",), b"b" * (48 * 1024 + 1))
         assert cache.read(("first",)) is None
         assert cache.read(("second",)) is not None
-        assert cache.stats()["bytes"] <= cache.MAX_TOTAL_BYTES
+        assert cache.stats()["bytes"] <= 96 * 1024
     with cache.owner_scope("visitor-b"):
         assert cache.read(("second",)) is None
+
+
+def test_setting_reads_env_and_clamps_to_bounds(monkeypatch):
+    monkeypatch.delenv("EPC_SYNTHETIC_SETTING", raising=False)
+    assert cache._setting("EPC_SYNTHETIC_SETTING", 10, 2, 50) == 10
+    monkeypatch.setenv("EPC_SYNTHETIC_SETTING", "25")
+    assert cache._setting("EPC_SYNTHETIC_SETTING", 10, 2, 50) == 25
+    monkeypatch.setenv("EPC_SYNTHETIC_SETTING", "999")
+    assert cache._setting("EPC_SYNTHETIC_SETTING", 10, 2, 50) == 50
+    monkeypatch.setenv("EPC_SYNTHETIC_SETTING", "-3")
+    assert cache._setting("EPC_SYNTHETIC_SETTING", 10, 2, 50) == 2
+    monkeypatch.setenv("EPC_SYNTHETIC_SETTING", "not-a-number")
+    assert cache._setting("EPC_SYNTHETIC_SETTING", 10, 2, 50) == 10
 
 
 def test_source_view_revision_change_invalidates(report, writer, monkeypatch):
