@@ -223,7 +223,22 @@ def reviewed_docx(tmp_path, unique=False):
     app.run()
     assert not app.exception
     plan = app.session_state['plans']['water']
+    # Water readings are monthly work: review keeps every physical cell in
+    # the plan for reference, but the starting report populates nothing.
+    item = next(i for i in section.items if i.kind == 'table')
+    assert item.id in plan['monthly_not_carried']
+    reviewed = plan['tables'][item.id]
+    assert reviewed.rows == values[1:]
+    assert reviewed.columns == (columns if unique else ('Reading', 'Reading (2)', 'Reading (2)'))
     mapped, _ = build_section_import(path, inspection, (plan,))
+    assert not any(b.key == 'water_monthly_update' for b in mapped.blocks)
+    # The September draft carries the reviewed table as monthly work, as
+    # the guided editor would hold it after entry.
+    from app.monthly_report_import import MappedImport
+    table = replace(reviewed, reference=f'docx:{inspection.sha256}:{item.id}')
+    mapped = MappedImport(
+        blocks=(ResolvedBlock('water_monthly_update', 'This month', extra_tables=(table,)),),
+        overrides=(), assets=(), mapped_ids=(item.id,))
     draft = imported_draft(synthetic_profiles()[0], ReportPeriod(2026, 9), 'Synthetic Editor', mapped)
     table = draft.blocks[0].extra_tables[0]
     assert table.rows == values[1:]

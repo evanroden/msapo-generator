@@ -61,25 +61,40 @@ def test_first_destination_then_picture_choice_saves_to_the_chosen_section(tmp_p
     inspection = inspect_docx(path)
     picture = next(item for item in inspection.items if item.kind == "image")
     app = start_app(monkeypatch, tmp_path, path)
-    destination(app).set_value("activity").run()
+    destination(app).set_value("organization").run()
     _, plans, _ = context(app)
-    assert plans["other"]["target"] == "activity"
-    assert destination(app).value == "activity"
+    assert plans["other"]["target"] == "organization"
+    assert destination(app).value == "organization"
     next(choice for choice in app.radio if choice.label == "Use this picture").set_value("keep").run()
     assert not app.exception
     _, plans, _ = context(app)
     assert picture.id in plans["other"]["selected"]
     assert not continue_button(app).disabled
     app.run()
-    assert destination(app).value == "activity"
+    assert destination(app).value == "organization"
     draft = save_start(app)
     block = next(block for block in draft.blocks if "Synthetic extra work" in block.text)
-    assert block.key == "activity_summary" and len(block.asset_hashes) == 1
+    assert block.key == "org_chart" and len(block.asset_hashes) == 1
     assert f"docx:{inspection.sha256}:{picture.id}" in block.references
     assert library.read_asset(draft.profile.contract, draft.profile.key, block.asset_hashes[0])
     assert library.imported_original(draft.profile.contract, draft.profile.key).read_bytes() == original
     assert path.read_bytes() == original
     assert library.load_profile(draft.profile.contract, draft.profile.key).profile == draft.profile
+
+
+def test_monthly_destination_populates_nothing(tmp_path, monkeypatch):
+    # Routing Other content to a monthly section cannot populate it:
+    # monthly work starts fresh in the new report.
+    path = other_report(tmp_path)
+    original = path.read_bytes()
+    app = start_app(monkeypatch, tmp_path, path)
+    destination(app).set_value("activity").run()
+    assert not app.exception
+    assert any("start fresh" in c.value for c in app.caption)
+    draft = save_start(app)
+    assert not any("Synthetic extra work" in block.text or block.asset_hashes for block in draft.blocks)
+    assert library.imported_original(draft.profile.contract, draft.profile.key).read_bytes() == original
+    assert path.read_bytes() == original
 
 
 def test_first_omission_choice_is_applied_and_saves_only_the_original(tmp_path, monkeypatch):
@@ -105,11 +120,11 @@ def test_omission_can_be_reversed_and_destination_corrected_before_save(tmp_path
     action(app).set_value("Keep and review").run()
     assert continue_button(app).disabled and destination(app).value == ""
     destination(app).set_value("activity").run()
-    destination(app).set_value("issues").run()
-    assert destination(app).value == "issues" and not app.exception
+    destination(app).set_value("organization").run()
+    assert destination(app).value == "organization" and not app.exception
     draft = save_start(app)
     block = next(block for block in draft.blocks if "Synthetic extra work" in block.text)
-    assert block.key == "equipment_issues"
+    assert block.key == "org_chart"
     assert library.imported_original(draft.profile.contract, draft.profile.key).read_bytes() == original
 
 
@@ -189,6 +204,8 @@ def test_recognized_activity_keeps_automatic_import_without_destination_question
     assert not any(choice.label == "Where should this content appear?" for choice in app.selectbox)
     assert not continue_button(app).disabled
     draft = save_start(app)
-    assert any("recognized work" in block.text for block in draft.blocks)
-    assert next(block for block in draft.blocks if block.key == "improvements").asset_hashes
+    # Recognized monthly work and progress pictures start fresh: they are
+    # recognized without a destination question and populate nothing.
+    assert not any("recognized work" in block.text for block in draft.blocks)
+    assert not any(block.asset_hashes for block in draft.blocks if block.key == "improvements")
     assert library.imported_original(draft.profile.contract, draft.profile.key).read_bytes() == original

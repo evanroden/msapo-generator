@@ -201,7 +201,10 @@ def test_upload_setup_reviews_sections_and_preserves_partial_work(monkeypatch, t
         values = original_states(tree)
         for key, identity in tree.session_state._state._key_id_mapper._key_id_mapping.items():
             if key.startswith("report_setup_") and key.endswith("_open"):
-                values.widgets.add(id=identity, bool_value=bool(tree.session_state[key]))
+                try:
+                    values.widgets.add(id=identity, bool_value=bool(tree.session_state[key]))
+                except KeyError:
+                    pass  # expander unmounted since registration; nothing to preserve
         return values
     monkeypatch.setattr(ElementTree, "get_widget_states", states)
     path = make_docx(tmp_path)
@@ -253,8 +256,9 @@ def test_upload_setup_reviews_sections_and_preserves_partial_work(monkeypatch, t
     draft = library.load_imported_draft(RRH_CONTRACT, profile.key)
     assert draft.period == ReportPeriod(2026, 9)
     assert draft.address_line == "100 Example Way | example.invalid"
-    assert "September 2026 repair" in next(b.text for b in draft.blocks if b.key == "activity_summary")
-    assert next(b for b in draft.blocks if b.key == "vendor_reports").asset_hashes
+    # Monthly work starts fresh; standing design/address content populates.
+    assert not any("September 2026 repair" in b.text for b in draft.blocks)
+    assert not any(b.key == "vendor_reports" and b.asset_hashes for b in draft.blocks)
     assert not any(r.label == "Report steps" for r in app.radio)
 
 
@@ -289,7 +293,10 @@ def test_importing_partial_report_preserves_unsaved_work(monkeypatch, tmp_path):
         values = original_states(tree)
         for key, identity in list(tree.session_state._state._key_id_mapper._key_id_mapping.items()):
             if key.startswith("report_setup_") and key.endswith("_open"):
-                values.widgets.add(id=identity, bool_value=bool(tree.session_state[key]))
+                try:
+                    values.widgets.add(id=identity, bool_value=bool(tree.session_state[key]))
+                except KeyError:
+                    pass  # expander unmounted since registration; nothing to preserve
         return values
     monkeypatch.setattr(ElementTree, "get_widget_states", states)
     doc = Document()
@@ -315,7 +322,8 @@ def test_importing_partial_report_preserves_unsaved_work(monkeypatch, tmp_path):
     assert not app.exception
     value = next(w for w in app.text_area if w.label == "Activity summary").value
     assert "Synthetic unsaved filter replacement." in value
-    assert "Synthetic colleague completed the pump inspection." in value
+    # Monthly source prose starts fresh and does not merge into the report.
+    assert "Synthetic colleague completed the pump inspection." not in value
     imported = library.load_imported_draft(RRH_CONTRACT, "synthetic-guided")
     assert next(b for b in imported.blocks if b.key == "activity_summary").text == value
 

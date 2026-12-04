@@ -80,7 +80,17 @@ def test_real_starting_table_reselection_reuses_its_cleared_slot(tmp_path, chang
     original = path.read_bytes()
     inspection = inspect_docx(path)
     _analysis, selected, plans = build(path)
-    source = next(block for block in selected.blocks if block.key == "work_orders")
+    # Work orders are monthly work: the starting report populates
+    # nothing. The reviewed table is carried as the operator's entry;
+    # deselection/reselection merge semantics are exercised against it.
+    item = next(i for i in inspection.items if i.kind == "table")
+    table = replace(plans["activity"]["tables"][item.id],
+                    reference=f"docx:{inspection.sha256}:{item.id}")
+    source = ResolvedBlock("work_orders", "This month", extra_tables=(table,),
+                           references=(table.reference,))
+    selected = replace(selected, blocks=(*selected.blocks, source),
+                       sections=tuple(replace(s, included=True) if s.key == "activity" else s
+                                      for s in selected.sections))
     assert len(source.extra_tables) == 1
     table = source.extra_tables[0]
     assert table.reference.startswith(f"docx:{inspection.sha256}:")
@@ -104,7 +114,14 @@ def test_real_starting_table_reselection_reuses_its_cleared_slot(tmp_path, chang
         plan["tables"][table.reference.rsplit(":", 1)[1]] = replace(
             table, columns=("Reporting month", "PM completed"))
     mapped, _ = build_starting_import(path, inspection, plans.values())
-    reselected = imported_draft(selected.profile, selected.period, selected.prepared_by, mapped)
+    assert not any(block.key == source.key for block in mapped.blocks)
+    reselected_table = replace(plan["tables"][table.reference.rsplit(":", 1)[1]],
+                               reference=table.reference)
+    reselected = replace(deselected, blocks=(*deselected.blocks,
+        ResolvedBlock("work_orders", "This month", extra_tables=(reselected_table,),
+                      references=(table.reference,))),
+        sections=tuple(replace(s, included=True) if s.key == "activity" else s
+                       for s in deselected.sections))
     result = merge_starting_drafts(after_omission, reselected, deselected)
     actual = next(block for block in result.blocks if block.key == source.key)
     expected = next(block for block in reselected.blocks if block.key == source.key)

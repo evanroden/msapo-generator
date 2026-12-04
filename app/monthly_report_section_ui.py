@@ -33,7 +33,7 @@ from app.monthly_report_sections import (
     section_reviews,
     table_without_prices,
 )
-from app.monthly_report_setup import design_profile, item_findings
+from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS, design_profile, item_findings
 
 
 def _cover_action_key(prefix):
@@ -138,6 +138,12 @@ def _replacement_pictures(section, p, plan):
     else:
         labels = {{"activity": "improvements", "training": "training_summary", "maintenance": "vendor_reports", "water": "water_reports"}.get(section.key, default_slot(section.key)): section_help(section.key).upload_label}
         st.caption("Choose “Leave out” on the old picture when replacing it. Complete vendor, chemical and MBCx files can be added in This month’s work after setup.")
+    # Monthly parts start fresh and are filled in the monthly editors, so
+    # import never offers a replacement upload into a monthly slot.
+    labels = {slot: label for slot, label in labels.items() if slot not in MONTHLY_CARRYOVER_BLOCKS}
+    if not labels:
+        st.caption("This section's pictures are monthly work. They start fresh and can be added in This month’s work after setup.")
+        return
     replacements = {slot: image for slot, image in plan.get("new_assets", ())
                     if slot not in {"client_logo", "brand_logo"}}
     use_key = p + "_new_cover_photo_use"
@@ -299,7 +305,11 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 "auto_native_diagrams": old.get("auto_native_diagrams", False),
                 "captured_word_sections": old.get("captured_word_sections", ()),
                 "preserved_assets": list(old.get("preserved_assets", ())),
-                "word_page_records": list(old.get("word_page_records", ()))}
+                "word_page_records": list(old.get("word_page_records", ())),
+                # Monthly work is never carried over; the review card
+                # itself stays reachable after approval.
+                "monthly_not_carried": list(old.get("monthly_not_carried", ())),
+                "review_required": bool(old.get("review_required"))}
         from app.monthly_report_native_art_review import native_cover_furniture_ids
         furniture_ids = native_cover_furniture_ids(inspection.items) if source_view is not None else ()
         kept_native = set()
@@ -348,10 +358,11 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
         else:
             from app.monthly_report_word_pages_ui import chart_page_review
             from app.monthly_report_source_table_roles import source_table_role, review_source_table
+            monthly_visual = _monthly_unsupported_only(section)
             marked_tables = any(source_table_role(item) for item in section.items)
             if marked_tables and section.key == "organization":
                 st.info("This section has marked table instructions or examples. Review those tables below; copying their complete pages would retain the source values.")
-            if not marked_tables and chart_page_review(section, path, period, p, field, old, plan, blocking):
+            if not marked_tables and not monthly_visual and chart_page_review(section, path, period, p, field, old, plan, blocking):
                 # A deliberate complete-page selection replaces automatic
                 # diagram capture; never combine two full-page copies.
                 plan["auto_native_diagrams"] = False
@@ -378,16 +389,23 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 plan["target"] = target
                 if target not in targets[1:]:
                     blocking.append("Choose a section above, or leave this additional content out of the draft.")
+                elif default_slot(target) in MONTHLY_CARRYOVER_BLOCKS:
+                    st.caption("Monthly sections start fresh, so starting-report content routed here will not populate this section's monthly parts.")
             from app.monthly_report_source_content_roles import render_role_texts, source_text_role
             texts = [i for i in items if i.kind == "text"]
-            if old.get("period_review_items"):
+            if section.key != "other" and (old.get("period_review_items") or old.get("automatic")):
                 # Period review may not bring explicitly old prose back merely
                 # because it shares a section with unfinished, undated work.
                 # A pending period item may be unselected because its price
                 # needs editing. Keep it visible; contains_price still blocks
                 # approval until the user removes that price explicitly.
+                # Monthly items stay visible so the operator can see what
+                # starts fresh, and priced standing text stays visible for
+                # editing; prose the seed left out entirely (an earlier
+                # month's narrative) stays out.
                 retained_ids = old.get("combined_text_ids") or (
-                    *old.get("selected", ()), *old.get("period_review_items", ()))
+                    *old.get("selected", ()), *old.get("period_review_items", ()),
+                    *old.get("monthly_not_carried", ()), *old.get("texts", {}))
                 texts = [i for i in texts if i.id in retained_ids or source_text_role(i)]
             role_texts = render_role_texts(
                 texts, inspection, p, field, old, plan, blocking, editing=action == actions[1])
@@ -416,9 +434,23 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                     st.text(text[:14000])
                     if len(text) > 14000:
                         st.caption(f"Long text: choose ‘{guide.edit}’ above to review the full section.")
-                if contains_price(text):
+                # Monthly work starts fresh: it is shown for reference but
+                # never carried into the new report, and its pricing never
+                # blocks a report it cannot populate.
+                known_blocks = {b.key for s in known_sections() for b in s.blocks}
+                section_keys = {s.key for s in known_sections()}
+                text_slot = "footer_text" if section.key == "cover" else (
+                    texts[0].suggested_slot if texts[0].suggested_slot in known_blocks
+                    else default_slot(section.key) if section.key in section_keys else "")
+                monthly_text = text_slot in MONTHLY_CARRYOVER_BLOCKS
+                if monthly_text:
+                    st.caption("This is monthly work from the starting report. Monthly work starts fresh, so this text is not carried into the new report.")
+                    plan.setdefault("monthly_not_carried", []).extend(
+                        i.id for i in texts if i.id not in plan["monthly_not_carried"])
+                if not monthly_text and contains_price(text):
                     blocking.append(f"This text includes pricing. Choose ‘{guide.edit}’ above and remove the pricing before including it.")
-                plan["selected"].append(texts[0].id)
+                if not monthly_text:
+                    plan["selected"].append(texts[0].id)
                 plan["texts"][texts[0].id] = text
                 if section.key == "cover":
                     plan["destinations"][texts[0].id] = "footer_text"
@@ -440,6 +472,20 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 if table:
                     from app.monthly_report_table_review_ui import review_table_headings
                     table = review_table_headings(table, p + "_table_" + item.id, field)
+                # Monthly tables (work orders, monthly updates) start
+                # fresh: shown for reference, never carried into the new
+                # report, and their pricing never blocks it.
+                known_blocks = {b.key for s in known_sections() for b in s.blocks}
+                section_keys = {s.key for s in known_sections()}
+                table_slot = old.get("destinations", {}).get(item.id, item.suggested_slot)
+                if table_slot not in known_blocks:
+                    table_slot = default_slot(section.key) if section.key in section_keys else ""
+                monthly_table = table_slot in MONTHLY_CARRYOVER_BLOCKS
+                if monthly_table:
+                    if item.id not in plan.setdefault("monthly_not_carried", []):
+                        plan["monthly_not_carried"].append(item.id)
+                if monthly_table and table:
+                    st.caption("This is monthly work from the starting report. Monthly work starts fresh, so this table is not carried into the new report.")
                 if removed:
                     st.caption("Pricing columns were removed from this client-facing table. The original table is retained in the uploaded report.")
                 if table:
@@ -448,9 +494,11 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                                              position=n - 1,
                                              total=sum(i.kind == "table" for i in items)))
                     if not table.columns:
-                        blocking.append("Name each table column before including these records.")
+                        if not monthly_table:
+                            blocking.append("Name each table column before including these records.")
                         plan["tables"][item.id] = table
-                        plan["selected"].append(item.id)
+                        if not monthly_table:
+                            plan["selected"].append(item.id)
                         plan["destinations"][item.id] = old.get("destinations", {}).get(item.id, item.suggested_slot)
                         continue
                     # Headings are source content, not unique cell identities.
@@ -470,10 +518,11 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                         st.dataframe(rows[:300], hide_index=True)
                         if len(rows) > 300:
                             st.caption(f"Showing the first 300 rows. Choose ‘{guide.edit}’ above to inspect all rows.")
-                    if table_has_pricing(table.columns, table.rows):
+                    if not monthly_table and table_has_pricing(table.columns, table.rows):
                         blocking.append(f"A table cell still contains pricing. Choose ‘{guide.edit}’ above and remove it.")
                     plan["tables"][item.id] = table
-                    plan["selected"].append(item.id)
+                    if not monthly_table:
+                        plan["selected"].append(item.id)
                     # Keep the seeded table destination (for example the scorecards
                     # thermal capacity slot) across card rebuilds, mirroring the
                     # pictures branch below; the import-review Continue feed reads it.
@@ -608,11 +657,22 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                                 "template is a separate fallback. " + cover_recovery
                             )
                     else:
-                        blocking.append(
-                            "A Word diagram in " + section.title + " could not be preserved. "
-                            "Use its original-page preview or the clear replacement upload; "
-                            "it will not be silently left out."
-                        )
+                        if _monthly_unsupported_only(section):
+                            # Monthly artwork starts fresh like every other
+                            # monthly part; it is never carried over and
+                            # never blocks the new report.
+                            plan["unsupported_reviewed"] = True
+                            for item in section.items:
+                                if item.kind == "unsupported" and item.id not in plan.setdefault("monthly_not_carried", []):
+                                    plan["monthly_not_carried"].append(item.id)
+                            st.caption("This diagram is monthly work from the starting report. "
+                                       "Monthly work starts fresh, so it is not carried into the new report.")
+                        else:
+                            blocking.append(
+                                "A Word diagram in " + section.title + " could not be preserved. "
+                                "Use its original-page preview or the clear replacement upload; "
+                                "it will not be silently left out."
+                            )
                 else:
                     st.caption("Source drawings are retained in this section, "
                                "either as safe original-page images or named replacements.")
@@ -632,12 +692,18 @@ def _approve_plan(plan, p, field, old, plans, blocking, *, quote_price_risk=Fals
     # vendor quotation whose content signals financial amounts; that checkbox
     # NEVER overrides an actual blocking content-safety error.
     reviewed = True
-    if quote_price_risk:
+    # The quotation acknowledgment is owed only when quote content will
+    # actually populate; proposals left out carry no pricing risk.
+    if quote_price_risk and (plan.get("selected") or plan.get("new_assets")):
         reviewed = st.checkbox(
             "I reviewed this vendor quotation and excluded all pricing",
             key=field(p + "_price_quote_review_" + stamp,
                       old.get("approval_stamp") == stamp))
-    if plan.get("period_review_items") and not plan.get("omit"):
+    # The reporting-month confirmation is owed only for work that will
+    # actually populate; monthly items left out need no confirmation.
+    period_selected = [i for i in plan.get("period_review_items", ())
+                       if i in plan.get("selected", ())]
+    if period_selected and not plan.get("omit"):
         period_reviewed = st.checkbox(
             "This work belongs in " + plan.get("period_review_label", "this month"),
             key=field(p + "_undated_period_review_" + stamp,
@@ -645,6 +711,10 @@ def _approve_plan(plan, p, field, old, plans, blocking, *, quote_price_risk=Fals
         reviewed = reviewed and period_reviewed
     plan["approved"] = bool(reviewed and not blocking)
     plan["approval_stamp"] = stamp if plan["approved"] else ""
+    if plan.get("monthly_not_carried"):
+        # A card holding monthly work that starts fresh stays reachable
+        # after approval so its choices can still be revisited.
+        plan["review_required"] = True
     plans[plan["key"]] = plan
     if status_slot is not None:
         # This is the same current decision used by Continue, not last run's
@@ -729,18 +799,32 @@ def render_pending_cover_selection(draft, assets, contract, period, state):
     return replace(draft, blocks=blocks), updated
 
 
+def _monthly_unsupported_only(section):
+    """True when every unread drawing in the section is monthly artwork
+    that starts fresh. Monthly artwork never blocks; artwork resolving to
+    a standing slot (a divider, the org chart) keeps its preservation
+    gate and recovery paths."""
+    from app.monthly_report_sections import monthly_unsupported_item
+    return all(monthly_unsupported_item(item, section.key)
+               for item in section.items if item.kind == "unsupported")
+
+
 def _starting_review_sections(sections, plans, diagram_failures):
-    """Keep unresolved cards reachable unless a dedicated recovery is shown.
+    """Keep review cards reachable unless a dedicated recovery is shown.
 
     Cover/proposal drawings deliberately skip automatic preservation. Filtering
     every drawing question hid their only review controls. A card can also stay
     blocked after rebuilding its plan without the original seed questions.
+    A section that needed review (or holds monthly work that starts fresh)
+    keeps its card after approval: approving a section must not delete the
+    only surface where its populate choices can be changed.
     """
     pending = []
     for section in sections:
         plan = plans.get(section.key, {})
         questions = plan.get("questions", ())
         if (plan.get("approved") and not questions
+                and not plan.get("review_required")
                 and not (section.key == "cover" and plan.get("omit")
                          and not plan.get("automatic_identical_cover_reuse"))
                 and not (section.key == "other" and plan.get("source_site_relation") in ("same", "subset"))
@@ -1363,10 +1447,16 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
     diagram_failures = {}
     if analysis.site_relation == "same":
         from app.monthly_report_content_policy import contains_price
+        from app.monthly_report_visual_preservation import VISUAL_SLOTS
         for section in sections:
             if section.key in ("cover", "other", "proposals", "accounts_receivable"):
                 # Cover art can contain another site's logo and proposals can
                 # show money only in image pixels; neither is auto-certified.
+                continue
+            if _monthly_unsupported_only(section):
+                # Monthly artwork starts fresh and is never carried over;
+                # an unpreserved monthly diagram never blocks Continue.
+                # Artwork resolving to a standing slot keeps preservation.
                 continue
             if not any(i.kind == "unsupported" for i in section.items):
                 continue
@@ -1535,14 +1625,27 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
         pending_review = any(not plans[s.key].get("approved") or plans[s.key].get("questions")
                              for s in questions)
         st.subheader("A few details need a check" if pending_review else "Imported content is ready")
+        first_open = next((s.key for s in questions
+                           if not plans[s.key].get("approved") or plans[s.key].get("questions")),
+                          None)
+        if first_open is None:
+            # Nothing blocks Continue, but monthly work that starts fresh
+            # should be visible rather than hidden in a collapsed card.
+            first_open = next((s.key for s in questions
+                               if any(i not in plans[s.key].get("selected", ())
+                                      for i in plans[s.key].get("monthly_not_carried", ()))),
+                              None)
         for index, section in enumerate(questions):
             # Keep month-confirmed content reachable for corrections. Reuse its
             # stable, collapsible card rather than removing its widgets (and
-            # losing the only edit path) after acknowledgment.
+            # losing the only edit path) after acknowledgment. The first
+            # section still needing attention opens; approved sections stay
+            # present but collapsed.
             if not plans[section.key].get("approved") or plans[section.key].get("questions"):
                 for message in seed[section.key]["questions"]:
                     st.caption(section.title + ": " + message)
-            _section_card(section, path, inspection, period, p, field, plans, index == 0,
+            _section_card(section, path, inspection, period, p, field, plans,
+                          index == 0 or section.key == first_open,
                           cover_photo_ids=cover_photo_ids if section.key == "cover" else (),
                           cover_design_available=state is not None or bool(fallback_template),
                           independent_template=bool(fallback_template),

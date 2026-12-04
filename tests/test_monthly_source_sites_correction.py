@@ -112,7 +112,9 @@ def test_real_upload_ignores_later_page_foreign_site_without_extra_confirmation(
     assert not app.exception
     draft = save_start(app)
     assert draft.profile.facilities == (north,)
-    assert "North inspection completed" in next(b.text for b in draft.blocks if b.key == "activity_summary")
+    # Monthly activity prose starts fresh; the site correction is the
+    # behavior under test.
+    assert not any("North inspection completed" in b.text for b in draft.blocks)
 
 
 def test_custom_slug_collisions_cannot_impersonate_known_or_merge_distinct_sites():

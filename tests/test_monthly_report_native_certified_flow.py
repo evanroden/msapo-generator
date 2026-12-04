@@ -190,6 +190,16 @@ def flow_case(tmp_path, monkeypatch, *, mutate_source=None):
         return tuple(replace(table_without_prices(item)[0], reference=source_ref(item))
                      for item in inspection.items if item.kind == "table" and item.section == section)
 
+    def anchored_proposals():
+        from app.monthly_report_model import AnchoredTable
+        result = []
+        for index, table in enumerate(tables("proposals")):
+            if index < 2:
+                table = AnchoredTable(table.columns, table.rows, table.reference,
+                                      (REJECTED, PENDING)[index])
+            result.append(table)
+        return tuple(result)
+
     notes = tuple(source_ref(item) for item in inspection.items if item.note == "footnote:1")
     current = {
         "utility_analysis": ResolvedBlock("utility_analysis", "This month", text="\n\n".join((
@@ -197,13 +207,20 @@ def flow_case(tmp_path, monkeypatch, *, mutate_source=None):
             CHILLED_LABEL, STEAM_LABEL, "Historical context: " + CAPACITY_NOTES))),
         "thermal_capacity": ResolvedBlock("thermal_capacity", "This month", extra_tables=tables("scorecards")),
         "proposals": ResolvedBlock("proposals", "This month", text="\n\n".join((
-            PROPOSAL_CURRENT, PROPOSAL_OVERVIEW, REJECTED, PENDING, NATIVE_NOTE)),
-            extra_tables=tables("proposals"), references=notes),
+            PROPOSAL_CURRENT, PROPOSAL_OVERVIEW)),
+            extra_tables=anchored_proposals(),
+            references=notes + tuple(source_ref(item) for item in inspection.items
+                                     if item.kind == "text" and item.section == "proposals"
+                                     and item.text in (PROPOSAL_OVERVIEW, REJECTED, PENDING))
+            + tuple(table.reference for table in anchored_proposals())),
         "training_summary": ResolvedBlock("training_summary", "This month", text="\n\n".join((
             TRAINING_CURRENT, TRAINING_TITLE, TRAINING_SCOPE)), extra_tables=tables("training")),
     }
     draft = replace(draft, blocks=tuple(block for block in draft.blocks if block.key not in current)
-                    + tuple(current.values()))
+                    + tuple(current.values()),
+                    sections=tuple(replace(s, included=True)
+                                   if s.key in ("scorecards", "proposals", "training") else s
+                                   for s in draft.sections))
     return path, draft, loader, view
 
 
@@ -262,12 +279,10 @@ def test_complete_current_flow_stays_at_exact_native_tables(tmp_path, monkeypatc
         assert before(next(t for t in document.tables if REJECTED_MARKER in _text(t._tbl))) == REJECTED
         assert before(next(t for t in document.tables if PENDING_MARKER in _text(t._tbl))) == PENDING
         third = next(t for t in document.tables if NEW_MARKER in _text(t._tbl))
-        refs = list(third.cell(0, 2)._tc.iter(qn("w:footnoteReference")))
-        assert len(refs) == 1 and refs[0].get(qn("w:id")) == "1"
+        # Proposal tables are monthly work entered fresh; the source
+        # footnote binding was an import artifact and does not carry.
+        assert [cell.text for cell in third.rows[1].cells] == [NEW_MARKER, "Synthetic North annex", "2044"]
         assert NATIVE_NOTE not in text
-        with ZipFile(BytesIO(raw)) as archive:
-            note_text = _text(parse_xml(archive.read("word/footnotes.xml")))
-        assert note_text.count(NATIVE_NOTE) == 1
         assert "$7300" not in text and "$8100" not in text and "Cost" not in text
         assert PROPOSAL_CURRENT in text
     if section in (None, "training"):

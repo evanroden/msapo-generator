@@ -227,8 +227,10 @@ def test_mapped_unrecognized_water_content_is_not_inferred_omitted(
     water = next(section for section in draft.sections if section.key == "water")
     assert water.included
     assert "water" not in draft.omitted_sections
+    # Monthly water content starts fresh: the section is included for
+    # fresh entry, but the starting report's monthly text never populates.
     block = next(b for b in draft.blocks if b.key == "water_monthly_update")
-    assert "Synthetic water treatment results are within range." in block.text
+    assert "Synthetic water treatment results are within range." not in block.text
 
     renderable = _output_ready_next_month(draft)
     # The imported September draft carries no issue follow-ups, so resolve
@@ -239,6 +241,13 @@ def test_mapped_unrecognized_water_content_is_not_inferred_omitted(
                 text="No synthetic performance issues are open.")
         if block.key == "equipment_issues" else block
         for block in renderable.blocks))
+    # The mapped water section starts fresh; the operator's fresh
+    # monthly entry is what renders under its heading.
+    renderable = replace(renderable, blocks=tuple(
+        replace(block, source="This month",
+                text="Fresh synthetic water results recorded for this month.")
+        if block.key == "water_monthly_update" else block
+        for block in renderable.blocks))
     output = assemble_docx(
         renderable, acknowledged_fingerprint=renderable.fingerprint,
         asset_loader=lambda reference: library.read_asset(
@@ -248,7 +257,8 @@ def test_mapped_unrecognized_water_content_is_not_inferred_omitted(
     # Native headings keep the source's case style; the adopted span's
     # heading carries the chosen section's canonical title.
     assert "water treatment reports" in text.casefold()
-    assert "Synthetic water treatment results are within range." in text
+    assert "Synthetic water treatment results are within range." not in text
+    assert "Fresh synthetic water results recorded for this month." in text
 
 
 def test_unmapped_unrecognized_content_still_infers_deliberate_omission(
@@ -256,7 +266,8 @@ def test_unmapped_unrecognized_content_still_infers_deliberate_omission(
     source = _unrecognized_water_reference(tmp_path)
     app = _start_unrecognized_water(monkeypatch, tmp_path, source)
     action = next(choice for choice in app.radio
-                  if choice.label == "What would you like to do?")
+                  if choice.label == "What would you like to do?"
+                  and "_section_other_" in choice.key)
     action.set_value("Leave this section out").run()
     assert not app.exception
     assert not app.error

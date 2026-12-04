@@ -222,6 +222,29 @@ def _output_ready_next_month(draft):
         if block.asset_hashes:
             block = approve_all_assets(block)
         blocks.append(block)
+    # Monthly work starts fresh at import, so its blocks may be absent
+    # entirely; model the operator's fresh monthly entries directly.
+    present = {block.key for block in blocks}
+    if "activity_summary" not in present:
+        blocks.append(ResolvedBlock(
+            "activity_summary", "This month",
+            text="October 2026 synthetic inspection follow-up is complete."))
+    if "training_summary" not in present:
+        blocks.append(ResolvedBlock(
+            "training_summary", "This month",
+            text="October 2026 synthetic training recap."))
+    for key in omitted_blocks:
+        if key not in present:
+            blocks.append(ResolvedBlock(key, "Omit"))
+    # Equipment issues is a required block in the default design; model
+    # the operator's fresh October entry instead of an omission.
+    from app.monthly_report_model import ReportTable
+    blocks = [replace(block, source="This month",
+                       text="October 2026 synthetic bearing review is complete.",
+                       extra_tables=(ReportTable(
+                           ("Equipment", "Issue"),
+                           (("Synthetic pump", "Bearing vibration reviewed"),)),))
+              if block.key == "equipment_issues" else block for block in blocks]
     return replace(
         draft,
         blocks=tuple(blocks),

@@ -108,7 +108,20 @@ def imported_training(tmp_path, monkeypatch):
     analysis = analyze_starting_report(inspection, profile, PERIOD)
     plans = automatic_section_plans(inspection, analysis)
     assert plans['training']['approved']
+    # Training is monthly work: a starting report never populates it. The
+    # draft below carries the table as reviewed monthly work, which is how
+    # training rows enter a report; the source-table editor governs them.
     mapped, _ = build_starting_import(path, inspection, plans.values())
+    assert not any(b.key == "training_summary" for b in mapped.blocks)
+    from app.monthly_report_import import MappedImport
+    from app.monthly_report_model import ResolvedBlock
+    from app.monthly_report_sections import table_without_prices
+    item = next(i for i in inspection.items if i.kind == "table")
+    table, _ = table_without_prices(item)
+    table = replace(table, reference=f"docx:{inspection.sha256}:{item.id}")
+    mapped = MappedImport(
+        blocks=(ResolvedBlock("training_summary", "This month", extra_tables=(table,)),),
+        overrides=(), assets=(), mapped_ids=(item.id,))
     draft = imported_draft(profile, PERIOD, "Synthetic Editor", mapped)
     assert len(draft.blocks) == 1
     block = draft.blocks[0]

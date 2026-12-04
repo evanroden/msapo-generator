@@ -103,14 +103,24 @@ def test_reviewed_proposal_replay_excludes_priced_artwork_from_every_pdf_page(
     september = ReportPeriod(2026, 9)
     analysis = analyze_starting_report(inspection, profile, september, ())
     plans = automatic_section_plans(inspection, analysis)
-    assert not plans["proposals"]["approved"]
-    assert "A picture's purpose is not clear." in plans["proposals"]["questions"]
-    with pytest.raises(ValueError, match="Resolve the remaining starting-report questions"):
-        build_starting_import(path, inspection, plans.values())
-    # Explicitly leave the priced artwork unselected; only the table is mapped.
-    plans["proposals"]["questions"] = ()
-    plans["proposals"]["approved"] = True
+    picture = next(i for i in inspection.items if i.kind == "image")
+    # Proposal artwork is monthly work and starts fresh: the priced
+    # picture is recorded as not carried over and can never populate.
+    assert picture.id in plans["proposals"]["monthly_not_carried"]
+    assert picture.id not in plans["proposals"]["selected"]
     mapped, _ = build_starting_import(path, inspection, plans.values())
+    assert not any(b.key == "proposals" for b in mapped.blocks)
+    # The September draft carries the reviewed proposal table as monthly
+    # work (price column stripped, artwork left out).
+    from app.monthly_report_import import MappedImport
+    from app.monthly_report_model import ResolvedBlock
+    from app.monthly_report_sections import table_without_prices
+    item = next(i for i in inspection.items if i.kind == "table")
+    table, _ = table_without_prices(item)
+    table = replace(table, reference=f"docx:{inspection.sha256}:{item.id}")
+    mapped = MappedImport(
+        blocks=(ResolvedBlock("proposals", "This month", extra_tables=(table,)),),
+        overrides=(), assets=(), mapped_ids=(item.id,))
     prior = imported_draft(profile, september, "Synthetic Reviewer", mapped)
     block = next(b for b in prior.blocks if b.key == "proposals")
     assert len(block.extra_tables) == 1 and not block.asset_hashes

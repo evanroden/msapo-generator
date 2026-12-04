@@ -14,7 +14,7 @@ V = 'urn:schemas-microsoft-com:vml'
 
 def fixture(tmp_path, drawing):
     doc = Document()
-    doc.add_heading('Monthly Activity Summary', 1)
+    doc.add_heading('1 Organizational Chart', 1)
     table = doc.add_table(rows=2, cols=2)
     for cell, text in zip(table.rows[0].cells, ('Area', 'Status')):
         cell.text = text
@@ -60,10 +60,10 @@ def test_floating_table_requires_review_before_mapping(tmp_path, monkeypatch, dr
     assert path.read_bytes() == original
     assert any(i.kind == 'text' and i.text == 'Adjacent narrative remains editable.' for i in result.items)
     with pytest.raises(importer.ImportError, match='Unsupported items'):
-        importer.map_items(path, result, (importer.ImportMapping(item.id, 'service_calls'),))
+        importer.map_items(path, result, (importer.ImportMapping(item.id, 'contact_matrix'),))
     from app.monthly_report_sections import build_section_import
-    plan = {'key': 'activity', 'target': 'activity', 'approved': True,
-            'selected': [item.id], 'destinations': {item.id: 'service_calls'}}
+    plan = {'key': 'organization', 'target': 'organization', 'approved': True,
+            'selected': [item.id], 'destinations': {item.id: 'contact_matrix'}}
     with pytest.raises(ValueError, match='unread drawings'):
         build_section_import(path, result, (plan,))
     with pytest.raises(ValueError, match='needs a replacement'):
