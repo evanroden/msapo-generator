@@ -617,17 +617,23 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             kind, reason = page_status(source.page_texts[page-1], unreadable=page in source.needs_vision)
             blocked_content = kind in ("pricing", "legal", "blank", "signature")
             priced_caption = contains_price(caption)
-            blocked = blocked_content or priced_caption
-            if priced_caption:
+            from app.monthly_report_source_scope import page_site_conflicts
+            site_conflict = page_site_conflicts(source.page_texts[page-1], profile)
+            blocked = blocked_content or priced_caption or site_conflict
+            if site_conflict:
+                reason = "This page names a site outside this report's selected sites. Leave it out."
+            elif priced_caption:
                 reason = "Remove pricing from the caption before including this page."
             (st.warning if blocked else st.caption)(reason)
-            if blocked_content and page in selected_pages:
-                st.error("Leave this page out. Pages with prices, legal-only, blank or signature-only content cannot be included.")
+            if (blocked_content or site_conflict) and page in selected_pages:
+                st.error("Leave this page out. Pages with prices, legal-only, blank or signature-only content cannot be included."
+                         if blocked_content else
+                         "Leave this page out. It names a site outside this report's selected sites.")
             fingerprint = page_fingerprint(source, page)
             reviews = dict(source.client_page_reviews)
             st.caption("Include confirms that you checked this page and caption: relevant work, no prices, and no legal-only, blank or signature-only content. That review is kept until the page or caption changes.")
             left = _undecided_pages(content, source)
-            checked = sum(page_allowed(source, n) for n in source.selected_pages if n in sources.image_numbers(content))
+            checked = sum(page_allowed(source, n, profile=profile) for n in source.selected_pages if n in sources.image_numbers(content))
             st.caption(f"{checked} pages ready to include · {len(left)} pages still need a decision")
             if len(sources.image_numbers(content)) > 1:
                 st.caption("After each decision, the next unreviewed page opens.")
@@ -915,7 +921,7 @@ def _queue_section_inclusion(key, request):
     st.session_state[key] = request
 
 
-def _omitted_water_recovery(contents, blocks, local_key, prefix):
+def _omitted_water_recovery(contents, blocks, local_key, prefix, profile=None):
     from app.monthly_report_guided import _rich_text_scope
     from app.monthly_report_page_controls import (
         apply_omitted_section_request, omitted_section_ready, omitted_section_request, retained_water_omission,
@@ -925,7 +931,7 @@ def _omitted_water_recovery(contents, blocks, local_key, prefix):
     request = st.session_state.pop(request_key, None)
     if request is not None:
         try:
-            changes = apply_omitted_section_request(contents, blocks, request, scope=scope)
+            changes = apply_omitted_section_request(contents, blocks, request, scope=scope, profile=profile)
         except ValueError as exc:
             st.warning(str(exc))
         else:
@@ -941,7 +947,7 @@ def _omitted_water_recovery(contents, blocks, local_key, prefix):
     scope_copy = (f"all {len(block.asset_hashes)} retained {page_label} and any retained wording or tables"
                   if block.asset_hashes else "the retained wording and tables")
     st.caption(f"This action includes {scope_copy} in Water treatment. Other sections and original files stay unchanged.")
-    ready = omitted_section_ready(block, contents)
+    ready = omitted_section_ready(block, contents, profile=profile)
     if not ready:
         st.caption("Review every retained page before including this section. For unmapped artwork, use the attached-page replacement below to provide a clear included copy.")
     request = omitted_section_request(block, contents, scope=scope)
@@ -951,7 +957,8 @@ def _omitted_water_recovery(contents, blocks, local_key, prefix):
 
 
 def _included_page_controls(source, page, prefix, field, blocks, preview_ok, contents, *,
-                            destination="water_reports", scope="", caption_source=None, navigation_prefix=None):
+                            destination="water_reports", scope="", caption_source=None, navigation_prefix=None,
+                            profile=None):
     """Edit the attached page beside its source, not in a second picture panel."""
     from app.monthly_report_page_controls import included_page_caption, page_asset_index, revise_included_page
     block = blocks.get(destination)
@@ -981,7 +988,8 @@ def _included_page_controls(source, page, prefix, field, blocks, preview_ok, con
     caption = st.text_input("Page caption", value=st.session_state[caption_key], key=caption_key)
     if caption != current_caption:
         block, source = revise_included_page(block, source, page, "caption", caption=caption,
-                                            all_sources=tuple(c.source for c in contents))
+                                            all_sources=tuple(c.source for c in contents),
+                                            profile=profile)
         blocks[block.key] = block
     if navigation_prefix:
         st.session_state[navigation_prefix + "_page_navigation_origin"] = {
@@ -994,7 +1002,11 @@ def _included_page_controls(source, page, prefix, field, blocks, preview_ok, con
                                   page, caption_key, scope)
         if marker:
             st.markdown(marker, unsafe_allow_html=True)
-    if not page_allowed(source, page):
+    from app.monthly_report_source_scope import page_site_conflicts
+    site_conflict = page_site_conflicts(source.page_texts[page - 1], profile)
+    if site_conflict:
+        st.warning("This page names a site outside this report's selected sites. Remove it before export.")
+    elif not page_allowed(source, page, profile=profile, destination=destination):
         st.warning("This retained page changed since its review. Check the page and caption before including the section."
                    if block.source == "Omit" else
                    "This included page changed since its review. Check the page and caption, then include it again or leave it out.")
@@ -1003,9 +1015,11 @@ def _included_page_controls(source, page, prefix, field, blocks, preview_ok, con
     else:
         st.caption("Included in this report. Changes here do not alter the original file.")
     kind, reason = page_status(source.page_texts[page - 1], unreadable=page in source.needs_vision)
-    blocked = kind in ("pricing", "legal", "blank", "signature") or contains_price(caption)
+    blocked = kind in ("pricing", "legal", "blank", "signature") or contains_price(caption) or site_conflict
     if blocked:
-        st.warning("Remove pricing from the caption before including this page." if contains_price(caption) else reason)
+        st.warning("This page names a site outside this report's selected sites. Leave it out."
+                   if site_conflict else
+                   "Remove pricing from the caption before including this page." if contains_price(caption) else reason)
     stamp = _signature((scope, block.fingerprint, source.fingerprint, page))[:16]
     request_key = prefix + "_page_edit"
     keep, omit = st.columns(2)
@@ -1120,7 +1134,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         st.session_state[page_key] = image_pages[0]
     page_labels = {n: f"Page {n}" + (" · retained, left out" if section_omitted and (source.id, n) in existing
                   else " · already in report" if (source.id, n) in existing
-                  else " · reviewed, not in report" if n in source.selected_pages and page_allowed(source, n)
+                  else " · reviewed, not in report" if n in source.selected_pages and page_allowed(source, n, profile=profile, destination=destination)
                   else " · left out" if dict(source.client_page_exclusions).get(n) == page_fingerprint(source, n)
                   else " · needs review") for n in image_pages}
     page = st.selectbox("Page to review", image_pages, key=page_key, format_func=page_labels.get)
@@ -1141,11 +1155,12 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         if auto_include:
             source, handled = _included_page_controls(source, page, prefix, field, blocks, preview_ok, contents,
                                                        destination=destination, scope=scope,
-                                                       caption_source=widget_source, navigation_prefix=refresh_prefix)
+                                                       caption_source=widget_source, navigation_prefix=refresh_prefix,
+                                                       profile=profile)
             if handled:
                 st.session_state[p + "_canonical_view"] = source
                 return finish(replace(content, source=source))
-        if not page_allowed(source, page):
+        if not page_allowed(source, page, profile=profile, destination=destination):
             st.warning("This included page changed since its review. Correct or remove it below, then review the current source before export.")
         else:
             st.caption("This page is already included. Remove it using the report pictures below, if needed.")
@@ -1160,8 +1175,12 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
             captions[page] = caption
             source = replace(source, captions=tuple(sorted(captions.items())))
         kind, reason = page_status(source.page_texts[page - 1], unreadable=page in source.needs_vision)
-        blocked = kind in ("pricing", "legal", "blank", "signature") or contains_price(caption)
-        if contains_price(caption):
+        from app.monthly_report_source_scope import page_site_conflicts
+        site_conflict = page_site_conflicts(source.page_texts[page - 1], profile)
+        blocked = kind in ("pricing", "legal", "blank", "signature") or contains_price(caption) or site_conflict
+        if site_conflict:
+            reason = "This page names a site outside this report's selected sites. Leave it out."
+        elif contains_price(caption):
             reason = "Remove pricing from the caption before including this page."
         (st.warning if blocked else st.caption)(reason)
         st.caption("Include confirms that you checked this page and caption: relevant work, no prices, and no legal-only, blank or signature-only content.")
@@ -1214,7 +1233,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
                     if n in image_pages and n in source.selected_pages
                     and (source.id, n) not in existing)
                 request_key = prefix + "_auto_include"
-                if new_pages and all(page_allowed(source, n) for n in new_pages):
+                if new_pages and all(page_allowed(source, n, profile=profile, destination=destination) for n in new_pages):
                     st.session_state[request_key] = {
                         "source_id": source.id, "fingerprint": source.fingerprint,
                         "pages": new_pages,
@@ -1265,7 +1284,7 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
             if not isinstance(pending_edit, dict) or pending_edit.get("scope") != _rich_text_scope(prefix):
                 raise ValueError("This report changed after the page action was opened. Your current report is unchanged; review the page again.")
             before_page_edit = {content.source.id: content.source for content in contents}
-            contents, changes = apply_page_request(contents, blocks, pending_edit)
+            contents, changes = apply_page_request(contents, blocks, pending_edit, profile=profile)
         except ValueError as exc:
             st.warning(str(exc))
         else:
@@ -1361,7 +1380,7 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
         # Retained native wording/tables can outlive their source workspace.
         # Their explicit section choice must remain reachable without a file.
         if destination == "water_reports":
-            _omitted_water_recovery(contents, blocks, local_key, prefix)
+            _omitted_water_recovery(contents, blocks, local_key, prefix, profile=profile)
         return tuple(c.source for c in contents), {}, {}
     if destination == "water_reports":
         # A new, native-text Water PDF is the section's one-action path. Never
@@ -1507,11 +1526,11 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
     if st.session_state.pop(local_key + "_review_rerun", False):
         st.rerun()
     if destination == "water_reports":
-        _omitted_water_recovery(contents, blocks, local_key, prefix)
+        _omitted_water_recovery(contents, blocks, local_key, prefix, profile=profile)
     scoped = section_contents(contents, destination, bindings, blocks)
     pending = pending_pages(scoped, destination, blocks)
     by_id = {c.source.id: c for c in scoped}
-    ready = bool(pending) and all(page_allowed(by_id[identity].source, number) for identity, number in pending)
+    ready = bool(pending) and all(page_allowed(by_id[identity].source, number, profile=profile, destination=destination) for identity, number in pending)
     additions = {}
 
     if destination in AUTO_INCLUDE_PAGE_DESTINATIONS:
