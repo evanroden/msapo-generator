@@ -369,7 +369,8 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
         # Compare with the sources this render opened with: caption corrections
         # above and page decisions in the intake both reach included pages.
         blocks, conflicts = synchronize_source_captions(blocks, entry_sources, current_sources,
-            decision=st.session_state.pop(prefix + "_evidence_page_decision", None))
+            decision=st.session_state.pop(prefix + "_evidence_page_decision", None),
+            profile=draft.profile)
         draft = replace(draft, sources=current_sources)
         for conflict in conflicts:
             source = next(source for source in draft.sources if source.id == conflict.source_id)

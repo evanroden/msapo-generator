@@ -14,7 +14,7 @@ from app.monthly_report_content_policy import (
     contains_price, page_allowed, page_fingerprint, page_status,
 )
 from app.monthly_report_mbcx_financial_pages import has_financial_page_review
-from app.monthly_report_source_scope import reviewed_scope
+from app.monthly_report_source_scope import page_site_conflicts, reviewed_scope
 
 
 # A heading must be at the start of a real line. Passing references to a
@@ -106,13 +106,7 @@ def _valid_site(source, profile):
 
 def _page_site_ok(text, profile):
     """An explicit foreign page-level site label overrides a mixed-file hint."""
-    if profile is None:
-        return True
-    known = {" ".join(name.casefold().split()) for facility in profile.facilities
-             for name in (facility.key, facility.title, *facility.aliases)}
-    labels = re.findall(
-        r"(?im)^[ \t]*(?:facility|site|building)[ \t]*[:=][ \t]*([^\r\n]{1,160})", text)
-    return all(" ".join(label.casefold().split()) in known for label in labels)
+    return not page_site_conflicts(text, profile)
 
 
 def _valid_period(source, period):

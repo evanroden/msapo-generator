@@ -79,7 +79,7 @@ def omitted_section_request(block, contents, *, scope=""):
                                     for content in contents if content.source.id in identities))}
 
 
-def omitted_section_ready(block, contents):
+def omitted_section_ready(block, contents, profile=None):
     """Reviewing one retained page never approves its omitted companions."""
     if block is None or block.source != "Omit":
         return False
@@ -95,25 +95,26 @@ def omitted_section_ready(block, contents):
                 identity, number = pair
                 source = sources.get(identity)
                 if (source is None or number not in source.selected_pages
-                        or not 1 <= number <= len(source.page_texts) or not page_allowed(source, number)):
+                        or not 1 <= number <= len(source.page_texts)
+                        or not page_allowed(source, number, profile=profile, destination=block.key)):
                     return False
     return not pending_asset_indexes(block, tuple(sources.values()))
 
 
-def apply_omitted_section_request(contents, blocks, request, *, scope=""):
+def apply_omitted_section_request(contents, blocks, request, *, scope="", profile=None):
     """Include all retained section content only after a distinct scoped choice."""
     key = request.get("block_key") if isinstance(request, dict) else None
     block = blocks.get(key) if isinstance(key, str) else None
     if (block is None or block.source != "Omit"
             or request != omitted_section_request(block, contents, scope=scope)):
         raise ValueError("This section changed after the inclusion action was opened. Your report is unchanged; review the retained pages again.")
-    if not omitted_section_ready(block, contents):
+    if not omitted_section_ready(block, contents, profile=profile):
         raise ValueError("Review every retained page before including this section. It remains left out of this report.")
     included = replace(block, source="This month", reviewed_fingerprint="", client_reviewed_fingerprint="")
     return {block.key: preserve_asset_reviews(block, included)}
 
 
-def revise_included_page(block, source, number, action, *, caption=None, all_sources=()):
+def revise_included_page(block, source, number, action, *, caption=None, all_sources=(), profile=None):
     """Return an atomic draft/source change without changing the original bytes."""
     index = page_asset_index(block, source.id, number)
     if index is None:
@@ -125,7 +126,8 @@ def revise_included_page(block, source, number, action, *, caption=None, all_sou
     # receipt baseline is checked by apply_page_request before either change.
     if caption is not None and action != "caption":
         block, source = revise_included_page(block, source, number, "caption",
-                                             caption=caption, all_sources=all_sources)
+                                             caption=caption, all_sources=all_sources,
+                                             profile=profile)
     if action == "omit":
         reviews, exclusions = dict(source.client_page_reviews), dict(source.client_page_exclusions)
         reviews.pop(number, None)
@@ -176,7 +178,7 @@ def revise_included_page(block, source, number, action, *, caption=None, all_sou
         source = replace(source, selected_pages=tuple(sorted(set((*source.selected_pages, number)))),
                          client_page_reviews=tuple(sorted(reviews.items())),
                          client_page_exclusions=tuple(sorted(exclusions.items())))
-        if not page_allowed(source, number):
+        if not page_allowed(source, number, profile=profile, destination=block.key):
             raise ValueError("This page or caption cannot be included. Correct it or leave this page out.")
     context = tuple(source if s.id == source.id else s for s in all_sources)
     if not any(s.id == source.id for s in context):
@@ -185,7 +187,7 @@ def revise_included_page(block, source, number, action, *, caption=None, all_sou
     return (approve_asset(updated, index) if action == "review" else updated), source
 
 
-def apply_page_request(contents, blocks, request):
+def apply_page_request(contents, blocks, request, profile=None):
     """A stale callback never acts on a different source or newer draft page."""
     fields = ("source_id", "source_fingerprint", "block_key", "block_fingerprint", "action")
     if (not isinstance(request, dict) or any(not isinstance(request.get(k), str) for k in fields)
@@ -204,6 +206,7 @@ def apply_page_request(contents, blocks, request):
         raise ValueError("This page changed after the action was opened. Your current report is unchanged; review the page again.")
     revised, source = revise_included_page(block, content.source, number, request["action"],
                                            caption=request.get("caption"),
-                                           all_sources=tuple(c.source for c in contents))
+                                           all_sources=tuple(c.source for c in contents),
+                                           profile=profile)
     return (tuple(replace(c, source=source) if c.source.id == source_id else c for c in contents),
             {key: revised})
