@@ -329,3 +329,161 @@ def test_candidate_recording_failure_is_visible_after_successful_import(monkeypa
     assert imported.profile.imported_from
     assert any("contract artwork candidates were not recorded" in warning.value
                and "Synthetic candidate refusal" in warning.value for warning in app.warning)
+
+
+def _reaccept(imported, source, period, *, change=None):
+    """Accept the same Starting Report again for another month, as the UI save does."""
+    digest = imported.profile.imported_from
+    review_path = (library._profile_path(CONTRACT, imported.profile.key) / "imports"
+                   / (digest + ".json"))
+    review = json.loads(review_path.read_text())
+    review["period"] = period.key
+    if change == "picture-mapping":
+        organization = next(plan for plan in review["section_plans"] if plan["key"] == "organization")
+        image_ref = next(block for block in imported.blocks if block.key == "org_chart").asset_provenance[0][1][0]
+        organization["destinations"][image_ref.rsplit(":", 1)[-1]] = "after_hours_workflow"
+    draft = new_month_draft(imported, period)
+    assets = tuple((reference, library.read_asset(CONTRACT, imported.profile.key, reference))
+                   for block in draft.blocks for reference in block.asset_hashes)
+    revision = library._read(library._profile_path(CONTRACT, imported.profile.key) / "manifest.json")["revision"]
+    library.save_report_setup(
+        imported.profile, draft, source, review, assets=assets,
+        expected_revision=revision, actor="Synthetic Operator", confirmed=True,
+        source_draft=draft)
+    contribution, verified = library.starting_contribution(CONTRACT, imported.profile.key, period, digest)
+    assert verified
+    try:
+        candidates.remember_reference(contribution, source_sha=digest)
+    except library.LibraryError:
+        # The section UI reports a recording refusal as a warning and keeps
+        # the import; only a changed review may refuse recording here.
+        if change is None:
+            raise
+    return contribution
+
+
+def _seeded(fresh):
+    return all(next(block for block in fresh.blocks if block.key == key).asset_hashes for key in KEYS)
+
+
+def test_later_month_reacceptance_keeps_first_fill_candidates(monkeypatch, tmp_path):
+    source = build_reference_report(tmp_path / "invented-reference.docx")
+    imported = _save(_start_reference(monkeypatch, tmp_path, source))
+    fresh, _ = _fresh(_other_profile())
+    assert _seeded(fresh)
+
+    _reaccept(imported, source, ReportPeriod(2026, 10))
+
+    fresh, assets = _fresh(_other_profile())
+    assert _seeded(fresh)
+    for key in KEYS:
+        original = next(block for block in imported.blocks if block.key == key)
+        carried = next(block for block in fresh.blocks if block.key == key)
+        assert carried.asset_hashes == original.asset_hashes, key
+        assert pending_asset_indexes(carried) == tuple(range(len(original.asset_hashes))), key
+        assert all(ref in assets for ref in carried.asset_hashes), key
+
+
+def test_later_month_review_changes_do_not_rebind_first_fill_candidates(monkeypatch, tmp_path):
+    source = build_reference_report(tmp_path / "invented-reference.docx")
+    imported = _save(_start_reference(monkeypatch, tmp_path, source))
+    _reaccept(imported, source, ReportPeriod(2026, 10))
+
+    review_path = (library._profile_path(CONTRACT, imported.profile.key) / "imports"
+                   / (imported.profile.imported_from + ".json"))
+    review = json.loads(review_path.read_text())
+    assert review["period"] == "2026-10"
+    organization = next(plan for plan in review["section_plans"] if plan["key"] == "organization")
+    image_ref = next(block for block in imported.blocks if block.key == "org_chart").asset_provenance[0][1][0]
+    organization["destinations"][image_ref.rsplit(":", 1)[-1]] = "after_hours_workflow"
+    replacement = tmp_path / "changed-later-review.json"
+    replacement.write_text(json.dumps(review))
+    replacement.replace(review_path)
+
+    fresh, _ = _fresh(_other_profile())
+    assert _seeded(fresh)
+
+
+def test_same_month_changed_review_still_refuses_candidates(monkeypatch, tmp_path):
+    source = build_reference_report(tmp_path / "invented-reference.docx")
+    imported = _save(_start_reference(monkeypatch, tmp_path, source))
+    _reaccept(imported, source, ReportPeriod(2026, 9), change="picture-mapping")
+
+    warnings = []
+    monkeypatch.setattr("app.monthly_report_guided.st.warning", warnings.append)
+    fresh, assets = _fresh(_other_profile())
+    assert not assets
+    assert not _seeded(fresh)
+    assert any("review" in text.casefold() for text in warnings)
+
+
+def _strip_snapshots():
+    path = candidates._path(CONTRACT) / "manifest.json"
+    state = json.loads(path.read_text())
+    for record in state["items"].values():
+        record.pop("accepted_review", None)
+    path.write_text(json.dumps(state))
+    reviews = candidates._path(CONTRACT) / "reviews"
+    if reviews.exists():
+        for snapshot in reviews.iterdir():
+            snapshot.unlink()
+
+
+def _overwrite_review_period(imported, period_key):
+    review_path = (library._profile_path(CONTRACT, imported.profile.key) / "imports"
+                   / (imported.profile.imported_from + ".json"))
+    review = json.loads(review_path.read_text())
+    review["period"] = period_key
+    replacement = review_path.with_suffix(".replacement.json")
+    replacement.write_text(json.dumps(review))
+    replacement.replace(review_path)
+
+
+def test_legacy_candidates_without_snapshot_fail_closed_after_overwrite(monkeypatch, tmp_path):
+    source = build_reference_report(tmp_path / "invented-reference.docx")
+    imported = _save(_start_reference(monkeypatch, tmp_path, source))
+    _strip_snapshots()
+    fresh, _ = _fresh(_other_profile())
+    assert _seeded(fresh)
+
+    _overwrite_review_period(imported, "2026-10")
+    warnings = []
+    monkeypatch.setattr("app.monthly_report_guided.st.warning", warnings.append)
+    fresh, assets = _fresh(_other_profile())
+    assert not assets
+    assert not _seeded(fresh)
+    assert any("review" in text.casefold() for text in warnings)
+
+
+def test_same_month_reacceptance_repairs_legacy_candidates(monkeypatch, tmp_path):
+    source = build_reference_report(tmp_path / "invented-reference.docx")
+    imported = _save(_start_reference(monkeypatch, tmp_path, source))
+    _strip_snapshots()
+    _reaccept(imported, source, ReportPeriod(2026, 9))
+    state = candidates._manifest(CONTRACT)
+    assert all("accepted_review" in record for record in state["items"].values())
+
+    _reaccept(imported, source, ReportPeriod(2026, 10))
+    fresh, _ = _fresh(_other_profile())
+    assert _seeded(fresh)
+
+
+def test_tampered_accepted_review_snapshot_never_seeds(monkeypatch, tmp_path):
+    source = build_reference_report(tmp_path / "invented-reference.docx")
+    imported = _save(_start_reference(monkeypatch, tmp_path, source))
+    _reaccept(imported, source, ReportPeriod(2026, 10))
+    snapshots = list((candidates._path(CONTRACT) / "reviews").glob("*.json"))
+    assert snapshots
+    for snapshot in snapshots:
+        review = json.loads(snapshot.read_text())
+        organization = next(plan for plan in review["section_plans"] if plan["key"] == "organization")
+        image_ref = next(block for block in imported.blocks if block.key == "org_chart").asset_provenance[0][1][0]
+        organization["destinations"][image_ref.rsplit(":", 1)[-1]] = "after_hours_workflow"
+        snapshot.write_text(json.dumps(review))
+
+    warnings = []
+    monkeypatch.setattr("app.monthly_report_guided.st.warning", warnings.append)
+    fresh, assets = _fresh(_other_profile())
+    assert not assets
+    assert not _seeded(fresh)
+    assert any("review" in text.casefold() for text in warnings)
