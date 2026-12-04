@@ -226,12 +226,32 @@ def _move_included_page(contents, blocks, content, block, number, destination, c
         raise ValueError("That section is left out of this report with retained content. Include that section first, then move the page; no pages were changed.")
     # The human caption travels with the page. A delivered caption edit syncs
     # first, so the gate oracle below refuses until the new caption is
-    # reviewed, exactly like a fresh inclusion.
-    effective = caption if caption is not None else included_page_caption(block, source, number)
-    if dict(source.captions).get(number) != effective:
+    # reviewed, exactly like a fresh inclusion. prepare_pages rebuilds the
+    # caption from the source, regenerating the auto "filename · page/item
+    # N" default when the source has no caption entry, so only that auto
+    # default may skip the sync: materializing it would change the page
+    # fingerprint and orphan the receipt that covers the blank fingerprint.
+    # A hand-written caption held only on the block is materialized into
+    # the source instead, and its receipt carried to the new fingerprint:
+    # the caption itself is unchanged, only recorded where prepare_pages
+    # reads it, so the page stays reviewed (and the gate now sees the real
+    # caption).
+    included = included_page_caption(block, source, number)
+    effective = caption if caption is not None else included
+    captions = dict(source.captions)
+    delivered_change = caption is not None and caption != included
+    auto_caption = f"{source.filename} · page/item {number}"
+    if captions.get(number) != effective and (
+            delivered_change or number in captions or effective != auto_caption):
+        carry = (not delivered_change
+                 and dict(source.client_page_reviews).get(number) == page_fingerprint(source, number))
         block, source = revise_included_page(block, source, number, "caption", caption=effective,
                                              all_sources=tuple(c.source for c in contents),
                                              profile=profile)
+        if carry:
+            reviews = dict(source.client_page_reviews)
+            reviews[number] = page_fingerprint(source, number)
+            source = replace(source, client_page_reviews=tuple(sorted(reviews.items())))
         index = page_asset_index(block, source.id, number)
         if index is None:
             raise ValueError("This artwork is not mapped to one source page. Use its included-picture editor; no pages were changed.")
@@ -298,6 +318,27 @@ def apply_page_request(contents, blocks, request, profile=None, assets=None, per
             or block.fingerprint != request["block_fingerprint"]
             or content.source.fingerprint != request["source_fingerprint"]):
         raise ValueError("This page changed after the action was opened. Your current report is unchanged; review the page again.")
+    if request.get("caption") == "" and request["action"] != "caption":
+        # A blank delivery must not silently erase a caption. The live
+        # browser can deliver an empty caption-widget value when the widget
+        # remounts, even though the operator's caption is intact in the
+        # source and block; reviewing that blank (the served Step 7 loss)
+        # erases it everywhere downstream. Move, omit and reorder never
+        # clear a caption, so a blank delivered with them is treated as no
+        # caption delivery. A review honors a blank delivered from a
+        # reviewed state (the operator cleared the box and clicked Include
+        # in one submission), but not when a caption edit is already
+        # pending in the source: that blank contradicts the edited caption
+        # the operator is re-including. A genuine clear in that state first
+        # revises inline, leaving the page unreviewed with a blank source
+        # caption, so the follow-up review clears normally.
+        source = content.source
+        pending_edit = (dict(source.client_page_reviews).get(number)
+                        != page_fingerprint(source, number))
+        if included_page_caption(block, source, number) and (
+                request["action"] != "review"
+                or (pending_edit and dict(source.captions).get(number))):
+            request = {k: v for k, v in request.items() if k != "caption"}
     if request["action"] == "move":
         return _move_included_page(contents, blocks, content, block, number,
                                    request["destination"], request.get("caption"),

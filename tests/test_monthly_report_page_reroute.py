@@ -413,3 +413,226 @@ def test_move_storage_failure_warns_and_keeps_draft(monkeypatch, tmp_path):
     blocks = app.session_state["test_blocks"]
     assert len(blocks["water_reports"].asset_hashes) == 2
     assert "mbcx_report" not in blocks
+
+
+# --- Served Step 7 caption loss: a blank caption delivery at action time
+# must never overwrite a reviewed caption. The live browser can deliver an
+# empty caption-widget value when the widget remounts (context-key change,
+# editor refresh) even though the operator's reviewed caption is intact in
+# the source and block; the re-include then reviewed the blank and the move
+# carried it. ---
+
+
+def test_blank_caption_delivery_cannot_overwrite_reviewed_caption(monkeypatch, tmp_path):
+    """A move/review request delivering "" for a page already reviewed with
+    a caption keeps that caption; a genuine clear still works."""
+    profile, contents, blocks = _setup(monkeypatch, tmp_path)
+    content = contents[0]
+    # Move with a blank delivery: the reviewed caption travels.
+    updated, changes = _apply(contents, blocks, _move(
+        content, blocks["water_reports"], 1, "mbcx_report", caption=""), profile)
+    blocks = {**blocks, **changes}
+    assert P1_CAPTION in blocks["mbcx_report"].asset_captions
+    source = next(c.source for c in updated if c.source.id == content.source.id)
+    assert dict(source.captions)[1] == P1_CAPTION
+    # Auto-attached shape: no materialized caption entry, receipt for the
+    # blank fingerprint, auto caption on the block. A blank delivery keeps
+    # the auto caption and the page stays movable.
+    profile, contents, blocks = _setup(monkeypatch, tmp_path)
+    content = contents[0]
+    auto_source = replace(content.source, captions=(),
+                          client_page_reviews=tuple(
+                              (n, page_fingerprint(replace(content.source, captions=()), n))
+                              for n in (1, 2)))
+    auto_block = replace(blocks["water_reports"], asset_captions=tuple(
+        f"{content.source.filename} · page/item {n}" for n in (1, 2)))
+    auto_content = replace(content, source=auto_source)
+    request = _move(auto_content, auto_block, 1, "mbcx_report", caption="")
+    updated, changes = _apply((auto_content, contents[1]),
+                              {**blocks, "water_reports": auto_block}, request, profile)
+    assert f"{content.source.filename} · page/item 1" in changes["mbcx_report"].asset_captions
+    # Review with a blank delivery while a caption edit is pending keeps
+    # the edited caption (the served re-include loss).
+    profile, contents, blocks = _setup(monkeypatch, tmp_path)
+    content = contents[0]
+    from app.monthly_report_page_controls import revise_included_page
+    edited_block, edited_source = revise_included_page(
+        blocks["water_reports"], content.source, 1, "caption",
+        caption="Edited cooling tower trend",
+        all_sources=tuple(c.source for c in contents), profile=profile)
+    edited_content = replace(content, source=edited_source)
+    request = dict(source_id=content.source.id,
+                   source_fingerprint=edited_source.fingerprint,
+                   block_key="water_reports",
+                   block_fingerprint=edited_block.fingerprint,
+                   number=1, action="review", caption="", scope="")
+    updated, changes = _apply((edited_content, contents[1]),
+                              {**blocks, "water_reports": edited_block}, request, profile)
+    source = next(c.source for c in updated if c.source.id == content.source.id)
+    assert dict(source.captions)[1] == "Edited cooling tower trend"
+    assert changes["water_reports"].asset_captions[0] == "Edited cooling tower trend"
+    assert page_allowed(source, 1, profile=profile, destination="water_reports")
+    # A blank review delivered from a reviewed state is a genuine
+    # same-submission clear and still clears.
+    profile, contents, blocks = _setup(monkeypatch, tmp_path)
+    content = contents[0]
+    request = dict(source_id=content.source.id,
+                   source_fingerprint=content.source.fingerprint,
+                   block_key="water_reports",
+                   block_fingerprint=blocks["water_reports"].fingerprint,
+                   number=1, action="review", caption="", scope="")
+    updated, changes = _apply(contents, blocks, request, profile)
+    source = next(c.source for c in updated if c.source.id == content.source.id)
+    assert dict(source.captions)[1] == ""
+    assert changes["water_reports"].asset_captions[0] == ""
+    assert page_allowed(source, 1, profile=profile, destination="water_reports")
+    # A genuine clear (caption revision first, then review) still clears.
+    from app.monthly_report_page_controls import revise_included_page
+    cleared_block, cleared_source = revise_included_page(
+        blocks["water_reports"], content.source, 1, "caption", caption="",
+        all_sources=tuple(c.source for c in contents), profile=profile)
+    assert dict(cleared_source.captions)[1] == ""
+    cleared_content = replace(content, source=cleared_source)
+    request = dict(source_id=content.source.id,
+                   source_fingerprint=cleared_source.fingerprint,
+                   block_key="water_reports",
+                   block_fingerprint=cleared_block.fingerprint,
+                   number=1, action="review", caption="", scope="")
+    updated, changes = _apply((cleared_content, contents[1]),
+                              {**blocks, "water_reports": cleared_block}, request, profile)
+    source = next(c.source for c in updated if c.source.id == content.source.id)
+    assert dict(source.captions)[1] == ""
+    assert changes["water_reports"].asset_captions[0] == ""
+
+
+def test_lost_caption_widget_value_still_reviews_and_moves_caption(monkeypatch, tmp_path):
+    """Served sequence: caption edit, re-include, move — with the caption
+    delivery lost (blank) at each action click."""
+    from app import monthly_report_page_controls as page_controls
+    original_apply = page_controls.apply_page_request
+
+    def blank_delivery(contents, blocks, request, **kwargs):
+        if isinstance(request, dict) and "caption" in request:
+            request = {**request, "caption": ""}
+        return original_apply(contents, blocks, request, **kwargs)
+
+    monkeypatch.setattr(page_controls, "apply_page_request", blank_delivery)
+    app = _water_app(monkeypatch, tmp_path, pdf_bytes(2))
+    button(app, "Include page").click().run()
+    button(app, "Include page").click().run()
+    app.run()
+    button(app, "Report pages").click().run()
+    next(w for w in app.selectbox if w.label == "Page to review").set_value(1).run()
+    next(w for w in app.text_input if w.label == "Page caption").set_value(P1_CAPTION).run()
+    assert not app.exception
+    button(app, "Include page").click().run()
+    assert not app.exception
+    source = app.session_state["test_sources"][0]
+    assert dict(source.captions)[1] == P1_CAPTION
+    assert page_allowed(source, 1)
+    next(w for w in app.selectbox if w.label == "Move page to").set_value("mbcx_report").run()
+    button(app, "Move page").click().run()
+    assert not app.exception
+    blocks = app.session_state["test_blocks"]
+    assert blocks["mbcx_report"].asset_captions == (P1_CAPTION,)
+    source = app.session_state["test_sources"][0]
+    assert dict(source.captions)[1] == P1_CAPTION
+
+
+def test_delivered_caption_resolution_never_blanks_rendered_caption():
+    from app.monthly_report_upload_ui import _delivered_caption
+    assert _delivered_caption(None, P1_CAPTION) == P1_CAPTION
+    assert _delivered_caption("Typed edit", P1_CAPTION) == "Typed edit"
+    assert _delivered_caption("", P1_CAPTION) == ""
+    assert _delivered_caption("", "") == ""
+    assert _delivered_caption(None, None) is None
+
+
+def test_genuine_caption_clear_still_clears_and_reviews(monkeypatch, tmp_path):
+    """Clearing the caption box, then re-including, still clears it."""
+    app = _water_app(monkeypatch, tmp_path, pdf_bytes(2))
+    button(app, "Include page").click().run()
+    button(app, "Include page").click().run()
+    app.run()
+    button(app, "Report pages").click().run()
+    next(w for w in app.selectbox if w.label == "Page to review").set_value(1).run()
+    next(w for w in app.text_input if w.label == "Page caption").set_value(P1_CAPTION).run()
+    button(app, "Include page").click().run()
+    source = app.session_state["test_sources"][0]
+    assert dict(source.captions)[1] == P1_CAPTION
+    next(w for w in app.text_input if w.label == "Page caption").set_value("").run()
+    button(app, "Include page").click().run()
+    assert not app.exception
+    source = app.session_state["test_sources"][0]
+    assert dict(source.captions)[1] == ""
+    assert page_allowed(source, 1)
+    assert app.session_state["test_blocks"]["water_reports"].asset_captions[0] == ""
+
+
+def test_move_preserves_block_only_handwritten_caption(monkeypatch, tmp_path):
+    """A caption held only on the block (no source caption entry) travels.
+
+    prepare_pages rebuilds captions from source.captions, falling back to
+    the auto "filename · page/item N" default. Skipping the caption sync
+    whenever the effective caption already equals the block's therefore
+    loses a hand-written block-only caption on Move. Only the auto default
+    may skip the sync; a hand-written caption is materialized into the
+    source and its review receipt carried to the new fingerprint, because
+    the caption itself did not change.
+    """
+    profile, contents, blocks = _setup(monkeypatch, tmp_path)
+    content = contents[0]
+    blank = replace(content.source, captions=())
+    block_only_source = replace(blank, client_page_reviews=tuple(
+        (n, page_fingerprint(blank, n)) for n in (1, 2)))
+    block_only_block = replace(blocks["water_reports"],
+                               asset_captions=(P1_CAPTION, P2_CAPTION))
+    block_only = replace(content, source=block_only_source)
+    assert 1 not in dict(block_only_source.captions)
+    assert page_allowed(block_only_source, 1, profile=profile, destination="water_reports")
+
+    updated, changes = _apply((block_only, contents[1]),
+                              {**blocks, "water_reports": block_only_block},
+                              _move(block_only, block_only_block, 1, "mbcx_report"), profile)
+    blocks = {**blocks, **changes}
+    mbcx = blocks["mbcx_report"]
+    assert P1_CAPTION in mbcx.asset_captions
+    assert f"{content.source.filename} · page/item 1" not in mbcx.asset_captions
+    assert _owners(blocks)[(content.source.id, 1)] == {"mbcx_report"}
+    assert blocks["water_reports"].asset_captions == (P2_CAPTION,)
+    source = next(c.source for c in updated if c.source.id == content.source.id)
+    # The caption is materialized and the receipt carried: the page is
+    # still reviewed, under the fingerprint of its unchanged caption.
+    assert dict(source.captions)[1] == P1_CAPTION
+    assert dict(source.client_page_reviews)[1] == page_fingerprint(source, 1)
+    assert page_allowed(source, 1, profile=profile, destination="mbcx_report")
+    moved = mbcx.asset_captions.index(P1_CAPTION)
+    assert moved not in pending_asset_indexes(mbcx, tuple(c.source for c in updated))
+    # Delivering the rendered caption unchanged is not an edit: it moves.
+    profile, contents, blocks = _setup(monkeypatch, tmp_path)
+    content = contents[0]
+    blank = replace(content.source, captions=())
+    block_only_source = replace(blank, client_page_reviews=tuple(
+        (n, page_fingerprint(blank, n)) for n in (1, 2)))
+    block_only_block = replace(blocks["water_reports"],
+                               asset_captions=(P1_CAPTION, P2_CAPTION))
+    block_only = replace(content, source=block_only_source)
+    updated, changes = _apply((block_only, contents[1]),
+                              {**blocks, "water_reports": block_only_block},
+                              _move(block_only, block_only_block, 1, "mbcx_report",
+                                    caption=P1_CAPTION), profile)
+    assert P1_CAPTION in changes["mbcx_report"].asset_captions
+    # A delivered caption change still refuses until re-reviewed, and a
+    # priced block-only caption is exposed to the gate, not laundered.
+    with pytest.raises(ValueError, match="cannot move|Review"):
+        _apply((block_only, contents[1]),
+               {**blocks, "water_reports": block_only_block},
+               _move(block_only, block_only_block, 1, "mbcx_report",
+                     caption="Revised trend caption"), profile)
+    priced_block = replace(block_only_block,
+                           asset_captions=("Replacement quote $1,200", P2_CAPTION))
+    with pytest.raises(ValueError, match="cannot move"):
+        _apply((block_only, contents[1]),
+               {**blocks, "water_reports": priced_block},
+               _move(block_only, priced_block, 1, "mbcx_report"), profile)
+    assert _owners({**blocks, "water_reports": priced_block})[(content.source.id, 1)] == {"water_reports"}
