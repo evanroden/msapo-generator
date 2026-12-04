@@ -51,6 +51,17 @@ def _undecided_pages(content, source):
             and exclusions.get(n) != page_fingerprint(source, n)]
 
 
+def _mark_widget_rendered(prefix, key):
+    """Record that this view mounted a widget in the current pass."""
+    st.session_state.setdefault(prefix + "_rendering_widgets", set()).add(key)
+
+
+def _rotate_live_widgets(prefix):
+    """Close a view pass: widgets mounted this pass become the live set."""
+    st.session_state[prefix + "_live_widgets"] = frozenset(
+        st.session_state.pop(prefix + "_rendering_widgets", ()))
+
+
 def _sync_source_fields(source, prefix, field, *, caption_defaults=None):
     """Refresh stale widgets when another section edited the canonical source.
 
@@ -72,6 +83,32 @@ def _sync_source_fields(source, prefix, field, *, caption_defaults=None):
                     st.session_state[key] = caption
         st.session_state[defaults_key] = dict(caption_defaults)
     previous = st.session_state.get(prefix + "_canonical_view")
+    # A widget that did not render in this view's previous pass cannot carry
+    # a delivered edit: the browser only delivers values for mounted inputs,
+    # so any session value it holds now is a restore/remount seed (the cloud
+    # browser cleans up unmounted widget state and the draft mirror reseeds
+    # it). Refresh such widgets from the canonical source before the
+    # readbacks below consume them, even when the canonical view still
+    # matches: a stale blank caption or empty page selection restored after
+    # a page moved sections must not erase the caption or deselect the page
+    # (the served Step 7 loss). Widgets live in the previous pass keep their
+    # delivered values, including a deliberate blank or deselection.
+    live = st.session_state.get(prefix + "_live_widgets", frozenset())
+    before_captions = dict(previous.captions) if previous is not None else {}
+    after_captions = dict(source.captions)
+    active_keys = st.session_state.get(prefix + "_caption_widget_keys", {})
+    pages_key = prefix + "_pages"
+    if pages_key not in live:
+        st.session_state[field(pages_key, list(source.selected_pages))] = list(source.selected_pages)
+    for number in set(before_captions) | set(after_captions) | set(active_keys):
+        value = after_captions.get(number, (caption_defaults or {}).get(
+            number, f"{source.filename} · page/item {number}"))
+        key = prefix + f"_caption_{number}"
+        if key not in live:
+            st.session_state[field(key, value)] = value
+        active = active_keys.get(number)
+        if active is not None and active not in live:
+            st.session_state[active] = value
     if previous is not None and previous == source:
         return
     attributes = ("classification", "vendor", "work_order",
@@ -571,7 +608,9 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             pages, selected_pages = [], source.selected_pages
         else:
             pages = list(range(1, len(source.page_texts) + 1))
-            selected_pages = st.multiselect("Included pages / extracted items", pages, key=field(p + "_pages", list(source.selected_pages)),
+            pages_key = field(p + "_pages", list(source.selected_pages))
+            _mark_widget_rendered(p, pages_key)
+            selected_pages = st.multiselect("Included pages / extracted items", pages, key=pages_key,
                                            help="Readable technical pages are suggested. Pages with prices, legal terms, no useful content or unreadable images are not automatically included. Inspect image pages to decide. Originals remain saved.")
         changes["selected_pages"] = tuple(selected_pages)
         captions = dict(source.captions)
@@ -600,7 +639,9 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                         except (ValueError, OSError) as exc:
                             st.error(str(exc))
                 default_caption = captions.get(page, caption_defaults.get(page, f"{source.filename} · page/item {page}"))
-                caption = st.text_input("Page caption", key=field(p + f"_caption_{page}", default_caption))
+                caption_key = field(p + f"_caption_{page}", default_caption)
+                _mark_widget_rendered(p, caption_key)
+                caption = st.text_input("Page caption", key=caption_key)
                 if scope_draft is not None:
                     from app.monthly_report_manager_page_navigation import page_markup
                     from app.monthly_report_guided import _rich_text_scope
@@ -698,6 +739,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
         contents = tuple(by_id.values())
         st.session_state[key] = contents
         st.session_state[p + "_canonical_view"] = source
+        _rotate_live_widgets(p)
         # These changes were delivered through this same source editor after
         # its details form was rendered. Its next form submit compares against
         # this committed view; a separate source edit still fails the guard.
@@ -1008,6 +1050,7 @@ def _included_page_controls(source, page, prefix, field, blocks, preview_ok, con
                           tuple(identity(ref) for ref in block.references), provenance,
                           block.source == "Omit"))[:20]
     caption_key = field(p + f"_caption_{page}_" + context, current_caption)
+    _mark_widget_rendered(p, caption_key)
     st.session_state.setdefault(p + "_caption_widget_keys", {})[page] = caption_key
     # A mirror-restored key can outlive its unmounted browser input. Supply
     # the same value as the native default too, so remount does not paint an
@@ -1111,6 +1154,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
     def finish(updated):
         _acknowledge_managed_page_edit(canonical_source, updated.source, refresh_prefix)
         st.session_state[p + "_source_details_baseline"] = updated.source.fingerprint
+        _rotate_live_widgets(p)
         if close_reviews:
             st.session_state[p + "_edit_page_reviews"] = False
             # The caller must keep every delivered editor value and attempt
@@ -1206,7 +1250,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         st.error(str(exc))
     if st.session_state.get("_monthly_source_details_managed"):
         from app.monthly_report_page_context_ui import render_page_source_context
-        render_page_source_context(source, profile, refresh_prefix, page)
+        render_page_source_context(source, profile, refresh_prefix, page, scope=p)
     with st.expander("Text read from this page"):
         st.text(source.page_texts[page - 1][:12000] or "No native text on this page. Review the image above.")
     if (source.id, page) in existing:
@@ -1243,6 +1287,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         captions = dict(source.captions)
         default_caption = captions.get(page, f"{source.filename} · page/item {page}")
         caption_key = field(p + f"_caption_{page}", default_caption)
+        _mark_widget_rendered(p, caption_key)
         caption = st.text_input("Page caption", key=caption_key)
         # Showing an unvisited page must not change a saved report. Keep the
         # generated suggestion local until an edit or explicit page decision.
