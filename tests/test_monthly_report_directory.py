@@ -195,6 +195,18 @@ def test_contact_suggestions_require_unique_exact_identity_or_alias():
     assert directory.suggest_contact_bindings(state, facilities, {'existing': 'north'}) == {'existing': 'north', 'new': ''}
 
 
+def test_directory_workbook_uploader_limit_tracks_configured_cap(tmp_path,monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from app.monthly_report_upload_limits import MIB, uploader_limit_mib
+    monkeypatch.setenv('EPC_DATA_DIR',str(tmp_path))
+    monkeypatch.setattr(directory, 'MAX_UPLOAD_BYTES', 60 * MIB + 1)
+    app=AppTest.from_string("from app.monthly_report_directory_ui import render_directory\nfrom app.monthly_report_ui import _field\nrender_directory(_field)",default_timeout=20).run()
+    next(t for t in app.text_input if t.label=='Directory editor name').set_value('Synthetic Editor').run()
+    assert not app.exception
+    picker, = [w for w in app.get('file_uploader') if w.label=='Contract / site directory workbook']
+    assert picker.proto.max_upload_size_mb == uploader_limit_mib(directory.MAX_UPLOAD_BYTES) == 61
+
+
 def test_directory_upload_preview_confirmation_and_save_in_app(tmp_path,monkeypatch):
     import streamlit as st
     from streamlit.testing.v1 import AppTest
