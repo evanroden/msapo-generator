@@ -700,6 +700,12 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 continue
             if section.key == "cover" and item.kind == "text" and slot != "footer_text":
                 continue  # The target report already supplies its cover title/date.
+            if item.kind == "unsupported" and section.key == "cover":
+                # The cover design is not taken from the uploaded report: the
+                # ENFRA logo comes from saved branding and the client logo from
+                # the contract library. Drawings left behind need no review.
+                plan["unsupported_reviewed"] = True
+                continue
             if item.kind == "unsupported":
                 # Never treat an unrendered source drawing as absent or as a
                 # harmless omission. The section requires safe preservation or
