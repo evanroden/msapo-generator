@@ -431,24 +431,36 @@ def exercise_activity_pressure(browser, route, errors):
         control = evidence["stale_writer"] = {"outcome": "not_exercised"}
         if field(a).input_value() == common:
             edit(a, stale)
-            a.wait_for_function("""({sha}) => Array.from(document.querySelectorAll('p')).some(node =>
-              (node.textContent || '').startsWith('QA Activity callback') && node.textContent.includes(sha))
-            """, arg={"sha": digest(stale)}, timeout=12000)
-            a.wait_for_function(idle, timeout=12000)
-            control["callbacks"] = a.get_by_text("QA Activity callback", exact=False).all_text_contents()
             compare = a.get_by_role("button", name="Compare browser copies", exact=True)
+            callback = a.get_by_text("QA Activity callback", exact=False).filter(has_text=digest(stale))
+            try:
+                # Conflict UI can replace the old editor before its optional
+                # callback caption renders. Either is useful evidence, and
+                # neither may substitute for an independent saved read.
+                expect(callback.or_(compare).first).to_be_visible(timeout=12000)
+            except AssertionError:
+                control["signal_observed"] = False
+            else:
+                control["signal_observed"] = True
+            control["callbacks"] = a.get_by_text("QA Activity callback", exact=False).all_text_contents()
+            control["callback_matched"] = callback.count() > 0
             control["compare_visible"] = compare.is_visible()
-            # Verify with a freshly opened real page, not either old view.
+            control["outcome"] = "checking_durable_winner"
+            # Even if the observation timed out, the new page must verify the
+            # accepted write survived. Absence of UI never relaxes this check.
             reopened = open_page(context, load=False)
             expect(durable(reopened, winner)).to_have_count(1)
             expect(field(reopened)).to_have_value(winner)
+            control["winner_durable"] = True
             if control["compare_visible"]:
+                control["outcome"] = "checking_explicit_choice"
                 compare.click()
                 expect(a.get_by_text("Both pages changed", exact=False)).to_be_visible()
-                expect(a.get_by_text(stale, exact=False).first).to_be_visible()
+                expect(a.get_by_text("Newer browser copy: " + winner, exact=True)).to_be_visible()
+                expect(a.get_by_text("This page: " + stale, exact=True)).to_be_visible()
                 control["outcome"] = "newer_kept_explicit_choice"
             else:
-                control["outcome"] = "newer_kept_conflict_ui_not_observed"
+                control["outcome"] = "newer_kept_acceptance_not_exercised"
         else:
             control["outcome"] = "stale_view_not_available"
     finally:
@@ -458,7 +470,9 @@ def exercise_activity_pressure(browser, route, errors):
                     "outcome": x["outcome"], "durable": x.get("second_durable_after_reload", False)}
                    for x in evidence["trials"]]
         print("Synthetic Activity pressure: " + json.dumps(
-            {"trials": compact, "stale_writer": evidence.get("stale_writer", {}).get("outcome")}),
+            {"trials": compact, "stale_writer": {
+                key: value for key, value in evidence.get("stale_writer", {}).items()
+                if key != "callbacks"}}),
             flush=True)
 
 
