@@ -61,6 +61,13 @@ _CLASSIFICATION = {
 }
 _PAGE_DESTINATIONS = frozenset({"vendor_reports", "water_reports", "mbcx_report",
                                 "utility_analysis", "improvements"})
+_SECTION_LABELS = {
+    "vendor_reports": "Maintenance",
+    "water_reports": "Water treatment",
+    "mbcx_report": "MBCx",
+    "utility_analysis": "Monthly scorecards",
+    "improvements": "Monthly activity",
+}
 
 
 @dataclass(frozen=True)
@@ -161,8 +168,17 @@ def route_pages(contents, profile=None, *, period=None, overrides=None, owned=No
                     result.append(PageRoute(source.id, source.filename, number, section,
                                             None, "blocked", "Existing page has conflicting destinations; review ownership."))
                 else:
+                    owner_key = next(iter(owner))
+                    reason = ""
+                    if override is not None and override != owner_key:
+                        # An explicit file destination never moves an included
+                        # page; say so instead of silently keeping it.
+                        reason = (f"Page {number} is already included in "
+                                  f"{_SECTION_LABELS.get(owner_key, owner_key)}. Changing the file "
+                                  "destination does not move included pages; use Move page in that "
+                                  "section's page controls to move it.")
                     result.append(PageRoute(source.id, source.filename, number, section,
-                                            next(iter(owner)), "retained"))
+                                            owner_key, "retained", reason))
                 continue
             base = (source.id, source.filename, number, section)
             if not site_ok or not _page_site_ok(text, profile):
@@ -239,9 +255,20 @@ def batch_destinations(choices, section_page_owners=(), omitted=(), selected=Non
     and so does a retained page the operator has since deselected: preparing
     it would fail the whole addition. `selected` maps a source id to its
     selected page numbers.
+
+    A retained page is re-prepared only when this batch is actively changing
+    its source: the source has a ready/review page here, or an explicit file
+    destination conflicts with the page's current section (the retained
+    reason names the conflict, and the re-merge keeps the page in its current
+    section under that warning). An untouched source's included pages already
+    sit in the draft; re-preparing them would only churn the addition.
     """
     def still_selected(choice):
         return selected is None or choice.page in selected.get(choice.source_id, ())
+
+    active_sources = {choice.source_id for choice in choices
+                      if choice.action in {"ready", "review"}
+                      or (choice.action == "retained" and choice.reason)}
 
     # A reviewed water page that the Water section's page manager owns used
     # to be excluded from the Activity Add entirely, so it never reached the
@@ -253,6 +280,6 @@ def batch_destinations(choices, section_page_owners=(), omitted=(), selected=Non
             if choice.destination
             and (choice.action in {"ready", "review"}
                  or (choice.action == "retained" and choice.destination not in omitted
-                     and still_selected(choice)))
+                     and still_selected(choice) and choice.source_id in active_sources))
             and not (choice.source_id in section_page_owners and choice.destination == "water_reports"
                      and (choice.action != "ready" or choice.destination in omitted))]

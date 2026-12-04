@@ -825,11 +825,14 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                 f"{labels.get(slot, slot)}: {', '.join(map(str, pages))}"
                 for slot, pages in grouped.items()))
         corrections = [decision for decision in decisions if decision.action in {"blocked", "review"}]
-        if corrections:
-            first = corrections[0]
-            st.warning(f"{filename} · page/item {first.page}: {first.reason}"
-                       + (f" ({len(corrections)-1} other pages need review in this file.)"
-                          if len(corrections) > 1 else ""))
+        retained_notes = [decision for decision in decisions
+                          if decision.action == "retained" and decision.reason]
+        for group in (corrections, retained_notes):
+            if group:
+                first = group[0]
+                st.warning(f"{filename} · page/item {first.page}: {first.reason}"
+                           + (f" ({len(group)-1} other pages need review in this file.)"
+                              if len(group) > 1 else ""))
     cmms_contents = [c for c in contents if (selected_source_id is None or c.source.id == selected_source_id)
                      and c.tables and c.source.classification == "CMMS export"
                      and any(i in c.source.selected_pages for i in range(1, len(c.tables)+1))]
@@ -904,7 +907,7 @@ def _select_review_file(key, identity):
     st.session_state[key] = identity
 
 
-def _queue_page_action(key, source, block, number, action, caption_key=None, scope=None):
+def _queue_page_action(key, source, block, number, action, caption_key=None, scope=None, destination_key=None):
     st.session_state[key] = {
         "source_id": source.id, "source_fingerprint": source.fingerprint,
         "block_key": block.key, "block_fingerprint": block.fingerprint,
@@ -915,6 +918,8 @@ def _queue_page_action(key, source, block, number, action, caption_key=None, sco
     # Absence is not an intentional clear; invalid payloads fail validation.
     if caption_key is not None and caption_key in st.session_state:
         st.session_state[key]["caption"] = st.session_state[caption_key]
+    if destination_key is not None and destination_key in st.session_state:
+        st.session_state[key]["destination"] = st.session_state[destination_key]
 
 
 def _queue_section_inclusion(key, request):
@@ -1034,6 +1039,22 @@ def _included_page_controls(source, page, prefix, field, blocks, preview_ok, con
                        on_click=_queue_page_action, args=(request_key, source, block, page, "earlier", caption_key, scope))
         later.button("Move page later", key=p + "_later_" + stamp, disabled=index == len(block.asset_hashes) - 1,
                      on_click=_queue_page_action, args=(request_key, source, block, page, "later", caption_key, scope))
+    # One explicit action relocates this included page, caption and review
+    # intact; passive routing and re-import never move it.
+    move_labels = {"vendor_reports": "Maintenance — ENFRA onsite work only",
+                   "water_reports": "Water treatment — chemical/service pages",
+                   "mbcx_report": "MBCx — commissioning report pages",
+                   "utility_analysis": "Monthly scorecards — utility results and charts",
+                   "improvements": "Monthly activity — vendor service reports and photos"}
+    move_options = tuple(name for name in sources.PAGE_DESTINATIONS if name != destination)
+    move_key = field(p + f"_move_to_{page}_" + context, move_options[0])
+    if st.session_state[move_key] not in move_options:
+        st.session_state[move_key] = move_options[0]
+    move_to, move = st.columns(2)
+    move_to.selectbox("Move page to", move_options, format_func=move_labels.get, key=move_key)
+    move.button("Move page", key=p + "_move_" + stamp, disabled=blocked,
+                on_click=_queue_page_action,
+                args=(request_key, source, block, page, "move", caption_key, scope, move_key))
     return source, True
 
 
@@ -1284,7 +1305,8 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
             if not isinstance(pending_edit, dict) or pending_edit.get("scope") != _rich_text_scope(prefix):
                 raise ValueError("This report changed after the page action was opened. Your current report is unchanged; review the page again.")
             before_page_edit = {content.source.id: content.source for content in contents}
-            contents, changes = apply_page_request(contents, blocks, pending_edit, profile=profile)
+            contents, changes = apply_page_request(contents, blocks, pending_edit, profile=profile,
+                                                   assets=assets, period=period)
         except ValueError as exc:
             st.warning(str(exc))
         else:
@@ -1338,7 +1360,7 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
                 if identity in before and not assigned:
                     bindings[identity] = destination
                 elif assigned and destination not in assigned:
-                    messages.append("This file already belongs to another report section. Its pages and saved classification were kept there.")
+                    messages.append("This file already belongs to another report section. Its pages and saved classification were kept there. To move an included page to another section, use Move page in that section's page controls.")
             st.session_state[key] = contents
             st.session_state[key + "_section_routes"] = bindings
             st.session_state[local_key + "_messages"] = tuple(messages)
