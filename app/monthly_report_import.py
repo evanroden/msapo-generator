@@ -505,7 +505,11 @@ def _suggest(kind: str, text: str, section: str, *, heading: bool = False, part:
             return ""  # Placement alone does not identify a company's mark.
         if heading and section not in ("", "unmatched"):
             return "divider_" + section
-        for term, slot in (("afterhours", "after_hours_workflow"), ("businesshours", "business_hours_workflow"), ("contact", "contact_matrix")):
+        # Procedure pages are often titled "Outage (Shut-Down) Plan" or
+        # "Critical Events Protocol" with no literal business/after-hours
+        # wording. These suggestions are only defaults the review still shows.
+        for term, slot in (("afterhours", "after_hours_workflow"), ("businesshours", "business_hours_workflow"), ("contact", "contact_matrix"),
+                           ("criticalevent", "after_hours_workflow"), ("shutdown", "business_hours_workflow"), ("outage", "business_hours_workflow")):
             if term in compact:
                 return slot
         return {"organization": "org_chart", "activity": "improvements", "mbcx": "mbcx_report",
