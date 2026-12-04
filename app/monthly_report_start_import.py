@@ -706,6 +706,7 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 # ENFRA logo comes from saved branding and the client logo from
                 # the contract library. Drawings left behind need no review.
                 plan["unsupported_reviewed"] = True
+                plan["cover_art_left_behind"] = True
                 continue
             if item.kind == "unsupported":
                 # Never treat an unrendered source drawing as absent or as a
