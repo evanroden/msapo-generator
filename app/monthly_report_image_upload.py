@@ -39,8 +39,13 @@ def shrink_image(raw: bytes, limit: int) -> bytes | None:
                 return None  # animated: a static re-encode would drop frames
             if image.width * image.height > _MAX_PIXELS:
                 return None
-            if "A" in image.getbands() or (image.mode in ("P", "LA", "PA") and "transparency" in image.info):
+            if image.mode in ("P", "LA", "PA") and "transparency" in image.info:
                 return None
+            if "A" in image.getbands():
+                # An alpha channel that is fully opaque (common in screenshots and
+                # exports) carries no transparency, so a JPEG copy loses nothing.
+                if image.getchannel("A").getextrema()[0] != 255:
+                    return None
             if image.format == "JPEG":
                 image.draft("RGB", (max(image.width // 2, _SHRINK_MIN_EDGE), max(image.height // 2, _SHRINK_MIN_EDGE)))
             from PIL import ImageOps
