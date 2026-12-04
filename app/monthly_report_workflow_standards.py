@@ -13,7 +13,7 @@ from PIL import Image
 from app.image_open import open_image
 from app import monthly_report_library as library
 from app.monthly_report_asset_review import approve_all_assets, asset_context, pending_asset_indexes, refresh_asset_source_context
-from app.monthly_report_model import ResolvedBlock, profile_sections
+from app.monthly_report_model import ResolvedBlock, block_identity_payload, profile_sections
 from app.monthly_report_page_reference import page_identity
 
 WORKFLOW_KEYS = ("business_hours_workflow", "after_hours_workflow")
@@ -132,8 +132,9 @@ def read_asset(reference, *, contract=None):
     return _verify_asset(reference, raw)
 
 
-def _pinned(block, contract):
-    identity = hashlib.sha256(library._json((_contract(contract), asdict(block)))).hexdigest()
+def _pinned(block, contract, *, include_empty_recovery=False):
+    payload = asdict(block) if include_empty_recovery else block_identity_payload(block)
+    identity = hashlib.sha256(library._json((_contract(contract), payload))).hexdigest()
     reference = "contract-workflow-standard:v1:" + identity
     # Share the reviewed diagram only. Site notes, contacts, chart nodes and
     # captions remain in the originating report, not in another site's default.
@@ -158,8 +159,10 @@ def _publish(contract, block, assets, *, origin_profile, origin_fingerprint,
         if current.revision != expected_revision:
             raise library.RevisionConflict("Contract procedures changed. Review the current version before saving again.")
         previous = next((item for item in current.workflows if item.key == block.key), None)
-        if (previous and previous.block == pinned and previous.origin_profile == origin_profile
-                and previous.origin_fingerprint == origin_fingerprint):
+        if (previous and previous.origin_profile == origin_profile
+                and previous.origin_fingerprint == origin_fingerprint
+                and (previous.block == pinned or previous.block == _pinned(
+                    block, contract, include_empty_recovery=True))):
             # An unchanged manifest can still have missing or damaged picture links.
             for ref, raw in prepared.items():
                 library._atomic_write(path / "assets" / ref, raw)

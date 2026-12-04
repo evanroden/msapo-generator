@@ -15,7 +15,7 @@ import re
 from app import monthly_report_library as library
 from app.monthly_report_asset_instances import asset_instances, with_asset_instances
 from app.monthly_report_asset_review import asset_context
-from app.monthly_report_model import ReportPeriod, ResolvedBlock
+from app.monthly_report_model import ReportPeriod, ResolvedBlock, block_identity_payload
 
 KEYS = ("cover_photo", "org_chart", "business_hours_workflow", "after_hours_workflow")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -66,8 +66,20 @@ def _period(value):
         raise library.LibraryError("Reference artwork has an invalid report month.") from exc
 
 
+def _block_digests(block):
+    """Retain exact pre-recovery identities when its new optional field is empty.
+
+    A missing field and an explicit null deserialize to the same block. Both
+    forms were written by supported versions; every other field remains bound.
+    A populated recovery is never omitted from the identity.
+    """
+    full = hashlib.sha256(library._json(asdict(block))).hexdigest()
+    legacy = hashlib.sha256(library._json(block_identity_payload(block))).hexdigest()
+    return (legacy, full) if legacy != full else (full,)
+
+
 def _block_digest(block):
-    return hashlib.sha256(library._json(asdict(block))).hexdigest()
+    return _block_digests(block)[0]
 
 
 def _verify_original(contract, profile, digest):
@@ -328,7 +340,7 @@ def apply_candidates(draft, assets, *, initial_profile_state):
             reviews[review_key] = _candidate_review(draft.profile.contract, record)
         review = reviews[review_key]
         original = next((item for item in source.blocks if item.key == key), None)
-        if (original is None or not _included(source, key) or _block_digest(original) != record["block"]
+        if (original is None or not _included(source, key) or record["block"] not in _block_digests(original)
                 or (picture := _picture(original, record["source"])) is None):
             raise library.LibraryError("The saved reference artwork changed. Review the original before reusing it.")
         if _review_binding(review, source, picture) != record["review"]:

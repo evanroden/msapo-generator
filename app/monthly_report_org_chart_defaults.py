@@ -13,7 +13,7 @@ from PIL import Image
 from app.image_open import open_image
 from app import monthly_report_library as library
 from app.monthly_report_asset_review import approve_all_assets, asset_context, pending_asset_indexes, refresh_asset_source_context
-from app.monthly_report_model import ResolvedBlock
+from app.monthly_report_model import ResolvedBlock, block_identity_payload
 from app.monthly_report_page_reference import page_identity
 
 # Bounded PNG decode; the encoded 30 MiB byte cap alone is not a pixel cap.
@@ -171,7 +171,7 @@ def save_default(draft, block, assets, *, scope, expected_revision, expected_fin
     if not eligible(checked) or not source_pages_allowed(checked,draft.sources,draft.profile):
         raise library.LibraryError('Include and review the chart, its source pages and their selected-site scope before publishing.')
     prepared = {ref:_verify(ref,assets[ref] if ref in assets else library.read_asset(draft.profile.contract,draft.profile.key,ref)) for ref in block.asset_hashes}
-    identity = hashlib.sha256(library._json((_contract(draft.profile.contract),site,asdict(checked)))).hexdigest()
+    identity = hashlib.sha256(library._json((_contract(draft.profile.contract),site,block_identity_payload(checked)))).hexdigest()
     reference = 'contract-org-chart:v1:' + identity
     # Share chart content only, not neighboring contacts, notes or tables.
     pinned = approve_all_assets(ResolvedBlock('org_chart','Library',asset_hashes=checked.asset_hashes,

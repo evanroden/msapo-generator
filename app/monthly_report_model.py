@@ -333,6 +333,14 @@ class ResolvedBlock:
         return not self.ai_written or self.reviewed_fingerprint == self.fingerprint
 
 
+def block_identity_payload(block: ResolvedBlock) -> dict:
+    """Preserve block identities from before empty contact recovery existed."""
+    value = asdict(block)
+    if value.get("contact_recovery") is None:
+        value.pop("contact_recovery", None)
+    return value
+
+
 @dataclass(frozen=True)
 class EvidenceFact:
     id: str
