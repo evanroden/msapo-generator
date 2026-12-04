@@ -327,6 +327,141 @@ def exercise_activity_pair(page):
         row["second_durable_after_reload"] = True
 
 
+def exercise_activity_pressure(browser, route, errors):
+    """Bounded three-session loopback observation, plus a real stale writer."""
+    evidence = live.EVIDENCE.setdefault("activity_pressure", {"trials": []})
+    contexts = []
+    warning = "Your earlier edit was interrupted by a newer version"
+    idle = """() => document.querySelector('[data-testid="stApp"]')
+        ?.getAttribute('data-test-script-state') === 'notRunning'"""
+
+    def digest(value):
+        return sha256(value.encode()).hexdigest()
+
+    def create_context():
+        context = browser.new_context(viewport={"width": 1365, "height": 900})
+        contexts.append(context)
+        context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": URL}])
+        context.route("**/*", route)
+        return context
+
+    def open_page(context, *, load):
+        page = context.new_page()
+        page.set_default_timeout(12000)
+        page.on("pageerror", lambda error: errors.append(str(error)[:500]))
+        page.goto(URL, wait_until="domcontentloaded")
+        if load:
+            live.load_fixture(page, "prefill")
+        page.wait_for_function(READY, timeout=15000)
+        return page
+
+    def field(page):
+        return page.get_by_role("textbox", name="Activity summary", exact=True)
+
+    def durable(page, value):
+        return page.get_by_text("QA durable Activity SHA256: " + digest(value), exact=True)
+
+    def edit(page, value):
+        editor = field(page)
+        editor.fill(value)
+        editor.press("Tab")
+
+    try:
+        try:
+            pages = [open_page(create_context(), load=True) for _ in range(3)]
+            scopes = [p.get_by_text("Monthly DOM isolated scope:", exact=False).inner_text() for p in pages]
+            assert len(set(scopes)) == 3, "Pressure trials must use three independent synthetic journals"
+            for trial in range(3):
+                # Dispatch FIRST to all three sessions before awaiting receipt in
+                # any one session. The Streamlit reruns can overlap; actions
+                # themselves are sent from one driver. Record actual inter-edit
+                # timings instead of claiming simultaneous inputs.
+                pairs = [(p, f"Synthetic load {trial}/{i} FIRST",
+                          f"Synthetic load {trial}/{i} SECOND") for i, p in enumerate(pages)]
+                starts = []
+                for p, first, _ in pairs:
+                    edit(p, first)
+                    starts.append(time.monotonic())
+                for i, (p, _, second) in enumerate(pairs):
+                    p.wait_for_function(idle, timeout=12000)
+                    row = {"trial": trial, "session": i, "gap_ms": round((time.monotonic() - starts[i]) * 1000),
+                           "outcome": "indeterminate"}
+                    evidence["trials"].append(row)
+                    edit(p, second)
+                for i, (p, first, second) in enumerate(pairs):
+                    row = evidence["trials"][-3 + i]
+                    alert = p.get_by_text(warning, exact=False)
+                    try:
+                        p.wait_for_function("""({sha, warning}) =>
+                            document.body.textContent.includes('QA durable Activity SHA256: ' + sha)
+                            || document.body.innerText.includes(warning)
+                        """, arg={"sha": digest(second), "warning": warning}, timeout=12000)
+                    finally:
+                        row["callbacks"] = p.get_by_text("QA Activity callback", exact=False).all_text_contents()
+                        row["durable"] = p.get_by_text("QA durable Activity SHA256:", exact=False).all_text_contents()
+                    if alert.is_visible():
+                        expect(field(p)).to_have_value(first)
+                        expect(durable(p, first)).to_have_count(1)
+                        expect(p.get_by_text(second, exact=True)).to_be_visible()
+                        p.get_by_role("button", name="Apply interrupted edit", exact=True).click()
+                        row["outcome"] = "warning_recovered"
+                    else:
+                        row["outcome"] = "not_reproduced"
+                    expect(durable(p, second)).to_have_count(1)
+                    p.reload(wait_until="domcontentloaded")
+                    p.wait_for_function(READY, timeout=15000)
+                    expect(field(p)).to_have_value(second)
+                    expect(durable(p, second)).to_have_count(1)
+                    row["second_durable_after_reload"] = True
+                    expect(p.get_by_text("Monthly DOM blocked external attempts: 0", exact=True)).to_be_visible()
+        finally:
+            while contexts:
+                contexts.pop().close()
+
+        # Same cookie, two real tabs: open both before B's update. Never
+        # initialize the fixture a second time or mutate its journal directly.
+        context = create_context()
+        b = open_page(context, load=True)
+        a = open_page(context, load=False)
+        common = field(b).input_value()
+        expect(field(a)).to_have_value(common)
+        winner, stale = "Synthetic newest accepted write", "Synthetic stale tab write"
+        edit(b, winner)
+        expect(durable(b, winner)).to_have_count(1)
+        control = evidence["stale_writer"] = {"outcome": "not_exercised"}
+        if field(a).input_value() == common:
+            edit(a, stale)
+            a.wait_for_function("""({sha}) => Array.from(document.querySelectorAll('p')).some(node =>
+              (node.textContent || '').startsWith('QA Activity callback') && node.textContent.includes(sha))
+            """, arg={"sha": digest(stale)}, timeout=12000)
+            a.wait_for_function(idle, timeout=12000)
+            control["callbacks"] = a.get_by_text("QA Activity callback", exact=False).all_text_contents()
+            compare = a.get_by_role("button", name="Compare browser copies", exact=True)
+            control["compare_visible"] = compare.is_visible()
+            # Verify with a freshly opened real page, not either old view.
+            reopened = open_page(context, load=False)
+            expect(durable(reopened, winner)).to_have_count(1)
+            expect(field(reopened)).to_have_value(winner)
+            if control["compare_visible"]:
+                compare.click()
+                expect(a.get_by_text("Both pages changed", exact=False)).to_be_visible()
+                expect(a.get_by_text(stale, exact=False).first).to_be_visible()
+                control["outcome"] = "newer_kept_explicit_choice"
+            else:
+                control["outcome"] = "newer_kept_conflict_ui_not_observed"
+        else:
+            control["outcome"] = "stale_view_not_available"
+    finally:
+        while contexts:
+            contexts.pop().close()
+        compact = [{"trial": x["trial"], "session": x["session"], "gap_ms": x["gap_ms"],
+                    "outcome": x["outcome"], "durable": x.get("second_durable_after_reload", False)}
+                   for x in evidence["trials"]]
+        print("Synthetic Activity pressure: " + json.dumps(
+            {"trials": compact, "stale_writer": evidence.get("stale_writer", {}).get("outcome")}),
+            flush=True)
+
+
 def exercise(browser_type, name):
     live.ROOT = OUT / name
     live.ROOT.mkdir(parents=True, exist_ok=True)
@@ -378,6 +513,8 @@ def exercise(browser_type, name):
                             if key in {"arm", "warning", "recovery", "second_durable_after_reload"}}
                            for row in live.EVIDENCE.get("activity_pair", [])]
                 print("Synthetic Activity pair: " + json.dumps(summary), flush=True)
+        if name == "chromium" and (draft_ci or os.environ.get("MSAPO_QA_ACTIVITY_PRESSURE") == "1"):
+            exercise_activity_pressure(browser, route, errors)
         expect(page.get_by_text("Monthly DOM blocked external attempts: 0", exact=True)).to_be_visible()
         live.checkpoint("no external browser requests", not attempts)
         live.screenshot(page, "final-synthetic-output")
