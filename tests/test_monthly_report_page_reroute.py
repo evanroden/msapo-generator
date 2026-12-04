@@ -18,8 +18,8 @@ from app.monthly_report_auto_page_routing import batch_destinations, route_pages
 from app.monthly_report_content_policy import page_allowed, page_fingerprint
 from app.monthly_report_model import ReportPeriod, ResolvedBlock, synthetic_profiles
 from app.monthly_report_page_controls import apply_page_request
-from app.monthly_report_section_uploads import included_pages, prepare_section_pages
-from test_monthly_report_section_uploads import button, reviewed_content
+from app.monthly_report_section_uploads import included_pages, prepare_section_pages, preflight_whole_pdf
+from test_monthly_report_section_uploads import button, reviewed_content, section_app
 from test_monthly_report_sources import pdf_bytes
 from test_monthly_report_water_auto_include import _water_app
 
@@ -275,3 +275,141 @@ def test_water_page_move_control_moves_exactly_one_page(monkeypatch, tmp_path):
     blocks = app.session_state["test_blocks"]
     assert len(blocks["water_reports"].asset_hashes) == 1
     assert len(blocks["mbcx_report"].asset_hashes) == 1
+
+
+# --- PR #1316 blockers: explicit Add re-merge, Move return paths, split
+# sources, reference preservation, storage-error handling. ---
+
+
+def test_batch_destinations_explicit_open_source_remerges_retained_pages(monkeypatch, tmp_path):
+    """The file open in the manager is the operator's explicit Add selection:
+    its retained pages re-merge so merge conflicts surface, while untouched
+    sources stay out of the addition."""
+    profile, contents, blocks = _setup(monkeypatch, tmp_path)
+    content, other = contents
+    choices = route_pages(contents, profile, period=PERIOD, owned=included_pages(blocks))
+    selected = {c.source.id: frozenset(c.source.selected_pages) for c in contents}
+    assert batch_destinations(choices, (), (), selected) == []
+    explicit = batch_destinations(choices, (), (), selected, explicit={content.source.id})
+    assert explicit == [(content.source.id, "water_reports", 1),
+                        (content.source.id, "water_reports", 2)]
+    # An omitted destination and a deselected page still win over explicit.
+    assert batch_destinations(choices, (), ("water_reports",), selected,
+                              explicit={content.source.id}) == []
+    narrowed = {content.source.id: frozenset((2,)), other.source.id: frozenset((1,))}
+    assert batch_destinations(choices, (), (), narrowed,
+                              explicit={content.source.id}) == [
+        (content.source.id, "water_reports", 2)]
+
+
+def test_split_source_unowned_page_adds_in_section_workspace(monkeypatch, tmp_path):
+    """After a move splits a source, its unowned pages stay addable in a
+    section workspace; only preparing a page another section owns refuses."""
+    profile, content = reviewed_content(monkeypatch, tmp_path, pages=3)
+    content = replace(content, source=_reviewed(
+        replace(content.source, facility=profile.facilities[0].title),
+        {1: P1_CAPTION, 2: P2_CAPTION}))
+    water = prepare_section_pages(profile, (content,), "water_reports", {})["water_reports"]
+    blocks = {"water_reports": water}
+    _, changes = _apply((content,), blocks, _move(content, water, 1, "mbcx_report"), profile)
+    blocks = {**blocks, **changes}
+    assert _owners(blocks) == {(content.source.id, 1): {"mbcx_report"},
+                               (content.source.id, 2): {"water_reports"}}
+    # Page 3 is selected and reviewed only now, after the split.
+    content = replace(content, source=_reviewed(content.source,
+                                                {1: P1_CAPTION, 2: P2_CAPTION, 3: "Third page readings"}))
+    budget = preflight_whole_pdf(profile, content, "water_reports", blocks)
+    assert (budget.new_pages, budget.already_included) == (1, 2)
+    additions = prepare_section_pages(profile, (content,), "water_reports", blocks)
+    assert additions["water_reports"].references == (sources.source_reference(content.source, 3),)
+    assert len(additions["water_reports"].asset_hashes) == 1
+    # A page another section owns still refuses, by page.
+    with pytest.raises(ValueError, match="another section"):
+        prepare_section_pages(profile, (content,), "water_reports", blocks,
+                              only_pages={(content.source.id, 1)})
+    from app.monthly_report_setup import merge_blocks
+    blocks["water_reports"] = merge_blocks(blocks["water_reports"], additions["water_reports"])
+    # With nothing left to add, the wrong workspace still says so.
+    with pytest.raises(ValueError, match="another section"):
+        prepare_section_pages(profile, (content,), "vendor_reports", blocks)
+    with pytest.raises(ValueError, match="another section"):
+        preflight_whole_pdf(profile, content, "vendor_reports", blocks)
+
+
+def test_move_preserves_reference_backing_retained_native_text(monkeypatch, tmp_path):
+    """Moving the only picture out must not orphan native text cited through
+    its page reference; with nothing retained to back, the reference drops."""
+    profile, content = reviewed_content(monkeypatch, tmp_path, pages=1)
+    content = replace(content, source=_reviewed(
+        replace(content.source, facility=profile.facilities[0].title), {1: P1_CAPTION}))
+    water = prepare_section_pages(profile, (content,), "water_reports", {})["water_reports"]
+    reference = sources.source_reference(content.source, 1)
+    cited = replace(water, text="Chlorine residual held steady all month.")
+    _, changes = _apply((content,), {"water_reports": cited},
+                        _move(content, cited, 1, "mbcx_report"), profile)
+    assert reference in changes["water_reports"].references
+    assert changes["water_reports"].text == "Chlorine residual held steady all month."
+    assert changes["mbcx_report"].references.count(reference) == 1
+    _, changes = _apply((content,), {"water_reports": water},
+                        _move(content, water, 1, "mbcx_report"), profile)
+    assert reference not in changes["water_reports"].references
+    assert changes["mbcx_report"].references.count(reference) == 1
+
+
+def test_vendor_workspace_exposes_move_controls_and_return_path(monkeypatch, tmp_path):
+    """Monthly activity / Maintenance workspaces render Move controls for
+    included pages, so a moved-in page can move back out through the UI."""
+    app = section_app(monkeypatch, tmp_path, pdf_bytes(2))
+    button(app, "Include page").click().run()
+    button(app, "Include page").click().run()
+    button(app, "Add reviewed pages").click().run()
+    assert not app.exception
+    assert len(app.session_state["test_blocks"]["vendor_reports"].asset_hashes) == 2
+    next(w for w in app.selectbox if w.label == "Page to review").set_value(1).run()
+    assert any(w.label == "Move page to" for w in app.selectbox)
+    assert any(w.label == "Move page" for w in app.button)
+    next(w for w in app.selectbox if w.label == "Move page to").set_value("water_reports").run()
+    button(app, "Move page").click().run()
+    assert not app.exception
+    blocks = app.session_state["test_blocks"]
+    source = app.session_state["test_sources"][0]
+    assert len(blocks["vendor_reports"].asset_hashes) == 1
+    assert blocks["water_reports"].asset_captions == (f"{source.filename} · page/item 1",)
+    assert _owners(blocks) == {(source.id, 1): {"water_reports"}, (source.id, 2): {"vendor_reports"}}
+    # The return path: Water's page manager moves it back to Maintenance.
+    next(w for w in app.radio if w.label == "Section").set_value("water_reports").run()
+    button(app, "Report pages").click().run()
+    next(w for w in app.selectbox if w.label == "Move page to").set_value("vendor_reports").run()
+    button(app, "Move page").click().run()
+    assert not app.exception
+    blocks = app.session_state["test_blocks"]
+    assert len(blocks["vendor_reports"].asset_hashes) == 2
+    assert not blocks["water_reports"].asset_hashes
+    assert _owners(blocks) == {(source.id, 1): {"vendor_reports"}, (source.id, 2): {"vendor_reports"}}
+
+
+def test_move_storage_failure_warns_and_keeps_draft(monkeypatch, tmp_path):
+    """A storage failure during Move is a recoverable warning, not an
+    aborted editor; the draft stays exactly as it was."""
+    app = _water_app(monkeypatch, tmp_path, pdf_bytes(2))
+    button(app, "Include page").click().run()
+    button(app, "Include page").click().run()
+    app.run()
+    assert len(app.session_state["test_blocks"]["water_reports"].asset_hashes) == 2
+    button(app, "Report pages").click().run()
+    next(w for w in app.selectbox if w.label == "Page to review").set_value(1).run()
+    next(w for w in app.text_input if w.label == "Page caption").set_value(P1_CAPTION).run()
+    button(app, "Include page").click().run()  # Review with the new caption.
+    assert not app.exception
+
+    def unavailable(*args, **kwargs):
+        raise OSError("Synthetic storage failure")
+
+    monkeypatch.setattr(sources, "prepare_pages", unavailable)
+    next(w for w in app.selectbox if w.label == "Move page to").set_value("mbcx_report").run()
+    button(app, "Move page").click().run()
+    assert not app.exception
+    assert any("Synthetic storage failure" in w.value for w in app.warning)
+    blocks = app.session_state["test_blocks"]
+    assert len(blocks["water_reports"].asset_hashes) == 2
+    assert "mbcx_report" not in blocks
