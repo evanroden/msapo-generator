@@ -106,7 +106,7 @@ def caption_only_target(before, current, contents, target, changes, *, source_re
     from app.monthly_report_page_captions import synchronize_source_captions
     from app.monthly_report_asset_review import refresh_asset_source_context
     blocks, conflicts = synchronize_source_captions({b.key:b for b in before.blocks},
-                                                   before.sources,current.sources)
+                                                   before.sources,current.sources,profile=before.profile)
     if not source_review and any(c.block_key == target.block_key and c.source_id == target.source_id
            and c.number == target.page for c in conflicts):
         return None

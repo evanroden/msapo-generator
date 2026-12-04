@@ -124,3 +124,18 @@ def test_normalize_report_image_keeps_oversized_photo_original(tmp_path, monkeyp
     kept = list((tmp_path / "originals").glob("*.orig"))
     assert len(kept) == 1 and kept[0].read_bytes() == raw
     assert list((tmp_path / "originals" / "index").glob("*.json"))
+
+
+def test_fully_opaque_alpha_png_is_shrunk_but_real_transparency_is_not():
+    import os
+    from io import BytesIO
+    from PIL import Image
+    from app.monthly_report_image_upload import shrink_image
+    opaque = Image.frombytes("RGBA", (1800, 1800), os.urandom(1800 * 1800 * 4))
+    opaque.putalpha(255)
+    buf = BytesIO(); opaque.save(buf, "PNG")
+    out = shrink_image(buf.getvalue(), 8 * 1024 * 1024)
+    assert out is not None and len(out) <= 8 * 1024 * 1024
+    clear = Image.new("RGBA", (50, 50), (0, 0, 0, 0))
+    buf = BytesIO(); clear.save(buf, "PNG")
+    assert shrink_image(buf.getvalue(), 10) is None
