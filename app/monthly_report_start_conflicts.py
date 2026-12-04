@@ -174,6 +174,32 @@ def single_image_merge_refusals(existing: ReportDraft | None, incoming: ReportDr
     return tuple(refusals)
 
 
+COVER_LEFT_BEHIND_NOTICE = (
+    "This upload's cover photo is left behind; the cover photograph saved in this "
+    "report stays. To use this upload's picture instead, choose it in the gallery "
+    "and remove this report's saved photo when asked."
+)
+
+
+def cover_photo_left_behind(existing: ReportDraft | None, incoming: ReportDraft,
+                            previous: ReportDraft | None, *, verified: bool,
+                            explicit_choice: bool) -> str:
+    """Keep-saved default for an undecided cover collision (owner decision 2 Dec).
+
+    Uploads are content-only when a design is saved: with no explicit gallery
+    choice, an incoming cover photo that cannot join the saved one is left
+    behind - the import proceeds and the saved cover stays. Returns the notice
+    to show when that applies, else "". An explicit gallery choice (a picture
+    or No cover photograph) still wins and keeps its own review guidance.
+    """
+    if explicit_choice or existing is None:
+        return ""
+    for slot, _ in single_image_merge_refusals(existing, incoming, previous, verified=verified):
+        if slot == "cover_photo":
+            return COVER_LEFT_BEHIND_NOTICE
+    return ""
+
+
 @contextmanager
 def snapshot_guard(profile, period, expected_revision, expected_fingerprint):
     """Hold the existing snapshot writer lock through the final import commit.
