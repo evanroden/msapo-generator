@@ -12,7 +12,7 @@ import pytest
 
 from app.monthly_report_model import ReportDraft, ResolvedBlock, default_sections, synthetic_profiles
 from app.monthly_report_setup import merge_drafts
-from app.monthly_report_start_conflicts import LABELS, single_image_merge_refusals
+from app.monthly_report_start_conflicts import LABELS, cover_photo_left_behind, single_image_merge_refusals
 from app.monthly_report_start_replay import merge_starting_drafts
 from tests.test_monthly_report_start_import import PERIOD
 
@@ -88,3 +88,51 @@ def test_non_picture_blocks_are_never_reported():
     existing = _draft(ResolvedBlock("activity_summary", "This month", text="Saved work"))
     incoming = _draft(ResolvedBlock("activity_summary", "This month", text="More work"))
     assert single_image_merge_refusals(existing, incoming, None, verified=True) == ()
+
+
+def _without_cover(draft):
+    if draft is None:
+        return None
+    return replace(draft, blocks=tuple(b for b in draft.blocks if b.key != "cover_photo"))
+
+
+def test_undecided_cover_collision_defaults_to_keep_saved_with_a_notice():
+    existing = _draft(_cover("saved.png", "human:cover"))
+    incoming = _draft(_cover("new.png", "docx:" + "b" * 64 + ":item-0002"))
+    notice = cover_photo_left_behind(existing, incoming, None, verified=True, explicit_choice=False)
+    assert "left behind" in notice
+    assert "saved in this report stays" in notice
+    # The stripped import the Continue handler then performs keeps the saved cover.
+    merged = merge_starting_drafts(existing, _without_cover(incoming), None)
+    assert next(b for b in merged.blocks if b.key == "cover_photo").asset_hashes == ("saved.png",)
+
+
+def test_reimport_after_a_left_behind_save_needs_no_second_decision():
+    # The saved receipt keeps the left-behind source cover (source_draft is
+    # never stripped). Replaying those same bytes must neither refuse nor
+    # resurrect the incoming cover over the report's saved one.
+    cover = _cover("new.png", "docx:" + "b" * 64 + ":item-0002")
+    existing = _draft(_cover("saved.png", "human:cover"))
+    incoming = _draft(cover)
+    previous = _draft(cover)
+    assert cover_photo_left_behind(existing, incoming, previous, verified=True, explicit_choice=False) == ""
+    merged = merge_starting_drafts(existing, incoming, previous)
+    assert next(b for b in merged.blocks if b.key == "cover_photo").asset_hashes == ("saved.png",)
+
+
+def test_explicit_cover_choice_never_defaults_to_keep_saved():
+    existing = _draft(_cover("saved.png", "human:cover"))
+    incoming = _draft(_cover("new.png", "docx:" + "b" * 64 + ":item-0002"))
+    assert cover_photo_left_behind(existing, incoming, None, verified=True, explicit_choice=True) == ""
+    # The refusal remains for the gate to report against the explicit choice.
+    assert [slot for slot, _ in single_image_merge_refusals(existing, incoming, None, verified=True)] == ["cover_photo"]
+
+
+def test_no_cover_collision_means_no_left_behind():
+    existing = _draft()
+    incoming = _draft(_cover("new.png", "docx:" + "b" * 64 + ":item-0002"))
+    assert cover_photo_left_behind(existing, incoming, None, verified=True, explicit_choice=False) == ""
+    assert cover_photo_left_behind(None, incoming, None, verified=True, explicit_choice=False) == ""
+    # An identical already-saved cover is a reuse, not a collision.
+    cover = _cover("same.png", "docx:" + "b" * 64 + ":item-0002")
+    assert cover_photo_left_behind(_draft(cover), _draft(cover), None, verified=True, explicit_choice=False) == ""
