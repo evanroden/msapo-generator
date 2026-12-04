@@ -49,6 +49,9 @@ def _cover_choice(key, omitted_key, identity):
     # loop left its old Selected/Choose controls visible for one extra event.
     st.session_state[key] = identity
     st.session_state[omitted_key] = not bool(identity)
+    # Only a deliberate click is an explicit cover choice; the preselected
+    # guess is not. The keep-saved default reads this flag.
+    st.session_state[key + "_explicit"] = True
 
 
 def review_cover_gallery(images, path, prefix, old, plan):
@@ -77,6 +80,7 @@ def review_cover_gallery(images, path, prefix, old, plan):
         default = ""
     if key not in st.session_state or st.session_state[key] not in (ids | {""}):
         st.session_state[key] = default
+        st.session_state.pop(key + "_explicit", None)
     selected = st.session_state[key]
     if omitted:
         selected = ""
@@ -132,6 +136,7 @@ def review_cover_gallery(images, path, prefix, old, plan):
     plan["picture_roles"] = {identity: "cover_photo" if chosen and identity == chosen.id else ""
                              for identity in ids}
     plan["picture_choices"] = [chosen.id] if chosen else []
+    plan["cover_choice_explicit"] = bool(st.session_state.get(key + "_explicit"))
 
 
 def review_pictures(images, section, path, prefix, scope, field, old, plan, blocking, *, allow_branding=True):
