@@ -23,7 +23,7 @@ from app.monthly_report_docx import assemble_docx
 from app.monthly_report_guided import _initial_draft
 from app.monthly_report_model import Facility, ReportPeriod, ResolvedBlock
 from app.monthly_report_setup import new_month_draft
-from scripts.qa_reference_report_fixture import CONTRACT, SOUTH, build_reference_report
+from scripts.qa_reference_report_fixture import CONTRACT, NORTH, SOUTH, build_reference_report
 from tests.test_monthly_report_reference_import_t1 import (
     _output_ready_next_month, _save, _start_reference, profile,
 )
@@ -62,6 +62,32 @@ def test_reference_pictures_reach_a_fresh_contract_profile_pending_review(monkey
         assert all(ref in assets for ref in carried.asset_hashes), key
 
     assert fresh.profile.contract == CONTRACT
+
+
+def test_subset_reference_preserves_verified_covered_sites(monkeypatch, tmp_path):
+    source = build_reference_report(tmp_path / "invented-reference.docx")
+    document = Document(source)
+    next(paragraph for paragraph in document.paragraphs if paragraph.text.startswith("Sites:")).text = "Sites: " + NORTH
+    document.save(source)
+    imported = _save(_start_reference(monkeypatch, tmp_path, source))
+    review_path = (library._profile_path(CONTRACT, imported.profile.key) / "imports"
+                   / (imported.profile.imported_from + ".json"))
+    review = json.loads(review_path.read_text())
+    assert review["inferred_source"]["site_relation"] == "subset"
+    fresh, _ = _fresh(_other_profile())
+    for key in KEYS[1:]:
+        assert next(block for block in fresh.blocks if block.key == key).asset_hashes
+    organization = next(plan for plan in review["section_plans"] if plan["key"] == "organization")
+    organization["covered_sites"] = ["cedar-south"]
+    replacement = tmp_path / "changed-subset-review.json"
+    replacement.write_text(json.dumps(review))
+    replacement.replace(review_path)
+    warnings = []
+    monkeypatch.setattr("app.monthly_report_guided.st.warning", warnings.append)
+    blocked, assets = _fresh(_other_profile())
+    assert not assets
+    assert all(not next(block for block in blocked.blocks if block.key == key).asset_hashes for key in KEYS)
+    assert any("covered sites" in text for text in warnings)
 
 
 @pytest.mark.parametrize("installed_master", [False, True])
@@ -174,7 +200,8 @@ def test_changed_reference_asset_does_not_seed_partial_pictures(monkeypatch, tmp
     assert any("integrity check" in text for text in warnings)
 
 
-@pytest.mark.parametrize("change", ["site-relation", "picture-mapping"])
+@pytest.mark.parametrize("change", ["site-relation", "picture-mapping", "section-omitted",
+                                    "picture-deselected", "review-unapproved", "source-pin"])
 def test_changed_saved_reference_review_never_seeds_candidates(monkeypatch, tmp_path, change):
     source = build_reference_report(tmp_path / "invented-reference.docx")
     imported = _save(_start_reference(monkeypatch, tmp_path, source))
@@ -186,7 +213,17 @@ def test_changed_saved_reference_review_never_seeds_candidates(monkeypatch, tmp_
     else:
         organization = next(plan for plan in review["section_plans"] if plan["key"] == "organization")
         image_ref = next(block for block in imported.blocks if block.key == "org_chart").asset_provenance[0][1][0]
-        organization["destinations"][image_ref.rsplit(":", 1)[-1]] = "after_hours_workflow"
+        item_id = image_ref.rsplit(":", 1)[-1]
+        if change == "picture-mapping":
+            organization["destinations"][item_id] = "after_hours_workflow"
+        elif change == "section-omitted":
+            organization["omit"] = True
+        elif change == "picture-deselected":
+            organization["selected"].remove(item_id)
+        elif change == "review-unapproved":
+            organization["approved"] = False
+        else:
+            organization["source_sha256"] = "0" * 64
     replacement = tmp_path / "changed-review.json"
     replacement.write_text(json.dumps(review))
     replacement.replace(review_path)

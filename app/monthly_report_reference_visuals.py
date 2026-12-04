@@ -151,9 +151,19 @@ def _review_binding(review, source, picture):
         if (len(matching) != 1 or matching[0].get("kind") != "image" or len(decisions) != 1
                 or decisions[0]["destinations"][item_id] != picture.key
                 or not isinstance(decisions[0].get("action"), str)
+                or decisions[0].get("omit") is not False or decisions[0].get("approved") is not True
+                or not isinstance(decisions[0].get("selected"), list)
+                or item_id not in decisions[0]["selected"]
+                or decisions[0].get("source_sha256") != source.profile.imported_from
+                or decisions[0].get("source_site_relation") != relation
                 or "omit" in decisions[0]["action"].casefold()
                 or "leave out" in decisions[0]["action"].casefold()):
             raise library.LibraryError("The reference artwork review no longer matches an accepted picture destination.")
+        covered = decisions[0].get("covered_sites")
+        if (relation == "subset" and (not isinstance(covered, list)
+                or any(not isinstance(site, str) for site in covered)
+                or len(covered) != len(source_keys) or set(covered) != source_keys)):
+            raise library.LibraryError("The reference artwork review no longer matches its covered sites.")
         evidence.append((matching[0], decisions[0].get("key"), decisions[0].get("target"),
                          decisions[0]["action"], picture.key))
     return hashlib.sha256(library._json((relation, sorted(source_keys), evidence))).hexdigest()
