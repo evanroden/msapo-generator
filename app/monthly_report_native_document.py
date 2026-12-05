@@ -1,16 +1,18 @@
-"""Load a verified native DOCX without unbounded ZIP-member reads.
+"""Read and write verified native DOCX packages in bounded ZIP chunks.
 
 The caller supplies the passive package produced by ``passive_docx_into``.
-The package traversal, relationship handling and part factories are the same
-ones used by python-docx; only physical ZIP reads are chunked.
+The package traversal, relationship handling, part factories and serialization
+are the same ones used by python-docx; physical ZIP I/O is chunked.
 """
 from io import BytesIO
-from zipfile import ZipFile
+import time
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from docx.opc.constants import CONTENT_TYPE as CT
 from docx.opc.package import PartFactory, Unmarshaller
 from docx.opc.packuri import CONTENT_TYPES_URI, PACKAGE_URI
 from docx.opc.pkgreader import PackageReader, _ContentTypeMap
+from docx.opc.pkgwriter import PackageWriter
 from docx.package import Package
 
 
@@ -61,3 +63,41 @@ def read_native_document(source):
         raise ValueError("file '%s' is not a Word file, content type is '%s'" %
                          (source, document_part.content_type))
     return document_part.document
+
+
+class _ChunkedZipWriter:
+    """The physical writer interface expected by python-docx's package writer."""
+
+    def __init__(self, destination):
+        self._archive = ZipFile(destination, 'w', compression=ZIP_DEFLATED)
+
+    def close(self):
+        self._archive.close()
+
+    def write(self, uri, blob):
+        # Match ZipFile.writestr's metadata and known-size ZIP64 decision;
+        # slice a read-only view so large media never needs a second buffer.
+        info = ZipInfo(uri.membername, date_time=time.localtime(time.time())[:6])
+        info.compress_type = self._archive.compression
+        info._compresslevel = self._archive.compresslevel
+        info.external_attr = 0o600 << 16
+        info.file_size = len(blob)
+        with self._archive.open(info, 'w') as member:
+            view = memoryview(blob)
+            for offset in range(0, len(view), _READ_CHUNK):
+                member.write(view[offset:offset + _READ_CHUNK])
+
+
+def write_native_document(document, destination):
+    """Serialize python-docx's normal package graph with bounded member writes."""
+    package = document.part.package
+    for part in package.parts:
+        part.before_marshal()
+    parts = package.parts
+    physical = _ChunkedZipWriter(destination)
+    try:
+        PackageWriter._write_content_types_stream(physical, parts)
+        PackageWriter._write_pkg_rels(physical, package.rels)
+        PackageWriter._write_parts(physical, parts)
+    finally:
+        physical.close()

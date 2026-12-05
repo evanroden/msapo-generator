@@ -3108,7 +3108,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     try:
         with tempfile.TemporaryDirectory(prefix="native-report-") as folder:
             output = Path(folder) / "report.docx"
-            document.save(output)
+            from app.monthly_report_native_document import write_native_document
+            write_native_document(document, output)
             # The editable package is complete. Release its in-memory media before
             # materializing the final, verified Word bytes for the download.
             del document
