@@ -17,7 +17,7 @@ from streamlit.testing.v1 import AppTest
 
 from app import monthly_report_library as library
 from app.monthly_report_asset_review import approve_all_assets
-from app.monthly_report_model import ReportTable
+from app.monthly_report_model import ReportTable, ResolvedBlock
 from scripts.qa_four_slot_recovery_fixture import build_sources
 from tests.test_monthly_report_four_slot_recovery import route
 from tests.test_monthly_report_start_import import save_start, start_app
@@ -171,7 +171,13 @@ def test_recovered_legacy_contacts_save_reopen_and_generate_native_word_and_pdf(
     assets = {}
     restored_contact = restore_legacy_contact_page(draft, legacy, choices[-1].id, assets)
     manual = 'September 2026: TEST ONLY manual activity remains exactly as written.'
-    activity = next(block for block in draft.blocks if block.key == 'activity_summary')
+    activity = next((block for block in draft.blocks if block.key == 'activity_summary'), None)
+    assert activity is None or not activity.text
+    if activity is None:
+        # A fresh month no longer imports the previous month's activity. The
+        # recovery case still needs an explicitly entered activity block.
+        activity = ResolvedBlock('activity_summary', 'This month')
+        draft = replace(draft, blocks=(*draft.blocks, activity))
     output = replace(
         draft,
         sections=tuple(replace(section, included=section.key in {'organization', 'activity'})
