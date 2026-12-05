@@ -473,7 +473,7 @@ def test_standing_and_table_rosters_have_independent_approved_history(
     """Either approval order must preserve both distinct contact stores."""
     from app.monthly_report_subcontractor_roster import load_rosters, save_roster
 
-    both, _, _, _ = contracts
+    both, a_north, _, _ = contracts
     spec = next(s for s in default_sections() if s.key == "subcontractors").blocks[0]
     table_block = ResolvedBlock("subcontractor_matrix", "This month", rows=(
         ("Site North", "HVAC", "Synthetic Table Vendor",
@@ -481,8 +481,10 @@ def test_standing_and_table_rosters_have_independent_approved_history(
     ))
 
     def approve_table():
+        # Tier 3: the table roster is published by the report covering
+        # exactly its sites (the North-only report here).
         return save_roster(
-            both, table_block, spec, site_keys=("north",),
+            a_north, table_block, spec, site_keys=("north",),
             expected_revision=0, actor="Synthetic editor", confirmed=True)
 
     if standing_first:

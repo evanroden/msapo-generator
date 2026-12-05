@@ -13,7 +13,7 @@ from app.monthly_report_model import (
 from app.monthly_report_subcontractor_roster import (
     apply_roster, eligible_rosters, load_rosters, save_roster,
 )
-from test_monthly_report_subcontractor_roster import NATIVE_SPEC, profile, row, rows
+from test_monthly_report_subcontractor_roster import NATIVE_SPEC, legacy_state, profile, row, rows
 
 
 def _publish(p, block, revision=0):
@@ -84,15 +84,25 @@ def test_site_only_heading_is_not_a_global_category_band(monkeypatch, tmp_path):
         row(both.facilities[1].title, "Synthetic South Vendor"),
     )
     state = _publish(both, table)
-    a = apply_roster(state, state.entries[0], north,
-                     ResolvedBlock("subcontractor_matrix", "Omit"), NATIVE_SPEC)
-    b = apply_roster(state, state.entries[0], south,
+    # Tier 3: the two-site roster serves the two-site report, bands intact.
+    combined = apply_roster(state, state.entries[0], both,
+                            ResolvedBlock("subcontractor_matrix", "Omit"), NATIVE_SPEC)
+    assert [x[2] for x in combined.rows if x[2]] == [
+        "Synthetic North Vendor", "Synthetic South Vendor"]
+    assert not eligible_rosters(state, foreign)
+    # One-site reports publish their own rosters; a site heading band from
+    # the other site never leaks into them.
+    state = _publish(north, rows(
+        (north.facilities[0].title, "", "", "", "", ""),
+        row(north.facilities[0].title, "Synthetic North Vendor")), revision=1)
+    north_entry = next(e for e in state.entries if e.sites == ("north",))
+    a = apply_roster(state, north_entry, north,
                      ResolvedBlock("subcontractor_matrix", "Omit"), NATIVE_SPEC)
     assert [x[2] for x in a.rows if x[2]] == ["Synthetic North Vendor"]
-    assert [x[2] for x in b.rows if x[2]] == ["Synthetic South Vendor"]
     assert all("South" not in str(x) for x in a.rows)
-    assert all("North" not in str(x) for x in b.rows)
-    assert not eligible_rosters(state, foreign)
+    with pytest.raises(ValueError, match="selected contract and sites"):
+        apply_roster(state, north_entry, south,
+                     ResolvedBlock("subcontractor_matrix", "Omit"), NATIVE_SPEC)
 
 
 def test_nested_people_dates_roles_and_category_bands_round_trip(monkeypatch, tmp_path):
@@ -118,6 +128,9 @@ def test_nested_people_dates_roles_and_category_bands_round_trip(monkeypatch, tm
     assert state.entries[0].origin_references == (
         "synthetic:original:page-12", "synthetic:source-table:12")
     assert state.entries[0].tables[0].rows == original.rows
+    # Apply-time site filtering (relied on by legacy contract-wide entries)
+    # keeps people, dates, roles and bands exact without leaking South.
+    state = legacy_state(both.contract)
     first = apply_roster(state, state.entries[0], north,
                          ResolvedBlock("subcontractor_matrix", "Omit"), NATIVE_SPEC)
     assert first.rows == ()
@@ -193,5 +206,5 @@ def test_native_save_button_reports_noop_without_a_second_revision(monkeypatch, 
     button(app, "Save shared subcontractors").click().run()
     assert not app.exception
     assert load_rosters(north.contract).revision == 1
-    assert any("already matches the saved contract version" in info.value
+    assert any("already matches the saved version for these sites" in info.value
                for info in app.info)

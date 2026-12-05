@@ -7,6 +7,7 @@ from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.enum.section import WD_SECTION_START
+from lxml import etree
 
 from app.monthly_report_native_empty_pages import empty_scorecard_pages
 
@@ -170,3 +171,93 @@ def test_logical_section_start_does_not_prove_page_is_empty():
     plan=empty_scorecard_pages(roots,sections);next(old.iter(qn('w:t'))).text=''
     plan.apply(doc.element.body,SimpleNamespace(live={current},support=set(),headings=set()),{old})
     assert len(list(delimiter.iter(qn('w:br'))))==1
+
+
+def _bookmark_pair(paragraph, identity='9', name='ScorecardMark'):
+    start = OxmlElement('w:bookmarkStart')
+    start.set(qn('w:id'), identity)
+    start.set(qn('w:name'), name)
+    end = OxmlElement('w:bookmarkEnd')
+    end.set(qn('w:id'), identity)
+    paragraph.append(start)
+    return start, end
+
+
+def _guarded_doc(mutate):
+    doc = Document()
+    old = doc.add_paragraph('Old facts')._p
+    doc.add_page_break()
+    current = doc.add_paragraph('Current table')._p
+    mutate(old, current)
+    plan = empty_scorecard_pages(
+        list(doc.element.body),
+        {n: 'scorecards' for n in range(1, len(doc.element.body) + 1)})
+    for t in old.iter(qn('w:t')):
+        t.text = ''
+    plan.apply(doc.element.body,
+               SimpleNamespace(live=set(), support=set(), headings=set()), {old})
+    return doc
+
+
+def test_paired_bookmark_in_cleared_paragraph_preserves_break():
+    def mutate(old, current):
+        start, end = _bookmark_pair(old)
+        old.append(end)
+    doc = _guarded_doc(mutate)
+    assert len(list(doc.element.iter(qn('w:br')))) == 1
+
+
+def test_bookmark_spanning_cleared_and_retained_paragraphs_preserves_break():
+    def mutate(old, current):
+        start, end = _bookmark_pair(old)
+        current.append(end)
+    doc = _guarded_doc(mutate)
+    assert len(list(doc.element.iter(qn('w:br')))) == 1
+
+
+def test_bookmark_in_delimiter_paragraph_preserves_break():
+    def mutate(old, current):
+        delimiter = old.getnext()
+        start, end = _bookmark_pair(delimiter)
+        delimiter.append(end)
+    doc = _guarded_doc(mutate)
+    assert len(list(doc.element.iter(qn('w:br')))) == 1
+
+
+@pytest.mark.parametrize('tag', ['fldSimple', 'hyperlink', 'sdt', 'commentReference'])
+def test_field_and_link_markup_in_cleared_paragraph_preserves_break(tag):
+    def mutate(old, current):
+        node = OxmlElement('w:' + tag)
+        if tag == 'fldSimple':
+            node.set(qn('w:instr'), ' PAGE ')
+        old.append(node)
+    doc = _guarded_doc(mutate)
+    assert len(list(doc.element.iter(qn('w:br')))) == 1
+
+
+def test_postproof_bookmark_insertion_preserves_break():
+    doc, old, closing, plan, pages = scenario()
+    start, end = _bookmark_pair(old)
+    old.append(end)
+    plan.apply(doc.element.body, pages, {old})
+    assert len(list(doc.element.iter(qn('w:br')))) == 1
+
+
+def test_unrelated_bookmark_survives_cleared_page_cleanup():
+    doc = Document()
+    retained = doc.add_paragraph('Current table context')._p
+    start, end = _bookmark_pair(retained, identity='11', name='RetainedMark')
+    retained.append(end)
+    doc.add_page_break()
+    old = doc.add_paragraph('Old facts')._p
+    closing = doc.add_paragraph()._p
+    plan = empty_scorecard_pages(
+        list(doc.element.body),
+        {n: 'scorecards' for n in range(1, len(doc.element.body) + 1)})
+    for t in old.iter(qn('w:t')):
+        t.text = ''
+    bookmark_xml = etree.tostring(start)
+    plan.apply(doc.element.body,
+               SimpleNamespace(live=set(), support=set(), headings=set()), {old})
+    assert not list(doc.element.iter(qn('w:br')))
+    assert etree.tostring(start) == bookmark_xml

@@ -86,6 +86,80 @@ def test_csv_prior_source_keeps_real_dates_unknown_columns_and_history(storage):
     assert sources.source_bytes(PROFILE, content.source) == CURRENT
 
 
+def test_missing_participants_stay_blank_and_unpublished_until_labelled(storage):
+    # A current, completed event whose participant cell is blank: the staff
+    # type column must not be turned into invented participants, the row
+    # stays unconfirmed through review, and nothing publishes until a
+    # human labels who attended.
+    raw = (
+        b"Training,Date,Format,Participants,Staff type,Hours,Status\n"
+        b"Pump safety,2026-09-13,Virtual,Alice; Bob,Hospital staff,1.5,Completed\n"
+        b"Boiler orientation,2026-09-14,In person,,Hospital staff,2,Completed\n")
+    content = ingest("blank_participants.csv", raw)
+    review = reviewed(content, "events")
+    blank = review.rows[1]
+    assert blank.values == ("Boiler orientation", "2026-09-14", "In person", "", "2")
+    assert blank.origin.cells[3] == ""
+    assert "Participants are missing or ambiguously separated." in blank.issues
+    assert review.unresolved_counts() == {
+        "source_rows": 3, "accepted_candidates": 1,
+        "needs_review": 1, "excluded": 0, "unmatched": 0}
+    assert not review.ready_for_import
+    block = ResolvedBlock("training_summary", "This month", text="Authored notes")
+    with pytest.raises(ValueError, match="Review unknown Training rows"):
+        accepted_training_block(
+            review, block, expected_block_fingerprint=block.fingerprint)
+    # Plain names alone do not silently acquire the source scope label.
+    review = correct_training_row(
+        review, blank.key, {"Participants": "Jo; Kim"},
+        expected_revision=review.revision, profile=PROFILE, period=PERIOD)
+    assert review.rows[1].values[3] == "Jo; Kim"
+    assert "Training participant staff type label must match the source role." in (
+        review.rows[1].issues)
+    assert not review.ready_for_import
+    # A human-labelled participant list publishes exactly once.
+    review = correct_training_row(
+        review, blank.key,
+        {"Participants": "Hospital/client staff: Jo; Hospital/client staff: Kim"},
+        expected_revision=review.revision, profile=PROFILE, period=PERIOD)
+    assert review.rows[1].issues == ()
+    assert review.rows[1].origin.cells[3] == ""
+    assert review.ready_for_import
+    updated = accepted_training_block(
+        review, block, expected_block_fingerprint=block.fingerprint)
+    events, = updated.extra_tables
+    assert events.rows == (
+        ("Pump safety", "2026-09-13", "Virtual",
+         "Hospital/client staff: Alice; Hospital/client staff: Bob", "1.5"),
+        ("Boiler orientation", "2026-09-14", "In person",
+         "Hospital/client staff: Jo; Hospital/client staff: Kim", "2"))
+    assert events_for_period(updated, PERIOD).rows == events.rows
+    assert events_for_period(updated, ReportPeriod(2026, 10)).rows == ()
+    assert sources.source_bytes(PROFILE, content.source) == raw
+
+
+def test_missing_participants_column_cannot_publish(storage):
+    # Without a Participants column the table has no supported event
+    # header: no row is invented, confirmed or published.
+    raw = (
+        b"Training,Date,Format,Hours,Status\n"
+        b"Pump safety,2026-09-13,Virtual,1.5,Completed\n")
+    content = ingest("no_participants_column.csv", raw)
+    candidates = training_tables(content, PROFILE)
+    assert len(candidates) == 1
+    review = review_training_table(candidates[0], PROFILE, PERIOD)
+    assert review.kind == "unresolved"
+    assert review.rows == ()
+    assert review.issues == (
+        "No supported Training sessions or annual requirements headers.",)
+    assert not review.ready_for_import
+    block = ResolvedBlock("training_summary", "This month", text="Authored notes")
+    with pytest.raises(ValueError, match="Review unknown Training rows"):
+        accepted_training_block(
+            review, block, expected_block_fingerprint=block.fingerprint)
+    assert sources.source_bytes(PROFILE, content.source) == raw
+
+
 def test_review_then_explicitly_exclude_historical_and_incomplete_events(storage):
     original = ingest("prior_training.csv", CURRENT)
     review = reviewed(original, "events")
