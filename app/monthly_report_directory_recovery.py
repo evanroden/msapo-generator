@@ -152,7 +152,7 @@ def recover_directory(review, revision, *, actor, confirmed):
             library._atomic_write(preserved, current.damaged_bytes)
         restored = replace(prior, revision=current.next_revision, actor=actor, updated_at=library._now(),
                            action=f"recover:{revision}:{current.damaged_sha256}")
-        encoded = library._json({"schema": 1, **asdict(restored)})
+        encoded = library._store_json_bytes({"schema": 1, **asdict(restored)})
         history = path / "history" / f"{restored.revision:08d}.json"
         if history.exists():
             raise library.RevisionConflict("Directory history changed during recovery. Inspect it again.")

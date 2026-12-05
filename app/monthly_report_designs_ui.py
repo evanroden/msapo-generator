@@ -90,7 +90,8 @@ def render_design_settings(actor, prefix):
                     )
             except (ValueError, OSError) as exc:
                 st.error(str(exc))
-    source = st.file_uploader("New ENFRA master design", type=["docx"], max_upload_size=128,
+    from app.monthly_report_import import MAX_DOCX_BYTES as _MAX_DOCX_BYTES
+    source = st.file_uploader("New ENFRA master design", type=["docx"], max_upload_size=_MAX_DOCX_BYTES // (1024 * 1024),
                               key=prefix + "_native_design_upload")
     companion_pdf = st.file_uploader("Finished PDF for this design (optional)", type=["pdf"],
                                     max_upload_size=30, key=prefix + "_native_design_pdf")

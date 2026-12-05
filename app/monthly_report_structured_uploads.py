@@ -1666,4 +1666,4 @@ def reserve_bulk_image(profile, source_digest, raw):
             if len(value["images"]) >= MAX_BULK_SOURCE_IMAGES:
                 raise ValueError("This source's 200-image automatic reading allowance is used.")
             value["images"].append(digest)
-            library._atomic_write(path, library._json(value))
+            library._atomic_write(path, library._store_json_bytes(value))

@@ -20,9 +20,9 @@ from test_monthly_report_start_import import report_file, save_start
 
 @pytest.mark.parametrize("error,expected", (
     (importer.ImportError("Expanded DOCX exceeds 256 MB. Split it before importing."),
-     "256 MiB parsing limit"),
+     "512 MiB parsing limit"),
     (importer.ImportError("The DOCX contains an oversized or encrypted part."),
-     "64 MiB or an encrypted part"),
+     "128 MiB or an encrypted part"),
     (importer.ImportError("DOCX XML exceeds the safe parsing budget."),
      "32 MiB per XML part; 64 MiB total"),
     (importer.ImportError("DOCX XML complexity exceeds the parsing budget."),
@@ -38,7 +38,7 @@ from test_monthly_report_start_import import report_file, save_start
     (importer.ImportError("Table is too wide to review safely."),
      "table is too wide"),
     (importer.ImportError("DOCX exceeds the 128 MB import limit. Split the source document and retry."),
-     "128 MiB DOCX import limit"),
+     "256 MiB DOCX import limit"),
     (importer.ImportError("This DOCX could not be safely read. No library content was changed."),
      "Export a fresh Word copy"),
 ))
@@ -226,11 +226,11 @@ def test_unreadable_new_source_retains_prior_staged_original_and_exact_error(
         supplied["raw"] = second_raw
         app.run()
         assert not app.exception
-        assert "256 MiB parsing limit" in _fail_message(app)
+        assert "512 MiB parsing limit" in _fail_message(app)
         assert app.session_state[stage_key] == prior
         assert prior[1].read_bytes() == first_raw
         app.run()
-        assert "256 MiB parsing limit" in _fail_message(app)
+        assert "512 MiB parsing limit" in _fail_message(app)
         assert app.session_state[stage_key] == prior
     assert first.read_bytes() == first_raw and second.read_bytes() == second_raw
     assert prior[1].read_bytes() == first_raw
@@ -370,7 +370,7 @@ def test_different_rejected_source_replaces_notice_and_digest_once(monkeypatch, 
 
     monkeypatch.setattr(section_ui, "_stage", rejected)
     app = _start(monkeypatch, tmp_path, supplied)
-    assert "256 MiB parsing limit" in _fail_message(app)
+    assert "512 MiB parsing limit" in _fail_message(app)
     key = next(k for k in app.session_state.filtered_state if k.endswith("_failed_digest"))
     first_digest = app.session_state[key]
     supplied["raw"] = second_raw

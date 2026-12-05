@@ -97,6 +97,8 @@ class SnapshotVersion:
 
 
 def _json(value) -> bytes:
+    """Canonical serializer for identity hashes; storage writes must use
+    _store_json_bytes so the stored-size budget (with gzip over cap) applies."""
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
@@ -1361,7 +1363,7 @@ def save_snapshot(draft: ReportDraft, *, expected_revision: int, open_issues: tu
         from app.monthly_report_cover_recovery import stamp_saved_request
         draft = stamp_saved_request(draft, expected_revision, expected_revision + 1)
         saved = SavedReport(draft, _now(), expected_revision + 1, open_issues, pending_proposals, entered_editor)
-        raw = _json({"schema": 1, **asdict(saved)})
+        raw = _store_json_bytes({"schema": 1, **asdict(saved)})
         _atomic_write(path / "history" / f"{draft.period.key}-{saved.revision:08d}.json", raw)
         _atomic_write(target, raw)
         return saved

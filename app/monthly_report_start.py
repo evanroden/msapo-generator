@@ -208,7 +208,7 @@ def save_design_start(draft, assets, *, actor, confirmed):
         value = {"schema": 1, "profile": asdict(profile), "revision": 1, "versions": versions,
                  "current": current, "bootstrap": asdict(draft), "bootstrap_snapshot_revision": 0,
                  "audit": [{"action": "design_start", "actor": actor, "at": at, "period": draft.period.key}]}
-        raw = library._json(value)
+        raw = library._store_json_bytes(value)
         library._atomic_write(path / "history" / "00000001.json", raw)
         library._atomic_write(path / "manifest.json", raw)
     return library.load_profile(profile.contract, profile.key)

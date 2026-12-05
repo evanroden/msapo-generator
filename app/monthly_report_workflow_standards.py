@@ -172,7 +172,7 @@ def _publish(contract, block, assets, *, origin_profile, origin_fingerprint,
                                   tuple(entries[key] for key in WORKFLOW_KEYS if key in entries))
         for ref, raw in prepared.items():
             library._atomic_write(path / "assets" / ref, raw)
-        raw = library._json({"schema": 1, "workflow_scope": "contract", "contract": _contract(contract),
+        raw = library._store_json_bytes({"schema": 1, "workflow_scope": "contract", "contract": _contract(contract),
                              "actor": actor, **asdict(state)})
         library._atomic_write(path / "history" / f"{state.revision:08d}.json", raw)
         library._atomic_write(path / "manifest.json", raw)

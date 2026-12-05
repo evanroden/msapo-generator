@@ -488,7 +488,8 @@ def _digest(value: object) -> str:
         record.pop("pdf_text_blocks", None)
     if isinstance(value, ReportSource):
         for field in ("financial_source_review", "financial_page_reviews",
-                      "attachment_parent_sha256", "attachment_index"):
+                      "attachment_parent_sha256", "attachment_index",
+                      "client_page_include_overrides"):
             if not record.get(field):
                 record.pop(field, None)
     if isinstance(value, ReportDraft):
@@ -519,6 +520,8 @@ def _digest(value: object) -> str:
                 source.pop("attachment_parent_sha256", None)
             if not source.get("attachment_index"):
                 source.pop("attachment_index", None)
+            if not source.get("client_page_include_overrides"):
+                source.pop("client_page_include_overrides", None)
         for item in record["follow_ups"]:
             if not item.get("update_period"):
                 item.pop("update_period", None)

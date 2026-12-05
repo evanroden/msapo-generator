@@ -86,7 +86,8 @@ def test_valid_saved_formats_use_their_unchanged_limit_and_exact_original(profil
     before = path.read_bytes()
     records = watch_read(monkeypatch, path)
     assert sources.source_bytes(profile, content.source) == before == raw
-    limit = 128 * 1024 * 1024 if suffix == ".docx" else sources.MAX_FILE_BYTES
+    from app.monthly_report_import import MAX_DOCX_BYTES
+    limit = MAX_DOCX_BYTES if suffix == ".docx" else sources.MAX_FILE_BYTES
     assert_read(records, limit, len(raw))
 
 
@@ -155,7 +156,8 @@ def test_docx_limit_is_not_replaced_by_the_smaller_evidence_limit(profile, monke
     monkeypatch.setattr(sources, "MAX_FILE_BYTES", 1)
     records = watch_read(monkeypatch, path)
     assert sources.source_bytes(profile, content.source) == raw
-    assert_read(records, 128 * 1024 * 1024, len(raw))
+    from app.monthly_report_import import MAX_DOCX_BYTES
+    assert_read(records, MAX_DOCX_BYTES, len(raw))
 
 
 def test_recovery_keeps_siblings_reviews_history_and_allows_same_original_retry(profile, monkeypatch, tmp_path):
