@@ -2557,7 +2557,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                             raise NativeLayoutError("The edited master table has a different physical column count.")
                 else:
                     anchor, prototype = anchors[min(index, len(anchors) - 1)]
-                    from app.monthly_report_native_empty_headers import proved_plain_header
+                    from app.monthly_report_native_empty_headers import (
+                        proved_plain_header, remove_terminal_page_break)
                     # #1171's proof system governs a contact block with
                     # populated current rows: it suppresses only the proved
                     # redundant source-empty headers and keeps the rest
@@ -2578,6 +2579,12 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                             if (anchor.getparent() is not None and anchor not in page_plan.live
                                     and anchor not in page_plan.support and anchor not in page_plan.headings
                                     and anchor.find(".//" + qn("w:sectPr")) is None):
+                                # The break that started this table's page
+                                # goes with it when the page is terminal:
+                                # a proved-empty page leaves no blank page.
+                                remove_terminal_page_break(
+                                    anchor, page_plan.live | page_plan.support
+                                    | page_plan.headings)
                                 anchor.getparent().remove(anchor)
                         continue
                     if index >= len(anchors):

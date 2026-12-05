@@ -1,4 +1,12 @@
-"""Explicit, versioned subcontractor contact/status reuse within one contract.
+"""Explicit, versioned subcontractor contact/status reuse for one report.
+
+Owner decision 2026-11-29 (#470, Tier 3): the roster and subcontractor
+status are the same table, reusable across that specific report — the
+report's table is the standing record. Publication therefore binds to the
+publishing report's site set, and reuse requires the same site set; a
+report covering different sites is a different report and publishes its
+own roster. Entries saved contract-wide before this rule (``sites == ()``)
+stay readable and usable until each site set publishes its own.
 
 The shared roster contains *reviewed table data only*. Source-page images,
 their report-specific approval receipts, originals, and authored notes never
@@ -31,7 +39,9 @@ _SHARED_SITES = {"", "all", "all sites", "all facilities", "all locations",
 @dataclass(frozen=True)
 class ApprovedRoster:
     id: str
-    sites: tuple[str, ...]  # () explicitly means approved for the whole contract.
+    # The publishing report's site set. () marks a legacy entry saved
+    # contract-wide before the per-report rule; new saves never produce it.
+    sites: tuple[str, ...]
     site_labels: tuple[tuple[str, tuple[str, ...]], ...]
     tables: tuple[ReportTable, ...]
     origin_references: tuple[str, ...]
@@ -133,7 +143,7 @@ def _site_validation(tables, labels, scope_sites):
                     not value and sum(bool(cell.strip()) for cell in row) == 1):
                 continue
             if not scope_sites:
-                raise ValueError("This vendor table names a site. Share it for the reviewed sites, not as a contract-wide row.")
+                raise ValueError("This vendor table names a site. Save it from the report covering that site.")
             if value not in known:
                 raise ValueError("A vendor row names an unconfirmed site. Correct the site before sharing the roster.")
 
@@ -179,16 +189,22 @@ def save_roster(profile: ReportProfile, block: ResolvedBlock, spec, *,
                 site_keys=(), expected_revision, actor, confirmed=False):
     """Explicit standing promotion, guarded by contract revision under lock.
 
-    Empty site_keys is an affirmative *contract-wide* decision, never a default
-    obtained from an unreviewed report or an empty site's old upload.
+    Tier 3: publication binds to exactly the publishing report's sites.
+    Contract-wide publication is refused; entries saved that way before
+    this rule remain readable (see eligible_rosters).
     """
     if not confirmed:
         raise ValueError("Confirm the contract and sites before sharing vendor contacts.")
     actor = library._confirmation(actor, confirmed)
     selected = {facility.key for facility in profile.facilities}
     site_keys = tuple(sorted(site_keys))
-    if len(set(site_keys)) != len(site_keys) or any(key not in selected for key in site_keys):
-        raise ValueError("Shared vendor roster sites must be explicitly selected in this report.")
+    if not site_keys:
+        raise ValueError(
+            "Save the roster for this report's sites; contract-wide rosters "
+            "are no longer published.")
+    if len(set(site_keys)) != len(site_keys) or set(site_keys) != selected:
+        raise ValueError(
+            "A roster is saved for exactly the sites in this report.")
     original_tables = _validate_tables(_tables(block, spec))
     _check_duplicate_contacts(original_tables)
     labels = _facility_labels(profile)
@@ -231,10 +247,13 @@ def eligible_rosters(state: RosterState, profile: ReportProfile):
     if state.contract != profile.contract:
         return ()
     selected = {facility.key for facility in profile.facilities}
-    # A saved single-site roster cannot silently appear in a two-site report.
-    # A contract-wide roster requires the separate explicit promotion above.
+    # Tier 3: reuse requires the publishing report's exact site set. A
+    # saved roster for other sites cannot silently appear in this report.
+    # Legacy contract-wide entries (sites == (), saved before the
+    # per-report rule) stay usable until each site set publishes its own;
+    # reports that already applied one keep their own table regardless.
     return tuple(entry for entry in state.entries
-                 if not entry.sites or selected.issubset(set(entry.sites)))
+                 if not entry.sites or set(entry.sites) == selected)
 
 
 def _for_sites(table, entry, profile):

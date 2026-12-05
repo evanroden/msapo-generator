@@ -1,28 +1,36 @@
 name: Monthly workflow compatible upgrade
 
+# Retained-state compatibility across code revisions (#475): the journey
+# writes with the pinned baseline, upgrades with the candidate, and reads
+# retained history back with the baseline. It must run whenever a change
+# can affect how monthly state is stored or read back, and on demand for
+# a recorded exact-commit run.
 on:
+  workflow_dispatch:
   pull_request:
     paths:
-      - 'app/monthly_report_workflow_standards.py'
-      - 'app/monthly_report_library.py'
-      - 'app/monthly_report_sources.py'
-      - 'app/monthly_report_model.py'
-      - 'app/monthly_report_asset_review.py'
-      - 'app/monthly_report_objects.py'
+      - 'app/monthly_report_*.py'
+      - 'app/monthly_*.py'
       - 'app/memory.py'
+      - 'app/sqlite_storage.py'
+      - 'app/content_cache.py'
+      - 'app/extracted_text.py'
+      - 'app/image_open.py'
+      - 'app/config.py'
       - 'requirements*.lock'
       - 'scripts/qa_workflow_compatible_upgrade.py'
       - '.github/workflows/monthly-workflow-upgrade.yml'
   push:
     branches: [main]
     paths:
-      - 'app/monthly_report_workflow_standards.py'
-      - 'app/monthly_report_library.py'
-      - 'app/monthly_report_sources.py'
-      - 'app/monthly_report_model.py'
-      - 'app/monthly_report_asset_review.py'
-      - 'app/monthly_report_objects.py'
+      - 'app/monthly_report_*.py'
+      - 'app/monthly_*.py'
       - 'app/memory.py'
+      - 'app/sqlite_storage.py'
+      - 'app/content_cache.py'
+      - 'app/extracted_text.py'
+      - 'app/image_open.py'
+      - 'app/config.py'
       - 'requirements*.lock'
       - 'scripts/qa_workflow_compatible_upgrade.py'
       - '.github/workflows/monthly-workflow-upgrade.yml'

@@ -168,3 +168,50 @@ def test_header_only_table_with_different_columns_is_retained(tmp_path):
     assert len(tables) == 1
     assert len(rendered.tables) == 2
     assert [cell.text for cell in rendered.tables[1].rows[0].cells] == list(other_headers)
+
+
+def _terminal_source(tmp_path, *, terminal=True):
+    """Populated roster, then a header-only repeat alone on the terminal page."""
+    source = Document()
+    source.add_paragraph("UNRELATED LEAD NOTE")
+    source.add_heading("ORGANIZATIONAL CHART", 1)
+    table = source.add_table(rows=2, cols=len(HEADERS))
+    for index, title in enumerate(HEADERS):
+        table.cell(0, index).text = title
+        table.cell(1, index).text = "OTHER CLIENT: obsolete details"
+    if terminal:
+        source.add_page_break()
+        table2 = source.add_table(rows=1, cols=len(HEADERS))
+        for index, title in enumerate(HEADERS):
+            table2.cell(0, index).text = title
+    path = tmp_path / ("synthetic-terminal.docx" if terminal else "synthetic-control.docx")
+    source.save(path)
+    return path
+
+
+def test_terminal_header_only_page_is_gone_with_roster_and_unrelated_pages_stable(tmp_path):
+    # W12 combined scenario: terminal tail + populated roster + repeated
+    # header in one document. The header-only terminal page must be gone
+    # entirely (table and the break that started its page), while roster
+    # cells, headers and unrelated content stay byte-stable.
+    rendered = _render(_terminal_source(tmp_path), (
+        ReportTable(HEADERS, (ROW,), "synthetic:current-contacts"),
+        ReportTable(HEADERS, (), "synthetic:trailing-header-only"),
+    ))
+    control = _render(_terminal_source(tmp_path, terminal=False), (
+        ReportTable(HEADERS, (ROW,), "synthetic:current-contacts"),
+    ))
+    tables = _contact_tables(rendered)
+    assert len(tables) == 1
+    assert [cell.text for cell in tables[0].rows[0].cells] == list(HEADERS)
+    assert [cell.text for cell in tables[0].rows[1].cells] == list(ROW)
+    # No page break survives to leave a blank terminal page behind.
+    assert not [br for br in rendered.element.iter(qn("w:br"))
+                if br.get(qn("w:type")) == "page"]
+    # Roster, heading and section boundary are byte-identical to the
+    # control render that never had the terminal page.
+    assert tables[0]._tbl.xml == _contact_tables(control)[0]._tbl.xml
+    assert [child.tag for child in rendered.element.body] == [
+        child.tag for child in control.element.body]
+    assert rendered.element.body[0].xml == control.element.body[0].xml
+    assert rendered.element.body[-1].xml == control.element.body[-1].xml

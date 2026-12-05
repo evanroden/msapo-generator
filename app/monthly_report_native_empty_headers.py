@@ -52,3 +52,44 @@ def proved_plain_header(element, columns):
         return False
     return tuple(_text(cell).strip() for cell in rows[0].findall(qn('w:tc'))) == tuple(
         value.strip() for value in columns)
+
+
+# A paragraph that only carries pagination: plain formatting plus page
+# breaks. Bookmarks, fields, drawings and section boundaries are absent,
+# each a reason to retain the break.
+_BREAK_PLAIN = {qn('w:' + name) for name in (
+    'p', 'pPr', 'pStyle', 'r', 'rPr', 't', 'rFonts', 'b', 'bCs', 'i', 'iCs',
+    'color', 'sz', 'szCs', 'spacing', 'ind', 'jc', 'keepNext', 'keepLines',
+    'contextualSpacing', 'caps', 'smallCaps', 'u', 'lang', 'noProof',
+    'widowControl', 'numPr', 'numId', 'ilvl', 'br', 'lastRenderedPageBreak',
+)}
+
+
+def _plain_paragraph(element):
+    return (element is not None and element.tag == qn('w:p')
+            and all(node.tag in _BREAK_PLAIN for node in element.iter())
+            and not _text(element).strip())
+
+
+def remove_terminal_page_break(anchor, protected):
+    """Drop the break that only started a just-removed terminal header page.
+
+    When a proved-empty repeated header table is removed from the document
+    tail, the explicit page break that introduced its page would otherwise
+    leave a blank terminal page. Remove that single break only when the
+    paragraph holding it is plain break-only markup, nothing but plain
+    empty paragraphs and the terminal section boundary followed the table,
+    and the break paragraph carries no live/support/heading proof.
+    """
+    previous = anchor.getprevious()
+    if not _plain_paragraph(previous) or previous in protected:
+        return
+    following = anchor.getnext()
+    while following is not None and following.tag != qn('w:sectPr'):
+        if not _plain_paragraph(following) or following in protected:
+            return
+        following = following.getnext()
+    breaks = list(previous.iter(qn('w:br')))
+    if len(breaks) == 1 and breaks[0].get(qn('w:type')) == 'page':
+        # The paragraph carried only this break; it goes with its page.
+        previous.getparent().remove(previous)

@@ -349,3 +349,53 @@ def test_qa_fresh_session_honors_remembered_single_site_profile(monkeypatch, tmp
     # (select_sites setdefaults each one), so the assertion is the South
     # checkbox value, not key absence: South must be unselected.
     assert reopened.session_state[prefix + "_qa-south"] is False
+
+
+def test_qa_site_change_flow_records_single_site_preference_for_reopen(monkeypatch, tmp_path):
+    # The full C13 state transition, driven through the real controls:
+    # load the two-site fixture, narrow to Demo North only, start that
+    # report — the flow itself must record the single-site preference so
+    # a fresh session reopens the single-site report (no manual
+    # preference write).
+    from app import memory
+    from app.monthly_report_editor import _key
+    app = visit(monkeypatch, tmp_path)
+    next(x for x in app.button if x.label == "Load known-value report").click().run()
+    assert not app.exception
+    next(c for c in app.checkbox if c.label == "Demo South").set_value(False).run()
+    assert not app.exception
+    next(x for x in app.button if x.label == "Use ENFRA template").click().run()
+    next(t for t in app.text_input if t.label == "Your name").set_value(
+        "Synthetic QA Operator").run()
+    next(x for x in app.button if x.label == "Start this report").click().run()
+    assert not app.exception
+    with qa.isolated(ACTOR_COOKIE):
+        account, profile_key = memory.remembered_report_preferences(ACTOR_COOKIE)
+    assert account == fixture.CONTRACT
+    assert profile_key != fixture.profile().key
+    reopened = visit(monkeypatch, tmp_path)
+    assert not reopened.exception
+    prefix = "report_sites_" + _key(fixture.CONTRACT)
+    assert reopened.session_state[prefix + "_qa-north"] is True
+    assert reopened.session_state[prefix + "_qa-south"] is False
+
+
+def test_qa_entry_site_keys_fall_back_to_fixture_sites():
+    from dataclasses import replace
+    from app.monthly_report_testing_ui import _qa_entry_site_keys
+    fixture_profile = fixture.profile()
+    single = replace(fixture_profile, key="qa-north-only",
+                     facilities=fixture_profile.facilities[:1],
+                     scope_type="individual")
+    profiles = (fixture_profile, single)
+    assert _qa_entry_site_keys(fixture_profile, fixture.CONTRACT,
+                               "qa-north-only", profiles) == ("qa-north",)
+    # Nothing remembered, a different contract, or a vanished profile all
+    # fall back to the fixture's own sites.
+    assert _qa_entry_site_keys(fixture_profile, "", "", profiles) == (
+        "qa-north", "qa-south")
+    assert _qa_entry_site_keys(fixture_profile, "Other Contract",
+                               "qa-north-only", profiles) == (
+        "qa-north", "qa-south")
+    assert _qa_entry_site_keys(fixture_profile, fixture.CONTRACT,
+                               "gone", profiles) == ("qa-north", "qa-south")

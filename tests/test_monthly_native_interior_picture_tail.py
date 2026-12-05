@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from lxml import etree
 import pytest
 
 
@@ -192,3 +193,130 @@ def test_missing_final_properties_returns_without_mutation(tmp_path):
     before = doc.element.xml
     plans[0].apply(doc.element.body, pages())
     assert doc.element.xml == before
+
+
+def _bookmark_pair(paragraph, identity="9", name="InteriorMark"):
+    start = OxmlElement("w:bookmarkStart")
+    start.set(qn("w:id"), identity)
+    start.set(qn("w:name"), name)
+    end = OxmlElement("w:bookmarkEnd")
+    end.set(qn("w:id"), identity)
+    paragraph.append(start)
+    return start, end
+
+
+def test_bookmark_pair_inside_picture_paragraph_blocks_cleanup(tmp_path):
+    path, doc, p, end = fixture(tmp_path)
+    start, stop = _bookmark_pair(p)
+    p.append(stop)
+    doc.save(path)
+    assert not prove(path, doc)
+
+
+def test_bookmark_spanning_picture_and_boundary_blocks_cleanup(tmp_path):
+    path, doc, p, end = fixture(tmp_path)
+    start, stop = _bookmark_pair(p)
+    end.append(stop)
+    doc.save(path)
+    assert not prove(path, doc)
+
+
+def test_bookmark_in_boundary_paragraph_blocks_cleanup(tmp_path):
+    path, doc, p, end = fixture(tmp_path)
+    start, stop = _bookmark_pair(end)
+    end.append(stop)
+    doc.save(path)
+    assert not prove(path, doc)
+
+
+def test_bookmark_in_intervening_paragraph_blocks_cleanup(tmp_path):
+    path, doc, p, end = fixture(tmp_path)
+    between = OxmlElement("w:p")
+    start, stop = _bookmark_pair(between)
+    between.append(stop)
+    p.addnext(between)
+    doc.save(path)
+    assert not prove(path, doc)
+
+
+@pytest.mark.parametrize("tag", [
+    "hyperlink", "sdt", "ins", "del", "commentReference", "altChunk",
+    "object", "customXml",
+])
+def test_negative_control_markup_in_picture_paragraph_blocks_cleanup(tmp_path, tag):
+    path, doc, p, end = fixture(tmp_path)
+    p.append(OxmlElement("w:" + tag))
+    doc.save(path)
+    assert not prove(path, doc)
+
+
+def test_complex_field_in_picture_paragraph_blocks_cleanup(tmp_path):
+    path, doc, p, end = fixture(tmp_path)
+    run = OxmlElement("w:r")
+    begin = OxmlElement("w:fldChar")
+    begin.set(qn("w:fldCharType"), "begin")
+    run.append(begin)
+    p.append(run)
+    run = OxmlElement("w:r")
+    instr = OxmlElement("w:instrText")
+    instr.text = " PAGE "
+    run.append(instr)
+    p.append(run)
+    doc.save(path)
+    assert not prove(path, doc)
+
+
+def test_postproof_bookmark_insertion_blocks_cleanup(tmp_path):
+    path, doc, p, end = fixture(tmp_path)
+    plans = prove(path, doc)
+    clear(p)
+    start, stop = _bookmark_pair(p)
+    p.append(stop)
+    before = doc.element.xml
+    plans[0].apply(doc.element.body, pages())
+    assert doc.element.xml == before
+    assert p.find("./" + qn("w:pPr") + "/" + qn("w:pageBreakBefore")) is not None
+
+
+def test_plain_intervening_paragraph_still_allows_cleanup(tmp_path):
+    path, doc, p, end = fixture(tmp_path)
+    between = OxmlElement("w:p")
+    p.addnext(between)
+    doc.save(path)
+    from app.monthly_report_native_interior_tail import interior_picture_tails
+    plans = interior_picture_tails(
+        path, list(doc._element.body),
+        {n: "subcontractors" for n in (1, 2, 3, 4)})
+    assert len(plans) == 1
+    clear(p)
+    plans[0].apply(doc.element.body, pages())
+    assert p.find("./" + qn("w:pPr") + "/" + qn("w:pageBreakBefore")) is None
+
+
+def test_unrelated_interior_bookmark_survives_break_removal(tmp_path):
+    path, doc, p, end = fixture(tmp_path)
+    retained = doc.paragraphs[0]._p
+    start, stop = _bookmark_pair(retained, identity="11", name="RetainedMark")
+    retained.append(stop)
+    following = doc.paragraphs[3]._p
+    link = OxmlElement("w:hyperlink")
+    link.set(qn("w:anchor"), "RetainedMark")
+    run = OxmlElement("w:r")
+    text = OxmlElement("w:t")
+    text.text = "jump"
+    run.append(text)
+    link.append(run)
+    following.append(link)
+    doc.save(path)
+    bookmark_xml = etree.tostring(start)
+    plans = prove(path, doc)
+    assert len(plans) == 1
+    clear(p)
+    before = doc.element.xml
+    plans[0].apply(doc.element.body, pages())
+    assert p.find("./" + qn("w:pPr") + "/" + qn("w:pageBreakBefore")) is None
+    # Only the obsolete break changed: re-adding it restores the exact body.
+    p.find(qn("w:pPr")).append(OxmlElement("w:pageBreakBefore"))
+    assert doc.element.xml == before
+    assert etree.tostring(start) == bookmark_xml
+    assert link.get(qn("w:anchor")) == "RetainedMark"

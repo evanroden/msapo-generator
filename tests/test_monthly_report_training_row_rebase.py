@@ -249,12 +249,18 @@ def test_last_session_removal_is_acknowledged_when_the_empty_table_is_omitted(tr
 @requires_libreoffice
 def test_rebased_session_survives_save_reload_and_prints_once(training, tmp_path):
     from app.monthly_report_docx import generate_report
+    from app.monthly_report_training import EVENT_COLUMNS
     app = populated(training)
+    # Every row incarnation token that ever existed in this session,
+    # including the row removed below: none may reach exported output.
+    tokens = set(events(app).row_tokens)
     begin_edit(app)
     action(app, 'Remove', 'Accepted safety event').click().run()
     widget(app, 'button', 'Save session').click().run()
     healthy(app)
     block = current(app)
+    tokens |= set(events(app).row_tokens)
+    assert tokens and all(len(token) >= 16 for token in tokens)
     draft = replace(training[1], blocks=(block,), sections=tuple(
         section for section in training[1].sections if section.key == 'training'))
     saved = library.save_snapshot(draft, expected_revision=training[5].revision,
@@ -283,9 +289,28 @@ def test_rebased_session_survives_save_reload_and_prints_once(training, tmp_path
     text = '\n'.join(cell.text for table in document.tables for row in table.rows for cell in row.cells)
     assert text.count(expected) == 1
     assert 'Accepted safety event' not in text
+    # The exported session table carries exactly the schema columns: the
+    # header row of the table holding the corrected session equals
+    # EVENT_COLUMNS, with no internal column added or dropped.
+    exported = [table for table in document.tables
+                if any(expected in cell.text for row in table.rows for cell in row.cells)]
+    assert len(exported) == 1
+    assert [cell.text for cell in exported[0].rows[0].cells] == list(EVENT_COLUMNS)
+    assert len(exported[0].columns) == len(EVENT_COLUMNS)
+    # No internal row-incarnation token appears anywhere in the DOCX
+    # package (every XML part, not only the document body).
+    from zipfile import ZipFile
+    with ZipFile(BytesIO(package.docx)) as archive:
+        package_xml = b'\n'.join(
+            archive.read(name) for name in archive.namelist()
+            if name.endswith(('.xml', '.rels')))
+    for token in tokens:
+        assert token.encode() not in package_xml
     with fitz.open(stream=package.pdf, filetype='pdf') as pdf:
         text = ' '.join(' '.join(page.get_text().split()) for page in pdf)
         for index, page in enumerate(pdf, 1):
             page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5)).save(output / f'rebased_training_page_{index}.png')
     assert text.count(expected) == 1
     assert 'Accepted safety event' not in text
+    for token in tokens:
+        assert token not in text

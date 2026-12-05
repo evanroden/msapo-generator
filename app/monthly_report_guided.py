@@ -119,6 +119,18 @@ def _mark_explicit_rich_text_edit(marker, widget_key, block, scope, *, preserve_
         # render commits it. Retain only its exact uncommitted parent, never
         # permission to replace an unrelated newer canonical revision.
         receipt["previous_baseline"] = previous["baseline"]
+    elif (isinstance(previous, dict) and previous.get("scope") == scope
+            and block.fingerprint in (previous.get("baseline"),
+                                      previous.get("previous_baseline"))
+            and isinstance(previous.get("result"), str)):
+        # The draft commit runs before this editor re-registers its callback
+        # args, so a rerun interrupted between them delivers this edit
+        # against the pre-edit block while canonical already holds this
+        # session's previous edit. That previous result is this session's
+        # own product of the exact lineage still carried here, so the new
+        # edit is sequential, not conflicting. Any other canonical revision
+        # still fails the match and parks for an explicit choice.
+        receipt["previous_baseline"] = previous["result"]
     st.session_state[marker] = receipt
 
 
@@ -869,8 +881,17 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
             # textarea callback look stale even after this edit is committed.
             # Keep an exact receipt until the authoritative draft agrees, and
             # collapse any delivered parent chain to this canonical baseline.
+            # A chain that was actually used keeps its delivered-against
+            # fingerprint as lineage, so a further edit delivered with the
+            # same stale args after another interrupted render still chains
+            # onto this session's own product instead of parking.
+            lineage = receipt.get("previous_baseline")
+            delivered_against = receipt.get("baseline")
             receipt = {**receipt, "baseline": block.fingerprint}
-            receipt.pop("previous_baseline", None)
+            if lineage is not None and delivered_against != block.fingerprint:
+                receipt["previous_baseline"] = delivered_against
+            else:
+                receipt.pop("previous_baseline", None)
             st.session_state[changed_marker] = receipt
             block = _edited_rich_text(block, receipt["text"])
         else:

@@ -128,6 +128,95 @@ def test_fields_keep_page_number_and_flatten_unsafe_cached_value(tmp_path):
         assert 'Cached text' in ''.join(root.itertext())
 
 
+def _bookmark_pair(body, identity='7', name='SyntheticTarget'):
+    p = etree.SubElement(body, '{' + W + '}p')
+    start = etree.SubElement(p, '{' + W + '}bookmarkStart')
+    start.set('{' + W + '}id', identity)
+    start.set('{' + W + '}name', name)
+    end = etree.SubElement(p, '{' + W + '}bookmarkEnd')
+    end.set('{' + W + '}id', identity)
+    return p
+
+
+def _simple_field(body, instruction, text):
+    p = etree.SubElement(body, '{' + W + '}p')
+    field = etree.SubElement(p, '{' + W + '}fldSimple')
+    field.set('{' + W + '}instr', instruction)
+    run = etree.SubElement(field, '{' + W + '}r')
+    etree.SubElement(run, '{' + W + '}t').text = text
+    return p
+
+
+def _complex_field(body, instruction_parts, text):
+    p = etree.SubElement(body, '{' + W + '}p')
+    for kind, value in [('fldChar', 'begin')]:
+        node = etree.SubElement(etree.SubElement(p, '{' + W + '}r'), '{' + W + '}' + kind)
+        node.set('{' + W + '}fldCharType', value)
+    for part in instruction_parts:
+        etree.SubElement(etree.SubElement(p, '{' + W + '}r'), '{' + W + '}instrText').text = part
+    for kind, value in [('fldChar', 'separate'), ('t', text), ('fldChar', 'end')]:
+        node = etree.SubElement(etree.SubElement(p, '{' + W + '}r'), '{' + W + '}' + kind)
+        if kind == 'fldChar':
+            node.set('{' + W + '}fldCharType', value)
+        else:
+            node.text = value
+    return p
+
+
+def test_internal_ref_and_pageref_fields_survive_with_their_bookmark(tmp_path):
+    path = sample(tmp_path)
+    def append(body):
+        _bookmark_pair(body)
+        _simple_field(body, ' REF SyntheticTarget \\h ', 'target text')
+        _complex_field(body, [' PAGEREF ', 'SyntheticTarget \\h '], '3')
+    rewrite(path, lambda parts: body_change(parts, append))
+    with ZipFile(BytesIO(passive_docx(path))) as output:
+        root = etree.fromstring(output.read('word/document.xml'))
+    names = [n.get('{' + W + '}name') for n in root.iter('{' + W + '}bookmarkStart')]
+    assert len(names) == 1 and names[0] != 'SyntheticTarget'  # renamed, not dropped
+    simple = [n.get('{' + W + '}instr') for n in root.iter('{' + W + '}fldSimple')]
+    assert simple == [f' REF {names[0]} \\h ']
+    complex_instr = ''.join(n.text or '' for n in root.iter('{' + W + '}instrText'))
+    assert complex_instr.strip() == f'PAGEREF {names[0]} \\h'
+    assert 'target text' in ''.join(root.itertext())
+
+
+@pytest.mark.parametrize('instruction', [
+    ' REF MissingTarget \\h ',
+    ' REF SyntheticTarget \\h EXTRA ',
+    ' REF SyntheticTarget \\* BOGUS ',
+    ' HYPERLINK "https://invalid.example" ',
+])
+def test_ref_without_a_proved_internal_target_still_flattens(tmp_path, instruction):
+    path = sample(tmp_path)
+    def append(body):
+        _bookmark_pair(body)
+        _simple_field(body, instruction, 'cached result')
+    rewrite(path, lambda parts: body_change(parts, append))
+    with ZipFile(BytesIO(passive_docx(path))) as output:
+        root = etree.fromstring(output.read('word/document.xml'))
+    assert not list(root.iter('{' + W + '}fldSimple'))
+    assert 'cached result' in ''.join(root.itertext())
+
+
+def test_bookmark_names_are_neutralized_without_breaking_anchors(tmp_path):
+    path = sample(tmp_path)
+    def append(body):
+        _bookmark_pair(body, name='PriorClientAnchor')
+        p = etree.SubElement(body, '{' + W + '}p')
+        link = etree.SubElement(p, '{' + W + '}hyperlink')
+        link.set('{' + W + '}anchor', 'PriorClientAnchor')
+        etree.SubElement(etree.SubElement(link, '{' + W + '}r'), '{' + W + '}t').text = 'jump'
+    rewrite(path, lambda parts: body_change(parts, append))
+    with ZipFile(BytesIO(passive_docx(path))) as output:
+        raw = output.read('word/document.xml')
+        root = etree.fromstring(raw)
+    assert b'PriorClientAnchor' not in raw
+    names = [n.get('{' + W + '}name') for n in root.iter('{' + W + '}bookmarkStart')]
+    anchors = [n.get('{' + W + '}anchor') for n in root.iter('{' + W + '}hyperlink')]
+    assert len(names) == 1 and anchors == names
+
+
 def test_compatibility_choice_and_fallback_remain_wrapped(tmp_path):
     path = sample(tmp_path)
     mc = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
