@@ -41,6 +41,8 @@ maintained: manually, pinned by tests/test_docs_index.py
 
 [Monthly upload limits](MONTHLY_UPLOAD_LIMITS.md) — route-specific file, expanded-package, media and parsing budgets, exact units, and the distinction between template storage and report import.
 
+[Starting Report ingestion limits](MONTHLY_STARTING_REPORT_LIMITS.md) — per-stage boundaries, source locations and synthetic test coverage.
+
 [Rejected upload cleanup](SOURCE_UPLOAD_CLEANUP.md) — a monthly source upload that is rejected is deleted right away; older, identical or already accepted files are never touched (#284).
 
 [Shared authentic-report testing and read-only persistence witness](SHARED_FIXTURE_TESTING_2026-10-13.md) — merged shared no-login DOCX testing and the manual-only PR #214 hash verifier. Its tool is ready, but no specific existing original has been compared before and after two served Render builds. The fixture route is discoverable/not confidential; actual owner reports and Word/PDF acceptance remain open.
