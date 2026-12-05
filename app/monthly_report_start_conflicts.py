@@ -137,7 +137,7 @@ def apply_replacements(existing: ReportDraft, incoming: ReportDraft,
 
 def single_image_merge_refusals(existing: ReportDraft | None, incoming: ReportDraft,
                                 previous: ReportDraft | None, *, verified: bool,
-                                handled=()) -> tuple[tuple[str, str], ...]:
+                                handled=(), cover_choice_explicit: bool = False) -> tuple[tuple[str, str], ...]:
     """Save-time single-image refusals no control in this review can resolve.
 
     Only the named page slots get an explicit comparison. Any other
@@ -145,7 +145,11 @@ def single_image_merge_refusals(existing: ReportDraft | None, incoming: ReportDr
     sides is refused by the ordinary merge guard at save time; surfacing that
     refusal in the readiness gate keeps Continue from being a dead click. The
     merge stays authoritative: these are its own refusals, raised by the same
-    three-way call the save makes.
+    three-way call the save makes. ``cover_choice_explicit`` carries the
+    review's explicit cover choice into that call, so the preflight
+    evaluates the same policy the save will (#1334): an explicit choice
+    that resolves a replay conflict clears here too, while a present saved
+    cover keeps refusing under either flag value.
     """
     if existing is None:
         return ()
@@ -156,13 +160,18 @@ def single_image_merge_refusals(existing: ReportDraft | None, incoming: ReportDr
         if block.key in handled:
             continue
         spec = specs.get(block.key)
-        present = next((b for b in existing.blocks if b.key == block.key), None)
-        if spec is None or spec.type != "image_page" or present is None:
+        if spec is None or spec.type != "image_page":
             continue
+        # Probe even when the report holds no block for the slot: with a
+        # previous contribution the three-way merge can still refuse (a
+        # changed selection against a consumed one), and the save would
+        # raise that same refusal at Continue.
         narrow = lambda draft: (replace(draft, blocks=tuple(b for b in draft.blocks if b.key == block.key))
                                 if draft is not None else None)
         try:
-            merge_starting_drafts(narrow(existing), narrow(incoming), narrow(previous), verified=verified)
+            merge_starting_drafts(narrow(existing), narrow(incoming), narrow(previous),
+                                  verified=verified,
+                                  cover_choice_explicit=cover_choice_explicit)
         except ValueError as exc:
             message = str(exc)
             if block.key == "cover_photo" and "single-image item" in message:
@@ -211,7 +220,9 @@ def cover_photo_left_behind(existing: ReportDraft | None, incoming: ReportDraft,
             and incoming_cover.asset_hashes
             and incoming_cover.asset_hashes != present.asset_hashes):
         return COVER_LEFT_BEHIND_OMIT_NOTICE
-    for slot, _ in single_image_merge_refusals(existing, incoming, previous, verified=verified):
+    for slot, _ in single_image_merge_refusals(
+            existing, incoming, previous, verified=verified,
+            cover_choice_explicit=explicit_choice):
         if slot == "cover_photo":
             return COVER_LEFT_BEHIND_NOTICE
     return ""

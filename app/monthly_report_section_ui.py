@@ -1894,15 +1894,20 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             # the import proceeds and the incoming photo is left behind with a
             # visible notice instead of blocking. An explicit choice still wins.
             cover_plan = plans.get("cover", {})
+            # The same explicit-choice bool the Continue handler passes to
+            # the save merge, so the preflight and the save evaluate one
+            # policy (#1334).
+            cover_explicit = bool(cover_plan.get("cover_choice_explicit")
+                                  or cover_plan.get("cover_photo_omitted"))
             left_behind_notice = cover_photo_left_behind(
                 base, incoming_draft, previous, verified=verified,
-                explicit_choice=bool(cover_plan.get("cover_choice_explicit")
-                                     or cover_plan.get("cover_photo_omitted")))
+                explicit_choice=cover_explicit)
             if left_behind_notice:
                 st.info(left_behind_notice)
             for slot, refusal in single_image_merge_refusals(
                     base, incoming_draft, previous, verified=verified,
-                    handled={conflict.slot for conflict in conflicts}):
+                    handled={conflict.slot for conflict in conflicts},
+                    cover_choice_explicit=cover_explicit):
                 if slot == "cover_photo" and left_behind_notice:
                     continue
                 todo.append(refusal)

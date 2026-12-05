@@ -204,6 +204,137 @@ def test_explicit_cover_choice_wins_on_replay_after_no_cover():
     assert merged_cover.asset_hashes == ("saved.png",)
 
 
+def _gate_todo(existing, incoming, previous, *, explicit):
+    """The readiness gate's cover decision, composed as section_ui does.
+
+    Continue is enabled exactly when this todo stays empty: the left-behind
+    notice suppresses the cover refusal, and every other refusal blocks.
+    """
+    notice = cover_photo_left_behind(existing, incoming, previous,
+                                     verified=True, explicit_choice=explicit)
+    todo = [refusal for slot, refusal in single_image_merge_refusals(
+        existing, incoming, previous, verified=True,
+        cover_choice_explicit=explicit)
+        if not (slot == "cover_photo" and notice)]
+    return notice, todo
+
+
+def test_readiness_preflight_matches_save_for_explicit_cover_choice_on_replay():
+    # PR #1334 Codex P2: replaying an upload whose previous contribution
+    # holds a different cover selection. The save resolves the three-way
+    # conflict via cover_choice_explicit, so the readiness preflight must
+    # evaluate that same policy instead of refusing and disabling Continue.
+    existing = _draft(_no_cover())
+    incoming = _draft(_cover("b.png", "docx:" + "b" * 64 + ":item-0005"))
+    previous = _draft(_cover("a.png", "docx:" + "b" * 64 + ":item-0002"))
+    # Undecided: the preflight refuses and the save merge refuses identically.
+    assert [slot for slot, _ in single_image_merge_refusals(
+        existing, incoming, previous, verified=True)] == ["cover_photo"]
+    with pytest.raises(ValueError, match="differs between this report"):
+        merge_starting_drafts(existing, incoming, previous)
+    # Explicit: preflight clears, save imports the chosen photo, and the
+    # gate appends nothing (no left-behind notice to hide behind).
+    assert single_image_merge_refusals(
+        existing, incoming, previous, verified=True,
+        cover_choice_explicit=True) == ()
+    merged = merge_starting_drafts(existing, incoming, previous,
+                                   cover_choice_explicit=True)
+    merged_cover = next(b for b in merged.blocks if b.key == "cover_photo")
+    assert merged_cover.asset_hashes == ("b.png",)
+    assert merged_cover.source != "Omit"
+    notice, todo = _gate_todo(existing, incoming, previous, explicit=True)
+    assert notice == "" and todo == []
+
+
+def test_readiness_preflight_matches_save_when_previous_omitted_the_cover():
+    # Same P2 shape with an omitted cover in the previous contribution:
+    # explicitly choosing the photo now must clear the preflight too.
+    existing = _draft(_no_cover())
+    incoming = _draft(_cover("b.png", "docx:" + "b" * 64 + ":item-0005"))
+    previous = _draft(ResolvedBlock(
+        "cover_photo", "Omit", references=("docx:" + "b" * 64 + ":item-0002",)))
+    assert [slot for slot, _ in single_image_merge_refusals(
+        existing, incoming, previous, verified=True)] == ["cover_photo"]
+    with pytest.raises(ValueError, match="differs between this report"):
+        merge_starting_drafts(existing, incoming, previous)
+    assert single_image_merge_refusals(
+        existing, incoming, previous, verified=True,
+        cover_choice_explicit=True) == ()
+    merged = merge_starting_drafts(existing, incoming, previous,
+                                   cover_choice_explicit=True)
+    merged_cover = next(b for b in merged.blocks if b.key == "cover_photo")
+    assert merged_cover.asset_hashes == ("b.png",)
+    assert merged_cover.source != "Omit"
+    notice, todo = _gate_todo(existing, incoming, previous, explicit=True)
+    assert notice == "" and todo == []
+    # Undecided still left-behinds exactly as before: notice shown, the
+    # omission kept, Continue enabled via the strip.
+    notice, todo = _gate_todo(existing, incoming, previous, explicit=False)
+    assert "left behind" in notice and "No cover photograph" in notice
+    assert todo == []
+
+
+def test_explicit_flag_never_clears_a_present_saved_cover_refusal():
+    # Fail-closed: a present saved cover keeps its refusal guidance under
+    # the explicit flag, on replay and on a first import alike.
+    incoming = _draft(_cover("b.png", "docx:" + "b" * 64 + ":item-0005"))
+    replay_existing = _draft(_cover("saved.png", "human:cover"))
+    previous = _draft(_cover("a.png", "docx:" + "b" * 64 + ":item-0002"))
+    assert [slot for slot, _ in single_image_merge_refusals(
+        replay_existing, incoming, previous, verified=True,
+        cover_choice_explicit=True)] == ["cover_photo"]
+    with pytest.raises(ValueError, match="differs between this report"):
+        merge_starting_drafts(replay_existing, incoming, previous,
+                              cover_choice_explicit=True)
+    notice, todo = _gate_todo(replay_existing, incoming, previous, explicit=True)
+    assert notice == "" and len(todo) == 1
+    assert [slot for slot, _ in single_image_merge_refusals(
+        replay_existing, incoming, None, verified=True,
+        cover_choice_explicit=True)] == ["cover_photo"]
+    with pytest.raises(ValueError, match="single-image item"):
+        merge_starting_drafts(replay_existing, incoming, None,
+                              cover_choice_explicit=True)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("shape", [
+    "different_previous_selection",
+    "omitted_previous_cover",
+    "absent_existing_cover",
+    "present_saved_cover",
+    "same_previous_selection",
+])
+def test_preflight_and_save_agree_across_cover_replay_shapes(shape, explicit):
+    # The parity property the P2 broke: for every replay shape and choice
+    # state, the preflight reports a cover refusal exactly when the save
+    # merge raises one.
+    chosen = _cover("b.png", "docx:" + "b" * 64 + ":item-0005")
+    earlier = _cover("a.png", "docx:" + "b" * 64 + ":item-0002")
+    shapes = {
+        "different_previous_selection": (_draft(_no_cover()), _draft(earlier)),
+        "omitted_previous_cover": (
+            _draft(_no_cover()),
+            _draft(ResolvedBlock("cover_photo", "Omit",
+                                 references=("docx:" + "b" * 64 + ":item-0002",)))),
+        "absent_existing_cover": (_draft(), _draft(earlier)),
+        "present_saved_cover": (_draft(_cover("saved.png", "human:cover")),
+                                _draft(earlier)),
+        "same_previous_selection": (_draft(_no_cover()), _draft(chosen)),
+    }
+    existing, previous = shapes[shape]
+    incoming = _draft(chosen)
+    refusals = single_image_merge_refusals(
+        existing, incoming, previous, verified=True,
+        cover_choice_explicit=explicit)
+    try:
+        merge_starting_drafts(existing, incoming, previous,
+                              cover_choice_explicit=explicit)
+        save_refuses = False
+    except ValueError:
+        save_refuses = True
+    assert bool(refusals) == save_refuses, (shape, explicit, refusals)
+
+
 def test_blocked_interpretation_leaves_cover_behind_and_imports_the_rest(tmp_path):
     # Issue #1329: artwork interpretation is blocked (the source view cannot
     # be derived), so the review records no deliberate cover choice while the
