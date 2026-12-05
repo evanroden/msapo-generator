@@ -16,8 +16,8 @@ def setup(monkeypatch, tmp_path, *, master=True):
         designs.install_master(master_reference(tmp_path), actor='Synthetic Editor', expected_revision=0)
     source, _ = drawing_report(tmp_path, 'cover')
     doc = Document(source)
-    doc.add_heading('Activity Summary', 1)
-    doc.add_paragraph('September 2026 synthetic repair.')
+    doc.add_heading('Sub-Contractor Status', 1)
+    doc.add_paragraph('September 2026 synthetic vendor roster.')
     doc.save(source)
     return start_app(monkeypatch, tmp_path, source), source
 
@@ -37,13 +37,13 @@ def test_explicit_template_keeps_body_review_and_original_until_atomic_save(monk
     assert not library.list_profiles(synthetic_profiles()[0].contract)
     plans = app.session_state[plan_key(app)]
     # Session plans represent already entered body edits/review decisions.
-    body = plans['activity']
+    body = plans['subcontractors']
     item = body['selected'][0]
     body['texts'][item] = 'September 2026 synthetic human correction.'
     preserved = deepcopy(body)
     choice(app).click().run()
     assert not app.exception
-    assert app.session_state[plan_key(app)]['activity'] == preserved
+    assert app.session_state[plan_key(app)]['subcontractors'] == preserved
     assert source.read_bytes() == original
     assert not library.list_profiles(synthetic_profiles()[0].contract)
     assert not continue_button(app).disabled, [e.value for e in app.error]
@@ -94,7 +94,7 @@ def test_corrupt_selected_master_blocks_save_without_clearing_review(monkeypatch
     assert not app.exception
     assert continue_button(app).disabled
     after = app.session_state[plan_key(app)]
-    assert after['activity'] == plans['activity']
+    assert after['subcontractors'] == plans['subcontractors']
     assert not after['cover']['approved']
     assert {k:v for k,v in after['cover'].items() if k not in {'approved','approval_stamp'}} == {k:v for k,v in plans['cover'].items() if k not in {'approved','approval_stamp'}}
     assert not library.list_profiles(p.contract)
@@ -117,14 +117,14 @@ def test_concurrent_profile_creation_cannot_be_overwritten(monkeypatch,tmp_path)
 
 def test_template_does_not_approve_priced_body_content(monkeypatch,tmp_path):
     app,_=setup(monkeypatch,tmp_path)
-    plan=app.session_state[plan_key(app)]['activity']
+    plan=app.session_state[plan_key(app)]['subcontractors']
     plan['texts'][plan['selected'][0]]='Repair costs $500.'
     plan['approved']=False
     plan['questions']=['Review changed content.']
     choice(app).click().run()
     assert not app.exception
     assert continue_button(app).disabled
-    retained = app.session_state[plan_key(app)]['activity']
+    retained = app.session_state[plan_key(app)]['subcontractors']
     assert not retained['approved']
     assert any('$500' in text for text in retained['texts'].values())
     assert not library.list_profiles(synthetic_profiles()[0].contract)
@@ -186,11 +186,11 @@ def test_stale_source_profile_or_month_choice_does_not_authorize_template(monkey
     old=app.session_state[key]
     scope=list(old['scope']);scope[scope_field]='different-synthetic-scope'
     app.session_state[key]={**old,'scope':tuple(scope)}
-    body=deepcopy(app.session_state[plan_key(app)]['activity'])
+    body=deepcopy(app.session_state[plan_key(app)]['subcontractors'])
     app.run()
     assert not app.exception
     assert continue_button(app).disabled
-    assert app.session_state[plan_key(app)]['activity']==body
+    assert app.session_state[plan_key(app)]['subcontractors']==body
     assert not library.list_profiles(synthetic_profiles()[0].contract)
 
 
@@ -201,17 +201,17 @@ def test_actual_template_output_keeps_imported_table_values(monkeypatch,tmp_path
     master=master_reference(tmp_path)
     doc=Document(master)
     table=doc.add_table(rows=2,cols=2)
-    table.cell(0,0).text='Task';table.cell(0,1).text='Status'
-    next(p for p in doc.paragraphs if p.text=='Monthly Activity Summary')._p.addnext(table._tbl)
+    table.cell(0,0).text='Discipline';table.cell(0,1).text='MSA'
+    next(p for p in doc.paragraphs if p.text=='Sub-Contractor Status')._p.addnext(table._tbl)
     doc.save(master)
     designs.install_master(master,actor='Synthetic Editor',expected_revision=0)
     source,_=drawing_report(tmp_path,'cover')
     doc=Document(source)
-    doc.add_heading('Activity Summary',1)
-    doc.add_paragraph('September 2026 synthetic work.')
+    doc.add_heading('Sub-Contractor Status',1)
+    doc.add_paragraph('September 2026 synthetic roster.')
     table=doc.add_table(rows=2,cols=2)
-    table.cell(0,0).text='Task';table.cell(0,1).text='Status'
-    table.cell(1,0).text='September 2026 synthetic pump repair';table.cell(1,1).text='Complete'
+    table.cell(0,0).text='Discipline';table.cell(0,1).text='MSA'
+    table.cell(1,0).text='Synthetic pump vendor';table.cell(1,1).text='Active'
     doc.save(source)
     app=start_app(monkeypatch,tmp_path,source)
     choice(app).click().run()
@@ -222,5 +222,5 @@ def test_actual_template_output_keeps_imported_table_values(monkeypatch,tmp_path
     draft=library.load_imported_draft(p.contract,p.key)
     output=Document(BytesIO(_build_docx(draft)))
     values=[c.text for t in output.tables for r in t.rows for c in r.cells]
-    assert 'September 2026 synthetic pump repair' in values
-    assert 'Complete' in values
+    assert 'Synthetic pump vendor' in values
+    assert 'Active' in values

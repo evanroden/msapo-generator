@@ -240,18 +240,15 @@ render_section_setup(profile.contract,period,'Synthetic Operator',_field,state=s
     app.run()
     button=next(b for b in app.button if b.label=='Continue to this month’s updates')
     if prior == 'other-month-view':
-        # Last month's art approval does not certify undated work for October.
-        assert button.disabled
-        month_review = next(c for c in app.checkbox if c.label == 'This work belongs in October 2026')
-        assert not month_review.value
-        month_review.check().run()
-        button=next(b for b in app.button if b.label=='Continue to this month’s updates')
+        # Monthly work starts fresh: last month's art approval is not
+        # reused, and no month confirmation is owed for October.
+        assert not any(c.label == 'This work belongs in October 2026' for c in app.checkbox)
     assert not button.disabled, [i.value for i in app.info]
     button.click().run()
     assert not app.exception and not app.error, [e.value for e in app.error]
     loaded=library.load_imported_draft(profile.contract,profile.key)
     assert loaded.period == period
-    assert "Synthetic completed inspection." in next(b.text for b in loaded.blocks if b.key == 'activity_summary')
+    assert not any(b.key == 'activity_summary' and b.text for b in loaded.blocks)
     assert library.imported_original(profile.contract, profile.key).read_bytes() == path.read_bytes()
     assert library.source_view_replay_recorded(profile.contract,profile.key,period,profile.imported_from)
     assert all(not b.client_asset_reviews for b in loaded.blocks if b.key != 'client_logo')

@@ -94,7 +94,7 @@ def test_existing_cover_omission_route_keeps_current_design_and_original(monkeyp
     else:
         # Both logos come from the saved library, so an unread cover drawing
         # asks nothing and the current cover stays.
-        assert not app.radio
+        assert not any("Use this report’s cover design" in r.options or "Keep and review" in r.options for r in app.radio)
     assert not app.exception
     assert not continue_button(app).disabled
     assert app.session_state["working"] == working
@@ -108,7 +108,8 @@ def test_existing_cover_omission_route_keeps_current_design_and_original(monkeyp
         assert next(b for b in imported.blocks if b.key == slot) == next(b for b in working.blocks if b.key == slot)
     assert imported.address_line == working.address_line
     assert "Current human pump update." in next(b.text for b in imported.blocks if b.key == "activity_summary")
-    assert "Reviewed source valve update." in next(b.text for b in imported.blocks if b.key == "activity_summary")
+    # Monthly source prose starts fresh; only the operator's current entry remains.
+    assert "Reviewed source valve update." not in next(b.text for b in imported.blocks if b.key == "activity_summary")
     assert not any("Synthetic equipment decision diagram" in str(b) for b in imported.blocks)
     assert app.session_state["working"] == working
     original = library.imported_original(working.profile.contract, working.profile.key)
@@ -256,7 +257,7 @@ def test_excluded_foreign_art_keeps_only_recognized_source_branding_with_current
     app, working, saved, _, assets = existing_app(monkeypatch, tmp_path, source, missing_brand=True)
     assert not app.exception
     assert not continue_button(app).disabled
-    assert not app.radio
+    assert not any("Use this report’s cover design" in r.options or "Keep and review" in r.options for r in app.radio)
     assert library.load_profile(working.profile.contract, working.profile.key) == saved
     continue_button(app).click().run()
     assert not app.exception and not app.error
@@ -374,7 +375,7 @@ def test_direct_builder_cannot_forge_cover_review_with_photo_or_generic_boolean(
 
 def test_saved_cover_choice_does_not_approve_a_later_upload(monkeypatch, tmp_path):
     app, working, saved, source, _ = existing_app(monkeypatch, tmp_path, drawing_only_report(tmp_path))
-    assert not app.radio
+    assert not any("Use this report’s cover design" in r.options or "Keep and review" in r.options for r in app.radio)
     assert not continue_button(app).disabled
     document = Document(source)
     document.add_paragraph("Changed source bytes require another source-bound decision.")
@@ -386,7 +387,7 @@ def test_saved_cover_choice_does_not_approve_a_later_upload(monkeypatch, tmp_pat
                         incoming if label == "Starting report" else real(label, *a, **kw))
     app.run()
     assert not app.exception
-    assert not app.radio
+    assert not any("Use this report’s cover design" in r.options or "Keep and review" in r.options for r in app.radio)
     assert not continue_button(app).disabled
     assert app.session_state["working"] == working
     assert library.load_profile(working.profile.contract, working.profile.key) == saved
@@ -401,7 +402,7 @@ def test_current_cover_recovery_keeps_preview_truthful_and_can_be_reversed(monke
     preview_photo = next(b for b in app.session_state["preview_draft"].blocks if b.key == "cover_photo")
     assert preview_photo == current_photo, "A deliberately omitted source photo was still proposed in the preview."
     assert not continue_button(app).disabled
-    assert not app.radio
+    assert not any("Use this report’s cover design" in r.options or "Keep and review" in r.options for r in app.radio)
     assert source.read_bytes() == raw
     assert app.session_state["working"] == working
     assert library.load_profile(working.profile.contract, working.profile.key) == saved

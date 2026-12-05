@@ -190,6 +190,17 @@ def reviewed_docx(tmp_path, unique=False):
     review.run()
     assert not review.exception
     mapped, _ = build_section_import(path, inspection, (review.session_state['plans']['activity'],))
+    # Work orders are monthly work: the starting report populates
+    # nothing. The reviewed table is carried as the operator's entry.
+    assert not any(b.key == 'work_orders' for b in mapped.blocks)
+    from app.monthly_report_import import MappedImport
+    item = next(i for i in section.items if i.kind == 'table')
+    table = review.session_state['plans']['activity']['tables'][item.id]
+    table = replace(table, reference=f'docx:{inspection.sha256}:{item.id}')
+    mapped = MappedImport(
+        blocks=(ResolvedBlock('work_orders', 'This month', extra_tables=(table,),
+                              references=(f'docx:{inspection.sha256}:{item.id}',)),),
+        overrides=(), assets=(), mapped_ids=(item.id,))
     draft = imported_draft(synthetic_profiles()[0], ReportPeriod(2026, 9), 'Synthetic Editor', mapped)
     block = next(b for b in draft.blocks if b.key == 'work_orders')
     assert block.extra_tables[0].rows == TABLE.rows

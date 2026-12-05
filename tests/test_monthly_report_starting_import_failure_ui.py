@@ -341,9 +341,9 @@ def test_cleanup_failure_keeps_successful_replacement_reviewable_and_savable(
         assert not app.exception and calls == [first_raw, changed]
         assert cleanup_calls == [True]
         draft = save_start(app)
-        activity = next(b.text for b in draft.blocks if b.key == "activity_summary")
-        assert "replacement synthetic work" in activity
-        assert "previous synthetic work" not in activity
+        # Monthly work starts fresh: neither the replacement's nor the
+        # previous source's activity text populates the saved report.
+        assert not any(b.key == "activity_summary" and b.text for b in draft.blocks)
         assert library.imported_original(draft.profile.contract, draft.profile.key).read_bytes() == changed
         assert first.read_bytes() == first_raw and replacement.read_bytes() == changed
     finally:

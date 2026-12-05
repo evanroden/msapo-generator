@@ -40,10 +40,12 @@ def test_native_reviewer_text_stays_under_own_heading(monkeypatch, tmp_path, pop
 
     imported = save_start(start_app(monkeypatch, tmp_path, path))
     assert imported.period == ReportPeriod(2026, 9)
-    assert _activity(imported).text == ACTIVITY
+    # Monthly activity prose starts fresh; the reviewer enters it below.
+    assert _activity(imported) is None or _activity(imported).text != ACTIVITY
     contacts = next(b for b in imported.blocks if b.key == "contact_matrix")
     assert contacts.extra_tables[0].rows == (("Site lead", "Synthetic Contact"),)
     values = {
+        "activity_summary": ACTIVITY,
         "org_chart": "Synthetic QA reviewed organization context for this invented facility.",
         "equipment_issues": EQUIPMENT,
         "training_summary": TRAINING,
@@ -59,7 +61,9 @@ def test_native_reviewer_text_stays_under_own_heading(monkeypatch, tmp_path, pop
             blocks.append(block)
         else:
             blocks[index] = block
-    ready = replace(imported, blocks=tuple(blocks))
+    ready = replace(imported, blocks=tuple(blocks), sections=tuple(
+        replace(s, included=True) if s.key in ("activity", "issues", "training", "organization") else s
+        for s in imported.sections))
     assert not [check for check in preflight(ready) if check.blocking]
     saved = library.save_snapshot(ready, expected_revision=0, entered_editor="Synthetic reviewer")
     reopened = library.load_snapshot(ready.profile.contract, ready.profile.key, ready.period)

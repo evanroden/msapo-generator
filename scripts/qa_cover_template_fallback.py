@@ -86,7 +86,11 @@ def exercise(engine,name,source,base):
         proceed.click()
         expect(page.get_by_text('Synthetic reviewed report saved',exact=True)).to_be_visible(timeout=120000)
         saved=receipt(page, {'saved': True})
-        assert saved['saved'] and saved['profile_count']==1 and EDITED in saved['saved_texts']
+        # The corrected activity text is monthly work: it stays staged in
+        # the review record (asserted above) and neither it nor the priced
+        # original populates the saved report.
+        assert saved['saved'] and saved['profile_count']==1 and EDITED not in saved['saved_texts']
+        assert not any('$500' in text for text in saved['saved_texts'])
         assert saved['template'].startswith('enfra_master:')
         assert saved['source_sha256']==sha256(source.read_bytes()).hexdigest()
         assert saved['source_bytes']==source.stat().st_size
@@ -95,8 +99,8 @@ def exercise(engine,name,source,base):
         reloaded=receipt(page, {'saved': True})
         assert reloaded['saved_texts']==saved['saved_texts'] and reloaded['source_sha256']==saved['source_sha256']
         page.get_by_role('button',name='Build saved synthetic DOCX',exact=True).click()
-        final=receipt(page, {'saved': True, 'output.edited_text_present': True}, timeout=120000)
-        assert final['output']['edited_text_present'] and final['output']['unread_source_art_absent'] and final['output']['pricing_absent']
+        final=receipt(page, {'saved': True, 'output.edited_text_absent': True}, timeout=120000)
+        assert final['output']['edited_text_absent'] and final['output']['unread_source_art_absent'] and final['output']['pricing_absent']
         target,_,_=namespace(base,token)
         generated=target/'monthly_reports'/'qa-fallback-final.docx'
         assert generated.is_file()

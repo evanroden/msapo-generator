@@ -110,6 +110,7 @@ def test_empty_terminal_source_section_keeps_its_owner(routed_sample):
 @pytest.mark.parametrize('section', [None, 'cover', 'activity', 'issues'])
 def test_real_native_issues_multiline_growth_keeps_full_and_preview_scope(sample, section):
     from test_monthly_report_native_art_review import setup
+    from app.monthly_report_model import ResolvedBlock
     path, *_ = sample
     document = Document(path)
     document.add_heading('EQUIPMENT PERFORMANCE ISSUES', 1)
@@ -117,6 +118,14 @@ def test_real_native_issues_multiline_growth_keeps_full_and_preview_scope(sample
     document.save(path)
     fixture = setup(path)
     draft, loader = save_sample(fixture)
+    # Equipment issues are monthly work: the starting report populates
+    # nothing. The operator's entry is modeled directly (as save_sample
+    # models activity) so multiline growth exercises the native scope.
+    issues = ResolvedBlock('equipment_issues', 'This month',
+        text='Synthetic pump remains under observation.')
+    draft = replace(draft, blocks=(*draft.blocks, issues),
+        sections=tuple(replace(s, included=True) if s.key == 'issues' else s
+                       for s in draft.sections))
     assert any(b.key == 'equipment_issues' and b.text for b in draft.blocks)
     draft = replace(draft, blocks=tuple(replace(b, text='Synthetic October qualification.\n\n'+b.text)
         if b.key in ('activity_summary','equipment_issues') else b for b in draft.blocks))
@@ -126,7 +135,7 @@ def test_real_native_issues_multiline_growth_keeps_full_and_preview_scope(sample
 @pytest.mark.parametrize('section', [None, 'issues'])
 def test_real_native_issue_table_growth_and_shrink_keep_source_scope(sample, section):
     from test_monthly_report_native_art_review import setup
-    from app.monthly_report_model import ReportTable
+    from app.monthly_report_model import ReportTable, ResolvedBlock
     path, *_ = sample
     document = Document(path)
     document.add_heading('EQUIPMENT PERFORMANCE ISSUES', 1)
@@ -136,8 +145,17 @@ def test_real_native_issue_table_growth_and_shrink_keep_source_scope(sample, sec
         for cell,value in zip(row.cells,values):cell.text=value
     document.save(path)
     draft, loader = save_sample(setup(path))
+    # Monthly issue tables start fresh at import; model the operator's
+    # table entry so growth/shrink genuinely replaces its tables.
+    issues = ResolvedBlock('equipment_issues', 'This month', text='Synthetic issue notes.',
+        extra_tables=(ReportTable(('Equipment','Condition'), (('Pump A','Under observation'),)),))
+    draft = replace(draft, blocks=(*draft.blocks, issues),
+        sections=tuple(replace(s, included=True) if s.key == 'issues' else s
+                       for s in draft.sections))
+    assert any(b.key == 'equipment_issues' and b.extra_tables for b in draft.blocks)
     for count in (3,1):
         tables=tuple(ReportTable(('Equipment','Condition'),((f'Synthetic pump {n}','Under observation'),)) for n in range(count))
         edited=replace(draft,blocks=tuple(replace(b,extra_tables=tables)
             if b.key=='equipment_issues' else b for b in draft.blocks))
+        assert next(b for b in edited.blocks if b.key=='equipment_issues').extra_tables == tables
         assert build_native_docx(edited,path,asset_loader=loader,section_key=section)

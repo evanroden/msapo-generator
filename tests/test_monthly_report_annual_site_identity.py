@@ -151,8 +151,11 @@ def test_real_word_source_goes_to_existing_review_instead_of_auto_approval(tmp_p
     assert annual is not None and annual.rows[0][1] == "North"
     analysis = analyze_starting_report(inspection, p, PERIOD, confirmed_sites=p.facilities)
     plans = automatic_section_plans(inspection, analysis, profile=p, period=PERIOD)
-    assert not plans["activity"]["approved"]
-    assert any("annual work-order grid's sites" in question
-               for question in plans["activity"]["questions"])
+    # Monthly counts never populate, so the ambiguous grid needs no import
+    # review; it is recorded as not carried over with the source intact.
     assert item.id not in plans["activity"]["selected"]
+    assert item.id in plans["activity"]["monthly_not_carried"]
+    from app.monthly_report_start_import import build_starting_import
+    mapped, _ = build_starting_import(path, inspection, plans.values(), profile=p, period=PERIOD)
+    assert not any(b.key == "work_orders" for b in mapped.blocks)
     assert path.read_bytes() == original

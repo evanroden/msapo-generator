@@ -119,6 +119,24 @@ def test_native_all_sections_start_edit_clear_reopen_word_pdf(monkeypatch, tmp_p
     imported = save_start(start_app(monkeypatch, tmp_path, path))
     assert imported.period == ReportPeriod(2026, 9)
     assert imported.profile.facilities[0].title == SITE
+    # Monthly work starts fresh at import: monthly tables and activity
+    # prose populate nothing. The operator enters them in the monthly
+    # editors, modeled here before the journey continues.
+    from app.monthly_report_import import inspect_docx
+    from app.monthly_report_model import ReportTable
+    inspection = inspect_docx(path)
+    monthly_tables = {"service_calls", "accounts_receivable", "proposals"}
+    assert not any(b.key == "activity_summary" and b.text for b in imported.blocks)
+    for section_key, (block_key, columns, row, _) in TABLES.items():
+        if block_key in monthly_tables:
+            assert not any(b.key == block_key and b.extra_tables for b in imported.blocks), block_key
+            item = next(i for i in inspection.items if i.kind == "table" and i.section == section_key)
+            imported = _edit(imported, block_key, extra_tables=(ReportTable(
+                columns, (row,), reference=f"docx:{inspection.sha256}:{item.id}"),))
+    imported = _edit(imported, "activity_summary", text=OLD_ACTIVITY)
+    heading_keys = {key for key, _ in HEADINGS}
+    imported = replace(imported, sections=tuple(
+        replace(s, included=True) if s.key in heading_keys else s for s in imported.sections))
     assert [s.key for s in included_sections(imported.sections)] == [
         key for key, _ in HEADINGS]
     assert [s.number for s in included_sections(imported.sections)] == [
@@ -143,6 +161,9 @@ def test_native_all_sections_start_edit_clear_reopen_word_pdf(monkeypatch, tmp_p
     ready = second.draft
     for key, (_, value) in TEXT.items():
         ready = _edit(ready, key, text=value)
+    from app.monthly_report_model import ReportTable
+    ready = _edit(ready, "equipment_issues", extra_tables=(ReportTable(
+        ("Equipment", "Issue"), (("Synthetic pump", "Bearing vibration reviewed"),)),))
     ready = _edit(ready, "org_chart", org_nodes=(
         OrgChartNode("lead", "Synthetic Lead", "Lead"),))
     # A status-only AR row must not authorize a monetary Activity correction.
@@ -188,10 +209,13 @@ def test_native_all_sections_start_edit_clear_reopen_word_pdf(monkeypatch, tmp_p
         for i, (section, _) in enumerate(HEADINGS):
             region = " ".join(pages[starts[i]:starts[i + 1] if i + 1 < len(starts) else len(pages)])
             value = expected[section]
-            assert value in region, (section, region)
-            assert sum(text.count(value) for text in pages) == 1
+            # PDF extraction may split a wrapped cell canary with a space;
+            # compare space-insensitively while keeping the exactly-once
+            # occurrence requirement.
+            assert value.replace(" ", "") in region.replace(" ", ""), (section, region)
+            assert sum(text.replace(" ", "").count(value.replace(" ", "")) for text in pages) == 1
         for _, (_, _, _, value) in TABLES.items():
-            assert sum(text.count(value) for text in pages) == 1, value
+            assert sum(text.replace(" ", "").count(value.replace(" ", "")) for text in pages) == 1, value
         assert all(OLD_ACTIVITY not in text and "98765.43" not in text for text in pages)
         # The source uses ordinary US Letter portrait pages throughout.
         assert all(abs(page.rect.width - 612) < 1 and abs(page.rect.height - 792) < 1

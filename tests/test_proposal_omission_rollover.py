@@ -113,16 +113,20 @@ def source_report(monkeypatch, tmp_path):
     pictures = tuple(value for value in inspection.items
                      if value.kind == "image" and value.section == "proposals")
     assert len(pictures) == 1
-    # Proposal images require an explicit human purpose/privacy review. This
-    # accepted manual plan uses the real builder and its normal policy gates.
-    plans["proposals"].update(
-        selected=[value.id for value in pictures],
-        destinations={value.id: "proposals" for value in pictures},
-        image_notes={value.image_part: "Synthetic equipment illustration without pricing or personal information."
-                     for value in pictures},
-        automatic=False, approved=True, questions=(),
-    )
-    mapped, _ = build_starting_import(path, inspection, plans.values())
+    # Proposal artwork is monthly work: a starting report never populates
+    # it. This September draft carries the reviewed illustration as if the
+    # operator added it in the monthly editor, which is how proposal art
+    # enters a report now; the omission/rollover rules below govern it.
+    from app.monthly_report_import import MappedImport, read_import_image
+    from app.monthly_report_model import ResolvedBlock
+    picture = pictures[0]
+    normalized = read_import_image(path, picture, line_art=True)
+    reference = sha256(normalized.data).hexdigest() + "." + normalized.extension
+    proposals = ResolvedBlock("proposals", "This month", asset_hashes=(reference,),
+        asset_captions=(CAPTION,),
+        asset_provenance=((reference, (f"docx:{inspection.sha256}:{picture.id}",)),))
+    mapped = MappedImport(blocks=(proposals,), overrides=(), assets=((reference, normalized.data),),
+        mapped_ids=(picture.id,))
     draft = imported_draft(profile, SEPTEMBER, "Synthetic Reviewer", mapped)
     # The operator has edited and reviewed this report caption after import.
     draft = with_block(draft, approve_all_assets(replace(

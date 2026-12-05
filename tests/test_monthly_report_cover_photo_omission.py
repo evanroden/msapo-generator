@@ -182,7 +182,10 @@ def test_whole_foreign_or_current_design_cover_omission_does_not_create_photo_cl
     plans["cover"]["omit"] = True
     mapped, _ = build_starting_import(source, inspection, plans.values())
     assert not any(block.key == "cover_photo" for block in mapped.blocks)
-    assert imported_draft(synthetic_profiles()[0], ReportPeriod(2026, 9), "Synthetic Editor", mapped).blocks
+    # The source's remaining content is monthly work, which starts
+    # fresh: the omission creates no photo-clear block and the import
+    # is a valid empty contribution.
+    assert imported_draft(synthetic_profiles()[0], ReportPeriod(2026, 9), "Synthetic Editor", mapped).blocks == ()
 
 
 def test_gallery_choose_after_no_photo_reverses_only_that_unsaved_intention(monkeypatch, tmp_path):

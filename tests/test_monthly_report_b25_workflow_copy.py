@@ -74,9 +74,10 @@ def test_loaded_card_rejection_and_replacement_keep_source_and_target_truthful(
     app.run()
     loaded_card(app, checked=True)
     draft = save_start(app)
-    activity = next(b.text for b in draft.blocks if b.key == "activity_summary")
-    assert "second invented inspection" in activity
-    assert "first invented inspection" not in activity
+    # Monthly activity prose starts fresh; the replacement source's
+    # standing content and original retention are the behaviors here.
+    assert not any("second invented inspection" in b.text for b in draft.blocks)
+    assert not any("first invented inspection" in b.text for b in draft.blocks)
     assert library.imported_original(draft.profile.contract, draft.profile.key).read_bytes() == second_bytes
     assert first.read_bytes() == first_bytes and second.read_bytes() == second_bytes
 

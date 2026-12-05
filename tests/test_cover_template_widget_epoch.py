@@ -21,14 +21,17 @@ def test_late_pre_choice_radio_preserves_template_and_body(monkeypatch, tmp_path
     app, source = setup(monkeypatch, tmp_path)
     original = source.read_bytes()
     plans = app.session_state[plan_key(app)]
-    body = plans['activity']
+    # Monthly activity no longer populates from a starting report; the
+    # standing subcontractor roster is the body vehicle whose staged edit
+    # must survive the cover-template transition.
+    body = plans['subcontractors']
     body['texts'][body['selected'][0]] = 'September 2026 pending body correction.'
     preserved = deepcopy(body)
     old = deepcopy(radio(app)._widget_state)
     choice(app).click().run()
     deliver_old_radio(app, old)
     assert app.session_state[plan_key(app)]['cover']['omit']
-    assert app.session_state[plan_key(app)]['activity'] == preserved
+    assert app.session_state[plan_key(app)]['subcontractors'] == preserved
     assert not continue_button(app).disabled
     continue_button(app).click().run()
     assert not app.exception and not app.error
@@ -37,7 +40,7 @@ def test_late_pre_choice_radio_preserves_template_and_body(monkeypatch, tmp_path
 
 def test_repeated_choose_cancel_retires_only_cover_action(monkeypatch, tmp_path):
     app, _ = setup(monkeypatch, tmp_path)
-    body = deepcopy(app.session_state[plan_key(app)]['activity'])
+    body = deepcopy(app.session_state[plan_key(app)]['subcontractors'])
     seen = {radio(app).proto.id}
     for _ in range(3):
         before = deepcopy(radio(app)._widget_state)
@@ -55,7 +58,7 @@ def test_repeated_choose_cancel_retires_only_cover_action(monkeypatch, tmp_path)
         assert continue_button(app).disabled
         app.run()  # ordinary re-entry retains this transition's identity
         assert radio(app).proto.id in seen
-        assert app.session_state[plan_key(app)]['activity'] == body
+        assert app.session_state[plan_key(app)]['subcontractors'] == body
 
 
 def test_fresh_user_choice_after_transition_is_not_overridden(monkeypatch, tmp_path):

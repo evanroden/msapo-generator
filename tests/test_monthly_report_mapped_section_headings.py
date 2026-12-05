@@ -24,6 +24,12 @@ def test_two_mapped_unknown_headings_produce_one_canonical_section(monkeypatch, 
     app = _start_unrecognized_water(monkeypatch, tmp_path, source)
     next(c for c in app.selectbox if c.label == "Where should this content appear?").set_value("water").run()
     draft = _output_ready_next_month(_save(app))
+    # Water treatment is monthly work: mapping the unknown headings there
+    # keeps one canonical section, included fresh — neither source heading
+    # nor source monthly text populates the new report.
+    assert next(section for section in draft.sections if section.key == "water").included
+    water = next(b for b in draft.blocks if b.key == "water_monthly_update")
+    assert not water.text
     draft = replace(draft, blocks=tuple(
         replace(b, source="This month", text="No synthetic issues.")
         if b.key == "equipment_issues" else b for b in draft.blocks))
@@ -33,13 +39,13 @@ def test_two_mapped_unknown_headings_produce_one_canonical_section(monkeypatch, 
     text = "\n".join(p.text for p in Document(BytesIO(output)).paragraphs)
 
     assert text.casefold().count("water treatment reports") == 1
-    assert text.count("7 UTILITY CHEMISTRY REVIEW") == 1
-    assert text.count("7 OTHER OPERATING NOTES") == 1
-    assert text.count("Synthetic water treatment results are within range.") == 1
-    assert text.count("Synthetic operating details for this month.") == 1
+    assert "UTILITY CHEMISTRY REVIEW" not in text
+    assert "OTHER OPERATING NOTES" not in text
+    assert "Synthetic water treatment results are within range." not in text
+    assert "Synthetic operating details for this month." not in text
 
 
-def test_edited_away_unknown_headings_do_not_return_in_native_output(monkeypatch, tmp_path):
+def test_mapped_monthly_content_offers_no_editor_and_never_returns(monkeypatch, tmp_path):
     source = _unrecognized_water_reference(tmp_path)
     document = Document(source)
     anchor = next(p for p in document.paragraphs if p.text == "8 Equipment Performance Issues")
@@ -51,8 +57,11 @@ def test_edited_away_unknown_headings_do_not_return_in_native_output(monkeypatch
     next(c for c in app.selectbox if c.label == "Where should this content appear?").set_value("water").run()
     next(c for c in app.radio if c.key and c.key.endswith("_section_other_action")).set_value(
         "Edit text or change pictures").run()
-    next(c for c in app.text_area if c.label == "Additional report text").set_value(
-        "Synthetic water treatment and operating checks were completed.").run()
+    # Monthly work starts fresh: content routed to a monthly section has
+    # no populate editor to resurrect it through — the card explains the
+    # fresh start instead, and saving still succeeds.
+    assert not [c for c in app.text_area if c.label == "Additional report text"]
+    assert any("Monthly work starts fresh" in c.value for c in app.caption)
     assert not app.exception
     assert not app.error
     draft = _output_ready_next_month(_save(app))
@@ -67,7 +76,8 @@ def test_edited_away_unknown_headings_do_not_return_in_native_output(monkeypatch
     assert text.casefold().count("water treatment reports") == 1
     assert "UTILITY CHEMISTRY REVIEW" not in text
     assert "OTHER OPERATING NOTES" not in text
-    assert text.count("Synthetic water treatment and operating checks were completed.") == 1
+    assert "Synthetic water treatment results are within range." not in text
+    assert "Synthetic operating details for this month." not in text
 
 
 def test_mapping_a_partial_source_does_not_infer_other_sections_were_omitted(monkeypatch, tmp_path):

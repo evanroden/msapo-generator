@@ -39,6 +39,10 @@ def _stored(tmp_path, monkeypatch, *, contents=False, static=False):
     plans=automatic_section_plans(audit,analysis,preferred_logos=('client_logo',),source_view=view)
     assert all(p['approved'] for p in plans.values()),plans
     mapped,_=build_starting_import(path,audit,tuple(plans.values()),source_view=view)
+    # Monthly work starts fresh: the operator's September activity entry
+    # and the contents picture are carried as monthly work, not import.
+    if not any(b.key=='activity_summary' for b in mapped.blocks):
+        mapped=replace(mapped,blocks=(*mapped.blocks,ResolvedBlock('activity_summary','This month',text='Synthetic completed inspection.')))
     # Registry review supplies replacement bytes independently of source identity.
     replacement=raster('purple'); ref=library.asset_reference(replacement,'png')
     client=approve_all_assets(ResolvedBlock('client_logo','Library',asset_hashes=(ref,)))
@@ -68,7 +72,7 @@ def _add_contents(path):
     for node in trailing:node.getparent().remove(node)
     document.add_section()
     paragraph=document.add_paragraph()
-    for text in ('ENFRA','Section 1: Work Summary'):
+    for text in ('ENFRA','Section 1: Organizational Chart'):
         paragraph.add_run()._r.append(frame(text))
     slot=frame('');paragraph.add_run()._r.append(slot)
     _picture_in_frame(document,slot,raster('orange'))

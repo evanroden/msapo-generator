@@ -48,19 +48,22 @@ def scenario(tmp_path, *, odd_label=False):
     period = ReportPeriod(2026, 9)
     analysis = analyze_starting_report(inspection, profile, period, confirmed_sites=profile.facilities)
     plans = automatic_section_plans(inspection, analysis)
-    # An old cover alone cannot certify undated prose as historical. This
-    # renderer fixture deliberately reviews it out, retaining only table data;
-    # source-bound table-label preservation is the behavior under test below.
-    with pytest.raises(ValueError, match="remaining starting-report questions"):
-        build_starting_import(source, inspection, plans.values())
-    text_ids = {item.id for item in inspection.items if item.kind == "text"}
-    for plan in plans.values():
-        if plan.get("period_review_items"):
-            plan["selected"] = [identity for identity in plan["selected"] if identity not in text_ids]
-            plan["texts"] = {}
-            plan["questions"] = ()
-            plan["approved"] = True
+    # Monthly work starts fresh: the starting report populates neither the
+    # old prose nor the annual tables. The draft below carries the tables
+    # as reviewed monthly work with their source-bound references, which
+    # is what label preservation binds to.
     mapped, _ = build_starting_import(source, inspection, plans.values())
+    assert not any(b.key == "work_orders" for b in mapped.blocks)
+    from app.monthly_report_import import MappedImport
+    from app.monthly_report_sections import table_without_prices
+    tables = []
+    for item in inspection.items:
+        if item.kind == "table":
+            table, _ = table_without_prices(item)
+            tables.append(replace(table, reference=f"docx:{inspection.sha256}:{item.id}"))
+    mapped = MappedImport(
+        blocks=(ResolvedBlock("work_orders", "This month", extra_tables=tuple(tables)),),
+        overrides=(), assets=(), mapped_ids=tuple(i.id for i in inspection.items if i.kind == "table"))
     draft = imported_draft(profile, period, 'Synthetic Editor', mapped)
     block = next(b for b in draft.blocks if b.key == 'work_orders')
     assert not block.text  # The explicit review excludes old monthly prose.

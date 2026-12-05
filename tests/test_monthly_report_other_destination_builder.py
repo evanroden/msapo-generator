@@ -23,10 +23,10 @@ KNOWN_TEXT = "September 2026 inspected the synthetic main pump."
 OTHER_TEXT = "September 2026 checked the synthetic auxiliary pump."
 
 
-def source_file(tmp_path, *, foreign=False):
+def source_file(tmp_path, *, foreign=False, contact=False):
     north, south = synthetic_profiles()[1].facilities
     path = report_file(tmp_path, title=south.title if foreign else north.title,
-                       activity=(KNOWN_TEXT,), contact=False, table=foreign)
+                       activity=(KNOWN_TEXT,), contact=contact, table=foreign)
     document = Document(path)
     document.add_heading("14 EXTRA SOURCE MATERIAL", 1)
     document.add_paragraph(OTHER_TEXT)
@@ -77,7 +77,7 @@ def test_item_mapping_cannot_bypass_missing_other_section_destination(tmp_path, 
 
 @pytest.mark.parametrize("builder", BUILDERS, ids=("section", "starting"))
 @pytest.mark.parametrize(("target", "slot"),
-                         (("activity", "activity_summary"), ("scorecards", "utility_analysis")))
+                         (("organization", "org_chart"),))
 def test_chosen_other_destination_keeps_text_picture_and_source_references(tmp_path, builder, target, slot):
     path, inspection, _, text, picture = source_file(tmp_path)
     plans = [{"key": "other", "target": target, "approved": True,
@@ -96,27 +96,58 @@ def test_chosen_other_destination_keeps_text_picture_and_source_references(tmp_p
 
 
 @pytest.mark.parametrize("builder", BUILDERS, ids=("section", "starting"))
+@pytest.mark.parametrize("target", ("activity", "scorecards"))
+def test_chosen_monthly_other_destination_populates_nothing(tmp_path, builder, target):
+    # Monthly destinations start fresh: routed Other content never
+    # populates a monthly block, even when explicitly chosen. The
+    # mapping still records the choice so the section is included
+    # (starting fresh) rather than inferred omitted.
+    path, inspection, _, text, picture = source_file(tmp_path)
+    plans = [{"key": "other", "target": target, "approved": True,
+              "selected": [text.id, picture.id]}]
+    with unchanged_source_and_plans(path, plans):
+        mapped, mappings = builder(path, inspection, plans)
+    assert len(mapped.blocks) == 1
+    block = mapped.blocks[0]
+    assert block.key in ("activity_summary", "utility_analysis")
+    assert not block.text and not block.rows and not block.extra_tables
+    assert not block.asset_hashes and not block.org_nodes
+    assert {mapping.item_id for mapping in mappings} == {text.id, picture.id}
+    assert not mapped.assets
+
+
+@pytest.mark.parametrize("builder", BUILDERS, ids=("section", "starting"))
 def test_omitted_other_does_not_require_destination_or_leak_retained_selections(tmp_path, builder):
-    path, inspection, known, text, picture = source_file(tmp_path)
-    plans = [{"key": "activity", "target": "activity", "approved": True, "selected": [known.id]},
+    path, inspection, known, text, picture = source_file(tmp_path, contact=True)
+    contact = next(item for section in section_reviews(inspection)
+                   if section.key == "organization" for item in section.items if item.kind == "table")
+    plans = [{"key": "organization", "target": "organization", "approved": True, "selected": [contact.id]},
+             {"key": "activity", "target": "activity", "approved": True, "selected": [known.id]},
              {"key": "other", "target": "other", "approved": True, "omit": True,
               "selected": [text.id, picture.id]}]
     with unchanged_source_and_plans(path, plans):
         mapped, mappings = builder(path, inspection, plans)
-    assert [(block.key, block.text) for block in mapped.blocks] == [("activity_summary", KNOWN_TEXT)]
+    # The standing contact table lands; omitted Other content and monthly
+    # activity text populate nothing.
+    assert [block.key for block in mapped.blocks] == ["contact_matrix"]
+    assert any("Synthetic Contact" in cell for table in mapped.blocks[0].extra_tables
+               for row in table.rows for cell in row)
     assert not mapped.assets
-    assert {mapping.item_id for mapping in mappings} == {known.id}
+    assert {mapping.item_id for mapping in mappings} == {contact.id}
 
 
 @pytest.mark.parametrize("builder", BUILDERS, ids=("section", "starting"))
 def test_empty_other_plan_does_not_block_an_unrelated_valid_contribution(tmp_path, builder):
-    path, inspection, known, _, _ = source_file(tmp_path)
-    plans = [{"key": "activity", "target": "activity", "approved": True, "selected": [known.id]},
+    path, inspection, known, _, _ = source_file(tmp_path, contact=True)
+    contact = next(item for section in section_reviews(inspection)
+                   if section.key == "organization" for item in section.items if item.kind == "table")
+    plans = [{"key": "organization", "target": "organization", "approved": True, "selected": [contact.id]},
+             {"key": "activity", "target": "activity", "approved": True, "selected": [known.id]},
              {"key": "other", "target": "other", "approved": True, "selected": []}]
     with unchanged_source_and_plans(path, plans):
         mapped, mappings = builder(path, inspection, plans)
-    assert [(block.key, block.text) for block in mapped.blocks] == [("activity_summary", KNOWN_TEXT)]
-    assert {mapping.item_id for mapping in mappings} == {known.id}
+    assert [block.key for block in mapped.blocks] == ["contact_matrix"]
+    assert {mapping.item_id for mapping in mappings} == {contact.id}
     assert not mapped.assets
 
 
@@ -132,7 +163,9 @@ def test_automatic_foreign_site_empty_other_remains_excluded(tmp_path):
     assert not other["omit"] and not other["selected"]
     with unchanged_source_and_plans(path, plans):
         mapped, mappings = build_starting_import(path, inspection, plans.values())
-    assert any(table.columns for block in mapped.blocks for table in block.extra_tables)
+    # The foreign work-order table is monthly and starts fresh; nothing
+    # from the foreign report populates content.
+    assert not any(table.rows for block in mapped.blocks for table in block.extra_tables)
     assert not any(block.text or block.rows or block.asset_hashes
                    or any(table.rows for table in block.extra_tables) for block in mapped.blocks)
     assert not mapped.assets

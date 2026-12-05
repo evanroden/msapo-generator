@@ -47,12 +47,15 @@ def test_ordinary_pending_plan_signature_and_draft_state_stay_legacy(monkeypatch
     profile = synthetic_profiles()[0]
     analysis = analyze_starting_report(inspect_docx(path), profile, PERIOD, profile.facilities)
     assert state[signature_key] == _signature((analysis, (), False))
-    # A staged non-widget marker proves ordinary no-view reruns do not reseed.
-    state[plans_key]['activity']['local_pending_marker'] = 'preserve ordinary edit'
-    app.session_state[plans_key] = state[plans_key]
+    # Ordinary no-view reruns must not reseed the plans: a staged
+    # operator choice survives the rerun.
+    action = next(r for r in app.radio if r.key and r.key.endswith('_section_activity_action'))
+    action.set_value('Leave this section out').run()
+    assert not app.exception
+    assert app.session_state[plans_key]['activity']['omit'] is True
     app.run()
     assert not app.exception
-    assert app.session_state[plans_key]['activity']['local_pending_marker'] == 'preserve ordinary edit'
+    assert app.session_state[plans_key]['activity']['omit'] is True
 
 
 def test_optional_source_view_ui_saves_real_review_without_logo_choice(sample, monkeypatch):

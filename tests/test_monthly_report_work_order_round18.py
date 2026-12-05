@@ -169,6 +169,17 @@ def test_annual_grid_one_cell_edit_persists_in_word_and_rollover_keeps_history(t
     plans = automatic_section_plans(inspection, analysis, profile=profile, period=PERIOD)
     mapped, _ = build_starting_import(path, inspection, plans.values(),
                                      profile=profile, period=PERIOD)
+    # Work orders are monthly work: the starting report populates
+    # nothing. The reviewed annual grid is carried as the operator's entry.
+    assert not any(b.key == "work_orders" for b in mapped.blocks)
+    from app.monthly_report_import import MappedImport
+    from app.monthly_report_model import ResolvedBlock
+    grid = replace(plans["activity"]["tables"][item.id],
+                   reference=f"docx:{inspection.sha256}:{item.id}")
+    mapped = MappedImport(
+        blocks=(ResolvedBlock("work_orders", "This month", extra_tables=(grid,),
+                              references=(grid.reference,)),),
+        overrides=(), assets=(), mapped_ids=(item.id,))
     draft = imported_draft(profile, PERIOD, "Synthetic Reviewer", mapped)
     block = next(b for b in draft.blocks if b.key == "work_orders")
     table, = block.extra_tables
