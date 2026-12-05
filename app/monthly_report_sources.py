@@ -836,7 +836,8 @@ def _cached_extraction(data, digest, suffix):
     if any(type(page) is not int or not 1 <= page <= len(source.page_texts)
            for name in ("selected_pages", "needs_vision") for page in getattr(source, name)):
         raise ValueError("Invalid source extraction cache page.")
-    for name in ("captions", "client_page_reviews", "client_page_exclusions"):
+    for name in ("captions", "client_page_reviews", "client_page_exclusions",
+                 "client_page_include_overrides"):
         if any(not isinstance(pair, list) or len(pair) != 2 or type(pair[0]) is not int
                or not isinstance(pair[1], str) for pair in record.get(name, [])):
             raise ValueError("Invalid source extraction cache page metadata.")

@@ -25,9 +25,17 @@ from app.monthly_report_model import (
 )
 
 
-MAX_JSON_BYTES = 16 * 1024 * 1024
 from app.monthly_report_size_limits import limit_bytes as _limit_bytes
+
+MAX_JSON_BYTES = _limit_bytes("MSAPO_MAX_JSON_MB", 16)
+# Stored JSON above MAX_JSON_BYTES is gzip-compressed (#1243); reads bound
+# the decompressed size separately so a crafted archive cannot expand
+# without limit.
+MAX_JSON_DECOMPRESSED_BYTES = _limit_bytes("MSAPO_MAX_JSON_DECOMPRESSED_MB", 256)
 MAX_ASSET_BYTES = _limit_bytes("MSAPO_MAX_LIBRARY_ASSET_MB", 30)
+# Operator-chosen original photos (#1243) may exceed the ordinary asset
+# cap up to this bound; only registered originals get the allowance.
+MAX_ORIGINAL_ASSET_BYTES = _limit_bytes("MSAPO_MAX_ORIGINAL_ASSET_MB", 100)
 _KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}\Z")
 _ASSET = re.compile(r"[0-9a-f]{64}\.(?:png|jpg)\Z")
 
@@ -89,10 +97,39 @@ class SnapshotVersion:
 
 
 def _json(value) -> bytes:
-    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
-    if len(encoded) > MAX_JSON_BYTES:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def _store_json_bytes(value) -> bytes:
+    """Encode report metadata for storage, compressing instead of rejecting.
+
+    Metadata above the stored-size cap is gzip-compressed (#1243) so a
+    large report still saves; the encoding stays canonical because _json
+    remains the single serializer (hashes over _json are unaffected).
+    """
+    encoded = _json(value)
+    if len(encoded) <= MAX_JSON_BYTES:
+        return encoded
+    import gzip
+    compressed = gzip.compress(encoded, compresslevel=6, mtime=0)
+    if len(compressed) > MAX_JSON_BYTES:
         raise LibraryError("Report metadata exceeds the storage limit.")
-    return encoded
+    return compressed
+
+
+def _decode_stored_json(raw: bytes):
+    """Decode stored metadata bytes, expanding gzip under a hard bound."""
+    if raw[:2] == b"\x1f\x8b":
+        import zlib
+        inflater = zlib.decompressobj(31)
+        try:
+            decoded = inflater.decompress(raw, MAX_JSON_DECOMPRESSED_BYTES + 1)
+        except zlib.error as exc:
+            raise LibraryError("Saved report data could not be read; existing data was preserved.") from exc
+        if len(decoded) > MAX_JSON_DECOMPRESSED_BYTES or inflater.unconsumed_tail:
+            raise LibraryError("Saved report metadata exceeds the storage limit.")
+        raw = decoded
+    return json.loads(raw)
 
 
 def _now() -> str:
@@ -146,7 +183,7 @@ def _read_with_bytes(path: Path) -> tuple[dict, bytes]:
             raw = source.read(MAX_JSON_BYTES + 1)
         if len(raw) > MAX_JSON_BYTES:
             raise LibraryError("Saved report metadata exceeds the storage limit.")
-        value = json.loads(raw)
+        value = _decode_stored_json(raw)
         if not isinstance(value, dict) or value.get("schema") != 1:
             raise LibraryError("Unsupported report storage schema; existing data was preserved.")
         return value, raw
@@ -400,6 +437,7 @@ def source_from_dict(value: dict) -> ReportSource:
     fields["captions"] = tuple(tuple(v) for v in fields.get("captions", ()))
     fields["client_page_reviews"] = tuple(tuple(v) for v in fields.get("client_page_reviews", ()))
     fields["client_page_exclusions"] = tuple(tuple(v) for v in fields.get("client_page_exclusions", ()))
+    fields["client_page_include_overrides"] = tuple(tuple(v) for v in fields.get("client_page_include_overrides", ()))
     fields["facts"] = tuple(EvidenceFact(**{**f, "tags": tuple(f.get("tags", ())), "flags": tuple(f.get("flags", ()))}) for f in fields.get("facts", ()))
     return ReportSource(**fields)
 
@@ -520,8 +558,8 @@ def save_profile(profile: ReportProfile, *, expected_revision: int, actor: str, 
                                "new_hash": hashlib.sha256(_json(value["profile"])).hexdigest()})
         # Retain whole manifests as well as block versions so profile edits can
         # be restored without reconstructing membership from an audit message.
-        _atomic_write(path / "history" / f'{value["revision"]:08d}.json', _json(value))
-        _atomic_write(manifest, _json(value))
+        _atomic_write(path / "history" / f'{value["revision"]:08d}.json', _store_json_bytes(value))
+        _atomic_write(manifest, _store_json_bytes(value))
         return _state(value)
 
 
@@ -935,7 +973,7 @@ def save_report_setup(profile: ReportProfile, draft: ReportDraft, source: Path, 
         else:
             value.pop("import_source_view", None)
             value.pop("import_source_view_review", None)
-            _atomic_write(path / "imports" / (digest + ".json"), _json(saved_review))
+            _atomic_write(path / "imports" / (digest + ".json"), _store_json_bytes(saved_review))
         # Only first setup seeds standing defaults. A partial report cannot
         # silently change everyone else's org chart or contact matrix.
         if expected_revision == 0:
@@ -955,7 +993,7 @@ def save_report_setup(profile: ReportProfile, draft: ReportDraft, source: Path, 
             payload = {"schema": 1, "draft": asdict(source_draft)}
             if fresh_view is not None:
                 payload["source_view"] = view_record
-            contribution = _json(payload)
+            contribution = _store_json_bytes(payload)
             reference = hashlib.sha256(contribution).hexdigest()
             _atomic_write(path / "imports" / (reference + ".contribution.json"), contribution)
             replay_key = view_key if fresh_view is not None else draft.period.key + ":" + digest
@@ -969,7 +1007,7 @@ def save_report_setup(profile: ReportProfile, draft: ReportDraft, source: Path, 
                                "period": draft.period.key, "intent": review.get("intent", "")})
         if fresh_view is not None:
             value["audit"][-1]["source_view"] = view_record
-        raw = _json(value)
+        raw = _store_json_bytes(value)
         _atomic_write(path / "history" / f'{value["revision"]:08d}.json', raw)
         _atomic_write(manifest, raw)
         return _state(value)
@@ -1191,28 +1229,37 @@ def save_import(contract: str, key: str, blocks: tuple[ResolvedBlock, ...], *,
                                    "old_hash": block_from_dict(old["block"]).fingerprint if old else "", "new_hash": block.fingerprint})
         value["profile"] = asdict(profile)
         value["current"] = sorted(current.items())
-        raw = _json(value)
+        raw = _store_json_bytes(value)
         _atomic_write(path / "history" / f'{value["revision"]:08d}.json', raw)
         _atomic_write(path / "manifest.json", raw)
         return _state(value)
 
 
+def _asset_size_limit(reference: str) -> int:
+    """Ordinary assets stay at the storage cap; a registered
+    operator-chosen original (#1243) may use the original bound."""
+    from app.monthly_report_image_upload import original_asset_allowed
+    return MAX_ORIGINAL_ASSET_BYTES if original_asset_allowed(reference) else MAX_ASSET_BYTES
+
+
 def asset_reference(raw: bytes, extension: str) -> str:
-    if extension not in ("png", "jpg") or not raw or len(raw) > MAX_ASSET_BYTES:
+    reference = hashlib.sha256(raw).hexdigest() + "." + extension
+    if extension not in ("png", "jpg") or not raw or len(raw) > _asset_size_limit(reference):
         raise LibraryError("Only bounded normalized PNG/JPEG assets may enter the library.")
-    return hashlib.sha256(raw).hexdigest() + "." + extension
+    return reference
 
 
 def read_asset(contract: str, key: str, reference: str) -> bytes:
     if not _ASSET.fullmatch(reference):
         raise LibraryError("Invalid asset reference.")
     path = _profile_path(contract, key) / "assets" / reference
+    limit = _asset_size_limit(reference)
     try:
-        if path.stat().st_size > MAX_ASSET_BYTES:
+        if path.stat().st_size > limit:
             raise LibraryError("Asset exceeds the size limit.")
         with path.open("rb") as source:
-            raw = source.read(MAX_ASSET_BYTES + 1)
-        if len(raw) > MAX_ASSET_BYTES:
+            raw = source.read(limit + 1)
+        if len(raw) > limit:
             raise LibraryError("Asset exceeds the size limit.")
     except OSError as exc:
         raise LibraryError("A referenced library asset is unavailable.") from exc
@@ -1260,7 +1307,7 @@ def replace_block(contract: str, key: str, slot: str, block: ResolvedBlock, *, l
         value["audit"].append({"action": "replace", "slot": slot, "actor": actor, "at": version.updated_at,
                                "old_hash": block_from_dict(old_version["block"]).fingerprint if old_version else "",
                                "new_hash": block.fingerprint})
-        raw = _json(value)
+        raw = _store_json_bytes(value)
         _atomic_write(path / "history" / f'{value["revision"]:08d}.json', raw)
         _atomic_write(path / "manifest.json", raw)
         return _state(value)

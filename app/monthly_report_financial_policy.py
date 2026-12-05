@@ -171,7 +171,7 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
     Native artwork callers supply a suitability result only after checking the
     exact original occurrence inventory. This function does not read pixels.
     """
-    from app.monthly_report_content_policy import page_status, page_fingerprint
+    from app.monthly_report_content_policy import page_status, page_fingerprint, page_include_overridden
 
     if (table_pricing or _contains_output_amount(text, destination)
             or any(_contains_output_amount(c, destination) for c in output_captions)):
@@ -199,6 +199,10 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
     reviewed = dict(source.client_page_reviews).get(page) == page_fingerprint(source, page)
     if not reviewed and unreadable:
         return FinancialDecision(False, OUTPUT_UNREADABLE_BLOCK)
-    allowed = status not in ("pricing", "legal", "blank", "signature") and reviewed
+    # Signature/legal/blank pages may be included only through a
+    # deliberate-include receipt on the exact page content (#1245);
+    # pricing never reaches this line (blocked above).
+    allowed = reviewed and (status not in ("pricing", "legal", "blank", "signature")
+                            or page_include_overridden(source, page))
     return FinancialDecision(allowed, "Current non-financial page review." if allowed else
                              "Remove or review the source page before including it.")

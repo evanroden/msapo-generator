@@ -366,6 +366,10 @@ class ReportSource:
     notices: tuple[str, ...] = ()
     client_page_reviews: tuple[tuple[int, str], ...] = ()
     client_page_exclusions: tuple[tuple[int, str], ...] = ()
+    # Deliberate-include receipts for signature/legal/blank pages the
+    # operator chose to include despite detection (#1245). Each receipt is
+    # bound to the exact page fingerprint; pricing is never overridable.
+    client_page_include_overrides: tuple[tuple[int, str], ...] = ()
     facts: tuple[EvidenceFact, ...] = ()
     # Explicit source/site correction, bound to the source revision. Empty
     # preserves all legacy fingerprints; it never implies accepted scope.
