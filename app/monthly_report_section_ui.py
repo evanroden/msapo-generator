@@ -654,6 +654,18 @@ def _approve_plan(plan, p, field, old, plans, blocking, *, quote_price_risk=Fals
         st.caption("Resolve the message above before including this content.")
 
 
+def render_cover_left_behind_notice():
+    """Show a left-behind cover photo once, after the post-Continue rerun.
+
+    The import's Continue handler ends in st.rerun(), which discards a
+    transient st.info. The keep-saved default leaves the incoming cover photo
+    in its original; the operator must see that the saved cover won.
+    """
+    notice = st.session_state.pop("report_cover_left_behind_notice", None)
+    if notice:
+        st.info(notice)
+
+
 def render_pending_cover_selection(draft, assets, contract, period, state):
     """Preview the selected imported cover photograph before committing it.
 
@@ -1689,6 +1701,7 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
 
     from app.monthly_report_start_conflicts import (
         LABELS, image_conflicts, apply_replacements, single_image_merge_refusals, snapshot_guard,
+        cover_photo_left_behind,
     )
     replacement_key = prefix + "_image_replacements"
     incarnation_key = prefix + "_image_conflict_incarnation"
@@ -1774,10 +1787,21 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     todo.append("Compare the different report pages above. Keeping the current page leaves this incoming report unimported.")
             # A single-image collision this review has no control for (the cover
             # photo) refuses at save time otherwise, making Continue a dead click.
+            # With no explicit gallery choice the cover defaults to keep-saved:
+            # the import proceeds and the incoming photo is left behind with a
+            # visible notice instead of blocking. An explicit choice still wins.
+            cover_plan = plans.get("cover", {})
+            left_behind_notice = cover_photo_left_behind(
+                base, incoming_draft, previous, verified=verified,
+                explicit_choice=bool(cover_plan.get("cover_choice_explicit")
+                                     or cover_plan.get("cover_photo_omitted")))
             for slot, refusal in single_image_merge_refusals(
                     base, incoming_draft, previous, verified=verified,
                     handled={conflict.slot for conflict in conflicts}):
-                todo.append(refusal)
+                if slot == "cover_photo" and left_behind_notice:
+                    st.info(left_behind_notice)
+                else:
+                    todo.append(refusal)
         except (ValueError, OSError, RenderBusy) as exc:
             decisions.clear()
             st.session_state[incarnation_key] = uuid4().hex
@@ -1805,6 +1829,22 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 from app.monthly_report_start_replay import merge_starting_drafts
                 if decisions:
                     base = apply_replacements(base, draft, previous, decisions, **_conflict_context(current))
+                # Keep-saved default (owner decision 2 Dec): with no explicit
+                # gallery choice the saved cover wins and the incoming photo is
+                # left behind, so the merge never sees it. The contribution
+                # receipt must forget the cover too, or its replay guard reads
+                # the stripped block as a deliberate leave-out. source_draft
+                # keeps the untouched source record.
+                cover_plan = plans.get("cover", {})
+                left_behind_notice = cover_photo_left_behind(
+                    base, draft, previous, verified=verified,
+                    explicit_choice=bool(cover_plan.get("cover_choice_explicit")
+                                         or cover_plan.get("cover_photo_omitted")))
+                if left_behind_notice:
+                    _without_cover = lambda d: (replace(d, blocks=tuple(b for b in d.blocks if b.key != "cover_photo"))
+                                                if d is not None else None)
+                    draft = _without_cover(draft)
+                    previous = _without_cover(previous)
                 draft = merge_starting_drafts(base, draft, previous, verified=verified)
                 # Existing reviewed logos belong to the selected sites/contract.
                 # A starting report must not replace them with older artwork.
@@ -1892,6 +1932,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 review["section_plans"] = [dict(plan, tables={k: asdict(v) for k, v in plan.get("tables", {}).items()}) for plan in review["section_plans"]]
                 if decisions:
                     review["single_image_replacements"] = dict(decisions)
+                if left_behind_notice:
+                    review["cover_photo_left_behind"] = True
                 if capacity_feed_notice:
                     review["capacity_feed_notice"] = capacity_feed_notice
                 # Persist a pending attempt with the import itself. If the
@@ -1962,6 +2004,11 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     # hide genuine capacity loss. Carry the notice to the
                     # post-save render, which shows it once as a warning.
                     st.session_state["report_capacity_feed_notice"] = capacity_feed_notice
+                if left_behind_notice:
+                    # Same one-shot carry as the capacity notice: the import's
+                    # left-behind cover choice is part of the saved result and
+                    # must survive the post-Continue rerun to stay visible.
+                    st.session_state["report_cover_left_behind_notice"] = left_behind_notice
                 decisions.clear()
                 st.session_state[incarnation_key] = uuid4().hex
                 st.session_state["report_resume_import"] = (contract, profile.key, period.key)
