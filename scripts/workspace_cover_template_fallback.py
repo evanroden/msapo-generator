@@ -132,7 +132,9 @@ def render(base, token, field):
         with ZipFile(original) as package:
             source_media={sha256(package.read(n)).hexdigest() for n in package.namelist() if n.startswith('word/media/')}
 
+        # The edited activity text is monthly work: it stays staged in
+        # the review record and never populates the saved report.
         record['output']={'sha256':sha256(raw).hexdigest(),'bytes':len(raw),
-                          'edited_text_present':EDITED in text,'pricing_absent':'$500' not in xml,
+                          'edited_text_absent':EDITED not in text,'pricing_absent':'$500' not in xml,
                           'unread_source_art_absent':bool(source_media) and source_media.isdisjoint(output_media) and 'AlternateContent' not in xml}
     st.html('<span hidden data-enfra-template-fallback="'+escape(json.dumps(record),quote=True)+'"></span>')

@@ -56,45 +56,65 @@ def build(path, profile=None, known=()):
     return analysis, imported_draft(profile, PERIOD, "Synthetic Editor", mapped), plans
 
 
-def test_current_half_finished_report_keeps_completed_and_undated_work_without_kind_question(tmp_path):
+def force_monthly_selection(path, plans, profile=None):
+    """Rebuild with monthly items force-selected; the hard rule must still
+    keep every monthly block out of the new report."""
+    profile = profile or synthetic_profiles()[0]
+    for plan in plans.values():
+        plan["selected"] = list(plan.get("selected", ())) + [
+            identity for identity in plan.get("monthly_not_carried", ())
+            if identity not in plan.get("selected", ())]
+    inspection = inspect_docx(path)
+    mapped, _ = build_starting_import(path, inspection, plans.values(), profile=profile, period=PERIOD)
+    return imported_draft(profile, PERIOD, "Synthetic Editor", mapped)
+
+
+def test_current_half_finished_report_recognizes_work_without_kind_question(tmp_path):
     path = report_file(tmp_path, activity=("September 2026 pump repair completed.", "Inspected the air handler."), photo=True)
     analysis, draft, plans = build(path)
     assert analysis.site_relation == "same" and analysis.source_period == (2026, 9)
     assert all(plan["approved"] for plan in plans.values())
-    activity = next(b for b in draft.blocks if b.key == "activity_summary")
-    assert "pump repair" in activity.text and "air handler" in activity.text
-    picture = next(b for b in draft.blocks if b.key == "improvements")
-    # Routing a picture is not a claim that its contents were human-reviewed.
-    assert pending_asset_indexes(picture) == (0,)
+    # Current work is recognized as current (no kind question) and recorded,
+    # but monthly work starts fresh: it never populates the new report,
+    # even when a plan force-selects it.
+    assert plans["activity"].get("monthly_not_carried")
+    assert not any(b.key in ("activity_summary", "improvements") for b in draft.blocks)
+    draft = force_monthly_selection(path, plans)
+    assert not any(b.key in ("activity_summary", "improvements") for b in draft.blocks)
+    assert not any("pump repair" in b.text or "air handler" in b.text for b in draft.blocks)
     assert next(b for b in draft.blocks if b.key == "contact_matrix").extra_tables[0].rows
 
 
-def test_earlier_report_rolls_monthly_content_forward_but_keeps_standing_contacts_and_ledger(tmp_path):
+def test_earlier_report_keeps_standing_contacts_and_never_carries_monthly(tmp_path):
     path = report_file(tmp_path, month="July 2026", activity=("July 2026: Repaired the pump.",), photo=True, table=True)
-    analysis, draft, _ = build(path)
+    analysis, draft, plans = build(path)
     assert analysis.source_period == (2026, 7) and analysis.older_items
     assert not any(b.key == "activity_summary" for b in draft.blocks)
-    # Previous-month prose cannot become a claim of work done this month,
-    # but its correctly located picture remains source-linked and unapproved
-    # so that updating an old report does not silently lose a visual.
-    artwork = next(b for b in draft.blocks if b.key == "improvements")
-    assert len(artwork.asset_hashes) == 1
-    assert pending_asset_indexes(artwork) == (0,)
-    assert any(value.startswith(f"docx:{inspect_docx(path).sha256}:")
-               for value in artwork.references)
+    # Standing contacts populate; the monthly picture and work-order ledger
+    # never roll forward, even when force-selected.
     assert next(b for b in draft.blocks if b.key == "contact_matrix").extra_tables[0].rows
-    ledger = next(b for b in draft.blocks if b.key == "work_orders").extra_tables[0]
-    assert ledger.rows == (("July 2026", "4"), ("August 2026", "8"))
+    assert not any(b.key in ("improvements", "work_orders") for b in draft.blocks)
+    draft = force_monthly_selection(path, plans)
+    assert not any(b.key in ("activity_summary", "improvements", "work_orders") for b in draft.blocks)
+    assert not any(b.asset_hashes for b in draft.blocks)
+    # The monthly items stay recorded against the retained original.
+    assert plans["activity"].get("monthly_not_carried")
     assert "July 2026: Repaired the pump." in " ".join(i.text for i in inspect_docx(path).items)
 
 
-def test_stale_cover_does_not_discard_current_work_or_undated_pictures(tmp_path):
+def test_stale_cover_does_not_discard_current_work_recognition(tmp_path):
     path = report_file(tmp_path, month="July 2026", activity=("September 2026 repair completed.", "Undated new work.", "July 2026 old monthly update."), photo=True)
-    analysis, draft, _ = build(path)
+    analysis, draft, plans = build(path)
     assert analysis.current_items and analysis.older_items
-    text = next(b.text for b in draft.blocks if b.key == "activity_summary")
-    assert "September 2026" in text and "Undated new work" in text and "July 2026 old" not in text
-    assert next(b for b in draft.blocks if b.key == "improvements").asset_hashes
+    # Current and undated work is recognized (recorded as monthly content of
+    # the starting report) while July prose is older narrative; neither
+    # populates the new report.
+    recorded = " ".join(plans["activity"].get("texts", {}).values())
+    assert "September 2026" in recorded and "Undated new work" in recorded
+    assert "July 2026 old" not in recorded
+    assert not any(b.key == "activity_summary" for b in draft.blocks)
+    draft = force_monthly_selection(path, plans)
+    assert not any(b.key in ("activity_summary", "improvements") for b in draft.blocks)
 
 
 def test_different_site_from_same_contract_reuses_schema_without_its_contacts_photos_or_work(tmp_path):
@@ -207,14 +227,18 @@ def save_start(app):
     return library.load_imported_draft(profile.contract, profile.key)
 
 
-def test_single_upload_automatically_imports_current_content_and_saves_original(monkeypatch, tmp_path):
+def test_single_upload_imports_standing_content_and_saves_original(monkeypatch, tmp_path):
     path = report_file(tmp_path, activity=("September 2026 finished work",))
     original = path.read_bytes()
     app = start_app(monkeypatch, tmp_path, path)
     assert not any(w.label == "Sites shown in the starting report" for w in app.multiselect)
+    # Monthly work offers no populate choice in the picker.
+    assert not any(w.label == "Include this text from the starting report" for w in app.checkbox)
     draft = save_start(app)
     assert all(s.included for s in draft.sections)
-    assert "finished work" in next(b.text for b in draft.blocks if b.key == "activity_summary")
+    # Standing contacts populate; monthly work starts fresh.
+    assert next(b for b in draft.blocks if b.key == "contact_matrix").extra_tables[0].rows
+    assert not any("finished work" in b.text for b in draft.blocks)
     assert library.imported_original(draft.profile.contract, draft.profile.key).read_bytes() == original
 
 
@@ -234,7 +258,11 @@ def test_unknown_source_site_blocks_start_until_membership_is_confirmed(monkeypa
     selected_site = synthetic_profiles()[0].facilities[0].title
     selector = next(w for w in app.checkbox if w.label == selected_site)
     selector.check().run()
-    assert "current work" in next(b.text for b in save_start(app).blocks if b.key == "activity_summary")
+    draft = save_start(app)
+    # Membership confirmation unlocks standing content; monthly work still
+    # starts fresh and never populates.
+    assert next(b for b in draft.blocks if b.key == "contact_matrix").extra_tables[0].rows
+    assert not any("current work" in b.text for b in draft.blocks)
 
 
 def test_older_report_with_no_standing_content_can_start_blank_and_keep_original(monkeypatch, tmp_path):
@@ -295,10 +323,10 @@ render_section_setup(p.contract, ReportPeriod(2026, 9), "Synthetic Editor", _fie
     assert not app.exception
 
 
-def test_earlier_report_keeps_dated_picture_title_with_its_picture(tmp_path):
+def test_earlier_report_records_dated_picture_title_with_its_picture(tmp_path):
     # A title typed in the same paragraph as its picture is the picture's
-    # caption. Rolling the report forward must not strip the vendor and
-    # report type off a kept picture just because the title carries a date.
+    # caption. The pair stays recorded together against the retained
+    # original; monthly pictures start fresh, so neither populates.
     profile = synthetic_profiles()[0]
     doc = Document()
     doc.add_heading(profile.facilities[0].title, 0)
@@ -318,11 +346,16 @@ def test_earlier_report_keeps_dated_picture_title_with_its_picture(tmp_path):
     title = next(i for i in inspection.items if i.kind == "text" and "Water Treatment" in i.text)
     assert title.id in analysis.older_items
     plans = automatic_section_plans(inspection, analysis)
-    mapped, _ = build_starting_import(path, inspection, plans.values(), profile=profile, period=PERIOD)
-    draft = imported_draft(profile, PERIOD, "Synthetic Editor", mapped)
-    picture = next(b for b in draft.blocks if b.asset_hashes)
-    assert picture.asset_captions == ("Synthetic Vendor — Water Treatment — July 14, 2026",)
-    # Old narrative prose is still left out of the new month.
+    # The dated title stays recorded with its picture in the retained
+    # original; monthly pictures start fresh, so neither populates.
+    activity = plans["activity"]
+    not_carried = activity.get("monthly_not_carried", ())
+    picture = next(i for i in inspection.items if i.kind == "image")
+    assert not_carried.index(title.id) == not_carried.index(picture.id) + 1
+    assert activity["destinations"][title.id] == "improvements"
+    assert activity["texts"][title.id] == "Synthetic Vendor — Water Treatment — July 14, 2026"
+    draft = force_monthly_selection(path, plans, profile)
+    assert not any(b.asset_hashes for b in draft.blocks)
     assert "Repaired the pump" not in " ".join(b.text for b in draft.blocks)
 
 

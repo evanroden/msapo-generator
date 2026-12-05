@@ -221,6 +221,18 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                            else "Include the section containing carried work, or explicitly resolve and remove the item.")
                 checks.append(ReportCheck("follow_up_section", message, True, item.key))
             texts.append((section_key, report_text(item)))
+    from app.monthly_report_structured_uploads import changed_proposal_rows
+    for block in draft.blocks:
+        if block.key != "proposals" or block.source == "Omit":
+            continue
+        if "proposals" in draft.omitted_sections and not any(
+                s.key == "proposals" and s.included for s in draft.sections):
+            continue
+        for _identity, _row in changed_proposal_rows(block):
+            checks.append(ReportCheck(
+                "proposal_row_review",
+                "Confirm this proposal's decision and whether it belongs in this report.",
+                True, "proposals"))
     for block in draft.blocks:
         if block.key in used_block_keys(draft) and block.source != "Omit":
             from app.monthly_report_setup import carried_period
@@ -288,6 +300,18 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                         decision = financial_output_gate(
                             source=source, page=page, profile=draft.profile,
                             destination=block.key, output_captions=page_captions)
+                        from app.monthly_report_source_scope import page_site_conflicts
+                        if 1 <= page <= len(source.page_texts) and page_site_conflicts(
+                                source.page_texts[page - 1], draft.profile):
+                            # A whole-file site correction never overrides a
+                            # page's own site label; warning acknowledgement
+                            # cannot waive a wrong-site page into output.
+                            targets = tuple(picture_target(draft, block, n, source=source, page=page)
+                                            for n in range(len(block.asset_hashes))
+                                            if reference in asset_context(block, n))
+                            checks.append(ReportCheck("source_facility",
+                                f"Page {page} of {source.filename} names a site outside this report's selected sites. Leave that page out or remove its linked content.",
+                                True, block.key, targets))
                         if page not in source.selected_pages or not decision.allowed:
                             from app.monthly_report_mbcx_financial_pages import has_financial_page_review
                             targets = tuple(picture_target(draft, block, n, source=source, page=page)

@@ -18,6 +18,12 @@ MONTHLY_BLOCKS = frozenset({"work_orders", "activity_summary", "improvements", "
                           "vendor_reports", "water_monthly_update", "water_reports", "training_summary", "accounts_receivable", "accounts_receivable_notes"})
 PAGE_BLOCKS = frozenset({"vendor_reports", "water_reports", "mbcx_report"})
 PERIOD_REVIEW_BLOCKS = frozenset({"utility_analysis", "mbcx_status", "equipment_issues", "equipment_issues_evidence"})
+# Monthly (Type 4) content never carries into a new report — hard rule, not
+# a default: work orders, activity summaries, progress pictures, training,
+# subcontractor and chemical reports, quotes and measurement/MBCx data belong
+# to the starting report's month and start fresh, even if selected. Standing
+# (Type 2/3) blocks keep their defaults.
+MONTHLY_CARRYOVER_BLOCKS = MONTHLY_BLOCKS | PERIOD_REVIEW_BLOCKS | {"proposals"}
 DECISIONS = ("Needs review", "Keep in report", "Save for reference", "Exclude from this draft")
 
 
@@ -499,8 +505,12 @@ def _carry_period_content(block: ResolvedBlock, period: ReportPeriod) -> Resolve
                    reviewed_fingerprint="", client_reviewed_fingerprint=""))
 
 
-def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None) -> ReportDraft:
+def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, fresh_proposals: bool = False) -> ReportDraft:
     """Carry a month forward only for the *same* saved contract and site set.
+
+    ``fresh_proposals`` starts Pending & Declined Proposals empty, as a new
+    month's report holds only that month's proposals. Only left-out proposals
+    stay as tombstones so a later import cannot recreate them.
 
     A changed title, confirmed alias or pinned design may be carried forward;
     a reused key with changed membership may not. Validate before the same-month
@@ -526,6 +536,8 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None) -
     draft = canonical_issues(draft)
     from app.monthly_report_followups import seed_followups
     follow_ups = seed_followups(draft)
+    if fresh_proposals:
+        follow_ups = tuple(item for item in follow_ups if item.category != "proposal" or not item.included)
     carried_keys = {"equipment_issues", "proposals"}
     from app.monthly_report_training import new_month_training
     from app.monthly_report_subcontractor_standing import rollover_subcontractor_block
@@ -545,12 +557,12 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None) -
         _carry_period_content(preserve_asset_reviews(b, ResolvedBlock(
                       b.key, "Omit" if b.key in carried_keys and b.source == "Omit" else "This month",
                       photos_per_page=b.photos_per_page,
-                      asset_hashes=b.asset_hashes if b.key in carried_keys else (),
-                      asset_captions=b.asset_captions if b.key in carried_keys else (),
+                      asset_hashes=b.asset_hashes if b.key in carried_keys and not (fresh_proposals and b.key == "proposals") else (),
+                      asset_captions=b.asset_captions if b.key in carried_keys and not (fresh_proposals and b.key == "proposals") else (),
                       references=(tuple(ref for ref in b.references
                                         if not ref.startswith("issue-statement-removed:"))
                                   if b.key == "equipment_issues" else
-                                  b.references if b.key in carried_keys and b.asset_hashes else ()),
+                                  b.references if b.key in carried_keys and b.asset_hashes and not (fresh_proposals and b.key == "proposals") else ()),
                       extra_tables=tuple(cleared(t) for t in b.extra_tables))), draft.period)
         if b.key in MONTHLY_BLOCKS or b.key in carried_keys else _carry_period_content(b, draft.period) for b in draft.blocks)
     # Keep evidence backing carried content at its original date and hash;

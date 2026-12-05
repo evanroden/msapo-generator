@@ -483,6 +483,12 @@ def _initial_draft(state, period, prepared, *, assets=None):
     if assets is not None:
         from app.monthly_report_org_chart_defaults import apply_defaults as apply_chart_defaults
         draft = apply_chart_defaults(draft, assets, initial_profile_state=state)
+        try:
+            from app.monthly_report_reference_visuals import apply_candidates
+            draft = apply_candidates(draft, assets, initial_profile_state=state)
+        except (library.LibraryError, OSError) as exc:
+            st.warning("Saved reference artwork could not be included. Its original is unchanged; "
+                       "review or add the pictures in this report. " + str(exc))
     return draft
 
 
@@ -1276,6 +1282,8 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                 st.session_state[prefix + "_period_editor_refresh"] = True
             with capacity_scope:
                 render_capacity_scope(draft.profile, block)
+                from app.monthly_report_capacity_publication import render_saved_capacity_feed_audit
+                render_saved_capacity_feed_audit(draft.profile, draft.period)
             blocks[spec.key] = block
             continue
         if spec.key in ("contact_matrix", "subcontractor_matrix"):
@@ -1300,6 +1308,19 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
             block = render_capital_master(draft, block, prefix)
         if spec.key in MONTHLY_EDIT_KEYS:
             block = _review_carried_update(block, period, prefix)
+        if spec.key == "proposals":
+            from app.monthly_report_structured_uploads import (
+                changed_proposal_rows, clear_proposal_row_review,
+                prune_proposal_row_reviews,
+            )
+            block = prune_proposal_row_reviews(block)
+            for position, (identity, row) in enumerate(changed_proposal_rows(block)):
+                st.warning(
+                    f"Proposal {identity} changed in a re-uploaded file. "
+                    "Confirm its decision and whether it belongs in this report.")
+                if st.button(f"Confirm proposal {identity} decision",
+                             key=f"{prefix}_proposal_review_{identity}_{position}"):
+                    block = clear_proposal_row_review(block, identity, row)
         blocks[spec.key] = block
     return draft, blocks
 
@@ -1458,6 +1479,8 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     completed_setup = st.session_state.pop("report_setup_done", None)
     from app.monthly_report_capacity_ui import render_pending_feed_notice
     render_pending_feed_notice()
+    from app.monthly_report_section_ui import render_cover_left_behind_notice
+    render_cover_left_behind_notice()
     remembered = last_profile if last_contract == contract else ""
     returning = any(p.key == remembered for p in profiles) and not completed_setup
     suggested_sites = ()
@@ -1621,7 +1644,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             from app.monthly_report_designs import pin
             pinned_profile = pin(profile, latest_master=True)
             try:
-                draft = new_month_draft(prior_draft, period, profile=pinned_profile)
+                draft = new_month_draft(prior_draft, period, profile=pinned_profile, fresh_proposals=True)
             except WorkOrderRolloverError as exc:
                 st.error(f"The previous work-order grid needs review before starting this month: {exc} Your saved reports are unchanged.")
                 return
@@ -1830,8 +1853,9 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                         '<span class="epc-navigation-attention" role="status" aria-live="polite" hidden></span>'
                         '<span class="epc-section-progress" role="status" aria-live="polite">Cover</span>'
                         '<button type="button" class="epc-section-next" disabled>Next</button></span>', unsafe_allow_html=True)
-        from app.monthly_report_section_inclusion import render_section_preferences
-        section_choices = render_section_preferences(draft, prefix, field)
+        from app.monthly_report_section_inclusion import render_section_summary
+        render_section_summary(draft, prefix)
+        section_choices = {}
         with workspace_section("monthly_cover", "Cover"):
             editor_column, preview_column = workspace_columns("monthly_cover")
             with editor_column:
@@ -1893,8 +1917,11 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                 heading = f"{numbered.number}. {title}" if numbered else title
                 st.subheader(heading, anchor="report-section-" + section.key,
                              help=editor_section_heading_help(section.key))
+                from app.monthly_report_section_inclusion import render_section_inclusion
+                section_choices[section.key] = render_section_inclusion(
+                    draft, section, prefix, field)
                 if not section.included:
-                    st.caption("Not included in this report. Its content is kept; check the box to restore it.")
+                    st.caption("Not included in this report. Its content is kept; check the box above to restore it.")
                     continue
                 guidance = editor_section_guidance(section.key)
                 if guidance:
@@ -1934,6 +1961,9 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     from app.monthly_report_issues import apply_issue_action, acknowledge_issue_controls
     draft = apply_issue_action(draft, prefix)
     st.session_state[draft_key] = draft
+    # The editor's current working draft, for tools that export what the
+    # operator is looking at (QA generation) rather than a fixed identity.
+    st.session_state["monthly_current_draft_key"] = draft_key
     from app.monthly_report_followups import acknowledge_followup_controls
     acknowledge_followup_controls(draft, prefix)
     acknowledge_issue_controls(draft, prefix)

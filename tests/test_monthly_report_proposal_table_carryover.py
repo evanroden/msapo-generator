@@ -115,7 +115,19 @@ def imported_proposals(tmp_path):
     analysis = analyze_starting_report(inspection, profile, ReportPeriod(2026, 9), ())
     plans = automatic_section_plans(inspection, analysis)
     assert all(plan["approved"] for plan in plans.values())
+    # Proposals are monthly work: a starting report never populates them.
+    # The September draft below carries the table as reviewed monthly work
+    # (price column stripped), which is how proposal rows enter a report.
     mapped, _ = build_starting_import(path, inspection, plans.values())
+    assert not any(b.key == "proposals" for b in mapped.blocks)
+    from app.monthly_report_import import MappedImport
+    from app.monthly_report_sections import table_without_prices
+    item = next(i for i in inspection.items if i.kind == "table")
+    table, _ = table_without_prices(item)
+    table = replace(table, reference=f"docx:{inspection.sha256}:{item.id}")
+    mapped = MappedImport(
+        blocks=(ResolvedBlock("proposals", "This month", extra_tables=(table,)),),
+        overrides=(), assets=(), mapped_ids=(item.id,))
     draft = imported_draft(profile, ReportPeriod(2026, 9), "Synthetic Reviewer", mapped)
     return path, original, draft
 

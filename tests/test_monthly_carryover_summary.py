@@ -44,24 +44,27 @@ def test_actual_pending_review_is_present_in_optional_summary(tmp_path, monkeypa
     prefix = open_summary(app)
     plans = deepcopy(app.session_state[prefix + "_section_plans"])
     value = summary(app)
-    assert "needs review" in value and "1 editable text selection" in value
+    # Undated monthly work starts fresh: the summary names it, no
+    # reporting-month confirmation is owed for work that cannot populate,
+    # and Continue is not blocked.
+    assert "ready" in value and "1 monthly item not carried over" in value
     assert "synthetic pump" not in value
-    assert continue_button(app).disabled
+    assert not any(choice.label == "This work belongs in September 2026"
+                   for choice in app.checkbox)
+    assert not continue_button(app).disabled
     open_summary(app)
     assert app.session_state[prefix + "_section_plans"] == plans
     assert path.read_bytes() == original
 
 
-def test_actual_confirmation_and_omission_remain_visible_and_match_gate(tmp_path, monkeypatch):
+def test_actual_omission_remains_visible_and_matches_gate(tmp_path, monkeypatch):
     path = report_file(tmp_path, month="July 2026",
                        activity=("Inspected the synthetic pump.",), contact=False)
     original = path.read_bytes()
     app = start_app(monkeypatch, tmp_path, path)
-    next(choice for choice in app.checkbox
-         if choice.label == "This work belongs in September 2026").check().run()
     open_summary(app)
     value = summary(app)
-    assert " · ready · " in value and "1 editable text selection" in value
+    assert " · ready · " in value and "1 monthly item not carried over" in value
     assert not continue_button(app).disabled
     next(choice for choice in app.radio
          if choice.label == "What would you like to do?").set_value("Leave this section out").run()
@@ -73,16 +76,19 @@ def test_actual_confirmation_and_omission_remain_visible_and_match_gate(tmp_path
     assert path.read_bytes() == original
 
 
-def test_actual_accepted_text_table_and_picture_have_separate_counts(tmp_path, monkeypatch):
+def test_actual_monthly_counts_and_standing_counts_are_separate(tmp_path, monkeypatch):
     path = report_file(tmp_path, activity=("September 2026 verified work.",),
-                       table=True, photo=True, contact=False)
+                       table=True, photo=True, contact=True)
     app = start_app(monkeypatch, tmp_path, path)
     open_summary(app)
+    # Monthly text, table and picture are counted as not carried over; the
+    # standing contact table keeps its own editable count.
     value = summary(app)
-    assert "1 editable text selection" in value
-    assert "1 editable table" in value
-    assert "1 source picture selected" in value and " · ready · " in value
+    assert "3 monthly items not carried over" in value and " · ready · " in value
+    assert "editable" not in value and "source picture selected" not in value
     assert "verified work" not in value and "PM count" not in value
+    organization = summary(app, "Organizational Chart")
+    assert "1 editable table" in organization and " · ready · " in organization
     assert not continue_button(app).disabled
 
 
@@ -123,7 +129,7 @@ render_carryover_summary((section,), plans)
     assert "needs review" in value and "1 source picture selected" in value
     assert not app.session_state["plans"]["other"]["approved"]
     next(choice for choice in app.selectbox
-         if choice.label == "Where should this content appear?").set_value("activity").run()
+         if choice.label == "Where should this content appear?").set_value("organization").run()
     assert not app.exception
     value = summary(app, "Other content to check")
     assert " · ready · " in value and "1 source picture selected" in value
@@ -136,20 +142,29 @@ def test_unsupported_drawing_stays_unresolved_without_mutating_plan(tmp_path):
     from docx.oxml import parse_xml
     from app.monthly_report_carryover_summary import carryover_summary
 
-    path = report_file(tmp_path, activity=("September 2026 verified work.",), contact=False)
+    # A standing section's unread drawing stays unresolved: it must be
+    # preserved or replaced, never silently left out. (A monthly section's
+    # drawing is monthly work and defaults out instead.)
+    path = report_file(tmp_path, activity=("September 2026 verified work.",), contact=True)
     document = Document(path)
-    document.add_paragraph()._p.append(parse_xml(
+    org_heading = next(p for p in document.paragraphs if p.text == "1 Organizational Chart")
+    drawing = parse_xml(
+        '<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:r><w:t>placeholder</w:t></w:r></w:p>')
+    org_heading._p.addnext(drawing)
+    from docx.text.paragraph import Paragraph
+    Paragraph(drawing, document)._p.append(parse_xml(
         '<w:txbxContent xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
         '<w:p><w:r><w:t>Synthetic layout label</w:t></w:r></w:p></w:txbxContent>'))
     document.save(path)
     inspection = inspect_docx(path)
     plans = automatic_section_plans(
         inspection, analyze_starting_report(inspection, synthetic_profiles()[0], PERIOD))
-    section = next(section for section in section_reviews(inspection) if section.key == "activity")
+    section = next(section for section in section_reviews(inspection) if section.key == "organization")
     original = deepcopy(plans)
-    value = carryover_summary(section, plans["activity"])
+    value = carryover_summary(section, plans["organization"])
     assert value.startswith("needs review") and "1 unsupported item unresolved" in value
-    assert "1 editable text selection" in value and "page selected" not in value
+    assert "1 editable table" in value and "page selected" not in value
     assert plans == original
 
 
@@ -186,27 +201,45 @@ def test_no_cover_photo_wins_over_staged_replacement(tmp_path):
 def test_replacement_summary_matches_builder_superseding_only_the_picture(tmp_path):
     from app.monthly_report_carryover_summary import carryover_summary
 
-    path = report_file(tmp_path, activity=("September 2026 verified work.",), photo=True, contact=False)
+    # Standing content: a named replacement supersedes the source picture
+    # for its slot only; the section's table still populates.
+    from docx import Document
+    from docx.shared import Inches
+    profile = synthetic_profiles()[0]
+    doc = Document()
+    doc.add_heading(profile.facilities[0].title, 0)
+    doc.add_paragraph("Monthly Report · September 2026")
+    doc.add_heading("1 Organizational Chart", 1)
+    grid = doc.add_table(rows=2, cols=2)
+    for row, values in zip(grid.rows, (("Role", "Name"), ("Site lead", "Synthetic Contact"))):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    data = BytesIO()
+    Image.new("RGB", (400, 300), "navy").save(data, "PNG")
+    doc.add_picture(BytesIO(data.getvalue()), width=Inches(4))
+    path = tmp_path / "org-replacement.docx"
+    doc.save(path)
     original = path.read_bytes()
     inspection = inspect_docx(path)
-    section = next(section for section in section_reviews(inspection) if section.key == "activity")
+    section = next(section for section in section_reviews(inspection) if section.key == "organization")
     picture = next(item for item in section.items if item.kind == "image")
-    text = next(item for item in section.items if item.kind == "text")
+    table = next(item for item in section.items if item.kind == "table")
     data = BytesIO()
     Image.new("RGB", (400, 300), "green").save(data, "PNG")
     replacement = ReportImage(data.getvalue(), "png", 400, 300)
-    plan = {"key": "activity", "target": "activity", "approved": True,
-            "selected": [text.id, picture.id],
-            "destinations": {picture.id: "org_chart"},
+    plan = {"key": "organization", "target": "organization", "approved": True,
+            "selected": [table.id, picture.id],
+            "destinations": {picture.id: "org_chart", table.id: "contact_matrix"},
             "new_assets": [("org_chart", replacement)]}
     before = deepcopy(plan)
     value = carryover_summary(section, plan)
     mapped, _ = build_section_import(path, inspection, [plan])
     chart = next(block for block in mapped.blocks if block.key == "org_chart")
     assert len(chart.asset_hashes) == 1 and dict(mapped.assets)[chart.asset_hashes[0]] == replacement.data
-    assert any("verified work" in block.text for block in mapped.blocks)
+    contact = next(block for block in mapped.blocks if block.key == "contact_matrix")
+    assert contact.extra_tables and contact.extra_tables[0].rows
     assert "1 replacement picture selected" in value
-    assert "source picture selected" not in value and "1 editable text selection" in value
+    assert "source picture selected" not in value and "1 editable table" in value
     assert plan == before and path.read_bytes() == original
 
 
@@ -256,7 +289,7 @@ def test_stale_page_assets_are_not_reported_after_complete_page_mode_is_off(tmp_
     assert plan == before and plan["preserved_assets"]
 
 
-def test_multiple_added_photos_do_not_hide_kept_source_picture(tmp_path):
+def test_monthly_photos_and_additions_never_populate(tmp_path):
     from app.monthly_report_carryover_summary import carryover_summary
 
     path = report_file(tmp_path, photo=True, contact=False)
@@ -268,14 +301,17 @@ def test_multiple_added_photos_do_not_hide_kept_source_picture(tmp_path):
         data = BytesIO()
         Image.new("RGB", (400, 300), color).save(data, "PNG")
         additions.append(("improvements", ReportImage(data.getvalue(), "png", 400, 300)))
+    # Even a hand-built plan that selects the source picture and adds
+    # replacements cannot make monthly pictures populate: they start fresh.
     plan = {"key": "activity", "target": "activity", "approved": True,
             "selected": [source.id], "destinations": {source.id: "improvements"},
+            "monthly_not_carried": [source.id],
             "new_assets": additions}
     value = carryover_summary(section, plan)
     mapped, _ = build_section_import(path, inspection, [plan])
-    photos = next(block for block in mapped.blocks if block.key == "improvements")
-    assert len(photos.asset_hashes) == 3
-    assert "1 source picture selected" in value and "2 replacement pictures selected" in value
+    assert not any(block.key == "improvements" for block in mapped.blocks)
+    assert "monthly item not carried over" in value
+    assert "replacement picture" not in value
 
 
 def test_omitted_section_overrides_retained_selections_and_approval_is_not_inferred(tmp_path):

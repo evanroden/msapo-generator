@@ -174,6 +174,12 @@ def test_four_choices_retire_after_revision_source_change_or_upload_removal(comb
             if label != 'Starting report':
                 return real(label, *args, **kwargs)
             if state['raw'] is None:
+                # A user removing the upload fires the uploader's on_change in
+                # the real app; this mock bypasses the widget, so record that
+                # explicit choice the way the callback would.
+                for key in tuple(ui.st.session_state):
+                    if key.endswith('_stage'):
+                        ui.st.session_state[key[:-6] + '_uploader_user_changed'] = True
                 return None
             result = BytesIO(state['raw'])
             result.name, result.size = 'same-filename.docx', len(result.getvalue())
@@ -317,7 +323,13 @@ def test_real_native_table_contact_edit_survives_three_replacements_and_generate
     route(app)
     initial = save_start(app)
     manual = 'TEST ONLY - retained manual September inspection.'
-    initial = replace(initial, blocks=tuple(replace(b, text=manual) if b.key == 'activity_summary' else b for b in initial.blocks))
+    # Monthly activity starts fresh at import; manual September work is
+    # added in the editor and saved in the snapshot.
+    from app.monthly_report_model import ResolvedBlock
+    blocks = tuple(replace(b, text=manual) if b.key == 'activity_summary' else b for b in initial.blocks)
+    if not any(b.key == 'activity_summary' for b in blocks):
+        blocks = (*blocks, ResolvedBlock('activity_summary', 'This month', text=manual))
+    initial = replace(initial, blocks=blocks)
     library.save_snapshot(initial, expected_revision=0, entered_editor='Synthetic Reviewer')
     real = ui.st.file_uploader
     def upload(label, *args, **kwargs):

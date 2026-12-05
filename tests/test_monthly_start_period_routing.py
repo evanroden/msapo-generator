@@ -26,8 +26,12 @@ def test_explicit_utility_block_is_not_outside_period_analysis():
     assert source.id in result.uncertain_items
     assert source.id in result.period_review_items
     plan = automatic_section_plans(doc, result)['scorecards']
-    assert source.id in plan['selected']
-    assert not plan['approved']
+    # Monthly utility prose starts fresh: retained for review in the
+    # picker, never selected to populate.
+    assert source.id in plan['monthly_not_carried']
+    assert source.id in plan['period_review_items']
+    assert plan['review_required']
+    assert source.id not in plan['selected']
 
 
 def test_empty_slot_monthly_caption_requires_review_via_section_fallback():
@@ -37,7 +41,10 @@ def test_empty_slot_monthly_caption_requires_review_via_section_fallback():
     assert source.id in result.period_review_items
     plan = automatic_section_plans(doc, result)['activity']
     assert plan['destinations'][source.id] == 'activity_summary'
-    assert not plan['approved']
+    # Monthly captions start fresh but stay reachable for review.
+    assert source.id in plan['monthly_not_carried']
+    assert plan['review_required']
+    assert source.id not in plan['selected']
 
 
 def test_dated_old_empty_slot_prose_is_not_current_month_work():
@@ -74,8 +81,11 @@ def test_dated_utility_reference_is_retained_for_review_not_silently_dropped():
     assert source.id not in result.older_items
     assert source.id in result.period_review_items
     plan = automatic_section_plans(doc, result)['scorecards']
-    assert source.id in plan['selected']
-    assert not plan['approved']
+    # Retained for review in the picker; monthly content never populates.
+    assert source.id in plan['monthly_not_carried']
+    assert plan['texts'][source.id] == source.text
+    assert plan['review_required']
+    assert source.id not in plan['selected']
 
 
 def test_section_heading_is_not_undated_monthly_work():

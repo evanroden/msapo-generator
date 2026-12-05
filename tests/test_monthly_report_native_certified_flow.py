@@ -191,6 +191,11 @@ def flow_case(tmp_path, monkeypatch, *, mutate_source=None):
                      for item in inspection.items if item.kind == "table" and item.section == section)
 
     notes = tuple(source_ref(item) for item in inspection.items if item.note == "footnote:1")
+    # flow_case models a current carried draft whose proposal tables stay
+    # bound to their source positions (the rollover path). The monthly
+    # hard rule governs starting-report import population; writer
+    # certification of a carried draft still requires the exact native
+    # table flow, labels and footnote included.
     current = {
         "utility_analysis": ResolvedBlock("utility_analysis", "This month", text="\n\n".join((
             UTILITY_CURRENT, CAPACITY_TITLE, "Historical context: " + CAPACITY_INTRO,
@@ -203,7 +208,10 @@ def flow_case(tmp_path, monkeypatch, *, mutate_source=None):
             TRAINING_CURRENT, TRAINING_TITLE, TRAINING_SCOPE)), extra_tables=tables("training")),
     }
     draft = replace(draft, blocks=tuple(block for block in draft.blocks if block.key not in current)
-                    + tuple(current.values()))
+                    + tuple(current.values()),
+                    sections=tuple(replace(s, included=True)
+                                   if s.key in ("scorecards", "proposals", "training") else s
+                                   for s in draft.sections))
     return path, draft, loader, view
 
 

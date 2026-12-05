@@ -61,7 +61,10 @@ render_section_setup(profile.contract, period, 'Synthetic Operator', _field, sta
     assert not [b.key for b in loaded.blocks if b.key.startswith("divider_") and b.asset_hashes]
     after = {b.key: b for b in loaded.blocks if b.key.startswith("cover")}
     assert all(after.get(key) == block for key, block in before.items()), "saved cover design must be untouched"
-    assert "Synthetic completed inspection." in next(b.text for b in loaded.blocks if b.key == "activity_summary")
+    # Monthly activity work starts fresh; content-only import carries the
+    # standing cover photo, not last month's completed inspection.
+    assert not any(b.key == "activity_summary" and "Synthetic completed inspection." in b.text
+                   for b in loaded.blocks)
 
 
 def test_pinned_design_still_imports_through_the_source_view(sample, monkeypatch):

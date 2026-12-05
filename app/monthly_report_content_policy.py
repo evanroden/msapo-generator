@@ -384,7 +384,34 @@ def schema_price_columns(columns, rows, *, kinds=()):
     return tuple(excluded)
 
 
-def table_has_pricing(columns, rows, *, work_orders=False):
+def table_has_pricing(columns, rows, *, work_orders=False, destination=None):
+    """Check client tables; an explicit AR destination identifies bare financial headings.
+
+    The destination must be the current output block, not the source label.
+    Default behavior remains unchanged for existing non-AR callers.
+    """
+    if destination:
+        from app.monthly_report_financial_policy import _is_receivable_locator
+        if _is_receivable_locator(destination):
+            headings = tuple(" ".join(str(c).casefold().split())
+                             for c in logical_table_columns(columns))
+            # AR is a status-only view. These exact headers describe money in
+            # this destination even without an invoice or currency heading.
+            # Do not reinterpret explicitly technical headings or status counts.
+            monetary = {
+                "balance", "balance due", "outstanding balance", "open balance",
+                "unpaid balance", "remaining balance", "aged balance",
+                "current balance", "current", "total", "grand total",
+                "payment", "payments", "payment amount", "amount paid",
+                "credit", "credits", "credit amount", "aged total", "aging total",
+            }
+            indexes = (i for i, title in enumerate(headings)
+                       if title in monetary or re.fullmatch(
+                           r"\d+\s*[-–]\s*\d+(?:\s*days?)?|\d+\s*\+(?:\s*days?)?",
+                           title))
+            if any(i < len(row) and re.search(r"\d", row[i])
+                   for i in indexes for row in rows):
+                return True
     if ambiguous_price_columns(columns, rows) and any(any(str(cell).strip() for cell in row) for row in rows):
         return True
     if any(contains_price("\t".join(row)) for row in rows):
@@ -486,6 +513,12 @@ def page_status(text, *, unreadable=False):
     if sum(term in normalized for term in _LEGAL_TERMS) >= 2:
         return "legal", "Contract/legal terms — leave out of the monthly report"
     words = re.findall(r"[A-Za-z]+", text)
+    # Glyph junk (stray ligature letters such as "fi") and footer-only text
+    # such as "Page 3 of 7" carry no report content: treat them as blank.
+    footer_free = re.sub(r"\b(?:page|pg)\s*\d+(?:\s*(?:of|/)\s*\d+)?\b", " ", text, flags=re.I)
+    if not re.search(r"\d", footer_free) and all(
+            w.casefold() in {"fi", "fl", "ff", "ffi", "ffl", "st"} for w in re.findall(r"[A-Za-z]+", footer_free)):
+        words = []
     if not words:
         return ("review", "Image or unreadable page — inspect before including") if unreadable else ("blank", "No report content found")
     if len(words) < 35 and re.search(r"\b(?:signature|signed by|authorized by|accepted by|approved by)\b", normalized) and not re.search(r"\b(?:work|repair|inspected|finding|result|equipment|service performed)\b", normalized):
@@ -501,8 +534,17 @@ def page_fingerprint(source, page):
 
 def page_allowed(source, page, *, profile=None, destination=None, output_captions=()):
     from app.monthly_report_financial_policy import financial_output_gate
-    return financial_output_gate(source=source, page=page, profile=profile,
-                                 destination=destination, output_captions=output_captions).allowed
+    if not financial_output_gate(source=source, page=page, profile=profile,
+                                 destination=destination, output_captions=output_captions).allowed:
+        return False
+    # A page naming a site outside the report scope keeps its site gate even
+    # after a whole-file facility correction; the financial gate above has
+    # already established that the page index is valid.
+    if profile is not None:
+        from app.monthly_report_source_scope import page_site_conflicts
+        if page_site_conflicts(source.page_texts[page - 1], profile):
+            return False
+    return True
 
 
 def suggested_pages(source):

@@ -117,10 +117,13 @@ def test_public_txt_import_save_reopen_and_word_keep_rows_scope_and_history(prof
     assert capacity.load_capacity(profile.contract, 1) == state
     block = capacity.capacity_block(profile, state)
     assert block.extra_tables[0].columns == COLUMNS
-    assert block.extra_tables[0].rows == (NORTH,)
+    assert block.extra_tables[0].rows == (NORTH, SOUTH)
+    assert block.extra_tables[0].bold_rows == ((0, NORTH),)
     south_profile = replace(profile, key="south", title="South Hospital",
                             facilities=(Facility("south", "South Hospital"),))
-    assert capacity.capacity_block(south_profile, state).extra_tables[0].rows == (SOUTH,)
+    south_block = capacity.capacity_block(south_profile, state)
+    assert south_block.extra_tables[0].rows == (NORTH, SOUTH)
+    assert south_block.extra_tables[0].bold_rows == ((1, SOUTH),)
     assert capacity.capacity_block(replace(profile, contract="Other Synthetic Contract")) is None
 
     section = next(section for section in default_sections() if section.key == "scorecards")
@@ -132,7 +135,7 @@ def test_public_txt_import_save_reopen_and_word_keep_rows_scope_and_history(prof
     word_rows = [tuple(cell.text for cell in row.cells) for table in document.tables for row in table.rows]
     assert COLUMNS in word_rows
     assert word_rows.count(NORTH) == 1
-    assert SOUTH not in word_rows
+    assert word_rows.count(SOUTH) == 1
 
     corrected = capacity.inspect_capacity(profile, "synthetic-correction.txt", raw.replace(b"40000", b"42000"))
     save(profile, corrected.tables, revision=1)

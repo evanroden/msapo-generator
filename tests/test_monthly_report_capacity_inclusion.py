@@ -109,7 +109,11 @@ def test_reopened_omission_and_site_switch_do_not_share_toggle_state(profile):
     assert not app.exception
     assert _toggle(app).value
     assert app.session_state["test_draft"].blocks[0] == south_block
-    assert all(row[0] == "SH" for row in south_block.extra_tables[0].rows)
+    assert {row[0] for row in south_block.extra_tables[0].rows} == {"NH", "SH"}
+    assert south_block.extra_tables[0].bold_rows == (
+        (2, south_block.extra_tables[0].rows[2]),
+        (3, south_block.extra_tables[0].rows[3]),
+    )
 
 
 def test_native_toggle_keeps_same_event_edit_and_restores_table(profile):

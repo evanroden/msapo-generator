@@ -86,7 +86,13 @@ def test_cancel_discards_only_saved_original_review_choices_and_reopens_cleanly(
     assert cancel is not None, "Discard must not require committing the entire saved-original review"
     cancel.click().run()
     assert not app.exception
-    assert not any(key.startswith(scope) for key in app.session_state.filtered_state)
+    # Review choices are discarded. AppTest preserves mounted widget
+    # values by key (the live browser cleans unmounted widget state up),
+    # so a monthly card's action widget key may linger with its default;
+    # the plans and every staged choice must be gone.
+    assert plans_key not in app.session_state.filtered_state
+    assert not any(key.startswith(scope) and not key.endswith("_action")
+                   for key in app.session_state.filtered_state)
     assert current(app) == before
     next(b for b in app.button if b.label == "Open the saved original for section review").click().run()
     assert not app.exception

@@ -55,7 +55,7 @@ def _caption_renewal(before,current,contents,target,changes):
     if not changed:return None
     from app.monthly_report_page_captions import synchronize_source_captions
     from app.monthly_report_asset_review import refresh_asset_source_context
-    blocks,_=synchronize_source_captions({b.key:b for b in before.blocks},before.sources,current.sources)
+    blocks,_=synchronize_source_captions({b.key:b for b in before.blocks},before.sources,current.sources,profile=before.profile)
     blocks={key:refresh_asset_source_context(b,current.sources) for key,b in blocks.items()}
     old,index,source=resolve_target(before,target)
     block=blocks.get(old.key);source=next((s for s in current.sources if s.id==source.id),None)

@@ -153,7 +153,9 @@ def test_word_partial_service_update_keeps_stable_titles_and_other_services(prof
     report = capacity.capacity_block(profile, reloaded)
     assert sorted(row for table in report.extra_tables for row in table.rows) == [
         ("Chilled water", "NH", "1250", "1650"),
+        ("Chilled water", "SH", "800", "1000"),
         ("Steam", "NH", "40000", "50000"),
+        ("Steam", "SH", "20000", "24000"),
     ]
     sections = tuple(section for section in default_sections() if section.key == "scorecards")
     draft = ReportDraft(profile, ReportPeriod(2026, 10), "Synthetic Reviewer", sections, (report,))
@@ -161,7 +163,9 @@ def test_word_partial_service_update_keeps_stable_titles_and_other_services(prof
     assert sorted(tuple(cell.text for cell in row.cells)
                   for table in document.tables for row in table.rows[1:]) == [
         ("Chilled water", "NH", "1250", "1650"),
+        ("Chilled water", "SH", "800", "1000"),
         ("Steam", "NH", "40000", "50000"),
+        ("Steam", "SH", "20000", "24000"),
     ]
     assert all(tuple(cell.text for cell in table.rows[0].cells) == ("Source table", *GENERIC)
                for table in document.tables)

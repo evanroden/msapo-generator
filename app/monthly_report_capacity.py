@@ -14,7 +14,15 @@ import re
 import pymupdf as fitz
 
 from app import monthly_report_directory as directory, monthly_report_library as library, monthly_report_sources as sources
-from app.monthly_report_model import Facility, ReportDraft, ReportProfile, ReportSource, ReportTable, ResolvedBlock
+from app.monthly_report_model import (
+    EmphasizedTable,
+    Facility,
+    ReportDraft,
+    ReportProfile,
+    ReportSource,
+    ReportTable,
+    ResolvedBlock,
+)
 from app.monthly_report_sources import SourceContent, SourceTable, ingest, source_bytes
 from app.monthly_report_upload_limits import source_size_error
 
@@ -29,6 +37,7 @@ _THERMAL = re.compile(r"\b(capacit\w*|thermal|steam|chilled|cooling|heating|dema
 _MEASURE = re.compile(r"\b(capacit\w*|demand|required|available|requirements?|quantity|tons?|tonnage|btu|mbh|lbs?)\b", re.I)
 _DIMENSION = re.compile(r"\b(type|service|category|name|label|identifier|id|tag|units)\b", re.I)
 _VALUE = re.compile(r"[$(+\-\u2212]?\s*\d")
+_CAPITAL_RENEWAL = re.compile(r"\b(?:priority\s+)?capital\s+renewal\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -192,13 +201,30 @@ def _two_level_header(columns, rows, site_column, suffix):
     return tuple(result), rows[1:]
 
 
+def _thermal_content(title, columns, rows):
+    """Whether an observed table contains thermal-capacity evidence.
+
+    A table's destination alone is never thermal evidence.  Both the ordinary
+    uploader and accepted Starting Report promotion use this exact semantic
+    gate before a table can enter the reusable contract store.
+    """
+    values = (str(title), *(str(column) for column in columns),
+              *(" ".join(str(cell) for cell in row) for row in rows[:20]))
+    return bool(rows and not _CAPITAL_RENEWAL.search(str(title))
+                and _THERMAL.search(" ".join(values)))
+
+
 def _candidate(table, source, page, facilities, context=""):
+    # A capital recommendation can mention a steam valve or chiller.  That
+    # does not turn its native Section 9 table into a thermal measurement;
+    # importing it here would create a contract-wide capacity record from the
+    # wrong report block.  Keep it solely in Capital Renewal's own importer.
     records = _table_records(table)
     # Workbooks often start with a report title/date above the real headings.
     header = _header_row(records)
     columns = tuple(str(c).strip() for c in records[header])
     rows = tuple(tuple(str(c).strip() for c in row) for row in records[header + 1:] if any(str(c).strip() for c in row))
-    if not rows or not _THERMAL.search(" ".join((table.name, *columns, *(" ".join(row) for row in rows[:20])))):
+    if not _thermal_content(table.name, columns, rows):
         return None
     width = max(len(columns), max(map(len, rows), default=0))
     columns += ("",) * (width - len(columns))
@@ -265,7 +291,7 @@ def _matched_import_tables(entries, source, facilities):
     return tuple(table for table in matched if table.rows), unmatched
 
 
-def first_fill_from_import(profile, entries, source, *, actor):
+def first_fill_from_import(profile, entries, source, *, actor, source_path=None):
     """First-fill the reusable store from accepted import tables.
 
     Returns (saved state or None, unmatched-row count). Only rows matched to a
@@ -278,6 +304,16 @@ def first_fill_from_import(profile, entries, source, *, actor):
     first_fill = first_fill_tables(current, matched)
     if not first_fill:
         return None, unmatched
+    if source_path is not None:
+        # The immutable Starting Report receipt exists only after its report
+        # save succeeds.  Link that verified original into the ordinary
+        # capacity source location before ``save_capacity`` revalidates it;
+        # this is a streamed, digest-checked copy into the shared object pool.
+        from app.monthly_report_objects import store_file
+        source_path = Path(source_path)
+        if not source_path.is_file():
+            raise ValueError("The accepted Starting Report original is unavailable for reusable capacity.")
+        store_file(sources._path(profile, source.sha256, source.suffix), source_path)
     saved = save_capacity(profile, first_fill,
                           expected_revision=current.revision if current else 0,
                           actor=actor,
@@ -308,7 +344,7 @@ def preview_first_fill(profile, entries, source):
     return preview, unmatched
 
 
-def publish_first_fill_after_save(profile, entries, source, *, actor, save):
+def publish_first_fill_after_save(profile, entries, source, *, actor, save, source_path=None):
     """Save the accepted import first; only its success may publish the store.
 
     save() runs the durable report save; its rejection (digest mismatch,
@@ -321,10 +357,36 @@ def publish_first_fill_after_save(profile, entries, source, *, actor, save):
     """
     save()
     try:
-        saved, unmatched = first_fill_from_import(profile, entries, source, actor=actor)
+        # The Starting Report original is created by ``save``.  Resolving its
+        # path afterwards makes a rejected report incapable of publishing a
+        # reusable capacity source, while ordinary callers can still provide
+        # an already-staged path directly.
+        accepted_source = source_path() if callable(source_path) else source_path
+        saved, unmatched = first_fill_from_import(
+            profile, entries, source, actor=actor, source_path=accepted_source)
         return saved, unmatched, None
     except (ValueError, OSError, library.RevisionConflict) as exc:
         return None, 0, str(exc)
+
+
+def native_table_scopes(inspection):
+    """Return source item number and witnessed preceding heading for each table.
+
+    Both the ordinary capacity picker and Starting Report review use this
+    same inspection ordering. A document hash plus this item number identifies
+    the actual table; a similar site/schema in another table does not.
+    """
+    result, headings = {}, []
+    for number, item in enumerate(inspection.items, 1):
+        if item.kind == "table" and item.rows:
+            if len(item.rows) > 1:
+                if item.id in result:
+                    raise ValueError("The source table identity is ambiguous; review the original again.")
+                result[item.id] = (number, " / ".join(headings[-2:]) or f"Page {number}")
+            headings = []
+        elif item.text and item.text.strip() and len(item.text) < 250:
+            headings.append(item.text.strip())
+    return result
 
 
 def _docx_tables(profile, source):
@@ -340,19 +402,15 @@ def _docx_tables(profile, source):
         inspected = inspect_docx(_existing_original_path(profile, source.sha256, source.suffix))
     except (ImportError, OSError, ValueError):
         return ()
-    found, headings = [], []
-    for number, item in enumerate(inspected.items, 1):
-        if item.kind == "table" and item.rows:
-            rows = tuple(tuple(" ".join(str(cell).split()) for cell in row) for row in item.rows)
-            if len(rows) > 1:
-                title = " / ".join(headings[-2:]) or f"Page {number}"
-                flat = "\n".join("\t".join(row) for row in rows)
-                found.append((number, SourceTable(title, rows[0], rows[1:]), "\n".join((*headings[-2:], flat))))
-            # A preceding service/site must not become part of the next
-            # table's identity or make its site ambiguous on a partial update.
-            headings = []
-        elif item.text and item.text.strip() and len(item.text) < 250:
-            headings.append(item.text.strip())
+    found = []
+    scopes = native_table_scopes(inspected)
+    for item in inspected.items:
+        if item.id not in scopes:
+            continue
+        number, title = scopes[item.id]
+        rows = tuple(tuple(" ".join(str(cell).split()) for cell in row) for row in item.rows)
+        flat = "\n".join("\t".join(row) for row in rows)
+        found.append((number, SourceTable(title, rows[0], rows[1:]), title + "\n" + flat))
     return tuple(found)
 
 
@@ -771,6 +829,96 @@ def first_fill_tables(current, incoming):
     return tuple(additions)
 
 
+def persist_reference_capacity(draft, *, source_path, source_sha, source_filename,
+                               expected_revision):
+    """Save accepted Starting Report capacity rows as first-fill contract data.
+
+    The normal capacity editor remains the only route that can correct an
+    established measurement. A Starting Report may seed previously missing,
+    site-keyed rows after its own import has accepted each native table. This
+    function deliberately derives its rows from that accepted draft rather
+    than reparsing the complete DOCX, which keeps large uploaded reports on
+    disk and avoids promoting an unselected table.
+    """
+    if (not isinstance(source_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", source_sha)
+            or type(expected_revision) is not int or expected_revision < 0):
+        raise ValueError("Reference capacity needs a verified source and current revision.")
+    if source_path is None:
+        raise ValueError("Reference capacity needs the accepted Word original.")
+    source_path = Path(source_path)
+    if (not source_path.is_file() or Path(source_filename).name != source_filename
+            or Path(source_filename).suffix.casefold() != ".docx"):
+        raise ValueError("Reference capacity needs the accepted Word original.")
+    blocks = [block for block in draft.blocks if block.key == "thermal_capacity"]
+    if not blocks:
+        return None
+    if len(blocks) != 1:
+        raise ValueError("Reference capacity table identity is ambiguous.")
+    block = blocks[0]
+    if block.source == "Omit":
+        return None
+    prefix = "docx:" + source_sha + ":"
+    if not block.extra_tables:
+        return None
+    if (any(not table.reference.startswith(prefix) for table in block.extra_tables)
+            or any(table.reference not in block.references for table in block.extra_tables)):
+        raise ValueError("Capacity rows must belong to the accepted reference source.")
+    from app.monthly_report_import import inspect_docx
+    inspection = inspect_docx(source_path)
+    if inspection.sha256 != source_sha:
+        raise ValueError("The accepted reference source changed; reusable capacity was not updated.")
+    scopes = native_table_scopes(inspection)
+    facilities = contract_facilities(draft.profile)
+    prepared = []
+    from app.monthly_report_content_policy import table_has_pricing
+    for number, table in enumerate(block.extra_tables, 1):
+        item_id = table.reference[len(prefix):]
+        if item_id not in scopes:
+            raise ValueError("Capacity rows must reference a verified native source table.")
+        item_number, title = scopes[item_id]
+        if (not table.columns or not table.rows
+                or table_has_pricing(table.columns, table.rows)):
+            raise ValueError("Reference capacity tables need nonfinancial columns and rows.")
+        # The review plan can route every scorecard table to this block.  A
+        # utility/consumption table is still retained in the report, but it
+        # has no thermal evidence and must never become shared capacity.
+        if not _thermal_content(title, table.columns, table.rows):
+            continue
+        site_columns = [index for index, heading in enumerate(table.columns) if _SITE.search(heading)]
+        if len(site_columns) != 1:
+            raise ValueError("Reference capacity tables need one named facility column.")
+        site_column = site_columns[0]
+        sites = tuple(match_site(row[site_column], facilities) if len(row) > site_column else ""
+                      for row in table.rows)
+        if not all(sites):
+            raise ValueError("Match each reference capacity row to a site in this contract before saving.")
+        identity = _digest((source_sha, "starting-reference-capacity", number,
+                            table.columns, table.rows))
+        prepared.append(CapacityTable(
+            identity, title, table.columns, table.rows, sites, source_sha,
+            source_filename, ".docx", item_number, site_column,
+        ))
+    current = load_capacity(draft.profile.contract)
+    if expected_revision != (current.revision if current else 0):
+        raise library.RevisionConflict(
+            "Someone updated this contract's capacity data. Reload the shared version and review your update again.")
+    additions = first_fill_tables(current, tuple(prepared))
+    if not additions:
+        return current
+    # `save_capacity` validates and reads the immutable source by this exact
+    # digest. Store it through the shared object pool in a streaming copy, so
+    # accepting a large Starting Report does not make a second full byte copy
+    # in memory.
+    from app.monthly_report_objects import store_file
+    target = sources._path(draft.profile, source_sha, ".docx")
+    store_file(target, source_path)
+    return save_capacity(
+        draft.profile, additions, expected_revision=expected_revision,
+        actor=draft.prepared_by,
+        reviewed_fingerprint=review_fingerprint(additions), mode="merge",
+    )
+
+
 def save_capacity(profile, tables, *, expected_revision, actor, reviewed_fingerprint, mode="merge"):
     actor = library._confirmation(actor, True)
     tables = tuple(tables)
@@ -870,8 +1018,96 @@ def selected_site_keys(profile):
     return wanted
 
 
+def emphasize_imported_reference(profile, block, *, source_sha):
+    """Mark only exact selected-site rows in accepted native capacity tables.
+
+    Keep the imported cells, source references and table anchors unchanged.
+    An ambiguous site column, unrecognized table or unmatched site never
+    creates an emphasis assertion; manual edits later retire it by row value.
+    """
+    if (block.key != "thermal_capacity" or block.source == "Omit" or not block.extra_tables
+            or not isinstance(source_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", source_sha)):
+        return block
+    prefix = f"docx:{source_sha}:"
+    def site_column(table):
+        sites = [index for index, name in enumerate(table.columns) if _SITE.search(name)]
+        if (len(sites) == 1 and table.reference.startswith(prefix)
+                and table.reference in block.references and _thermal_content("", table.columns, table.rows)):
+            return sites[0]
+        return None
+
+    if not any(site_column(table) is not None for table in block.extra_tables):
+        return block
+    facilities = contract_facilities(profile)
+    wanted = selected_site_keys(profile)
+    tables = []
+    for table in block.extra_tables:
+        column = site_column(table)
+        if column is None:
+            tables.append(table)
+            continue
+        bold = tuple((index, row) for index, row in enumerate(table.rows)
+                     if column < len(row) and match_site(row[column], facilities) in wanted)
+        if not bold:
+            tables.append(table)
+            continue
+        tables.append(EmphasizedTable(table.columns, table.rows, table.reference,
+                                      anchor=getattr(table, "anchor", ""),
+                                      lead=getattr(table, "lead", ""), bold_rows=bold))
+    return replace(block, extra_tables=tuple(tables))
+
+
 def capacity_block(profile, state=None):
     state = state or load_capacity(profile.contract)
+    if state is None:
+        return None
+    wanted = selected_site_keys(profile)
+    # A contract comparison belongs only to a report that has at least one
+    # verified row in this contract.  An unknown/ambiguous report identity
+    # must not receive another site's thermal data merely because it shares a
+    # contract label.
+    if not any(site in wanted for table in state.tables for site in table.site_keys):
+        return None
+    selected, refs = [], []
+    for table in state.tables:
+        # Capacity is a contract-wide comparison: each report shows every
+        # saved site row.  The report's own facilities are emphasised rather
+        # than using their measurements as a substitute for another site.
+        # Keep the exact row snapshot beside the emphasis so a later row edit
+        # cannot inherit a stale selected-site marker.
+        rows = tuple(table.rows)
+        if not rows:
+            continue
+        reference = f"capacity:{state.revision}:{table.source_sha256}:{table.page}:{table.id}"
+        if _table_scope(table.title):
+            # ReportTable has no title field. Preserve the observed heading
+            # as a column instead of losing 'Steam' versus 'Chilled water'.
+            columns = ("Source table", *table.columns)
+            values = tuple((table.title, *row) for row in rows)
+        else:
+            columns, values = table.columns, rows
+        emphasized = tuple((index, values[index]) for index, site in enumerate(table.site_keys)
+                           if site in wanted)
+        selected.append(EmphasizedTable(columns, values, reference, bold_rows=emphasized)
+                        if emphasized else ReportTable(columns, values, reference))
+        refs.append(reference)
+    if not selected:
+        return None
+    # Always retain the real column schema. The four-column default is not a
+    # license to conflate required demand, installed and available capacities.
+    return ResolvedBlock("thermal_capacity", "Library", extra_tables=tuple(selected), references=tuple(refs))
+
+
+def _legacy_capacity_block(profile, state):
+    """The pre-contract-wide-comparison pin shape, for verification only.
+
+    Reports saved before capacity showed every contract site carry plain
+    ReportTables with only their selected-site rows. Reconstructing that
+    exact shape from the pinned revision lets an untouched legacy pin verify
+    (and refresh) without weakening edit detection: a changed value matches
+    neither representation. Newly adopted capacity always uses
+    capacity_block's current representation.
+    """
     if state is None:
         return None
     wanted = selected_site_keys(profile)
@@ -881,16 +1117,12 @@ def capacity_block(profile, state=None):
         if rows:
             reference = f"capacity:{state.revision}:{table.source_sha256}:{table.page}:{table.id}"
             if _table_scope(table.title):
-                # ReportTable has no title field. Preserve the observed heading
-                # as a column instead of losing 'Steam' versus 'Chilled water'.
                 selected.append(ReportTable(("Source table", *table.columns), tuple((table.title, *row) for row in rows), reference))
             else:
                 selected.append(ReportTable(table.columns, rows, reference))
             refs.append(reference)
     if not selected:
         return None
-    # Always retain the real column schema. The four-column default is not a
-    # license to conflate required demand, installed and available capacities.
     return ResolvedBlock("thermal_capacity", "Library", extra_tables=tuple(selected), references=tuple(refs))
 
 
@@ -921,13 +1153,19 @@ def can_refresh_capacity(profile, block):
     if len(revisions) != 1:
         return False
     try:
-        original = capacity_block(profile, load_capacity(profile.contract, next(iter(revisions))))
+        pinned = load_capacity(profile.contract, next(iter(revisions)))
+        if pinned is None:
+            return False
+        # Verify the exact historical representation, then offer the current
+        # contract-wide comparison only after an explicit report action.
+        originals = (capacity_block(profile, pinned), _legacy_capacity_block(profile, pinned))
     except (library.LibraryError, OSError, ValueError):
         # A pin whose revision is missing or unreadable cannot be verified, so
         # the block is not refreshable. Report readability never depends on it.
         return False
-    return original is not None and all(getattr(original, key) == getattr(block, key)
-                                       for key in ("text", "rows", "extra_tables", "asset_hashes", "org_nodes", "references"))
+    return any(original is not None and all(getattr(original, key) == getattr(block, key)
+               for key in ("text", "rows", "extra_tables", "asset_hashes", "org_nodes", "references"))
+               for original in originals)
 
 
 def report_only_block(profile, state):

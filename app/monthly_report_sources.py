@@ -41,6 +41,7 @@ from app.monthly_latency_spans import measure_span, record_span
 from app.monthly_report_docx import ReportImage, normalize_report_image
 from app.monthly_report_import import inspect_docx, read_import_image
 from app.monthly_report_model import ReportProfile, ReportSource, ResolvedBlock
+from app.monthly_report_size_limits import limit_bytes
 from app.monthly_report_upload_limits import byte_limit_label, source_size_error
 from app.monthly_report_streamed_upload import StagedUpload
 from app.monthly_report_latency_trace import mark, span, traced
@@ -50,8 +51,8 @@ CLASSIFICATIONS = (
     "Vendor service", "Water treatment", "Improvement / training photo", "CMMS export",
     "MBCx", "Utility results", "Proposal / quote", "Capital renewal", "Training", "Reference only",
 )
-MAX_FILE_BYTES = 30 * 1024 * 1024
-MAX_REPORT_BYTES = 180 * 1024 * 1024
+MAX_FILE_BYTES = limit_bytes("MSAPO_MAX_SOURCE_FILE_MB", 100)
+MAX_REPORT_BYTES = limit_bytes("MSAPO_MAX_SOURCE_REPORT_MB", 400)
 MAX_SOURCES = 50
 MAX_REPORT_TEXT = 800_000
 MAX_PAGES = 500
@@ -1687,7 +1688,7 @@ def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
         raise ValueError("Embedding limit is 150 selected image/PDF pages per report. Reduce the selection before preparing.")
     for content, slot, number in planned:
         if not page_allowed(content.source, number, profile=profile, destination=slot):
-            raise ValueError(f"Check page {number} of {content.source.filename} before including it. Prices, legal-only and blank/signature-only pages cannot be included.")
+            raise ValueError(f"Check page {number} of {content.source.filename} before including it. Prices, legal-only, blank/signature-only and wrong-site pages cannot be included.")
     grouped, total = {}, 0
     # Explicit closing propagates aborted/stale requests into worker teardown.
     # The read scope closes last: each used original is reverified on exit.

@@ -10,6 +10,7 @@ from app.monthly_report_checks import placeholder_matches
 from app.monthly_report_import import MappedImport, ImportMapping, _heading, read_import_image, _read_import_image, MAX_NORMALIZED_BYTES, is_logo_artwork, is_header_artwork
 from app.monthly_report_model import AnchoredTable, EmphasizedTable, ReportTable, ResolvedBlock, known_sections, layout_blocks
 from app.monthly_report_asset_review import approve_all_assets
+from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS
 
 
 @dataclass(frozen=True)
@@ -138,6 +139,31 @@ def table_without_prices(item):
     return ReportTable(columns, values), removed
 
 
+def monthly_unsupported_item(item, section_key):
+    """True when an unread drawing is monthly artwork that starts fresh.
+
+    Only ordinary section diagrams/layouts resolving to a monthly slot are
+    exempt. Image-integrity failures (external/missing/unsupported images),
+    divergent Word alternate representations, divider artwork, embedded
+    objects, and anything unrecognized keep their preservation gate in
+    every section: each can be standing design whose silent loss would
+    change the report.
+    """
+    if not item.note.startswith((
+            "Native Word drawing",
+            "Unmapped native SmartArt",
+            "Unlabelled VML artwork",
+            "Native Word table contains nested table grids",
+            "Word table contains text boxes",
+            "Word content control contains",
+            "Word text frame needs manual layout review")):
+        return False
+    known = {b.key for s in known_sections() for b in s.blocks}
+    slot = item.suggested_slot if item.suggested_slot in known else (
+        default_slot(section_key) if section_key in {s.key for s in known_sections()} else "")
+    return slot in MONTHLY_CARRYOVER_BLOCKS
+
+
 def build_section_import(path, inspection, plans, *, source_view=None, profile=None, period=None):
     """Build explicitly approved sections after independent view verification."""
     if source_view is not None:
@@ -159,6 +185,11 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
         return _read_import_image(path, item, source_view=source_view, _operation=_operation, **options)
     source_items = operational_items(inspection, source_view)
     grouped, assets, mappings, total = {}, {}, [], 0
+    # Monthly content dropped by the hard rule still counts as a reviewed
+    # contribution decision: an all-monthly starting report yields a valid
+    # fresh report, not a "keep at least one section" dead end.
+    monthly_dropped = False
+    monthly_dropped_plans = set()
     items = {i.id: i for i in source_items}
     image_references = {f"docx:{inspection.sha256}:{i.id}" for i in source_items if i.kind == "image"}
     preserved_page_prefix = f"docx:{inspection.sha256}:word-sections:"
@@ -230,10 +261,21 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                     raise ValueError("The No cover photograph choice belongs to another source or selection. Review this cover again; nothing was changed.")
                 grouped["cover_photo"] = ResolvedBlock(
                     "cover_photo", "Omit", references=tuple(f"docx:{inspection.sha256}:{identity}" for identity in candidates))
-        if plan.get("page_layout") or plan.get("auto_native_diagrams"):
+        from app.monthly_report_visual_preservation import VISUAL_SLOTS
+        monthly_visual = VISUAL_SLOTS.get(plan["key"]) in MONTHLY_CARRYOVER_BLOCKS
+        if monthly_visual and (plan.get("page_layout") or plan.get("auto_native_diagrams")):
+            monthly_dropped = True
+            monthly_dropped_plans.add(plan["key"])
+        if plan.get("monthly_not_carried"):
+            # A reviewed plan whose monthly items start fresh is a real
+            # contribution decision, even when nothing was selected.
+            monthly_dropped = True
+            monthly_dropped_plans.add(plan["key"])
+        if (plan.get("page_layout") or plan.get("auto_native_diagrams")) and not monthly_visual:
+            # Monthly diagram pages never populate: monthly artwork starts
+            # fresh like every other monthly part.
             preserved = plan.get("preserved_assets", ())
             records = plan.get("word_page_records", ())
-            from app.monthly_report_visual_preservation import VISUAL_SLOTS
             auto = bool(plan.get("auto_native_diagrams"))
             allowed = ({VISUAL_SLOTS[plan["key"]]} if auto and plan["key"] in VISUAL_SLOTS
                        else {"org_chart", "business_hours_workflow", "after_hours_workflow", "contact_matrix"})
@@ -273,10 +315,13 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                 grouped[slot] = replace(block, asset_hashes=(*block.asset_hashes, ref), references=(*block.references, source),
                                         asset_provenance=tuple(contexts.items()))
         if (not plan.get("page_layout") and not plan.get("auto_native_diagrams")
-                and any(i.kind == "unsupported" for i in sections[plan["key"]].items)
+                and any(i.kind == "unsupported" and not monthly_unsupported_item(i, plan["key"])
+                        for i in sections[plan["key"]].items)
                 and not plan.get("unsupported_reviewed")):
             # No generic Continue-without-art choice. A diagram stays unresolved
             # until source-bound pages or clear replacements are retained.
+            # Monthly diagrams are the exception: they start fresh, so an
+            # unpreserved monthly drawing never blocks the new report.
             raise ValueError("A Word diagram contains unread drawings that were not preserved. Prepare its source page or add a replacement in this section.")
         selected = () if plan.get("page_layout") else plan.get("selected", ())
         # A saved ENFRA design keeps each title where the source page put it,
@@ -309,6 +354,13 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                 slot = _undecided_slot(plan, item, known)
             if slot not in known or item.kind == "unsupported":
                 raise ValueError("A section contains content that needs a replacement before it can be included.")
+            if slot in MONTHLY_CARRYOVER_BLOCKS:
+                # Hard rule: monthly work starts fresh. Starting-report
+                # monthly content never populates the new report, even if
+                # a plan selected it; it stays in the retained original.
+                monthly_dropped = True
+                monthly_dropped_plans.add(plan["key"])
+                continue
             reference = f"docx:{inspection.sha256}:{item.id}"
             if identity in title_owner:
                 # This line is the title of the picture in its own Word
@@ -379,6 +431,12 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
             grouped[slot] = replace(block, references=tuple(dict.fromkeys((*block.references, reference))))
             mappings.append(ImportMapping(identity, slot))
         for slot, image in plan.get("new_assets", ()):
+            if slot in MONTHLY_CARRYOVER_BLOCKS:
+                # Monthly parts are filled fresh in the monthly editors,
+                # never during starting-report import.
+                monthly_dropped = True
+                monthly_dropped_plans.add(plan["key"])
+                continue
             if slot == "cover_photo" and plan.get("cover_photo_omitted"):
                 continue  # The explicit No-photo action wins over a retained staged upload.
             digest = hashlib.sha256(image.data).hexdigest() + "." + image.extension
@@ -404,8 +462,30 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                 contexts[digest] = ()
                 grouped[slot] = replace(block, asset_hashes=hashes,
                                         asset_provenance=tuple((ref, contexts[ref]) for ref in hashes))
-    if not grouped:
+    if not grouped and not monthly_dropped:
         raise ValueError("Keep at least one report section before continuing.")
+    # Content the operator explicitly mapped to a monthly section starts
+    # fresh there: include the section with an empty monthly block rather
+    # than inferring a deliberate omission from the absent contribution.
+    for plan in plans:
+        if plan.get("key") != "other" or plan.get("omit") or not plan.get("approved"):
+            continue
+        if "other" not in monthly_dropped_plans:
+            continue
+        target = plan.get("target", "")
+        if target not in {spec.key for spec in known_sections()}:
+            continue
+        slot = default_slot(target)
+        if slot in MONTHLY_CARRYOVER_BLOCKS and slot not in grouped:
+            grouped[slot] = ResolvedBlock(
+                slot, "This month",
+                references=tuple(f"docx:{inspection.sha256}:{identity}"
+                                 for identity in plan.get("selected", ())))
+            # The accepted mapping is the evidence that this section was
+            # deliberately chosen, even though its monthly content
+            # starts fresh and contributes no block content.
+            for identity in plan.get("selected", ()):
+                mappings.append(ImportMapping(identity, plan.get("destinations", {}).get(identity, slot)))
     # Section confirmation covers the actual selected images and current text.
     blocks = tuple(approve_all_assets(b) for b in grouped.values())
     return MappedImport(blocks, (), tuple(assets.items()), tuple(m.item_id for m in mappings)), tuple(mappings)

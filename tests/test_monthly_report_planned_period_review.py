@@ -14,7 +14,7 @@ from app.monthly_report_import import inspect_docx
 from app.monthly_report_model import ReportPeriod, synthetic_profiles
 from app.monthly_report_start_import import (
     _target_month_evidence, analyze_starting_report, automatic_section_plans,
-    mentioned_periods,
+    build_starting_import, mentioned_periods,
 )
 from test_monthly_report_start_import import report_file, start_app, save_start
 
@@ -52,11 +52,16 @@ def test_future_only_target_date_is_not_current_month_evidence(tmp_path, schedul
     assert {planned.id, partial.id}.issubset(result.uncertain_items)
     assert {planned.id, partial.id}.issubset(result.period_review_items)
     assert planned.id not in result.older_items
+    # Activity work is monthly and starts fresh: the planned/uncertain
+    # classification is still recorded, but nothing populates and no
+    # period confirmation can carry it into the new report.
     activity = automatic_section_plans(inspection, result)["activity"]
-    assert not activity["approved"]
-    assert planned.id in activity["selected"]
-    assert partial.id in activity["selected"]
-    assert not any("pricing" in problem.lower() for problem in activity["questions"])
+    assert planned.id in activity["monthly_not_carried"]
+    assert partial.id in activity["monthly_not_carried"]
+    assert planned.id not in activity["selected"]
+    assert partial.id not in activity["selected"]
+    mapped, _ = build_starting_import(path, inspection, (activity,))
+    assert not any(b.key == "activity_summary" for b in mapped.blocks)
     assert path.exists()
 
 
@@ -77,12 +82,15 @@ def test_planned_sibling_still_needs_review_when_another_task_is_genuinely_curre
     assert undated.id in result.uncertain_items
     assert undated.id not in result.period_review_items  # Genuine current evidence exists.
     activity = automatic_section_plans(inspection, result)["activity"]
-    assert not activity["approved"]
-    assert planned.id in activity["selected"]
-    assert completed.id in activity["selected"]
-    assert undated.id in activity["selected"]
-    assert old.id not in activity["selected"]
-    assert any("cover shows an earlier month" in notice for notice in activity["questions"])
+    # Monthly work never populates from a starting report, planned or
+    # completed; the period classification above still records which is
+    # which, and every activity item is kept out of the new report.
+    for item in (planned, completed, undated):
+        assert item.id not in activity["selected"]
+        assert item.id in activity["monthly_not_carried"]
+    assert old.id not in activity["selected"]  # Older prose is excluded as not current.
+    mapped, _ = build_starting_import(path, inspection, (activity,))
+    assert not any(b.key == "activity_summary" for b in mapped.blocks)
 
 
 @pytest.mark.parametrize("body,current,scheduled", (
@@ -122,18 +130,23 @@ def test_planned_month_in_word_table_needs_review_without_losing_rows(tmp_path):
     plans = automatic_section_plans(inspection, result)
     owner = next(plan for plan in plans.values()
                  if table_item.id in plan["tables"])
-    assert not owner["approved"]
+    # The monthly table's rows are retained for reference in the plan but
+    # never populate the new report.
+    assert table_item.id in owner["monthly_not_carried"]
     source_table = owner["tables"][table_item.id]
     assert source_table.columns == original_header
     assert source_table.rows[0] == ("October 2026 planned", "2")
     assert source_table.rows[1] == ("September 2026 completed", "4")
+    mapped, _ = build_starting_import(path, inspection, (owner,))
+    assert not any(b.key == "work_orders" for b in mapped.blocks)
     assert Path(path).exists()
 
 
 def test_native_start_requires_confirmation_and_durable_accepted_text_unchanged(
         monkeypatch, tmp_path):
-    # The old source has only a *planned* October visit, plus undated work.
-    # It must not become a completed October entry by merely uploading it.
+    # The old source has only a *planned* September visit, plus undated work.
+    # Monthly work starts fresh: it must not become a completed September
+    # entry by merely uploading it, and no confirmation can carry it over.
     path = report_file(tmp_path, month="July 2026",
                        activity=("September 2026: a pump service is scheduled.",
                                  "Undated unfinished synthetic current notes."))
@@ -142,16 +155,13 @@ def test_native_start_requires_confirmation_and_durable_accepted_text_unchanged(
     app = start_app(monkeypatch, tmp_path, path)
     proceed = lambda: next(b for b in app.button
                            if b.label == "Continue to this month’s updates")
-    assert not app.exception and proceed().disabled
-    reviewer = next(c for c in app.checkbox
-                    if c.label == "This work belongs in September 2026")
-    assert not reviewer.value
-    reviewer.check().run()
-    assert not app.exception and not proceed().disabled
+    assert not app.exception
+    assert not any(c.label == "This work belongs in September 2026" for c in app.checkbox)
+    assert not proceed().disabled
     draft = save_start(app)
-    work = next(b for b in draft.blocks if b.key == "activity_summary")
-    assert "September 2026: a pump service is scheduled." in work.text
-    assert "Undated unfinished synthetic current notes." in work.text
+    work = next((b for b in draft.blocks if b.key == "activity_summary"), None)
+    assert work is None or "pump service is scheduled" not in work.text
+    assert work is None or "Undated unfinished" not in work.text
     assert original == path.read_bytes()
 
     saved = library.save_snapshot(draft, expected_revision=0,
@@ -166,9 +176,8 @@ def test_native_start_requires_confirmation_and_durable_accepted_text_unchanged(
     from app.monthly_report_docx import _build_docx
     rendered = Document(BytesIO(_build_docx(reopened.draft)))
     text = "\n".join(p.text for p in rendered.paragraphs)
-    assert "pump service is scheduled" in text
-    assert "Undated unfinished" in text
-    assert text.count("pump service is scheduled") == 1
+    assert "pump service is scheduled" not in text
+    assert "Undated unfinished" not in text
 
 
 @pytest.mark.parametrize("label,expected", (
@@ -198,5 +207,7 @@ def test_compact_stale_cover_and_compact_future_task_still_require_review(tmp_pa
     assert not result.current_items
     task = work_item(inspection, "the generator inspection is planned")
     assert task.id in result.period_review_items
-    assert not automatic_section_plans(inspection, result)["activity"]["approved"]
+    activity = automatic_section_plans(inspection, result)["activity"]
+    assert task.id in activity["monthly_not_carried"]
+    assert task.id not in activity["selected"]
     assert path.exists()

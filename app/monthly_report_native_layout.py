@@ -871,13 +871,71 @@ def _data_row(element, continuation):
     return _plain_row(header)
 
 
+def _emphasize_preserved_capacity(element, item, table, removed=()):
+    """Style exact, unmerged source rows without rebuilding their geometry."""
+    selected = {index for index, cells in table.bold_rows
+                if 0 <= index < len(table.rows) and tuple(table.rows[index]) == tuple(cells)}
+    if not selected:
+        return
+    failure = "The source capacity table cannot safely show the selected site's rows. Review its table layout before generating this report."
+    native_rows = element.findall(qn("w:tr")) if element.tag == qn("w:tbl") else []
+    roles = getattr(item, "table_row_roles", ())
+    start = getattr(item, "table_header_row", 0)
+    positions = [index for index in range(start, len(item.rows))
+                 if index >= len(roles) or roles[index] != "repeated_header"][1:]
+    source_width = len(item.rows[start]) if 0 <= start < len(item.rows) else 0
+    kept_columns = [index for index in range(source_width) if index not in removed]
+    if (len(native_rows) != len(item.rows) or len(positions) != len(table.rows)
+            or len(kept_columns) != len(table.columns) or len(set(removed)) != len(removed)
+            or any(type(index) is not int or not 0 <= index < source_width for index in removed)):
+        raise NativeLayoutError(failure)
+    planned = []
+    forbidden = {qn("w:drawing"), qn("w:pict"), qn("w:tbl"), qn("w:ins"), qn("w:del"),
+                 qn("w:moveFrom"), qn("w:moveTo"), qn("w:rPrChange")}
+    for index, position in enumerate(positions):
+        row = native_rows[position]
+        properties = row.find(qn("w:trPr"))
+        if properties is not None and any(properties.find(qn("w:" + name)) is not None
+                                          for name in ("gridBefore", "gridAfter")):
+            raise NativeLayoutError(failure)
+        cells = row.findall(qn("w:tc"))
+        if len(cells) != source_width or len(kept_columns) != len(table.rows[index]):
+            raise NativeLayoutError(failure)
+        for cell in cells:
+            props = cell.find(qn("w:tcPr"))
+            if (props is not None and any(props.find(qn("w:" + name)) is not None
+                                          for name in ("gridSpan", "vMerge"))
+                    or any(node.tag in forbidden for node in cell.iter())):
+                raise NativeLayoutError(failure)
+        retained = [cells[column] for column in kept_columns]
+        if any(_text(cell).strip() != str(value).strip()
+               for cell, value in zip(retained, table.rows[index])):
+            raise NativeLayoutError(failure)
+        planned.append((index, retained))
+    # Validate every row before touching any formatting. The source original
+    # stays immutable, and each style change belongs to its exact saved row.
+    from docx.text.run import Run
+    for index, cells in planned:
+        for cell in cells:
+            for run in cell.iter(qn("w:r")):
+                Run(run, None).bold = index in selected
+
+
 def _table(element, columns, rows, *, physical_indices=(), continuation=False, keep_all_rows_intact=False,
-           template=None, preserve_band_geometry=False):
+           template=None, preserve_band_geometry=False, bold_rows=()):
     """Write current rows into a native table.
 
     ``template`` is the untouched source table when ``element`` was already
     blanked to its header, so data rows still copy a source data row.
+
+    ``bold_rows`` carries an EmphasizedTable's (data-row index, exact cells)
+    emphasis assertions. When any assertion still matches its row, those
+    rows render bold and the other data rows render not bold, so the
+    emphasis distinguishes them whatever the design prototype carries; with
+    no matching assertion the design's own formatting stands untouched.
     """
+    emphasized = {index for index, expected in bold_rows
+                  if 0 <= index < len(rows) and tuple(rows[index]) == tuple(expected)}
     explicit_header = bool(columns) and not continuation
     native_rows = element.findall(qn("w:tr"))
     if not native_rows:
@@ -961,6 +1019,15 @@ def _table(element, columns, rows, *, physical_indices=(), continuation=False, k
             _clear_images(cell)
             _set_text(cell, "" if value is None else str(value))
             row.append(cell)
+        if emphasized:
+            # output_rows prepends the header unless this is a continuation,
+            # whose every output row is data.
+            data_index = index if continuation else index - 1
+            if data_index >= 0:
+                from docx.text.run import Run
+                for cell in row.findall(qn("w:tc")):
+                    for run in cell.iter(qn("w:r")):
+                        Run(run, None).bold = data_index in emphasized
         # Source fixed row heights cannot clip the user's longer current text.
         for height in list(row.iter(qn("w:trHeight"))):
             height.set(qn("w:hRule"), "atLeast")
@@ -1494,6 +1561,10 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     neighbors = [other for other in inspection.items
                                  if other.part == item.part and other.position == item.position]
                     if all(other.kind == "table" for other in neighbors):
+                        if block.key == "thermal_capacity" and getattr(table, "bold_rows", ()):
+                            if not 1 <= item.position <= len(document.element.body):
+                                raise NativeLayoutError("The source capacity table cannot safely show the selected site's rows. Review its table layout before generating this report.")
+                            _emphasize_preserved_capacity(document.element.body[item.position - 1], item, table, removed)
                         preserved_table_refs.add(table.reference)
                         unchanged_items.add(item.id)
                         if removed:
@@ -1755,6 +1826,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         unchanged_master_brand = unchanged_cover("brand_logo")
         unchanged_client_brand = unchanged_cover("client_logo")
 
+    emitted_cover_images = set()
+
     def cover_images(element, group):
         roles = cover_roles
         logo_replacements = []
@@ -1813,6 +1886,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                         and image_digest(str(source_path), image_cache_identity, occurrence, False) in photo.asset_hashes):
                     _fit_unchanged_cover_photo(node, source_path, occurrence, document.part)
                     retained_images["cover_photo"].add(photo.asset_hashes[0])
+                    emitted_cover_images.add(photo.asset_hashes[0])
                     continue
             if occurrence is not None:
                 reference = source_ref(occurrence)
@@ -1850,6 +1924,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     continue
                 supplied = next((item for item in group if item.kind == "image" and item.image_part == target), None)
                 if supplied is not None and image_matches(supplied, role, block.asset_hashes):
+                    if role == "cover_photo":
+                        emitted_cover_images.add(block.asset_hashes[0])
                     continue  # Unselected/unproved occurrences retain their original geometry.
                 if asset_loader is None:
                     raise NativeLayoutError("Cover images require the saved asset resolver.")
@@ -1861,6 +1937,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     layer.attrib.pop(qn("r:link"), None)
                 if role == "cover_photo":
                     _fit_cover_photo(node, image.px_width, image.px_height)
+                    emitted_cover_images.add(block.asset_hashes[0])
                 elif role in ("brand_logo", "client_logo"):
                     # The existing replacement path has already authorized
                     # these bytes; catalog defaults need proportional fit too.
@@ -1910,6 +1987,43 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     for previous in range(position, heading_position):
                         section_by_pos[previous] = section_by_pos[heading_position]
                     break
+    # Content the user explicitly mapped from an unrecognized source heading
+    # ("Where should this content appear?") belongs to its chosen section.
+    # When that section has no recognized span of its own, adopt the
+    # unrecognized span its blocks reference, so the section renders where
+    # the source put the content instead of failing for a missing layout.
+    adopted_headings = {}
+    present_sections = set(section_by_pos.values())
+    block_sections = {b.key: s.key for s in draft.sections for b in s.blocks}
+    included_keys = {s.key for s in draft.sections if s.included} - set(draft.omitted_sections)
+    position_by_ref = {source_ref(item): item.position for item in inspection.items
+                       if item.part == "word/document.xml"}
+    referenced_sections = {}
+    for block in draft.blocks:
+        target_section = block_sections.get(block.key)
+        if block.source == "Omit" or target_section not in included_keys:
+            continue
+        for reference in (*block.references, *(t.reference for t in block.extra_tables)):
+            position = position_by_ref.get(reference)
+            if position is not None:
+                referenced_sections.setdefault(position, set()).add(target_section)
+    unmatched_run = []
+    for position in range(1, len(original) + 2):
+        if position <= len(original) and section_by_pos.get(position) == "unmatched":
+            unmatched_run.append(position)
+            continue
+        if unmatched_run:
+            candidates = set().union(
+                *(referenced_sections.get(p, set()) for p in unmatched_run))
+            if len(candidates) == 1:
+                target_section = next(iter(candidates))
+                if target_section not in present_sections:
+                    for p in unmatched_run:
+                        section_by_pos[p] = target_section
+                    present_sections.add(target_section)
+                    adopted_headings.update(
+                        {p: target_section for p in unmatched_run if p in headings})
+            unmatched_run = []
     divider_word_sections = {item.word_section for position in headings for item in items[position]}
     if section_key and section_key not in set(section_by_pos.values()):
         raise NativeLayoutError(f"The source layout does not contain the {section_key} section.")
@@ -2190,6 +2304,17 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     else:
                         _set_text(cell, "")
 
+    # A carried reference photograph has no frame of its own in a different
+    # installed master. Never silently omit it or invent geometry when that
+    # master has no usable cover frame; section-only previews are independent.
+    photo = blocks.get("cover_photo")
+    if (master and source_view is None and (not section_key or section_key == "cover")
+            and photo is not None and photo.source != "Omit" and photo.asset_hashes
+            and any(ref.startswith("docx:") and not ref.startswith(f"docx:{source_digest}:")
+                    for ref in photo.references)
+            and photo.asset_hashes[0] not in emitted_cover_images):
+        raise NativeLayoutError("The source has no native picture frame for cover_photo.")
+
     def append_native(sec, prototype, *, before=None):
         clone = deepcopy(prototype)
         # A copied payload must not introduce another Word section boundary.
@@ -2394,8 +2519,9 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 page_plan.emitted(anchor)
         tables = []
         if block.rows:
-            tables.append((tuple(c.title for c in spec.columns), block.rows, ""))
-        tables.extend((t.columns, t.rows, t.reference) for t in block.extra_tables
+            tables.append((tuple(c.title for c in spec.columns), block.rows, "", ()))
+        tables.extend((t.columns, t.rows, t.reference, getattr(t, "bold_rows", ()))
+                      for t in block.extra_tables
                       if t.reference not in preserved_table_refs and (t.rows or not master)
                       and not (block.key == "contact_matrix" and t.reference in suppressed_contact_refs))
         if tables:
@@ -2414,8 +2540,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             # Column sets already emitted populated in this block: the repeat
             # proof for a header-only table. Computed up front so order in
             # `tables` does not decide whether a repeat is proved.
-            populated_columns = {columns for columns, rows, _ in tables if rows}
-            for index, (columns, rows, table_reference) in enumerate(tables):
+            populated_columns = {columns for columns, rows, *_ in tables if rows}
+            for index, (columns, rows, table_reference, bold_rows) in enumerate(tables):
                 shape = None
                 if master and table_reference.startswith("master-table:"):
                     if table_reference not in table_by_reference:
@@ -2462,7 +2588,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 _table(anchor, columns, rows, physical_indices=shape.indices if shape else (),
                        continuation=bool(shape and shape.continuation),
                        keep_all_rows_intact=(block.key == "contact_matrix"), template=prototype,
-                       preserve_band_geometry=banded)
+                       preserve_band_geometry=banded, bold_rows=bold_rows)
                 if banded:
                     if shape.band_site_index >= len(draft.profile.facilities):
                         raise NativeLayoutError("The native work-order location is no longer selected.")
@@ -2911,6 +3037,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     fit_proposals_numeral(document, section_key=section_key)
     from app.monthly_report_native_design import name_report_in_contents_notice
     name_report_in_contents_notice(body)
+    from app.monthly_report_native_section_inclusion import retitle_adopted_native_headings
+    retitle_adopted_native_headings(document, draft, original, adopted_headings)
     from app.monthly_report_semantic_headings import mark_native_section_headings
     # Navigation metadata belongs to the derivative only; source geometry,
     # visible style, header/artwork and report contents remain unchanged.

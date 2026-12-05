@@ -13,37 +13,63 @@ from tests.test_monthly_report_start_replay import activity, draft
 from tests.test_monthly_report_start_import import PERIOD, build, report_file, start_app, save_start
 
 
+def contacts(text, **kwargs):
+    # Standing (Type 3) content: the deselection guard's vehicle. Monthly
+    # blocks are exempt from the guard — see the monthly replay tests below.
+    return ResolvedBlock("contact_matrix", "This month", rows=(("Contact", text),), **kwargs)
+
+
 @pytest.mark.parametrize("text", ["Original source wording.", "Human correction."])
 def test_populated_source_deselection_needs_report_scoped_recovery(text):
-    previous = draft(activity("Original source wording."))
-    current = draft(activity(text))
+    previous = draft(contacts("Original source wording."))
+    current = draft(contacts(text))
     before = asdict(current)
-    with pytest.raises(ValueError, match="Activity summary is still in this report"):
+    with pytest.raises(ValueError, match="Contact matrix is still in this report"):
         merge_starting_drafts(current, draft(), previous)
     assert asdict(current) == before
 
 
-@pytest.mark.parametrize("current", [draft(), draft(activity("")),
-    draft(activity("Original source wording.", references=("synthetic:retained",)))])
+@pytest.mark.parametrize("text", ["Original source wording.", "Human correction."])
+def test_monthly_absence_in_repeated_review_preserves_operator_work(text):
+    # Monthly work starts fresh and is never a Starting review's
+    # contribution, so its absence from a repeated review is not a
+    # deselection: the operator's monthly content stays untouched
+    # instead of blocking the review until it is cleared.
+    previous = draft(activity("Original source wording."))
+    current = draft(activity(text))
+    assert merge_starting_drafts(current, draft(), previous) == current
+
+
+@pytest.mark.parametrize("current", [draft(), draft(ResolvedBlock("contact_matrix", "This month")),
+    draft(contacts("Original source wording.", references=("synthetic:retained",)))])
 def test_absent_blank_or_explicit_omit_can_acknowledge_source_deselection(current):
     # Omit is a report-level decision, not permission to destroy retained text.
-    if current.blocks and current.blocks[0].text:
+    if current.blocks and current.blocks[0].rows and current.blocks[0].rows[0][1]:
         current = replace(current, blocks=(replace(current.blocks[0], source="Omit"),))
-    previous = draft(activity("Original source wording."))
+    previous = draft(contacts("Original source wording."))
     assert merge_starting_drafts(current, draft(), previous) == current
     assert merge_starting_drafts(current, draft(), draft()) == current
 
 
 def test_legacy_merged_block_is_not_deleted_by_source_deselection():
-    previous = draft(activity("Earlier human wording.\n\nOriginal source wording."))
+    previous = draft(ResolvedBlock("contact_matrix", "This month",
+        rows=(("Contact", "Earlier human wording."), ("Contact", "Original source wording."))))
     with pytest.raises(ValueError, match="Clear or omit this content in the report editor"):
         merge_starting_drafts(previous, draft(), previous, verified=False)
 
 
+def test_legacy_merged_monthly_block_survives_repeated_review():
+    previous = draft(activity("Earlier human wording.\n\nOriginal source wording."))
+    result = merge_starting_drafts(previous, draft(), previous, verified=False)
+    assert result == previous
+    assert result.blocks[0].text == "Earlier human wording.\n\nOriginal source wording."
+
+
 @pytest.mark.parametrize("kind", ["text", "rows"])
 def test_deduplicated_human_content_survives_reselection_then_deselection(kind):
-    source = activity("Grounded wording.", references=("synthetic:source",)) if kind == "text" else (
-        ResolvedBlock("activity_summary", "This month", rows=(("Known item", "Pending"),),
+    source = ResolvedBlock("contact_matrix", "This month", text="Grounded wording.",
+                           references=("synthetic:source",)) if kind == "text" else (
+        ResolvedBlock("contact_matrix", "This month", rows=(("Known item", "Pending"),),
                       references=("synthetic:source",)))
     human = replace(source, references=())
     original_report = draft(human)
@@ -55,6 +81,25 @@ def test_deduplicated_human_content_survives_reselection_then_deselection(kind):
     assert tuple(map(_content, merged.blocks)) == tuple(map(_content, incoming.blocks))
     with pytest.raises(ValueError, match="is still in this report"):
         merge_starting_drafts(merged, draft(), incoming)
+    assert asdict(original_report) == before
+    assert _content(merged.blocks[0]) == _content(source)
+
+
+@pytest.mark.parametrize("kind", ["text", "rows"])
+def test_monthly_deduplicated_content_survives_repeated_review(kind):
+    # Same deduplication shape with monthly content: the repeated review
+    # cannot deselect monthly work, so the merged content is retained
+    # exactly, with no clear/omit recovery demanded.
+    source = activity("Grounded wording.", references=("synthetic:source",)) if kind == "text" else (
+        ResolvedBlock("activity_summary", "This month", rows=(("Known item", "Pending"),),
+                      references=("synthetic:source",)))
+    human = replace(source, references=())
+    original_report = draft(human)
+    before = asdict(original_report)
+    incoming = draft(source)
+    merged = merge_starting_drafts(original_report, incoming, draft())
+    assert tuple(map(_content, merged.blocks)) == tuple(map(_content, incoming.blocks))
+    assert merge_starting_drafts(merged, draft(), incoming) == merged
     assert asdict(original_report) == before
     assert _content(merged.blocks[0]) == _content(source)
 
@@ -82,13 +127,14 @@ def test_actual_docx_source_omission_does_not_publish_false_blank(tmp_path):
     path = report_file(tmp_path, activity=("September 2026 source work.",))
     original = path.read_bytes()
     _analysis, previous, plans = build(path)
-    plans["activity"].update(omit=True, selected=[], texts={}, tables={}, new_assets=[])
+    assert any(b.key == "contact_matrix" for b in previous.blocks)
+    plans["organization"].update(omit=True, selected=[], texts={}, tables={}, new_assets=[])
     mapped, _ = build_starting_import(path, inspect_docx(path), plans.values())
     incoming = imported_draft(previous.profile, previous.period, previous.prepared_by, mapped)
-    assert not any(b.key == "activity_summary" for b in incoming.blocks)
-    with pytest.raises(ValueError, match="Activity summary is still in this report"):
+    assert not any(b.key == "contact_matrix" for b in incoming.blocks)
+    with pytest.raises(ValueError, match="Contact matrix is still in this report"):
         merge_starting_drafts(previous, incoming, previous)
-    cleared = replace(previous, blocks=tuple(replace(b, text="") if b.key == "activity_summary"
+    cleared = replace(previous, blocks=tuple(replace(b, text="", extra_tables=()) if b.key == "contact_matrix"
                                              else b for b in previous.blocks))
     result = merge_starting_drafts(cleared, incoming, previous)
     assert result == cleared
@@ -104,14 +150,14 @@ def test_explicit_clear_then_source_deselection_publishes_atomically(monkeypatch
     digest = hashlib.sha256(raw).hexdigest()
     prior, verified = library.starting_contribution(*args, PERIOD, digest)
     assert verified
-    incoming = replace(prior, blocks=tuple(b for b in prior.blocks if b.key != "activity_summary"))
+    incoming = replace(prior, blocks=tuple(b for b in prior.blocks if b.key != "contact_matrix"))
     folder = library._profile_path(*args)
     before = (folder / "manifest.json").read_bytes()
-    with pytest.raises(ValueError, match="Activity summary is still in this report"):
+    with pytest.raises(ValueError, match="Contact matrix is still in this report"):
         merge_starting_drafts(initial, incoming, prior)
     assert (folder / "manifest.json").read_bytes() == before
     assert library.starting_contribution(*args, PERIOD, digest) == (prior, True)
-    cleared = replace(initial, blocks=tuple(b for b in initial.blocks if b.key != "activity_summary"))
+    cleared = replace(initial, blocks=tuple(b for b in initial.blocks if b.key != "contact_matrix"))
     result = merge_starting_drafts(cleared, incoming, prior)
     assert result == cleared
     standing = library.load_profile(*args)

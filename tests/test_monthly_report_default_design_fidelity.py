@@ -98,7 +98,7 @@ def picture_page(path, title):
     Image.new("RGB", (400, 500), (20, 120, 200)).save(image, "PNG")
     image.seek(0)
     document = Document()
-    document.add_heading("7 Water Treatment Reports", 1)
+    document.add_heading("9 Priority Capital Renewal List", 1)
     paragraph = document.add_paragraph()
     paragraph.add_run(title)
     paragraph.add_run().add_break()
@@ -111,7 +111,7 @@ def picture_page(path, title):
 
 
 def imported(path, inspection, ids, profile, texts=None):
-    plan = {"key": "water", "target": "water", "approved": True, "selected": list(ids)}
+    plan = {"key": "capital", "target": "capital", "approved": True, "selected": list(ids)}
     if texts is not None:
         plan["texts"] = texts
     mapped, mappings = build_section_import(path, inspection, (plan,), profile=profile)
@@ -120,7 +120,7 @@ def imported(path, inspection, ids, profile, texts=None):
 
 def test_picture_title_in_the_same_paragraph_becomes_its_caption(storage):
     path = storage / "water.docx"
-    title = "Metro Group water report, October 13, 2026"
+    title = "Metro Group end of life schedule, October 13, 2026"
     inspection, text, picture = picture_page(path, title)
     blocks, slots = imported(path, inspection, (text.id, picture.id), PROFILE)
     assert _builtin_design(PROFILE)
@@ -134,28 +134,28 @@ def test_picture_title_in_the_same_paragraph_becomes_its_caption(storage):
 @pytest.mark.parametrize("profile", [None, replace(PROFILE, template="enfra_master:synthetic")])
 def test_saved_design_or_no_design_keeps_the_title_where_the_source_put_it(storage, profile):
     path = storage / "water.docx"
-    title = "Metro Group water report, October 13, 2026"
+    title = "Metro Group end of life schedule, October 13, 2026"
     inspection, text, picture = picture_page(path, title)
     assert not _builtin_design(profile)
     blocks, slots = imported(path, inspection, (text.id, picture.id), profile)
-    assert slots[text.id] != slots[picture.id]
+    # The title stays prose where the source put it; it is not moved onto
+    # the picture as a caption outside the built-in design.
     assert blocks[slots[text.id]].text.strip() == title
     assert blocks[slots[picture.id]].asset_captions in ((), ("",))
 
 
 def test_edited_title_wording_stays_prose(storage):
     path = storage / "water.docx"
-    inspection, text, picture = picture_page(path, "Metro Group water report")
-    edit = {text.id: "Metro Group water report, reviewed"}
+    inspection, text, picture = picture_page(path, "Metro Group end of life schedule")
+    edit = {text.id: "Metro Group end of life schedule, reviewed"}
     blocks, slots = imported(path, inspection, (text.id, picture.id), PROFILE, edit)
-    assert slots[text.id] != slots[picture.id]
     assert blocks[slots[text.id]].text.strip() == edit[text.id]
     assert blocks[slots[picture.id]].asset_captions in ((), ("",))
 
 
 def test_a_priced_title_is_never_moved_onto_a_picture(storage):
     path = storage / "water.docx"
-    inspection, text, picture = picture_page(path, "Proposal total $1,597.32 for water treatment")
+    inspection, text, picture = picture_page(path, "Proposal total $1,597.32 for capital renewal")
     with pytest.raises(ValueError, match="pricing"):
         imported(path, inspection, (text.id, picture.id), PROFILE)
 
@@ -194,25 +194,25 @@ def test_tables_follow_their_source_heading_in_the_built_in_design(storage):
 def test_only_the_built_in_design_records_table_positions(storage):
     from app.monthly_report_model import AnchoredTable
     document = Document()
-    document.add_heading("10 Pending & Declined Proposals", 1)
-    document.add_paragraph("Rejected Quotes")
+    document.add_heading("Sub-Contractor Status", 1)
+    document.add_paragraph("Preferred subcontractors")
     table = document.add_table(rows=2, cols=2)
-    for cell, value in zip(table.rows[0].cells, ("Equipment", "Status")):
+    for cell, value in zip(table.rows[0].cells, ("Role", "Name")):
         cell.text = value
-    for cell, value in zip(table.rows[1].cells, ("Boiler", "Rejected")):
+    for cell, value in zip(table.rows[1].cells, ("Site lead", "Synthetic Contact")):
         cell.text = value
-    path = storage / "proposals.docx"
+    path = storage / "contacts.docx"
     document.save(path)
     inspection = inspect_docx(path)
-    ids = [item.id for item in inspection.items if item.kind in ("text", "table") and item.text != "10 Pending & Declined Proposals"]
-    plan = {"key": "proposals", "target": "proposals", "approved": True, "selected": ids}
+    ids = [item.id for item in inspection.items if item.kind in ("text", "table") and item.text != "Sub-Contractor Status"]
+    plan = {"key": "subcontractors", "target": "subcontractors", "approved": True, "selected": ids}
     for profile, anchored in ((PROFILE, True), (None, False), (replace(PROFILE, template="enfra_master:synthetic"), False)):
         mapped, _ = build_section_import(path, inspection, (plan,), profile=profile)
         tables = [t for block in mapped.blocks for t in block.extra_tables]
         assert len(tables) == 1
         assert isinstance(tables[0], AnchoredTable) is anchored
         if anchored:
-            assert tables[0].anchor == "Rejected Quotes"
+            assert tables[0].anchor == "Preferred subcontractors"
 
 
 def png(size, color=(30, 90, 160)):

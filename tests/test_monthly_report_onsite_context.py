@@ -113,6 +113,19 @@ def test_synthetic_guided_import_and_native_export_preserve_title_and_note(tmp_p
     item = next(item for item in inspection.items if item.kind == 'table')
     plan = {'key': item.section, 'target': item.section, 'approved': True, 'selected': [item.id]}
     mapped, mappings = build_section_import(path, inspection, (plan,))
+    # Service calls are monthly work: the starting report populates
+    # nothing. The reviewed table is carried as the operator's entry.
+    assert not any(b.key == 'service_calls' for b in mapped.blocks)
+    from dataclasses import replace as _replace
+    from app.monthly_report_import import MappedImport
+    from app.monthly_report_model import ResolvedBlock
+    from app.monthly_report_sections import table_without_prices
+    reviewed_table, _ = table_without_prices(item)
+    reviewed_table = _replace(reviewed_table, reference=f'docx:{inspection.sha256}:{item.id}')
+    mapped = MappedImport(
+        blocks=(ResolvedBlock('service_calls', 'This month', text=TITLE[0],
+                              extra_tables=(reviewed_table,), references=(reviewed_table.reference,)),),
+        overrides=(), assets=(), mapped_ids=(item.id,))
     profile = design_profile(synthetic_profiles()[0], inspection, mappings)
     draft = imported_draft(profile, ReportPeriod(2026, 10), 'Synthetic Editor', mapped)
     library.save_report_setup(profile, draft, path, {'sha256': inspection.sha256}, assets=mapped.assets,

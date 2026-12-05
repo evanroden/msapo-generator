@@ -3,16 +3,25 @@
 Disposable unfinished assemblies only. Never used for finalized report exports.
 A strict process-wide byte budget retains a few sections through navigation.
 """
+import os
 from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Lock
 from time import monotonic
 
+def _setting(name, default, low, high):
+    # Environment-tunable, always bounded so a typo cannot exhaust memory.
+    try:
+        return min(high, max(low, int(os.environ.get(name, default))))
+    except ValueError:
+        return default
+
+
 MAX_ENTRY_BYTES = 24 * 1024 * 1024
-MAX_TOTAL_BYTES = 24 * 1024 * 1024
-MAX_ENTRIES = 4
-TTL_SECONDS = 120
+MAX_TOTAL_BYTES = _setting("EPC_PREVIEW_ASSEMBLY_MB", 72, 8, 512) * 1024 * 1024
+MAX_ENTRIES = _setting("EPC_PREVIEW_ASSEMBLY_ENTRIES", 14, 2, 64)
+TTL_SECONDS = _setting("EPC_PREVIEW_ASSEMBLY_TTL_SECONDS", 900, 30, 7200)
 _SCOPE = ContextVar("monthly_section_assembly_owner", default=None)
 _LOCK = Lock()
 _ENTRIES = OrderedDict()

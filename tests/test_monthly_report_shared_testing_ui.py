@@ -28,6 +28,13 @@ def sample(tmp_path, monkeypatch):
     document = Document()
     document.add_heading("Synthetic Site A", 0)
     document.add_paragraph("October 2026 Monthly Report")
+    # Standing contact content populates the new report; the monthly
+    # activity text below must start fresh and never carry over.
+    document.add_heading("1 Organizational Chart", 1)
+    grid = document.add_table(rows=2, cols=2)
+    for row, values in zip(grid.rows, (("Role", "Name"), ("Site lead", "Synthetic Standing Contact"))):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
     document.add_heading("2 Monthly Activity Summary", 1)
     document.add_paragraph("Inspected the synthetic pump in October 2026; follow-up is open.")
     output = BytesIO()
@@ -37,7 +44,8 @@ def sample(tmp_path, monkeypatch):
     metadata = FixtureMetadata(
         "Synthetic partial fixture", identity, identity, "AUTH03",
         "Keep current partial wording; do not invent completion.",
-        (ExpectedSection("Activity", includes=("synthetic pump",), excludes=("invented completion",)),),
+        (ExpectedSection("Contacts", includes=("Synthetic Standing Contact",)),
+         ExpectedSection("Activity", excludes=("synthetic pump", "invented completion"))),
         "2026-10-13T16:00:00+00:00", True,
     )
     library = SharedFixtureLibrary(tmp_path)
@@ -269,7 +277,11 @@ def test_production_continue_import_and_manual_edits_survive_refresh_without_rei
     assert app.session_state["_shared_fixture_initial_review_finished"] is True
     assert staged.setup_stage_key not in app.session_state.filtered_state
     activity = next(item for item in app.text_area if item.label == "Activity summary")
-    assert "synthetic pump" in activity.value
+    # Monthly work starts fresh: the fixture's activity text never
+    # populates the new report; standing contact content does (asserted
+    # on the imported draft below).
+    assert activity.value == ""
+    assert "synthetic pump" not in activity.value
     activity.input("My manually corrected synthetic Activity; follow-up remains open.").run()
     assert not app.exception and not app.error
     with testing.isolated(TOKEN_A):
@@ -278,6 +290,10 @@ def test_production_continue_import_and_manual_edits_survive_refresh_without_rei
         imported = report_library.load_imported_draft(staged.profile.contract, staged.profile.key)
         assert saved.profile.key == staged.profile.key
         assert imported.period == ReportPeriod(2026, 10)
+        contacts = next(b for b in imported.blocks if b.key == "contact_matrix")
+        assert any("Synthetic Standing Contact" in cell
+                   for table in contacts.extra_tables for row in table.rows for cell in row)
+        assert not any("synthetic pump" in b.text for b in imported.blocks)
         assert report_library.imported_original(staged.profile.contract, staged.profile.key).read_bytes() == original
     refreshed = AppTest.from_string(_script(root, TOKEN_A), default_timeout=30).run()
     assert not refreshed.exception and not refreshed.error

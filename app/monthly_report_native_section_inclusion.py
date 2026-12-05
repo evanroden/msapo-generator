@@ -24,6 +24,54 @@ def _replace_span(paragraph, start, end, value):
         offset += len(text)
 
 
+def retitle_adopted_native_headings(document, draft, original, adopted_headings):
+    """Give an adopted unrecognized heading its chosen section's title.
+
+    Only plain numbered headings in spans adopted for an explicitly mapped
+    section are retitled. Number and title come from the report's included
+    sections; run properties and the source's case style stay, so the
+    heading reads as the section the user mapped the content into.
+    """
+    if not adopted_headings:
+        return ()
+    from app.monthly_report_semantic_headings import _plain_heading_text
+    included = {s.key: s for s in included_sections(draft.sections)}
+    changed = []
+    titled = set()
+    for position, key in sorted(adopted_headings.items()):
+        section = included.get(key)
+        if section is None or not 1 <= position <= len(original):
+            continue
+        paragraph = original[position - 1]
+        if paragraph.getparent() is not document.element.body:
+            continue
+        text = _plain_heading_text(paragraph)
+        match = re.match(r'(?:Section\s+)?(\d+)([\s.:\-\u2013\u2014]+)(.+?)\s*$',
+                         text, re.I)
+        if match is None:
+            continue
+        nodes = list(paragraph.iter(qn('w:t')))
+        base = ''.join(node.text or '' for node in nodes).find(text)
+        if base < 0:
+            continue
+        if key in titled:
+            # Several unrecognized source headings can share one mapped span.
+            # The reviewed block already determines which source wording is
+            # emitted; another native section title would duplicate the
+            # destination and could resurrect text the user edited out.
+            _replace_span(paragraph, base + match.start(), base + match.end(), '')
+            changed.append(position)
+            continue
+        title = section.title.upper() if match.group(3).isupper() else section.title
+        # Replace the title span first so the number span's offsets stay put.
+        _replace_span(paragraph, base + match.start(3), base + match.end(3), title)
+        _replace_span(paragraph, base + match.start(1), base + match.end(1),
+                      section.number)
+        titled.add(key)
+        changed.append(position)
+    return tuple(changed)
+
+
 def apply_native_section_choices(document, draft, original, headings, section_by_pos, page_plan):
     if not draft.omitted_sections:
         return

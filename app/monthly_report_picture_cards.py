@@ -49,6 +49,9 @@ def _cover_choice(key, omitted_key, identity):
     # loop left its old Selected/Choose controls visible for one extra event.
     st.session_state[key] = identity
     st.session_state[omitted_key] = not bool(identity)
+    # Only a deliberate click is an explicit cover choice; the preselected
+    # guess is not. The keep-saved default reads this flag.
+    st.session_state[key + "_explicit"] = True
 
 
 def review_cover_gallery(images, path, prefix, old, plan):
@@ -77,6 +80,7 @@ def review_cover_gallery(images, path, prefix, old, plan):
         default = ""
     if key not in st.session_state or st.session_state[key] not in (ids | {""}):
         st.session_state[key] = default
+        st.session_state.pop(key + "_explicit", None)
     selected = st.session_state[key]
     if omitted:
         selected = ""
@@ -132,6 +136,7 @@ def review_cover_gallery(images, path, prefix, old, plan):
     plan["picture_roles"] = {identity: "cover_photo" if chosen and identity == chosen.id else ""
                              for identity in ids}
     plan["picture_choices"] = [chosen.id] if chosen else []
+    plan["cover_choice_explicit"] = bool(st.session_state.get(key + "_explicit"))
 
 
 def review_pictures(images, section, path, prefix, scope, field, old, plan, blocking, *, allow_branding=True):
@@ -145,6 +150,22 @@ def review_pictures(images, section, path, prefix, scope, field, old, plan, bloc
     # taken: it must be deliberately resolved, and it blocks approval below.
     PENDING = "pending_review"
     from app.monthly_report_model import known_sections
+    from app.monthly_report_sections import default_slot
+    from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS
+    from app.monthly_report_visual_preservation import VISUAL_SLOTS
+    known_blocks = {b.key for s in known_sections() for b in s.blocks}
+
+    def monthly_picture(item):
+        if item.suggested_slot.startswith("divider_"):
+            return False
+        if item.suggested_slot in known_blocks:
+            resolved = item.suggested_slot
+        elif section in {s.key for s in known_sections()}:
+            resolved = VISUAL_SLOTS.get(section) or default_slot(section)
+        else:
+            return False
+        return resolved in MONTHLY_CARRYOVER_BLOCKS
+
     # A full-page picture slot (org chart, each workflow, contact matrix)
     # holds one picture; two choices there would print on the same page.
     single = {"cover_photo", "client_logo", "brand_logo", "divider_" + section} | {
@@ -162,16 +183,28 @@ def review_pictures(images, section, path, prefix, scope, field, old, plan, bloc
             is_restored = True
         elif "picture_choices" in old and item.id not in old["picture_choices"]:
             selected = ""
-        elif previous:
+        elif previous and item.id in old.get("selected", ()):
+            # A seeded destination alone is not a human choice; only a
+            # picture the plan actually selected restores its role.
             selected = previous
             is_restored = True
         elif small_artwork(item):
+            selected = ""
+        elif monthly_picture(item):
+            # Monthly pictures (progress photos, vendor report pages) start
+            # fresh and are never carried into the new report.
             selected = ""
         elif item.suggested_slot in options and (item.suggested_slot not in single or
                 sum(i.suggested_slot == item.suggested_slot for i in images) == 1):
             selected = item.suggested_slot
         else:
             selected = "" if section == "cover" else "org_chart" if section == "organization" else "keep"
+        if monthly_picture(item):
+            # Hard rule: no restored role can make monthly content populate.
+            selected = ""
+            is_restored = False
+            if item.id not in plan.setdefault("monthly_not_carried", []):
+                plan["monthly_not_carried"].append(item.id)
         restored[item.id] = is_restored
         choices[item.id] = selected if (selected in options or selected == PENDING) else ""
     # Defaults never violate the one-picture-per-page rule: the best picture
@@ -198,6 +231,8 @@ def review_pictures(images, section, path, prefix, scope, field, old, plan, bloc
             choices[item.id] = PENDING
     st.write("Pictures found in your report")
     st.caption(image_replacement_guidance(section))
+    if any(monthly_picture(item) for item in images):
+        st.caption("Monthly pictures start fresh and are not carried into the new report; add this month's pictures in This month’s work after setup.")
     if section == "cover":
         st.caption("Choose one cover photo. Choosing another replaces your earlier choice." if not allow_branding else
                    "Choose one cover photo and the logos you want. Choosing another picture for the same role replaces your earlier choice.")
@@ -224,6 +259,12 @@ def review_pictures(images, section, path, prefix, scope, field, old, plan, bloc
                 st.warning("This picture could not be displayed. Check it in the original report before including it.")
                 if choices[item.id]:
                     blocking.append(f"Picture {index} could not be displayed. Leave it out or supply a clear replacement.")
+            if monthly_picture(item):
+                # No populate choice exists for monthly pictures; the
+                # preview above is reference only.
+                choices[item.id] = ""
+                st.caption("Monthly picture — starts fresh, not carried into the new report.")
+                continue
             role_key = field(prefix + "_role_" + item.id, choices[item.id])
             radio_options = list(options)
             if st.session_state[role_key] == PENDING:

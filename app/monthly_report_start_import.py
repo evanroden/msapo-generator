@@ -22,7 +22,7 @@ from app.monthly_report_sections import (
     small_artwork,
     table_without_prices,
 )
-from app.monthly_report_setup import MONTHLY_BLOCKS, PERIOD_REVIEW_BLOCKS
+from app.monthly_report_setup import MONTHLY_BLOCKS, MONTHLY_CARRYOVER_BLOCKS, PERIOD_REVIEW_BLOCKS
 from app.monthly_report_source_content_roles import source_text_role, validate_role_reviews
 from app.monthly_report_source_table_roles import source_table_role, validate_table_role_reviews
 
@@ -552,6 +552,7 @@ def reuse_identical_saved_cover(plan, section, inspection, path, existing_blocks
         return plan
     return {**plan, "action": "Leave this section out", "omit": True,
             "selected": [], "destinations": {}, "questions": (), "approved": True,
+            "review_required": False,
             "automatic_identical_cover_reuse": True,
             "automatic_brand_identity_refs": tuple(sorted(trusted_used))}
 
@@ -622,6 +623,14 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
         if preserved is not None:
             kept_native = {item.original_id for item in preserved.inventory.occurrences}
     known = {b.key for s in known_sections() for b in s.blocks} | {b.key for b in layout_blocks()}
+    section_keys = {s.key for s in known_sections()}
+
+    def resolved_slot(section, slot):
+        return slot if slot in known else (default_slot(section.key) if section.key in section_keys else slot)
+
+    def monthly_slot(section, slot):
+        return resolved_slot(section, slot) in MONTHLY_CARRYOVER_BLOCKS
+
     single_picture = {b.key: b.type == "image_page" for s in known_sections() for b in s.blocks}
     result = {}
     for section in section_reviews(inspection, source_view=source_view):
@@ -700,11 +709,27 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 continue
             if section.key == "cover" and item.kind == "text" and slot != "footer_text":
                 continue  # The target report already supplies its cover title/date.
+            if (item.kind == "unsupported" and section.key == "cover"
+                    and "brand_logo" in preferred_logos and "client_logo" in preferred_logos):
+                # The cover design is not taken from the uploaded report: the
+                # ENFRA logo comes from saved branding and the client logo from
+                # the contract library. Drawings left behind need no review.
+                plan["unsupported_reviewed"] = True
+                plan["cover_art_left_behind"] = True
+                continue
             if item.kind == "unsupported":
                 # Never treat an unrendered source drawing as absent or as a
                 # harmless omission. The section requires safe preservation or
                 # a named replacement. Native artwork the inspector recognizes
                 # as reusable design is filtered separately by section_reviews.
+                from app.monthly_report_sections import monthly_unsupported_item
+                if monthly_unsupported_item(item, section.key):
+                    # Monthly artwork starts fresh and is never carried
+                    # over, so it needs no preservation question. Artwork
+                    # resolving to a standing slot (a section divider, the
+                    # org chart) still blocks until preserved or replaced.
+                    plan.setdefault("monthly_not_carried", []).append(item.id)
+                    continue
                 questions.append(
                     "A Word diagram or image in this section needs preservation. "
                     "Its original section is retained; prepare its complete "
@@ -738,6 +763,22 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                     # they can contain amounts only in pixels.
                     from app.monthly_report_visual_preservation import VISUAL_SLOTS
                     slot = VISUAL_SLOTS.get(section.key, "")
+                if section.key == "organization" and slot == "org_chart" and any(
+                        other.kind == "unsupported" and other.section == "organization"
+                        for other in inspection.items):
+                    # The team chart is already a native Word chart on this
+                    # page, so two unlabeled pictures beside it are the
+                    # daytime and after-hours outage workflow charts, in
+                    # document order. The writer can swap them in the picture
+                    # choices; nothing is dropped.
+                    unlabeled = tuple(
+                        other.id for other in section.items
+                        if other.kind == "image" and other.id not in kept_native
+                        and not other.suggested_slot.startswith("divider_")
+                        and not small_artwork(other)
+                        and _picture_fallback_slot(section, other) == "org_chart")
+                    if len(unlabeled) == 2 and item.id in unlabeled:
+                        slot = ("business_hours_workflow", "after_hours_workflow")[unlabeled.index(item.id)]
                 colliders = tuple(
                     other for other in section.items
                     if other.kind == "image" and other.id not in kept_native
@@ -787,12 +828,27 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                     continue
                 if section.key != "cover" and (not slot or (slot in ("cover_photo", "brand_logo", "client_logo")
                                 and sum(i.kind == "image" and i.suggested_slot == slot for i in section.items) > 1)):
+                    if monthly_slot(section, slot):
+                        # Monthly pictures start fresh and are never
+                        # carried over, clear purpose or not.
+                        plan.setdefault("monthly_not_carried", []).append(item.id)
+                        plan["destinations"][item.id] = resolved_slot(section, slot)
+                        continue
                     questions.append("A picture's purpose is not clear.")
                     continue
             if item.id in analysis.period_review_items:
                 plan.setdefault("period_review_items", []).append(item.id)
-                questions.append("Check the reporting month for this work; the cover shows an earlier month.")
+                if not monthly_slot(section, slot):
+                    questions.append("Check the reporting month for this work; the cover shows an earlier month.")
             if item.kind == "text" and contains_price(item.text):
+                if monthly_slot(section, slot):
+                    plan.setdefault("monthly_not_carried", []).append(item.id)
+                    plan["destinations"][item.id] = resolved_slot(section, slot)
+                    plan["texts"][item.id] = item.text
+                    continue
+                # Keep the priced text visible in the card so the operator
+                # can edit the pricing out; it stays unselected until then.
+                plan["texts"][item.id] = item.text
                 questions.append("Remove pricing from the report text.")
                 continue
             if item.kind == "table":
@@ -806,15 +862,20 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                     if annual_grid_candidate(item):
                         # Exact month headings do not prove the imported sites
                         # belong to the target report or the bands are sound.
-                        if annual is None:
-                            questions.append("Review this annual work-order grid's category bands, site fields and month order.")
-                            continue
-                        if profile is None or not annual_grid_matches_profile(annual, profile):
-                            questions.append("Review this annual work-order grid's sites against the selected report group.")
+                        # The grid is monthly work and never carries over, so
+                        # an unverified grid needs no review question.
+                        if annual is None or profile is None or not annual_grid_matches_profile(annual, profile):
+                            plan.setdefault("monthly_not_carried", []).append(item.id)
+                            plan["destinations"][item.id] = "work_orders"
                             continue
                         table = annual
                         slot = "work_orders"
                 if table_has_pricing(table.columns, table.rows):
+                    if monthly_slot(section, slot):
+                        plan.setdefault("monthly_not_carried", []).append(item.id)
+                        plan["destinations"][item.id] = resolved_slot(section, slot)
+                        plan["tables"][item.id] = table
+                        continue
                     questions.append("Check this table's pricing or column headings.")
                     continue
                 if slot == "subcontractor_matrix" and item.merged_title_rows:
@@ -830,20 +891,39 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 plan["tables"][item.id] = table
             if slot not in known:
                 slot = default_slot(section.key)
-            plan["selected"].append(item.id)
             plan["destinations"][item.id] = slot
             if item.kind == "text":
                 plan["texts"][item.id] = item.text
+            if slot in MONTHLY_CARRYOVER_BLOCKS:
+                # Hard rule: monthly work belongs to the starting report's
+                # month and starts fresh. It is recorded so the card and
+                # summary can name it, but it is never selected to populate
+                # the new report.
+                plan.setdefault("monthly_not_carried", []).append(item.id)
+            else:
+                plan["selected"].append(item.id)
         for title_id, picture_id in older_titles.items():
             title = deferred_titles.get(title_id)
-            if title is None or picture_id not in plan["selected"]:
+            if title is None:
                 continue  # Without its picture the title is old narrative.
-            at = plan["selected"].index(picture_id) + 1
-            plan["selected"].insert(at, title_id)
+            if picture_id in plan["selected"]:
+                at = plan["selected"].index(picture_id) + 1
+                plan["selected"].insert(at, title_id)
+            elif picture_id in plan.get("monthly_not_carried", ()):
+                # The picture is monthly work that starts fresh; its
+                # caption stays recorded with it in the retained original.
+                at = plan["monthly_not_carried"].index(picture_id) + 1
+                plan["monthly_not_carried"].insert(at, title_id)
+            else:
+                continue
             plan["destinations"][title_id] = plan["destinations"].get(picture_id) or default_slot(section.key)
             plan["texts"][title_id] = title.text
         plan["questions"] = tuple(dict.fromkeys(questions))
         plan["approved"] = not questions
+        # A section that needed review — or that holds monthly work that
+        # starts fresh — keeps its review card reachable after approval, so
+        # choices can always be revisited.
+        plan["review_required"] = bool(questions) or bool(plan.get("monthly_not_carried"))
         result[section.key] = plan
     return result
 
@@ -907,9 +987,12 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
             "select No cover photograph before continuing. The original is unchanged.")
 
     def contributes(plan):
+        # Monthly work recorded as not carried still contributes: the build
+        # must see it so an all-monthly starting report yields a valid
+        # fresh report instead of no sections at all.
         return not plan.get("omit") and bool(plan.get("selected") or plan.get("new_assets")
                                              or plan.get("preserved_assets") or plan.get("cover_photo_omitted")
-                                             or plan.get("native_art_review"))
+                                             or plan.get("native_art_review") or plan.get("monthly_not_carried"))
     if not any(contributes(plan) for plan in plans):
         if photo_choice_pending:
             raise photo_choice_refusal()
@@ -940,6 +1023,9 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
     )
     blocks = []
     for block in mapped.blocks:
+        if profile is not None and block.key == "thermal_capacity":
+            from app.monthly_report_capacity import emphasize_imported_reference
+            block = emphasize_imported_reference(profile, block, source_sha=inspection.sha256)
         block = normalize_asset_reviews(block)
         contexts = dict(block.asset_provenance)
         unreviewed = {asset_fingerprint(block, index) for index, ref in enumerate(block.asset_hashes)

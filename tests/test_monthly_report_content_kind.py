@@ -99,7 +99,10 @@ _section_card(section, path, inspection, ReportPeriod(2026,9), 'report_picture_k
     next(w for w in app.radio if w.label == "What would you like to do?").set_value(
         "Edit text or change pictures").run()
     assert not app.exception
-    assert "New improvement photo" in [w.label for w in app.get("file_uploader")]
+    # Monthly pictures start fresh: no replacement upload is offered
+    # during import, and the monthly guidance says so.
+    assert "New improvement photo" not in [w.label for w in app.get("file_uploader")]
+    assert any("starts fresh" in c.value for c in app.caption)
     assert "Synthetic pump inspected." in list(app.session_state['plans']['activity']['texts'].values())
     app.run()
     assert not app.exception

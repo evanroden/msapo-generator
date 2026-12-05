@@ -18,6 +18,7 @@ from uuid import uuid4
 import pymupdf as fitz
 
 from app.monthly_report_preview_metrics import measured
+from app.monthly_report_size_limits import limit_bytes
 
 
 MAX_DISK_BYTES = 64 * 1024 * 1024
@@ -106,7 +107,7 @@ class PreviewStore:
         if not owner or not isinstance(owner, str):
             raise ValueError('A private preview owner is required.')
         raw = preview.pdf
-        if not raw.startswith(b'%PDF-') or not 0 < len(raw) <= min(self.disk_limit, 25 * 1024 * 1024):
+        if not raw.startswith(b'%PDF-') or not 0 < len(raw) <= min(self.disk_limit, limit_bytes('MSAPO_MAX_PREVIEW_MB', 50)):
             raise ValueError('The preview exceeds its temporary-file budget.')
         with fitz.open(stream=raw, filetype='pdf') as document:
             if document.is_encrypted or not 0 < len(document) <= 150:

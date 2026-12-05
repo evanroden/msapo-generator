@@ -136,6 +136,12 @@ def mapped_rows(content, destination, table_columns=None):
     blank for the operator to review. Never force a 4-column proposal row into
     a five/six-column Word table, truncate Status, or relabel a price as Scope.
     """
+    return tuple(dict.fromkeys(row for _table, _row, row in
+                               mapped_row_origins(content, destination, table_columns)))
+
+
+def mapped_row_origins(content, destination, table_columns=None):
+    """Mapped rows with the exact source table/row each one came from."""
     from app.monthly_report_followups import _DECISIONS, proposal_decision_titles
     requested = tuple(table_columns or COLUMNS[destination])
     if not requested or len(requested) > 100:
@@ -151,7 +157,7 @@ def mapped_rows(content, destination, table_columns=None):
         # column as a narrative; keep current edits and ask for heading review.
         return ()
     rows = []
-    for table in native_tables(content):
+    for table_number, table in enumerate(native_tables(content), 1):
         if table.hidden:
             continue  # Hidden workbook data remains reviewable, never automatic.
         excluded = (set(ambiguous_price_columns(table.columns, table.rows)) |
@@ -199,7 +205,7 @@ def mapped_rows(content, destination, table_columns=None):
             indexes.append(min(scored)[1] if scored else None)
         if not any(indexes[n] is not None for n in required_positions):
             continue
-        for original in table.rows:
+        for row_number, original in enumerate(table.rows, 1):
             row = tuple(str(original[n]).strip() if n is not None and n < len(original)
                         else "" for n in indexes)
             if len(decision_indexes) > 1:
@@ -218,8 +224,8 @@ def mapped_rows(content, destination, table_columns=None):
                         row = (*row[:target], evidence, *row[target + 1:])
             scope = next((row[n] for n in required_positions if row[n]), "")
             if scope and not _amount_only_description(scope) and not contains_price("\n".join(row)):
-                rows.append(row)
-    return tuple(dict.fromkeys(rows))
+                rows.append((table_number, row_number, row))
+    return tuple(rows)
 
 
 _EVENT_START = re.compile(r"^\s*(\d{4}-\d{2}-\d{2})\s*\|")
@@ -893,6 +899,120 @@ def _csv_activity_entries(content):
     return tuple(result)
 
 
+PROPOSAL_ROW_REVIEW_PREFIX = "proposal-row-review:v1:"
+_PROPOSAL_IDENTITY_TITLES = frozenset({
+    "project number", "proposal id", "proposal number", "project no", "proposal no",
+})
+
+
+def _proposal_row_digest(row):
+    import hashlib
+    import json
+    return hashlib.sha256(json.dumps(list(row), ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def _proposal_row_review_ref(identity, row):
+    return f"{PROPOSAL_ROW_REVIEW_PREFIX}{identity}:{_proposal_row_digest(row)}"
+
+
+def changed_proposal_rows(block):
+    """Proposal rows a re-import changed and that still wait for review.
+
+    A marker binds the Proposal ID to the exact merged row wording. Editing
+    the row changes its digest and retires the marker (the edit is the
+    review); confirming clears it explicitly. Markers are bookkeeping
+    references, never source pages.
+    """
+    if block.key != "proposals":
+        return ()
+    changed = []
+    for ref in block.references:
+        if not isinstance(ref, str) or not ref.startswith(PROPOSAL_ROW_REVIEW_PREFIX):
+            continue
+        identity, _sep, digest = ref[len(PROPOSAL_ROW_REVIEW_PREFIX):].rpartition(":")
+        for row in block.rows:
+            if _proposal_row_digest(row) == digest and identity in {cell.strip() for cell in row}:
+                changed.append((identity, row))
+                break
+    return tuple(changed)
+
+
+def clear_proposal_row_review(block, identity, row=None):
+    if row is not None:
+        target = _proposal_row_review_ref(identity, row)
+        references = tuple(ref for ref in block.references if ref != target)
+    else:
+        prefix = f"{PROPOSAL_ROW_REVIEW_PREFIX}{identity}:"
+        references = tuple(ref for ref in block.references
+                           if not (isinstance(ref, str) and ref.startswith(prefix)))
+    return replace(block, references=references) if references != block.references else block
+
+
+def prune_proposal_row_reviews(block):
+    """Drop review markers whose row wording was edited after the change."""
+    if block.key != "proposals":
+        return block
+    live = {identity for identity, _row in changed_proposal_rows(block)}
+    references = tuple(
+        ref for ref in block.references
+        if not (isinstance(ref, str) and ref.startswith(PROPOSAL_ROW_REVIEW_PREFIX)
+                and ref[len(PROPOSAL_ROW_REVIEW_PREFIX):].rpartition(":")[0] not in live))
+    return replace(block, references=references) if references != block.references else block
+
+
+def _merge_proposal_rows(existing_rows, extracted, table_columns, markers):
+    """Re-key incoming proposal rows against rows already in the report.
+
+    A row carrying a Proposal ID replaces the same proposal's row instead
+    of appending beside it: source wording wins where the source supplies
+    a value, reviewer cells the source leaves blank (a manual note) are
+    kept, and the saved decision is never overwritten by a re-import.
+    Pairing is by occurrence so duplicate IDs (twins) stay distinct. A
+    merged row whose wording or source decision changed waits for review.
+    """
+    from app.monthly_report_followups import proposal_decision_titles
+    titles = tuple(" ".join(str(column).lower().split()) for column in table_columns or ())
+    identity_column = next((n for n, title in enumerate(titles)
+                            if title in _PROPOSAL_IDENTITY_TITLES), None)
+    if identity_column is None:
+        return None
+    decision_titles = proposal_decision_titles(table_columns or ())
+    status_column = next((n for n, title in enumerate(decision_titles) if title), None)
+    rows = [tuple(row) for row in existing_rows]
+    paired = set()
+    for incoming in extracted:
+        incoming = tuple(incoming)
+        identity = incoming[identity_column].strip() if identity_column < len(incoming) else ""
+        target = None
+        if identity:
+            target = next((n for n, row in enumerate(rows)
+                           if n not in paired and identity_column < len(row)
+                           and row[identity_column].strip() == identity), None)
+        if target is None:
+            if incoming not in rows:
+                paired.add(len(rows))
+                rows.append(incoming)
+            continue
+        paired.add(target)
+        existing = rows[target]
+        width = max(len(existing), len(incoming))
+        existing = (*existing, *("",) * (width - len(existing)))
+        incoming = (*incoming, *("",) * (width - len(incoming)))
+        merged = tuple(incoming[n] if incoming[n].strip() else existing[n]
+                       for n in range(width))
+        status_changed = False
+        if status_column is not None and status_column < width:
+            status_changed = bool(incoming[status_column].strip()
+                                  and incoming[status_column].strip() != existing[status_column].strip())
+            if existing[status_column].strip():
+                merged = (merged[:status_column] + (existing[status_column],)
+                          + merged[status_column + 1:])
+        rows[target] = merged
+        if merged != existing or status_changed:
+            markers[identity] = _proposal_row_review_ref(identity, merged)
+    return rows
+
+
 def native_update(contents, destination, existing=None, *, table_columns=None):
     existing = existing or ResolvedBlock(destination, "This month")
     references = list(existing.references)
@@ -1009,11 +1129,20 @@ def native_update(contents, destination, existing=None, *, table_columns=None):
         text = "\n\n".join(dict.fromkeys(filter(None, (*existing.text.split("\n\n"), *paragraphs))))
         return preserve_noop_block(existing, text=text, references=tuple(dict.fromkeys(references)))
     rows = list(existing.rows)
+    markers = {}
     for content in contents:
         extracted = mapped_rows(content, destination, table_columns)
-        rows.extend(extracted)
+        merged = (_merge_proposal_rows(rows, extracted, table_columns, markers)
+                  if destination == "proposals" else None)
+        rows = merged if merged is not None else [*rows, *extracted]
         if extracted:
             references.extend(sources.source_reference(content.source, n) for n in range(1, len(content.source.page_texts) + 1))
+    if markers:
+        references = [ref for ref in references
+                      if not (isinstance(ref, str)
+                              and ref.startswith(PROPOSAL_ROW_REVIEW_PREFIX)
+                              and ref[len(PROPOSAL_ROW_REVIEW_PREFIX):].rpartition(":")[0] in markers)]
+        references.extend(markers.values())
     return preserve_noop_block(existing, rows=tuple(dict.fromkeys(rows)), references=tuple(dict.fromkeys(references)))
 
 
@@ -1101,7 +1230,7 @@ def reader_request(profile, contents, destination, page_refs=None, table_columns
             # An existing fingerprint-bound human page review is required.
             if (number in image_numbers
                     and (destination == "activity_summary" or number in source.needs_vision)
-                    and page_allowed(source, number)
+                    and page_allowed(source, number, profile=profile)
                     and not contains_private_contact(text)):
                 try:
                     image = sources.page_image(profile, content, number)

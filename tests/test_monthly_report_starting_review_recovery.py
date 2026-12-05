@@ -14,7 +14,7 @@ from app.monthly_report_sections import section_reviews
 from tests.test_monthly_report_start_import import start_app
 
 
-def drawing_report(tmp_path, section):
+def drawing_report(tmp_path, section, *, priced=True):
     document = Document()
     document.add_heading(synthetic_profiles()[0].facilities[0].title, 0)
     document.add_paragraph("September 2026")
@@ -22,6 +22,12 @@ def drawing_report(tmp_path, section):
         image = BytesIO()
         Image.new("RGB", (600, 400), "navy").save(image, "PNG")
         document.add_picture(BytesIO(image.getvalue()), width=Inches(4))
+    elif section == "organization":
+        document.add_heading("1 Organizational Chart", 1)
+        # A priced standing line keeps the card itself in review even
+        # when diagram preservation has its own dedicated recovery.
+        if priced:
+            document.add_paragraph("Synthetic contact list costs $500.")
     else:
         document.add_heading("Pending and Declined Proposals", 1)
     # A text-bearing VML shape is a real inspector input, not a fabricated
@@ -58,10 +64,17 @@ def test_cover_photo_gallery_does_not_approve_unresolved_native_drawing(monkeypa
 
 @pytest.mark.parametrize("section,upload_label", [
     ("cover", "New cover photograph"),
-    ("proposals", "Updated price-free proposal image"),
+    ("organization", "New organization chart"),
 ])
 def test_skipped_auto_preservation_has_visible_recovery_that_survives_reruns(
         monkeypatch, tmp_path, section, upload_label):
+    if section == "organization":
+        # Standing sections normally preserve drawings automatically;
+        # force the preservation failure this recovery path exists for.
+        from app import monthly_report_visual_preservation as preservation
+        def fail(*args, **kwargs):
+            raise preservation.DiagramPreservationError("Synthetic preservation failure")
+        monkeypatch.setattr(preservation, "preserve_section_diagrams", fail)
     path, title = drawing_report(tmp_path, section)
     original = path.read_bytes()
     app = start_app(monkeypatch, tmp_path, path)
@@ -103,11 +116,15 @@ def test_dedicated_recovery_suppresses_only_its_own_exclusive_question(
 def test_section_status_matches_current_approval_on_first_choice(monkeypatch, tmp_path):
     """First settled Leave out shows Ready without an extra rerun.
 
-    This synthetic Word file has an unpreserved proposal drawing. The first
+    This synthetic Word file has an unpreserved organization drawing. The first
     explicit omission may make the *import plan* Ready; the old caption still
     showed its prior Review state in that same action. No artwork is approved.
     """
-    path, title = drawing_report(tmp_path, "proposals")
+    from app import monthly_report_visual_preservation as preservation
+    def fail(*args, **kwargs):
+        raise preservation.DiagramPreservationError("Synthetic preservation failure")
+    monkeypatch.setattr(preservation, "preserve_section_diagrams", fail)
+    path, title = drawing_report(tmp_path, "organization")
     original_bytes = path.read_bytes()
     app = start_app(monkeypatch, tmp_path, path)
     assert title in {item.label for item in app.expander}

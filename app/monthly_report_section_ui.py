@@ -12,6 +12,7 @@ from app.image_open import open_image
 from app import monthly_report_library as library
 from app.monthly_report_content_policy import contains_price, table_has_pricing
 from app.monthly_report_docx import normalize_report_image
+from app.monthly_report_image_upload import image_upload_limit, read_photo_upload
 from app.monthly_report_cover_images import image_byte_limit, read_picture_upload, normalize_cover_photo
 from app.monthly_report_upload_limits import uploader_limit_mib, byte_limit_label, docx_size_error
 from app.monthly_report_editor import _grid, _key, _signature
@@ -22,6 +23,7 @@ from app.monthly_report_import_ui import _stage
 from app.monthly_report_model import (
     Facility,
     ReportProfile,
+    default_sections,
     ReportSource,
     known_sections,
 )
@@ -31,7 +33,7 @@ from app.monthly_report_sections import (
     section_reviews,
     table_without_prices,
 )
-from app.monthly_report_setup import design_profile, item_findings
+from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS, design_profile, item_findings
 
 
 def _cover_action_key(prefix):
@@ -136,6 +138,12 @@ def _replacement_pictures(section, p, plan):
     else:
         labels = {{"activity": "improvements", "training": "training_summary", "maintenance": "vendor_reports", "water": "water_reports"}.get(section.key, default_slot(section.key)): section_help(section.key).upload_label}
         st.caption("Choose “Leave out” on the old picture when replacing it. Complete vendor, chemical and MBCx files can be added in This month’s work after setup.")
+    # Monthly parts start fresh and are filled in the monthly editors, so
+    # import never offers a replacement upload into a monthly slot.
+    labels = {slot: label for slot, label in labels.items() if slot not in MONTHLY_CARRYOVER_BLOCKS}
+    if not labels:
+        st.caption("This section's pictures are monthly work. They start fresh and can be added in This month’s work after setup.")
+        return
     replacements = {slot: image for slot, image in plan.get("new_assets", ())
                     if slot not in {"client_logo", "brand_logo"}}
     use_key = p + "_new_cover_photo_use"
@@ -144,7 +152,7 @@ def _replacement_pictures(section, p, plan):
         is_cover_photo = slot == "cover_photo"
         upload = st.file_uploader(label, type=["png", "jpg", "jpeg", "heic", "heif", "webp"],
                                   key=p + "_replacement_" + slot,
-                                  max_upload_size=uploader_limit_mib(image_byte_limit(cover_photo=is_cover_photo)),
+                                  max_upload_size=uploader_limit_mib(image_upload_limit(cover_photo=is_cover_photo)),
                                   help=f"Up to {byte_limit_label(image_byte_limit(cover_photo=True))} and 40 million pixels; large photos may need resizing when the service is busy."
                                        if is_cover_photo else None)
         if upload:
@@ -153,7 +161,7 @@ def _replacement_pictures(section, p, plan):
                     raw = read_picture_upload(upload, cover_photo=True)
                     replacements[slot] = normalize_cover_photo(raw, Path(upload.name).suffix)
                 else:
-                    replacements[slot] = normalize_report_image(upload.getvalue(), Path(upload.name).suffix, line_art=section.key == "organization" or slot.endswith("logo"))
+                    replacements[slot] = normalize_report_image(read_photo_upload(upload), Path(upload.name).suffix, line_art=section.key == "organization" or slot.endswith("logo"))
             except (ValueError, OSError) as exc:
                 if is_cover_photo:
                     from app.monthly_report_cover_ui import _picture_error
@@ -297,7 +305,11 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 "auto_native_diagrams": old.get("auto_native_diagrams", False),
                 "captured_word_sections": old.get("captured_word_sections", ()),
                 "preserved_assets": list(old.get("preserved_assets", ())),
-                "word_page_records": list(old.get("word_page_records", ()))}
+                "word_page_records": list(old.get("word_page_records", ())),
+                # Monthly work is never carried over; the review card
+                # itself stays reachable after approval.
+                "monthly_not_carried": list(old.get("monthly_not_carried", ())),
+                "review_required": bool(old.get("review_required"))}
         from app.monthly_report_native_art_review import native_cover_furniture_ids
         furniture_ids = native_cover_furniture_ids(inspection.items) if source_view is not None else ()
         kept_native = set()
@@ -346,10 +358,11 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
         else:
             from app.monthly_report_word_pages_ui import chart_page_review
             from app.monthly_report_source_table_roles import source_table_role, review_source_table
+            monthly_visual = _monthly_unsupported_only(section)
             marked_tables = any(source_table_role(item) for item in section.items)
             if marked_tables and section.key == "organization":
                 st.info("This section has marked table instructions or examples. Review those tables below; copying their complete pages would retain the source values.")
-            if not marked_tables and chart_page_review(section, path, period, p, field, old, plan, blocking):
+            if not marked_tables and not monthly_visual and chart_page_review(section, path, period, p, field, old, plan, blocking):
                 # A deliberate complete-page selection replaces automatic
                 # diagram capture; never combine two full-page copies.
                 plan["auto_native_diagrams"] = False
@@ -376,16 +389,23 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 plan["target"] = target
                 if target not in targets[1:]:
                     blocking.append("Choose a section above, or leave this additional content out of the draft.")
+                elif default_slot(target) in MONTHLY_CARRYOVER_BLOCKS:
+                    st.caption("Monthly sections start fresh, so starting-report content routed here will not populate this section's monthly parts.")
             from app.monthly_report_source_content_roles import render_role_texts, source_text_role
             texts = [i for i in items if i.kind == "text"]
-            if old.get("period_review_items"):
+            if section.key != "other" and (old.get("period_review_items") or old.get("automatic")):
                 # Period review may not bring explicitly old prose back merely
                 # because it shares a section with unfinished, undated work.
                 # A pending period item may be unselected because its price
                 # needs editing. Keep it visible; contains_price still blocks
                 # approval until the user removes that price explicitly.
+                # Monthly items stay visible so the operator can see what
+                # starts fresh, and priced standing text stays visible for
+                # editing; prose the seed left out entirely (an earlier
+                # month's narrative) stays out.
                 retained_ids = old.get("combined_text_ids") or (
-                    *old.get("selected", ()), *old.get("period_review_items", ()))
+                    *old.get("selected", ()), *old.get("period_review_items", ()),
+                    *old.get("monthly_not_carried", ()), *old.get("texts", {}))
                 texts = [i for i in texts if i.id in retained_ids or source_text_role(i)]
             role_texts = render_role_texts(
                 texts, inspection, p, field, old, plan, blocking, editing=action == actions[1])
@@ -414,9 +434,23 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                     st.text(text[:14000])
                     if len(text) > 14000:
                         st.caption(f"Long text: choose ‘{guide.edit}’ above to review the full section.")
-                if contains_price(text):
+                # Monthly work starts fresh: it is shown for reference but
+                # never carried into the new report, and its pricing never
+                # blocks a report it cannot populate.
+                known_blocks = {b.key for s in known_sections() for b in s.blocks}
+                section_keys = {s.key for s in known_sections()}
+                text_slot = "footer_text" if section.key == "cover" else (
+                    texts[0].suggested_slot if texts[0].suggested_slot in known_blocks
+                    else default_slot(section.key) if section.key in section_keys else "")
+                monthly_text = text_slot in MONTHLY_CARRYOVER_BLOCKS
+                if monthly_text:
+                    st.caption("This is monthly work from the starting report. Monthly work starts fresh, so this text is not carried into the new report.")
+                    plan.setdefault("monthly_not_carried", []).extend(
+                        i.id for i in texts if i.id not in plan["monthly_not_carried"])
+                if not monthly_text and contains_price(text):
                     blocking.append(f"This text includes pricing. Choose ‘{guide.edit}’ above and remove the pricing before including it.")
-                plan["selected"].append(texts[0].id)
+                if not monthly_text:
+                    plan["selected"].append(texts[0].id)
                 plan["texts"][texts[0].id] = text
                 if section.key == "cover":
                     plan["destinations"][texts[0].id] = "footer_text"
@@ -438,6 +472,20 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 if table:
                     from app.monthly_report_table_review_ui import review_table_headings
                     table = review_table_headings(table, p + "_table_" + item.id, field)
+                # Monthly tables (work orders, monthly updates) start
+                # fresh: shown for reference, never carried into the new
+                # report, and their pricing never blocks it.
+                known_blocks = {b.key for s in known_sections() for b in s.blocks}
+                section_keys = {s.key for s in known_sections()}
+                table_slot = old.get("destinations", {}).get(item.id, item.suggested_slot)
+                if table_slot not in known_blocks:
+                    table_slot = default_slot(section.key) if section.key in section_keys else ""
+                monthly_table = table_slot in MONTHLY_CARRYOVER_BLOCKS
+                if monthly_table:
+                    if item.id not in plan.setdefault("monthly_not_carried", []):
+                        plan["monthly_not_carried"].append(item.id)
+                if monthly_table and table:
+                    st.caption("This is monthly work from the starting report. Monthly work starts fresh, so this table is not carried into the new report.")
                 if removed:
                     st.caption("Pricing columns were removed from this client-facing table. The original table is retained in the uploaded report.")
                 if table:
@@ -446,9 +494,11 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                                              position=n - 1,
                                              total=sum(i.kind == "table" for i in items)))
                     if not table.columns:
-                        blocking.append("Name each table column before including these records.")
+                        if not monthly_table:
+                            blocking.append("Name each table column before including these records.")
                         plan["tables"][item.id] = table
-                        plan["selected"].append(item.id)
+                        if not monthly_table:
+                            plan["selected"].append(item.id)
                         plan["destinations"][item.id] = old.get("destinations", {}).get(item.id, item.suggested_slot)
                         continue
                     # Headings are source content, not unique cell identities.
@@ -468,10 +518,11 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                         st.dataframe(rows[:300], hide_index=True)
                         if len(rows) > 300:
                             st.caption(f"Showing the first 300 rows. Choose ‘{guide.edit}’ above to inspect all rows.")
-                    if table_has_pricing(table.columns, table.rows):
+                    if not monthly_table and table_has_pricing(table.columns, table.rows):
                         blocking.append(f"A table cell still contains pricing. Choose ‘{guide.edit}’ above and remove it.")
                     plan["tables"][item.id] = table
-                    plan["selected"].append(item.id)
+                    if not monthly_table:
+                        plan["selected"].append(item.id)
                     # Keep the seeded table destination (for example the scorecards
                     # thermal capacity slot) across card rebuilds, mirroring the
                     # pictures branch below; the import-review Continue feed reads it.
@@ -606,11 +657,22 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                                 "template is a separate fallback. " + cover_recovery
                             )
                     else:
-                        blocking.append(
-                            "A Word diagram in " + section.title + " could not be preserved. "
-                            "Use its original-page preview or the clear replacement upload; "
-                            "it will not be silently left out."
-                        )
+                        if _monthly_unsupported_only(section):
+                            # Monthly artwork starts fresh like every other
+                            # monthly part; it is never carried over and
+                            # never blocks the new report.
+                            plan["unsupported_reviewed"] = True
+                            for item in section.items:
+                                if item.kind == "unsupported" and item.id not in plan.setdefault("monthly_not_carried", []):
+                                    plan["monthly_not_carried"].append(item.id)
+                            st.caption("This diagram is monthly work from the starting report. "
+                                       "Monthly work starts fresh, so it is not carried into the new report.")
+                        else:
+                            blocking.append(
+                                "A Word diagram in " + section.title + " could not be preserved. "
+                                "Use its original-page preview or the clear replacement upload; "
+                                "it will not be silently left out."
+                            )
                 else:
                     st.caption("Source drawings are retained in this section, "
                                "either as safe original-page images or named replacements.")
@@ -630,12 +692,18 @@ def _approve_plan(plan, p, field, old, plans, blocking, *, quote_price_risk=Fals
     # vendor quotation whose content signals financial amounts; that checkbox
     # NEVER overrides an actual blocking content-safety error.
     reviewed = True
-    if quote_price_risk:
+    # The quotation acknowledgment is owed only when quote content will
+    # actually populate; proposals left out carry no pricing risk.
+    if quote_price_risk and (plan.get("selected") or plan.get("new_assets")):
         reviewed = st.checkbox(
             "I reviewed this vendor quotation and excluded all pricing",
             key=field(p + "_price_quote_review_" + stamp,
                       old.get("approval_stamp") == stamp))
-    if plan.get("period_review_items") and not plan.get("omit"):
+    # The reporting-month confirmation is owed only for work that will
+    # actually populate; monthly items left out need no confirmation.
+    period_selected = [i for i in plan.get("period_review_items", ())
+                       if i in plan.get("selected", ())]
+    if period_selected and not plan.get("omit"):
         period_reviewed = st.checkbox(
             "This work belongs in " + plan.get("period_review_label", "this month"),
             key=field(p + "_undated_period_review_" + stamp,
@@ -643,6 +711,10 @@ def _approve_plan(plan, p, field, old, plans, blocking, *, quote_price_risk=Fals
         reviewed = reviewed and period_reviewed
     plan["approved"] = bool(reviewed and not blocking)
     plan["approval_stamp"] = stamp if plan["approved"] else ""
+    if plan.get("monthly_not_carried"):
+        # A card holding monthly work that starts fresh stays reachable
+        # after approval so its choices can still be revisited.
+        plan["review_required"] = True
     plans[plan["key"]] = plan
     if status_slot is not None:
         # This is the same current decision used by Continue, not last run's
@@ -650,6 +722,18 @@ def _approve_plan(plan, p, field, old, plans, blocking, *, quote_price_risk=Fals
         status_slot.caption("Ready" if plan["approved"] else "Review")
     if blocking:
         st.caption("Resolve the message above before including this content.")
+
+
+def render_cover_left_behind_notice():
+    """Show a left-behind cover photo once, after the post-Continue rerun.
+
+    The import's Continue handler ends in st.rerun(), which discards a
+    transient st.info. The keep-saved default leaves the incoming cover photo
+    in its original; the operator must see that the saved cover won.
+    """
+    notice = st.session_state.pop("report_cover_left_behind_notice", None)
+    if notice:
+        st.info(notice)
 
 
 def render_pending_cover_selection(draft, assets, contract, period, state):
@@ -715,18 +799,32 @@ def render_pending_cover_selection(draft, assets, contract, period, state):
     return replace(draft, blocks=blocks), updated
 
 
+def _monthly_unsupported_only(section):
+    """True when every unread drawing in the section is monthly artwork
+    that starts fresh. Monthly artwork never blocks; artwork resolving to
+    a standing slot (a divider, the org chart) keeps its preservation
+    gate and recovery paths."""
+    from app.monthly_report_sections import monthly_unsupported_item
+    return all(monthly_unsupported_item(item, section.key)
+               for item in section.items if item.kind == "unsupported")
+
+
 def _starting_review_sections(sections, plans, diagram_failures):
-    """Keep unresolved cards reachable unless a dedicated recovery is shown.
+    """Keep review cards reachable unless a dedicated recovery is shown.
 
     Cover/proposal drawings deliberately skip automatic preservation. Filtering
     every drawing question hid their only review controls. A card can also stay
     blocked after rebuilding its plan without the original seed questions.
+    A section that needed review (or holds monthly work that starts fresh)
+    keeps its card after approval: approving a section must not delete the
+    only surface where its populate choices can be changed.
     """
     pending = []
     for section in sections:
         plan = plans.get(section.key, {})
         questions = plan.get("questions", ())
         if (plan.get("approved") and not questions
+                and not plan.get("review_required")
                 and not (section.key == "cover" and plan.get("omit")
                          and not plan.get("automatic_identical_cover_reuse"))
                 and not (section.key == "other" and plan.get("source_site_relation") in ("same", "subset"))
@@ -869,6 +967,14 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
     upload_epoch = st.session_state.get(upload_epoch_key, 0)
     upload_key = prefix + "_upload" + (f"_v{upload_epoch}" if upload_epoch else "")
 
+    uploader_changed_key = prefix + "_uploader_user_changed"
+
+    def _mark_uploader_changed():
+        # Streamlit fires this only for a user's choose/clear action. A
+        # rerun that merely fails to mount the uploader (so its bytes are
+        # discarded) does not, and must not cancel a pending review.
+        st.session_state[uploader_changed_key] = True
+
     def _remove_loaded_file():
         # Streamlit file uploaders cannot be assigned an empty widget value.
         # Rotate only the unsaved picker identity; never touch saved reports.
@@ -957,7 +1063,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                                            not bool(st.session_state.get(prefix + "_stage")))):
                     st.caption("Upload an earlier or unfinished Word report. Its original is unchanged.")
                     upload = st.file_uploader("Starting report", type=["docx"],
-                                              key=upload_key, **starting_upload_options())
+                                              key=upload_key, on_change=_mark_uploader_changed,
+                                              **starting_upload_options())
                     if optional_import:
                         _open_saved_original()
     if (entry_active and upload is not None
@@ -972,6 +1079,7 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
     # source must be inspected. An error leaves the existing staged draft
     # intact and presents one explicit Retry, not repeated heavy parsing.
     if upload is not None:
+        st.session_state.pop(uploader_changed_key, None)
         digest = hashlib.sha256(upload.getvalue()).hexdigest()
         staged = st.session_state.get(prefix + "_stage")
         loaded_hash = staged[2].sha256 if staged else ""
@@ -1022,7 +1130,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
         # An unchanged native uploader after a successful save is not.
         st.session_state.pop(prefix + "_committed_upload_digest", None)
         previous = st.session_state.get(prefix + "_stage")
-        if previous and previous[0]:
+        user_cleared = bool(st.session_state.pop(uploader_changed_key, False))
+        if previous and previous[0] and user_cleared:
             # Removing the uploader's file cancels its unsaved review too.
             # An explicitly opened saved original has no temporary handle and
             # remains available through its independent action below.
@@ -1054,6 +1163,9 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
         _open_saved_original()
     staged = st.session_state.get(prefix + "_stage")
     if not staged:
+        notice = st.session_state.pop(prefix + "_reference_defaults_notice", "")
+        if notice:
+            st.warning(notice)
         st.session_state.pop(original_token_key, None)
         return False
     _, path, inspection = staged
@@ -1335,10 +1447,16 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
     diagram_failures = {}
     if analysis.site_relation == "same":
         from app.monthly_report_content_policy import contains_price
+        from app.monthly_report_visual_preservation import VISUAL_SLOTS
         for section in sections:
             if section.key in ("cover", "other", "proposals", "accounts_receivable"):
                 # Cover art can contain another site's logo and proposals can
                 # show money only in image pixels; neither is auto-certified.
+                continue
+            if _monthly_unsupported_only(section):
+                # Monthly artwork starts fresh and is never carried over;
+                # an unpreserved monthly diagram never blocks Continue.
+                # Artwork resolving to a standing slot keeps preservation.
                 continue
             if not any(i.kind == "unsupported" for i in section.items):
                 continue
@@ -1507,14 +1625,27 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
         pending_review = any(not plans[s.key].get("approved") or plans[s.key].get("questions")
                              for s in questions)
         st.subheader("A few details need a check" if pending_review else "Imported content is ready")
+        first_open = next((s.key for s in questions
+                           if not plans[s.key].get("approved") or plans[s.key].get("questions")),
+                          None)
+        if first_open is None:
+            # Nothing blocks Continue, but monthly work that starts fresh
+            # should be visible rather than hidden in a collapsed card.
+            first_open = next((s.key for s in questions
+                               if any(i not in plans[s.key].get("selected", ())
+                                      for i in plans[s.key].get("monthly_not_carried", ()))),
+                              None)
         for index, section in enumerate(questions):
             # Keep month-confirmed content reachable for corrections. Reuse its
             # stable, collapsible card rather than removing its widgets (and
-            # losing the only edit path) after acknowledgment.
+            # losing the only edit path) after acknowledgment. The first
+            # section still needing attention opens; approved sections stay
+            # present but collapsed.
             if not plans[section.key].get("approved") or plans[section.key].get("questions"):
                 for message in seed[section.key]["questions"]:
                     st.caption(section.title + ": " + message)
-            _section_card(section, path, inspection, period, p, field, plans, index == 0,
+            _section_card(section, path, inspection, period, p, field, plans,
+                          index == 0 or section.key == first_open,
                           cover_photo_ids=cover_photo_ids if section.key == "cover" else (),
                           cover_design_available=state is not None or bool(fallback_template),
                           independent_template=bool(fallback_template),
@@ -1594,12 +1725,48 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     raise ValueError("Original DOCX changed during review. Analyze it again.")
         mapped, mappings = prepared_import
         profile = candidate if state else design_profile(candidate, inspection, mappings, mapped.overrides)
+        # A small partial source is not evidence that its missing master
+        # sections were deliberately left out.  A near-complete report is:
+        # when it names every standard section except one or more, retain only
+        # those explicit report choices.  This avoids turning a recovered
+        # partial upload into a permanently shortened report while preserving
+        # a full reference's deliberate section omission.
+        core_sections = {section.key for section in default_sections()
+                         if not section.appendix}
+        observed_sections = {item.section for item in inspection.items
+                             if item.part == "word/document.xml" and item.section in core_sections}
+        # Accepted mappings are evidence for their target sections, even
+        # when the original heading was not recognized. Keep the separate
+        # near-complete-source threshold based on observed headings.
+        mapped_slots = {mapping.slot for mapping in mappings}
+        mapped_sections = {section.key for section in default_sections()
+                           if any(block.key in mapped_slots for block in section.blocks)}
+        source_omissions = (tuple(section.key for section in default_sections()
+                                  if not section.appendix and section.key not in observed_sections
+                                  and section.key not in mapped_sections)
+                            if state is None and len(observed_sections) >= len(core_sections) - 1
+                            else ())
+        # A starting report's section selection is evidence about this report,
+        # not a design preference for every later report under the contract.
+        # Keep the inspected omissions long enough to put them on this draft,
+        # then clear the profile-level design exclusions before it is saved.
         profile = replace(profile, excluded_sections=())
         if fallback_template:
             from app.monthly_report_template_fallback import fallback_profile
             profile = fallback_profile(profile, fallback_template)
         draft = imported_draft(profile, period, actor, mapped)
-        draft = replace(draft, sections=tuple(replace(s, included=True) for s in draft.sections))
+        omitted = tuple(section.key for section in draft.sections
+                        if section.key in source_omissions)
+        # Preserve the historical complete starter skeleton for a partial
+        # source, while a full reference can explicitly leave named sections
+        # out of this one report.  ``omitted_sections`` owns that choice so a
+        # later report may include the same section again.
+        draft = replace(
+            draft,
+            sections=tuple(replace(section, included=section.key not in source_omissions)
+                           for section in draft.sections),
+            omitted_sections=omitted,
+        )
         if fallback_template:
             from app.monthly_report_template_fallback import validate_fallback_sections
             validate_fallback_sections(draft)
@@ -1635,7 +1802,10 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             base = prior_import
         return mapped, profile, draft, previous, verified, consumed_logo_slots, current, base
 
-    from app.monthly_report_start_conflicts import LABELS, image_conflicts, apply_replacements, snapshot_guard
+    from app.monthly_report_start_conflicts import (
+        LABELS, image_conflicts, apply_replacements, single_image_merge_refusals, snapshot_guard,
+        cover_photo_left_behind,
+    )
     replacement_key = prefix + "_image_replacements"
     incarnation_key = prefix + "_image_conflict_incarnation"
     incarnation = st.session_state.setdefault(incarnation_key, uuid4().hex)
@@ -1662,7 +1832,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     snapshot_revision=current.revision if current else 0,
                     incarnation=incarnation)
 
-    has_page = any(slot in LABELS for plan in plans.values()
+    has_page = any(slot in LABELS or slot == "cover_photo"
+                   for plan in plans.values()
                    for slot in (*plan.get("destinations", {}).values(),
                                 *(slot for slot, _ in plan.get("new_assets", ())),
                                 *(slot for slot, _ in plan.get("preserved_assets", ()))))
@@ -1717,6 +1888,23 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                             st.rerun()
                 if any(decisions.get(conflict.slot) != conflict.binding for conflict in conflicts):
                     todo.append("Compare the different report pages above. Keeping the current page leaves this incoming report unimported.")
+            # A single-image collision this review has no control for (the cover
+            # photo) refuses at save time otherwise, making Continue a dead click.
+            # With no explicit gallery choice the cover defaults to keep-saved:
+            # the import proceeds and the incoming photo is left behind with a
+            # visible notice instead of blocking. An explicit choice still wins.
+            cover_plan = plans.get("cover", {})
+            left_behind_notice = cover_photo_left_behind(
+                base, incoming_draft, previous, verified=verified,
+                explicit_choice=bool(cover_plan.get("cover_choice_explicit")
+                                     or cover_plan.get("cover_photo_omitted")))
+            for slot, refusal in single_image_merge_refusals(
+                    base, incoming_draft, previous, verified=verified,
+                    handled={conflict.slot for conflict in conflicts}):
+                if slot == "cover_photo" and left_behind_notice:
+                    st.info(left_behind_notice)
+                else:
+                    todo.append(refusal)
         except (ValueError, OSError, RenderBusy) as exc:
             decisions.clear()
             st.session_state[incarnation_key] = uuid4().hex
@@ -1744,6 +1932,22 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 from app.monthly_report_start_replay import merge_starting_drafts
                 if decisions:
                     base = apply_replacements(base, draft, previous, decisions, **_conflict_context(current))
+                # Keep-saved default (owner decision 2 Dec): with no explicit
+                # gallery choice the saved cover wins and the incoming photo is
+                # left behind, so the merge never sees it. The contribution
+                # receipt must forget the cover too, or its replay guard reads
+                # the stripped block as a deliberate leave-out. source_draft
+                # keeps the untouched source record.
+                cover_plan = plans.get("cover", {})
+                left_behind_notice = cover_photo_left_behind(
+                    base, draft, previous, verified=verified,
+                    explicit_choice=bool(cover_plan.get("cover_choice_explicit")
+                                         or cover_plan.get("cover_photo_omitted")))
+                if left_behind_notice:
+                    _without_cover = lambda d: (replace(d, blocks=tuple(b for b in d.blocks if b.key != "cover_photo"))
+                                                if d is not None else None)
+                    draft = _without_cover(draft)
+                    previous = _without_cover(previous)
                 draft = merge_starting_drafts(base, draft, previous, verified=verified)
                 # Existing reviewed logos belong to the selected sites/contract.
                 # A starting report must not replace them with older artwork.
@@ -1778,8 +1982,11 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                         blocks.get("brand_logo"), cover_proof.get("automatic_brand_identity_refs", ()), assets)
                     if blocks["brand_logo"] is None:
                         blocks.pop("brand_logo")
-                draft = apply_defaults(replace(draft, blocks=tuple(blocks.values()),
-                                               sections=tuple(replace(s, included=True) for s in draft.sections)),
+                # Preserve a complete reference report's explicit per-report
+                # section omissions.  The capacity feed below consults its
+                # own accepted-plan inclusion gate, so it does not need to
+                # turn a deliberately omitted section back on.
+                draft = apply_defaults(replace(draft, blocks=tuple(blocks.values())),
                                        assets, skip_slots=consumed_logo_slots)
                 # Accepted thermal capacity tables also first-fill the reusable
                 # store, so the next report starts from the reviewed values.
@@ -1794,13 +2001,14 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 capacity_feed_notice = None
                 if feed_allowed:
                     try:
-                        capacity_source = ReportSource(id="", filename=Path(path).name,
+                        uploaded_filename = st.session_state.get(prefix + "_uploaded_filename", Path(path).name)
+                        capacity_source = ReportSource(id="", filename=Path(str(uploaded_filename)).name,
                                                        sha256=inspection.sha256, suffix=Path(path).suffix.lower())
-                        scorecards_title = next((s.title for s in known_sections() if s.key == "scorecards"),
-                                                "Monthly Scorecards")
-                        item_numbers = {item.id: number for number, item in enumerate(inspection.items, 1)}
-                        capacity_entries = tuple((scorecards_title, table.columns, table.rows,
-                                                  item_numbers.get(item_id, 1)) for item_id, table in thermal_tables)
+                        scopes = capacity.native_table_scopes(inspection)
+                        if any(item_id not in scopes for item_id, _ in thermal_tables):
+                            raise ValueError("The selected capacity table no longer matches its source. Review the report again.")
+                        capacity_entries = tuple((scopes[item_id][1], table.columns, table.rows,
+                                                  scopes[item_id][0]) for item_id, table in thermal_tables)
                         preview, _ = capacity.preview_first_fill(profile, capacity_entries, capacity_source)
                         if preview is not None:
                             refreshed = capacity.report_only_block(profile, preview)
@@ -1827,31 +2035,83 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 review["section_plans"] = [dict(plan, tables={k: asdict(v) for k, v in plan.get("tables", {}).items()}) for plan in review["section_plans"]]
                 if decisions:
                     review["single_image_replacements"] = dict(decisions)
+                if left_behind_notice:
+                    review["cover_photo_left_behind"] = True
                 if capacity_feed_notice:
                     review["capacity_feed_notice"] = capacity_feed_notice
+                # Persist a pending attempt with the import itself. If the
+                # process stops after saving and before publication finishes,
+                # the saved review never implies that capacity was published.
+                capacity_attempt = uuid4().hex if feed_allowed else ""
+                if capacity_attempt:
+                    review["capacity_feed_attempt"] = capacity_attempt
                 guard = snapshot_guard(profile, period, current.revision if current else 0,
                                        current.draft.fingerprint if current else "") if decisions else nullcontext()
+                saved_setup = None
                 def commit_import():
-                    library.save_report_setup(profile, draft, path, review, assets=tuple(assets.items()),
-                                              expected_revision=state.revision if state else 0, actor=actor, confirmed=True,
-                                              snapshot_revision=current.revision if current else 0, source_draft=source_draft, source_view=source_view)
+                    nonlocal saved_setup
+                    saved_setup = library.save_report_setup(
+                        profile, draft, path, review, assets=tuple(assets.items()),
+                        expected_revision=state.revision if state else 0, actor=actor, confirmed=True,
+                        snapshot_revision=current.revision if current else 0, source_draft=source_draft, source_view=source_view)
                 with guard:
                     if feed_allowed:
                         # Only a durable accepted save may publish standing capacity.
-                        _, unmatched, capacity_error = capacity.publish_first_fill_after_save(
-                            profile, capacity_entries, capacity_source, actor=actor, save=commit_import)
+                        capacity_saved, unmatched, capacity_error = capacity.publish_first_fill_after_save(
+                            profile, capacity_entries, capacity_source, actor=actor, save=commit_import,
+                            source_path=lambda: library.imported_original(profile.contract, profile.key))
                         if capacity_error:
                             capacity_feed_notice = "The reusable thermal capacity was not updated: " + capacity_error
                         elif unmatched:
                             capacity_feed_notice = (f"{unmatched} capacity row(s) had no matched site; they were not copied "
                                                     "to the reusable store. Add them in Monthly Scorecards.")
+                        from app.monthly_report_capacity_publication import record_capacity_feed_outcome
+                        from app.monthly_report_render_jobs import RenderBusy
+                        outcome = ("failed" if capacity_error else "unmatched" if unmatched else
+                                   "updated" if capacity_saved is not None else "unchanged")
+                        try:
+                            record_capacity_feed_outcome(
+                                profile, period, inspection.sha256, saved_setup.revision, capacity_attempt,
+                                state=outcome, notice=capacity_feed_notice or "")
+                        except (ValueError, OSError, RenderBusy):
+                            capacity_feed_notice = ((capacity_feed_notice + " ") if capacity_feed_notice else "") + (
+                                "The capacity outcome could not be recorded in the saved review; "
+                                "its status may remain pending. Check the reusable capacity before continuing.")
                     else:
                         commit_import()
+                # Capital defaults remain committed only after the report and
+                # immutable original have a durable receipt.  Capacity uses
+                # the first-fill flow above; invoking the older promotion in
+                # addition to it would create a second competing source path.
+                if analysis.site_relation in ("same", "subset"):
+                    try:
+                        from app.monthly_report_reference_visuals import remember_reference
+                        remember_reference(source_draft, source_sha=inspection.sha256)
+                    except (ValueError, OSError, library.RevisionConflict) as exc:
+                        st.session_state[prefix + "_reference_defaults_notice"] = (
+                            "The reference report was saved, but its contract artwork candidates were not recorded: "
+                            + str(exc) + " The original and its picture reviews remain in this report.")
+                    try:
+                        from app.monthly_report_capital_master import load_capital_master
+                        from app.monthly_report_capital_ui import persist_reference_capital
+                        capital = load_capital_master(profile.contract)
+                        persist_reference_capital(source_draft, source_sha=inspection.sha256,
+                                                  expected_revision=capital.revision)
+                    except (ValueError, OSError, library.RevisionConflict) as exc:
+                        prior_notice = st.session_state.get(prefix + "_reference_defaults_notice", "")
+                        st.session_state[prefix + "_reference_defaults_notice"] = (prior_notice + " " if prior_notice else "") + (
+                            "The reference report was saved, but its Capital Renewal defaults were not changed: "
+                            + str(exc) + " Reopen the saved original and retry after reviewing the current contract version.")
                 if capacity_feed_notice:
                     # st.rerun() below discards a transient st.info, which would
                     # hide genuine capacity loss. Carry the notice to the
                     # post-save render, which shows it once as a warning.
                     st.session_state["report_capacity_feed_notice"] = capacity_feed_notice
+                if left_behind_notice:
+                    # Same one-shot carry as the capacity notice: the import's
+                    # left-behind cover choice is part of the saved result and
+                    # must survive the post-Continue rerun to stay visible.
+                    st.session_state["report_cover_left_behind_notice"] = left_behind_notice
                 decisions.clear()
                 st.session_state[incarnation_key] = uuid4().hex
                 st.session_state["report_resume_import"] = (contract, profile.key, period.key)
