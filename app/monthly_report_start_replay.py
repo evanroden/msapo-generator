@@ -4,7 +4,7 @@ from dataclasses import replace
 import re
 
 from app.monthly_report_model import ReportDraft, ResolvedBlock, known_sections
-from app.monthly_report_setup import merge_drafts
+from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS, merge_drafts
 
 
 
@@ -221,6 +221,12 @@ def merge_starting_drafts(existing: ReportDraft | None, incoming: ReportDraft,
     incoming_keys = {b.key for b in incoming.blocks}
     for key in prior:
         if key in incoming_keys:
+            continue
+        # Monthly blocks are never a Starting review's contribution:
+        # monthly work starts fresh, so its absence from the repeated
+        # review is not a deselection. Existing monthly content is the
+        # operator's own work and stays untouched.
+        if key in MONTHLY_CARRYOVER_BLOCKS:
             continue
         present = current.get(key)
         # Retaining table headings is not retaining monthly rows. The normal

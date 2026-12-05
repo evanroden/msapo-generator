@@ -142,11 +142,11 @@ def test_imported_proposals_keep_cells_and_decisions_in_word_pdf(tmp_path, monke
 def test_priced_source_picture_stays_out_of_declined_proposal_output(tmp_path, monkeypatch, native):
     """#1170 gap (a): a priced source picture must not reach proposal output.
 
-    The picture carries its price as image pixels and as alt text. The
-    standard import must refuse it on its own ("A picture's purpose is not
-    clear."), and once the reviewer leaves it out, neither the plain nor the
-    native renderer may reproduce it — or any price text — in the emitted
-    package, even though the native renderer replays the same priced file.
+    The picture carries its price as image pixels and as alt text. Proposal
+    artwork is monthly work and starts fresh, so the starting report never
+    populates it; neither the plain nor the native renderer may reproduce
+    it — or any price text — in the emitted package, even though the
+    native renderer replays the same priced file.
     """
     from app import pdf_converter
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "data"))
@@ -155,16 +155,25 @@ def test_priced_source_picture_stays_out_of_declined_proposal_output(tmp_path, m
     inspection = inspect_docx(priced_path)
     analysis = analyze_starting_report(inspection, profile, ReportPeriod(2026, 9), ())
     plans = automatic_section_plans(inspection, analysis)
-    assert plans["proposals"]["approved"] is False
-    assert "A picture's purpose is not clear." in plans["proposals"]["questions"]
-    with pytest.raises(ValueError, match="Resolve the remaining starting-report questions"):
-        build_starting_import(priced_path, inspection, plans.values())
-    # The reviewer's resolution: leave the priced picture out. It was never
-    # selected, so the import maps only the proposal table; clearing the
-    # question and approving mirrors the section-review card's own update.
-    plans["proposals"]["questions"] = ()
-    plans["proposals"]["approved"] = True
+    picture = next(i for i in inspection.items if i.kind == "image")
+    # Proposal artwork is monthly work and starts fresh: the priced
+    # picture is recorded as not carried over and can never populate.
+    assert picture.id in plans["proposals"]["monthly_not_carried"]
+    assert picture.id not in plans["proposals"]["selected"]
     mapped, _ = build_starting_import(priced_path, inspection, plans.values())
+    assert not any(b.key == "proposals" for b in mapped.blocks)
+    # The September draft carries the reviewed proposal table as monthly
+    # work (price column stripped, picture left out), as the monthly
+    # editors would hold it.
+    from app.monthly_report_import import MappedImport
+    from app.monthly_report_model import ResolvedBlock
+    from app.monthly_report_sections import table_without_prices
+    item = next(i for i in inspection.items if i.kind == "table")
+    table, _ = table_without_prices(item)
+    table = replace(table, reference=f"docx:{inspection.sha256}:{item.id}")
+    mapped = MappedImport(
+        blocks=(ResolvedBlock("proposals", "This month", extra_tables=(table,)),),
+        overrides=(), assets=(), mapped_ids=(item.id,))
     draft = imported_draft(profile, ReportPeriod(2026, 9), "Synthetic Reviewer", mapped)
     block = next(b for b in draft.blocks if b.key == "proposals")
     assert len(block.extra_tables) == 1 and not block.asset_instances and not block.asset_hashes

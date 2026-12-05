@@ -45,17 +45,18 @@ def test_unfinished_current_native_output_and_later_rollover_storage(
     original = path.read_bytes()
     imported = save_start(start_app(monkeypatch, tmp_path, path))
     assert imported.period == ReportPeriod(2026, 9)
-    assert _activity(imported).text == COMPLETED + '\n\n' + PENDING
-    assert sum(b.text.count(COMPLETED) for b in imported.blocks) == 1
-    assert sum(b.text.count(PENDING) for b in imported.blocks) == 1
+    # Monthly work starts fresh: neither the activity wording nor the
+    # unreviewed placeholders populate. The operator enters the
+    # completed/pending wording below.
+    assert _activity(imported) is None
+    assert sum(b.text.count(COMPLETED) for b in imported.blocks) == 0
+    assert sum(b.text.count(PENDING) for b in imported.blocks) == 0
     contacts = next(b for b in imported.blocks if b.key == 'contact_matrix')
     assert contacts.extra_tables[0].rows == (('Site lead', 'Synthetic Contact'),)
-    original_activity = _activity(imported)
     placeholder = 'Synthetic unreviewed section placeholder.'
-    # The source filler is not verified work. This local test deliberately
-    # replaces the two imported placeholders with reviewed controls below.
-    assert any(placeholder in b.text for b in imported.blocks)
+    assert not any(placeholder in b.text for b in imported.blocks)
     values = {
+        'activity_summary': COMPLETED + '\n\n' + PENDING,
         'org_chart': 'Synthetic QA reviewed organization context for this invented facility.',
         'equipment_issues': 'Synthetic QA reviewed equipment issue context for this invented facility.',
         'training_summary': 'Synthetic QA reviewed training evidence for this invented facility.',
@@ -72,7 +73,10 @@ def test_unfinished_current_native_output_and_later_rollover_storage(
             blocks.append(block)
         else:
             blocks[index] = block
-    ready = replace(imported, blocks=tuple(blocks))
+    ready = replace(imported, blocks=tuple(blocks), sections=tuple(
+        replace(s, included=True) if s.key in ("activity", "issues", "training", "organization") else s
+        for s in imported.sections))
+    original_activity = _activity(ready)
     from app.monthly_report_checks import preflight
     assert not [c for c in preflight(ready) if c.blocking]
     assert _activity(ready) == original_activity
@@ -105,13 +109,13 @@ def test_unfinished_current_native_output_and_later_rollover_storage(
     paragraphs = [p.text for p in word.paragraphs]
     activity_start = paragraphs.index('2 Monthly Activity Summary')
     issue_start = paragraphs.index('8 Equipment Performance Issues')
-    assert paragraphs[activity_start + 1:issue_start] == [COMPLETED, PENDING]
+    assert [p for p in paragraphs[activity_start + 1:issue_start] if p] == [COMPLETED, PENDING]
     for heading, expected in (('8 Equipment Performance Issues', values['equipment_issues']),
                               ('11 Training Summary', values['training_summary'])):
         index = paragraphs.index(heading)
         assert paragraphs[index + 1] == expected
     with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
-        activity_pages = [p.get_text() for p in pdf if '2 Monthly Activity Summary' in p.get_text()]
+        activity_pages = [" ".join(p.get_text().split()) for p in pdf if '2 Monthly Activity Summary' in p.get_text()]
         assert len(activity_pages) == 1
         assert activity_pages[0].count(COMPLETED) == 1
         assert activity_pages[0].count(PENDING) == 1

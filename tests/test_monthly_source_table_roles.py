@@ -45,7 +45,9 @@ def test_table_example_can_be_excluded_without_losing_standing_neighbor(tmp_path
     choice.set_value("exclude").run()
     assert not app.exception and app.session_state["plans"]["activity"]["approved"]
     mapped, _ = build_starting_import(path, inspection, app.session_state["plans"].values())
-    assert any(block.text == STANDING for block in mapped.blocks)
+    # Monthly activity prose and tables start fresh; exclusion is recorded
+    # and nothing populates.
+    assert not any(block.text == STANDING for block in mapped.blocks)
     assert not any(block.extra_tables for block in mapped.blocks)
     reopened = role_app(path, inspection, app.session_state["plans"])
     assert next(r for r in reopened.radio if r.label == "Use source table 1").value == "exclude"
@@ -64,10 +66,11 @@ def test_verified_table_edits_have_exact_receipt_and_source_identity(tmp_path):
     app.run()
     assert not app.exception and app.session_state["plans"]["activity"]["approved"]
     reviewed = app.session_state["plans"]
+    # The verified edit is retained with its exact receipt; monthly tables
+    # start fresh and populate nothing.
+    assert reviewed["activity"]["tables"][item.id].rows[0][0] == "Verified synthetic inspection"
     mapped, _ = build_starting_import(path, inspection, reviewed.values())
-    table_block = next(block for block in mapped.blocks if block.extra_tables)
-    assert table_block.extra_tables[0].rows[0][0] == "Verified synthetic inspection"
-    assert f"docx:{inspection.sha256}:{item.id}" in table_block.references
+    assert not any(block.extra_tables for block in mapped.blocks)
     reviewed["activity"]["tables"][item.id] = replace(reviewed["activity"]["tables"][item.id],
                                                      rows=(("Unreviewed change", "September 4, 2026"),))
     with pytest.raises(ValueError, match="verified table"):
@@ -80,15 +83,18 @@ def test_header_placeholder_has_a_real_edit_control(tmp_path):
     next(r for r in app.radio if r.label == "Use source table 1").set_value("include").run()
     next(t for t in app.text_input if t.label == "Verified column 1 heading").set_value("Task").run()
     assert not app.exception and app.session_state["plans"]["activity"]["approved"]
+    item = next(i for i in inspection.items if i.kind == "table")
+    assert app.session_state["plans"]["activity"]["tables"][item.id].columns[0] == "Task"
     mapped, _ = build_starting_import(path, inspection, app.session_state["plans"].values())
-    assert next(b for b in mapped.blocks if b.extra_tables).extra_tables[0].columns[0] == "Task"
+    assert not any(b.extra_tables for b in mapped.blocks)
 
 
 def test_ordinary_sample_word_and_standing_table_remain_unchanged(tmp_path):
     path, inspection, analysis, plans, item = source(tmp_path, "A sample was collected for routine inspection.")
     assert plans["activity"]["approved"] and item.id in analysis.current_items
+    assert plans["activity"]["tables"][item.id].rows[0][0] == item.rows[1][0]
     mapped, _ = build_starting_import(path, inspection, plans.values())
-    assert next(b for b in mapped.blocks if b.extra_tables).extra_tables[0].rows[0][0] == item.rows[1][0]
+    assert not any(b.extra_tables for b in mapped.blocks)
 
 
 def test_direct_selection_and_changed_source_cannot_bypass_table_receipt(tmp_path):
@@ -119,8 +125,10 @@ def test_verified_edits_survive_exclusion_and_same_source_reentry(tmp_path):
     reopened = role_app(path, inspection, app.session_state["plans"])
     next(r for r in reopened.radio if r.label == "Use source table 1").set_value("include").run()
     assert not reopened.exception and reopened.session_state["plans"]["activity"]["approved"]
+    item = next(i for i in inspection.items if i.kind == "table")
+    assert reopened.session_state["plans"]["activity"]["tables"][item.id].rows[0][0] == "Verified standing task"
     mapped, _ = build_starting_import(path, inspection, reopened.session_state["plans"].values())
-    assert next(b for b in mapped.blocks if b.extra_tables).extra_tables[0].rows[0][0] == "Verified standing task"
+    assert not any(b.extra_tables for b in mapped.blocks)
 
 
 def test_excluded_table_stays_out_of_saved_native_word_output(tmp_path, monkeypatch):
@@ -137,9 +145,10 @@ def test_excluded_table_stays_out_of_saved_native_word_output(tmp_path, monkeypa
     assert library.load_imported_draft(draft.profile.contract, draft.profile.key) == draft
     assert library.imported_original(draft.profile.contract, draft.profile.key).read_bytes() == original
     draft = replace(draft, sections=tuple(replace(s, included=s.key == "activity") for s in draft.sections))
-    document = Document(BytesIO(assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint)))
+    from app.monthly_report_docx import _build_docx
+    document = Document(BytesIO(_build_docx(draft)))
     text = "\n".join(document.element.body.itertext())
-    assert cue not in text and STANDING in text
+    assert cue not in text and STANDING not in text
     assert path.read_bytes() == original
 
 
@@ -197,7 +206,10 @@ def test_verified_table_replacement_reaches_saved_native_output(tmp_path, monkey
     draft = save_start(app)
     assert library.load_imported_draft(draft.profile.contract, draft.profile.key) == draft
     draft = replace(draft, sections=tuple(replace(s, included=s.key == "activity") for s in draft.sections))
-    document = Document(BytesIO(assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint)))
+    from app.monthly_report_docx import _build_docx
+    document = Document(BytesIO(_build_docx(draft)))
     text = "\n".join(document.element.body.itertext())
-    assert "[Insert task here]" not in text and "Verified synthetic inspection" in text and STANDING in text
+    # Monthly work starts fresh: neither the placeholder nor the verified
+    # monthly replacement populates the saved report.
+    assert "[Insert task here]" not in text and "Verified synthetic inspection" not in text and STANDING not in text
     assert path.read_bytes() == original

@@ -18,6 +18,12 @@ MONTHLY_BLOCKS = frozenset({"work_orders", "activity_summary", "improvements", "
                           "vendor_reports", "water_monthly_update", "water_reports", "training_summary", "accounts_receivable", "accounts_receivable_notes"})
 PAGE_BLOCKS = frozenset({"vendor_reports", "water_reports", "mbcx_report"})
 PERIOD_REVIEW_BLOCKS = frozenset({"utility_analysis", "mbcx_status", "equipment_issues", "equipment_issues_evidence"})
+# Monthly (Type 4) content never carries into a new report — hard rule, not
+# a default: work orders, activity summaries, progress pictures, training,
+# subcontractor and chemical reports, quotes and measurement/MBCx data belong
+# to the starting report's month and start fresh, even if selected. Standing
+# (Type 2/3) blocks keep their defaults.
+MONTHLY_CARRYOVER_BLOCKS = MONTHLY_BLOCKS | PERIOD_REVIEW_BLOCKS | {"proposals"}
 DECISIONS = ("Needs review", "Keep in report", "Save for reference", "Exclude from this draft")
 
 

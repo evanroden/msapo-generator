@@ -30,9 +30,10 @@ SCENARIOS = (
     # Same-contract, different site: only the schema may cross the boundary.
     ("AUTH02", "September 2026", True,
      "September 2026 South-only synthetic inspection completed.", False),
-    # Correct month, intentionally unfinished: pending work is not completion.
+    # Correct month, intentionally unfinished: monthly work starts
+    # fresh and never populates from the starting report.
     ("AUTH03", "September 2026", False,
-     "September 2026 synthetic inspection observed; bearing replacement remains pending.", True),
+     "September 2026 synthetic inspection observed; bearing replacement remains pending.", False),
 )
 
 

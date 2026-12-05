@@ -31,7 +31,11 @@ def save_sample(sample):
         source_view=view, profile=profile, period=period)
     replacement = raster('purple'); reference = library.asset_reference(replacement, 'png')
     client = approve_all_assets(ResolvedBlock('client_logo', 'Library', asset_hashes=(reference,)))
-    mapped = replace(mapped, blocks=(*mapped.blocks, client), assets=(*mapped.assets, (reference, replacement)))
+    # Monthly work starts fresh at import; the operator's September entry
+    # is modeled directly so the saved report has an included section.
+    activity = ResolvedBlock('activity_summary', 'This month',
+        text='Synthetic completed inspection.')
+    mapped = replace(mapped, blocks=(*mapped.blocks, client, activity), assets=(*mapped.assets, (reference, replacement)))
     draft = imported_draft(profile, period, 'Synthetic Operator', mapped)
     library.save_profile(profile, expected_revision=0, actor='Synthetic Operator', confirmed=True)
     review = {'sha256':view.original_inspection.sha256, 'period':period.key, 'native_art_review':receipt}

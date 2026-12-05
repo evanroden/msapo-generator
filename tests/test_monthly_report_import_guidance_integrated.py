@@ -79,7 +79,10 @@ def test_real_word_section_distinguishes_editable_table_from_image(tmp_path, mon
                          if e.type == "caption" and e.value == summary[0])
     assert summary_index < next(n for n, e in enumerate(flattened) if e.type == "dataframe")
     assert len(app.dataframe) == 1
-    assert any(r.label == "Use this picture" for r in app.radio)
+    # The picture is monthly work: it is shown for reference with no
+    # populate choice, unlike the editable table preview above.
+    assert not any(r.label == "Use this picture" for r in app.radio)
+    assert any("Monthly picture" in c.value for c in app.caption)
     plan = app.session_state["plans"]["activity"]
     assert plan["approved"]
     before = {key: plan[key] for key in ("selected", "texts", "tables", "picture_roles")}
@@ -97,8 +100,13 @@ def test_floating_frame_text_is_not_advertised_as_editable(tmp_path, monkeypatch
     assert "1 text item" in summary and "2 text items" not in summary
     assert "1 layout needing review" in summary
     assert any("extracted labels" in c.value for c in app.caption)
-    assert not app.session_state["plans"]["activity"]["approved"]
-    assert any("could not be preserved" in e.value for e in app.error)
+    # The frame is monthly layout that starts fresh: it is never advertised
+    # as editable text and never populates the new report.
+    assert app.session_state["plans"]["activity"]["approved"]
+    assert any("start fresh" in c.value for c in app.caption)
+    mapped, _ = build_section_import(path, inspection, (app.session_state["plans"]["activity"],))
+    assert not any("Floating synthetic label" in b.text for b in mapped.blocks)
+    assert not any(b.key == "activity_summary" for b in mapped.blocks)
 
 
 def test_picture_has_source_purpose_in_native_caption(tmp_path, monkeypatch):
@@ -120,31 +128,22 @@ def test_replacement_keeps_adjacent_editable_text_and_table(tmp_path, monkeypatc
     app, path, inspection, section = _app(tmp_path, monkeypatch)
     original = path.read_bytes()
     picture = next(i for i in section.items if i.kind == "image")
-    next(r for r in app.radio if r.label == "Use this picture").set_value("keep").run()
-    assert not app.exception
-    before = app.session_state["plans"]["activity"]
-    assert picture.id in before["selected"]
-    old_text, old_tables = dict(before["texts"]), dict(before["tables"])
-    action = next(r for r in app.radio if r.label == "What would you like to do?")
-    action.set_value("Edit text or change pictures").run()
-    assert not app.exception
-    next(r for r in app.radio if r.label == "Use this picture").set_value("").run()
-    replacement = _image("green")
-    real_upload = ui.st.file_uploader
-    monkeypatch.setattr(ui.st, "file_uploader", lambda label, *a, **kw:
-                        replacement if label == "New improvement photo" else real_upload(label, *a, **kw))
-    app.run()
-    assert not app.exception
+    # Monthly pictures offer no populate or replacement choice; the
+    # adjacent text/table payloads stay recorded for reference and the
+    # section approves without populating anything.
+    assert not any(r.label == "Use this picture" for r in app.radio)
     plan = app.session_state["plans"]["activity"]
-    assert plan["texts"] == old_text and plan["tables"] == old_tables
-    assert plan["approved"]
     assert picture.id not in plan["selected"]
-    assert len(plan["new_assets"]) == 1
+    assert picture.id in plan["monthly_not_carried"]
+    assert plan["approved"]
+    old_text, old_tables = dict(plan["texts"]), dict(plan["tables"])
+    text_item = next(i for i in section.items if i.kind == "text")
+    table_item = next(i for i in section.items if i.kind == "table")
+    assert text_item.id in plan["monthly_not_carried"]
+    assert table_item.id in plan["monthly_not_carried"]
     mapped, _ = build_section_import(path, inspection, (plan,))
-    blocks = {b.key: b for b in mapped.blocks}
-    assert blocks["activity_summary"].text == "Synthetic pump inspection completed."
-    assert any(t.rows == (("Inspections", "3"),) for b in mapped.blocks for t in b.extra_tables)
-    assert len(blocks["improvements"].asset_hashes) == 1
+    assert not any(b.key in ("activity_summary", "improvements", "work_orders") for b in mapped.blocks)
+    assert not any(b.asset_hashes for b in mapped.blocks)
     app.run()
     assert not app.exception
     assert app.session_state["plans"]["activity"]["texts"] == old_text

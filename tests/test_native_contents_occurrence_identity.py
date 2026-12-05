@@ -24,7 +24,7 @@ def test_resolved_contents_stays_native_furniture_without_duplicate_editable_tex
                  ('Native contents text frames', 'Native contents notice and artwork')]
     assert len(furniture) == 1
     item = furniture[0]
-    assert 'ENFRA' in item.text and 'Section 1: Work Summary' in item.text
+    assert 'ENFRA' in item.text and 'Section 1: Organizational Chart' in item.text
     assert not any(i.kind == 'text' and i.part == item.part and i.position == item.position
                    and i.word_section == item.word_section and i.text == item.text
                    for i in view.rendition_inspection.items)

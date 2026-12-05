@@ -44,8 +44,14 @@ def test_price_free_table_import_keeps_every_schema_and_zero(tmp_path, monkeypat
     doc.add_paragraph("TABLE OF CONTENTS")
     doc.add_paragraph("Section 7: Water Treatment Reports")
     doc.add_section(WD_SECTION_START.NEW_PAGE)
-    doc.add_heading("2 Monthly Activity Summary", 1)
+    # Standing organization tables: monthly tables start fresh and never
+    # populate, so schema retention is exercised on standing content.
+    doc.add_heading("1 Organizational Chart", 1)
     doc.add_paragraph("Inspected a synthetic pump during September 2026.")
+    from PIL import Image
+    chart = BytesIO()
+    Image.new("RGB", (300, 200), "navy").save(chart, "PNG")
+    doc.add_picture(BytesIO(chart.getvalue()))
     for headers, row in ((('Measure', 'Count', 'Unit Price'), ('Inspections', '0', '500')),
                          (('Asset', 'Verified'), ('Synthetic pump', 'No'))):
         table = doc.add_table(rows=2, cols=len(headers))
@@ -60,13 +66,14 @@ def test_price_free_table_import_keeps_every_schema_and_zero(tmp_path, monkeypat
     original = path.read_bytes()
     inspection = inspect_docx(path)
     sections = section_reviews(inspection)
-    assert [s.key for s in sections] == ['cover', 'activity', 'water']
+    assert [s.key for s in sections] == ['cover', 'organization', 'water']
     assert not any(i.text == '=' for s in sections for i in s.items)
-    activity = next(s for s in sections if s.key == 'activity')
-    table = next(i for i in activity.items if i.kind == 'table')
+    organization = next(s for s in sections if s.key == 'organization')
+    table = next(i for i in organization.items if i.kind == 'table')
     cleaned, removed = table_without_prices(table)
     assert removed == (2,) and cleaned.rows == (('Inspections', '0'),)
-    plans = ({'key': 'activity', 'target': 'activity', 'approved': True, 'selected': [i.id for i in activity.items]},)
+    plans = ({'key': 'organization', 'target': 'organization', 'approved': True, 'selected': [i.id for i in organization.items],
+              'destinations': {i.id: 'org_chart' for i in organization.items if i.kind == 'text'}},)
     mapped, mappings = build_section_import(path, inspection, plans)
     profile = design_profile(synthetic_profiles()[0], inspection, mappings)
     draft = imported_draft(profile, ReportPeriod(2026, 9), 'Synthetic Editor', mapped)
@@ -90,23 +97,30 @@ def test_price_free_table_import_keeps_every_schema_and_zero(tmp_path, monkeypat
     old_tables = next(b.extra_tables for b in draft.blocks if b.extra_tables)
     new_tables = next(b.extra_tables for b in following.blocks if b.extra_tables)
     assert [t.columns for t in new_tables] == [t.columns for t in old_tables]
-    assert all(not t.rows for t in new_tables)
+    # Standing tables carry their rows into the next month unchanged.
+    assert [t.rows for t in new_tables] == [t.rows for t in old_tables]
 
 
 def test_selected_image_known_to_contain_price_cannot_be_confirmed_away(tmp_path):
     path = make_docx(tmp_path)
     inspection = inspect_docx(path)
-    item = next(i for i in inspection.items if i.kind == 'image')
+    item = next(i for i in inspection.items if i.kind == 'image' and i.section == 'organization')
     plan = {'key': item.section, 'target': item.section, 'approved': True, 'selected': [item.id],
             'image_notes': {item.image_part: 'Service performed. Total price USD 400.'}}
     with pytest.raises(ValueError, match='pricing'):
         build_section_import(path, inspection, (plan,))
+    # A monthly picture never populates at all, priced or not.
+    monthly = next(i for i in inspection.items if i.kind == 'image' and i.section == 'maintenance')
+    plan = {'key': monthly.section, 'target': monthly.section, 'approved': True, 'selected': [monthly.id],
+            'image_notes': {monthly.image_part: 'Service performed. Total price USD 400.'}}
+    mapped, _ = build_section_import(path, inspection, (plan,))
+    assert not any(b.asset_hashes for b in mapped.blocks)
 
 
 def test_imported_picture_retains_its_source_caption(tmp_path):
     path = make_docx(tmp_path)
     inspection = inspect_docx(path)
-    item = next(i for i in inspection.items if i.kind == 'image')
+    item = next(i for i in inspection.items if i.kind == 'image' and i.section == 'organization')
     item = replace(item, text="Completed pump maintenance.")
     inspection = replace(inspection, items=tuple(item if i.id == item.id else i for i in inspection.items))
     plan = {'key': item.section, 'target': item.section, 'approved': True, 'selected': [item.id],
@@ -119,7 +133,7 @@ def test_imported_picture_retains_its_source_caption(tmp_path):
 def test_imported_picture_caption_keeps_pricing_gate(tmp_path):
     path = make_docx(tmp_path)
     inspection = inspect_docx(path)
-    item = next(i for i in inspection.items if i.kind == 'image')
+    item = next(i for i in inspection.items if i.kind == 'image' and i.section == 'organization')
     item = replace(item, text="Replacement price USD 400.")
     inspection = replace(inspection, items=tuple(item if i.id == item.id else i for i in inspection.items))
     plan = {'key': item.section, 'target': item.section, 'approved': True, 'selected': [item.id],
@@ -209,8 +223,11 @@ def test_footer_remains_a_layout_destination_and_unsupported_requires_decision(t
     plan={'key':'activity','target':'activity','approved':True,'selected':[text.id]}
     with pytest.raises(ValueError,match='unread drawings'):
         build_section_import(path,inspection,(plan,))
-    mapped,_=build_section_import(path,inspection,(plan|{'unsupported_reviewed':True},))
-    assert mapped.blocks
+    # After the preservation decision the build proceeds; the monthly
+    # activity text still starts fresh and populates nothing.
+    footer_plan={'key':'cover','target':'cover','approved':True,'selected':[footer.id],'destinations':{footer.id:'footer_text'}}
+    mapped,_=build_section_import(path,inspection,(footer_plan,plan|{'unsupported_reviewed':True}))
+    assert [b.key for b in mapped.blocks]==['footer_text']
 
 
 def test_explicit_omission_wins_after_preserving_a_partial_report():

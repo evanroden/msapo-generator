@@ -95,7 +95,7 @@ def test_legacy_named_capacity_tables_keep_their_original_scope_and_titles(capac
     assert not capacity.can_refresh_capacity(capacity_site, replace(block, extra_tables=(changed, *block.extra_tables[1:])))
 
 
-def _start_with_unknown_water(monkeypatch, tmp_path):
+def _start_with_unknown_water(monkeypatch, tmp_path, *, omit=False):
     source = build_reference_report(tmp_path / "synthetic-reference.docx")
     document = Document(source)
     anchor = next(paragraph for paragraph in document.paragraphs
@@ -125,7 +125,16 @@ render_section_setup(profile.contract, ReportPeriod(2026, 9), 'Synthetic Operato
     assert not app.exception
     selector = next(item for item in app.selectbox
                     if item.label == "Where should this content appear?")
-    selector.set_value("water").run()
+    if omit:
+        # Choose the destination and the omission in one delivery while
+        # the card is open, as the operator's two clicks would land
+        # before the card collapses on approval.
+        action = next(item for item in app.radio if item.key and item.key.endswith("_section_other_action"))
+        app.session_state[selector.key] = "water"
+        app.session_state[action.key] = "Leave this section out"
+        app.run()
+    else:
+        selector.set_value("water").run()
     assert not app.exception
     return app
 
@@ -135,7 +144,9 @@ def test_explicitly_mapped_unknown_section_is_not_omitted(monkeypatch, tmp_path)
     app = _start_with_unknown_water(monkeypatch, tmp_path)
     imported = _save(app)
     content = next(block for block in imported.blocks if block.key == "water_monthly_update")
-    assert "Synthetic water chemistry" in content.text
+    # Monthly water content starts fresh; the mapped section stays
+    # included for fresh entry instead of being inferred omitted.
+    assert "Synthetic water chemistry" not in content.text
     water = next(section for section in imported.sections if section.key == "water")
     assert water.included and "water" not in imported.omitted_sections
     renderable = _output_ready_next_month(imported)
@@ -143,28 +154,30 @@ def test_explicitly_mapped_unknown_section_is_not_omitted(monkeypatch, tmp_path)
                          sections=tuple(replace(section, included=section.key == "water")
                                         for section in renderable.sections),
                          omitted_sections=tuple(section.key for section in renderable.sections
-                                                if section.key != "water"))
+                                                if section.key != "water"),
+                         blocks=tuple(replace(block, text="Fresh synthetic water chemistry recorded.")
+                                      if block.key == "water_monthly_update" else block
+                                      for block in renderable.blocks))
     # The other branch retains the explicitly mapped source span, so both
     # its native layout and a deliberately selected built-in design work.
     native = assemble_docx(renderable, acknowledged_fingerprint=renderable.fingerprint,
                            asset_loader=lambda ref: library.read_asset(
                                renderable.profile.contract, renderable.profile.key, ref))
-    assert any("Synthetic water chemistry" in paragraph.text
+    assert any("Fresh synthetic water chemistry recorded." in paragraph.text
                for paragraph in Document(BytesIO(native)).paragraphs)
+    assert not any("Synthetic water chemistry was checked" in paragraph.text
+                   for paragraph in Document(BytesIO(native)).paragraphs)
     renderable = replace(renderable, profile=replace(
         renderable.profile, template=BUILTIN_PREFIX + "monthly_review_v1"))
     word = assemble_docx(renderable, acknowledged_fingerprint=renderable.fingerprint,
                          asset_loader=lambda ref: library.read_asset(
                              renderable.profile.contract, renderable.profile.key, ref))
-    assert any("Synthetic water chemistry" in paragraph.text
+    assert any("Fresh synthetic water chemistry recorded." in paragraph.text
                for paragraph in Document(BytesIO(word)).paragraphs)
 
 
 def test_mapped_but_deliberately_omitted_content_does_not_include_the_section(monkeypatch, tmp_path):
-    app = _start_with_unknown_water(monkeypatch, tmp_path)
-    action = next(item for item in app.radio if item.key and item.key.endswith("_section_other_action"))
-    action.set_value("Leave this section out").run()
-    assert not app.exception
+    app = _start_with_unknown_water(monkeypatch, tmp_path, omit=True)
     imported = _save(app)
     water = next(section for section in imported.sections if section.key == "water")
     assert not water.included and "water" in imported.omitted_sections

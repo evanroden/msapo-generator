@@ -132,7 +132,10 @@ def exercise(engine,name,source,base,scenario,replacement=None):
         proceed=page.get_by_role('button',name='Continue to this month’s updates',exact=True)
         expect(proceed).to_be_visible(timeout=120000)
         if scenario=='stale':
-            expect(proceed).to_be_disabled()
+            # Monthly work starts fresh: the stale-cover activity text is
+            # reviewed for reference, needs no month confirmation, and
+            # never populates the saved report.
+            expect(proceed).to_be_enabled()
             activity=page.get_by_test_id('stExpander').filter(has=page.locator('summary').filter(has_text='Monthly Activity'))
             if activity.count()==0:activity=page.get_by_test_id('stExpander').filter(has=page.locator('summary').filter(has_text='Activity Summary'))
             open_details(activity)
@@ -141,30 +144,18 @@ def exercise(engine,name,source,base,scenario,replacement=None):
             expect(text).to_have_value(FIRST+'\n\n'+SECOND)
             text.fill(EDITED);text.press('Tab')
             receipt(page, {'saved': False, 'staged_texts': [EDITED]})
-            expect(proceed).to_be_disabled()
-            confirmation=activity.get_by_role('checkbox',name='This work belongs in September 2026',exact=True)
-            def confirm_month():
-                # Streamlit's real input is clipped to 1px; its associated
-                # visible label is the ordinary pointer target, not an overlay.
-                expect(confirmation).not_to_be_checked()
-                label=confirmation.locator('xpath=ancestor::label')
-                expect(label).to_have_count(1)
-                label.click()
-                expect_settled_confirmation(page, confirmation, 'This work belongs in September 2026', expect)
-            confirm_month();expect(proceed).to_be_enabled()
-            record['month_action']='one-visible-associated-label-click'
-            # Close and reopen the actual review control after confirmation.
-            # Ready content must remain correctable, not disappear on rerun.
+            expect(proceed).to_be_enabled()
+            # Close and reopen the actual review control. Ready content
+            # must remain correctable, not disappear on rerun.
             activity.locator('summary').click()
             expect(text).not_to_be_visible()
             open_details(activity)
             expect(text).to_have_value(EDITED)
             text.fill(EDITED+' Changed.');text.press('Tab')
             receipt(page, {'saved': False, 'staged_texts': [EDITED+' Changed.']})
-            expect(confirmation).not_to_be_checked();expect(proceed).to_be_disabled()
+            expect(proceed).to_be_enabled()
             text.fill(EDITED);text.press('Tab')
             receipt(page, {'saved': False, 'staged_texts': [EDITED]})
-            confirm_month()
             expect(proceed).to_be_enabled()
             expected=EDITED
         else:
@@ -196,9 +187,12 @@ def exercise(engine,name,source,base,scenario,replacement=None):
         expect(page.get_by_text('Synthetic import saved',exact=True)).to_be_visible(timeout=120000)
         saved=receipt(page, {'saved': True})
         assert saved['sites']==['north']
-        assert any(expected in t for t in saved['saved_texts'])
-        assert any(SECOND in t for t in saved['saved_texts'])
-        if scenario=='stale':assert not any(OLD in t for t in saved['saved_texts'])
+        # Monthly work starts fresh: reviewed activity text stays in the
+        # review record and retained original, never in the saved report.
+        assert any(expected in t for t in saved['staged_texts'])
+        assert not any(FIRST in t for t in saved['saved_texts'])
+        assert not any(SECOND in t for t in saved['saved_texts'])
+        assert not any(OLD in t for t in saved['saved_texts'])
         assert saved['source_sha256']==sha256(source.read_bytes()).hexdigest()
         assert saved['source_bytes']==source.stat().st_size
         page.reload();expect(page.get_by_text('Synthetic import saved',exact=True)).to_be_visible(timeout=120000)

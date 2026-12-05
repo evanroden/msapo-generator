@@ -14,16 +14,13 @@ def test_stale_cover_preserves_undated_unfinished_prose_for_period_review(tmp_pa
     item = next(i for i in inspection.items if "newly installed" in i.text)
     assert item.id in analysis.uncertain_items
     assert item.id not in analysis.older_items
-    plan = next(p for p in plans.values() if item.id in p["selected"])
-    assert not plan["approved"]
-    assert any("month" in q.lower() for q in plan["questions"])
+    # The undated prose is preserved for review, but monthly work starts
+    # fresh: it is recorded as not carried over and never populates.
+    plan = plans["activity"]
+    assert item.id in plan["monthly_not_carried"]
     assert plan["texts"][item.id] == item.text
-    with pytest.raises(ValueError, match="remaining starting-report questions"):
-        build_starting_import(path, inspection, plans.values())
-    plan["approved"] = True  # Explicit section review, never inferred from cover.
-    plan["questions"] = ()
     mapped, _ = build_starting_import(path, inspection, plans.values())
-    assert "newly installed air handler" in next(b.text for b in mapped.blocks if b.key == "activity_summary")
+    assert not any(b.key == "activity_summary" for b in mapped.blocks)
 
 
 def test_period_review_requires_explicit_confirmation_bound_to_text_and_month():
@@ -35,7 +32,7 @@ text = st.text_input("Work", value="Inspected air handler")
 month = st.text_input("Month", value="September 2026")
 old = st.session_state.get("plans", {}).get("activity", {})
 plan = {"key": "activity", "period_review_items": ("one",), "period_review_label": month,
-        "texts": {"one": text}, "new_assets": [], "preserved_assets": []}
+        "selected": ["one"], "texts": {"one": text}, "new_assets": [], "preserved_assets": []}
 plans = {}
 def field(key, default):
     if key not in st.session_state:
@@ -60,14 +57,11 @@ def test_upload_period_review_then_durable_reopen_keeps_unfinished_prose(monkeyp
     path = report_file(tmp_path, month="July 2026", activity=("Inspected the newly installed air handler.", "Repaired the second pump."))
     app = start_app(monkeypatch, tmp_path, path)
     proceed = lambda: next(b for b in app.button if b.label == "Continue to this month’s updates")
-    assert proceed().disabled
-    confirm = next(c for c in app.checkbox if c.label == "This work belongs in September 2026")
-    confirm.check().run()
-    assert not app.exception
+    # Monthly work starts fresh: no month confirmation is owed.
+    assert not any(c.label == "This work belongs in September 2026" for c in app.checkbox)
     assert not proceed().disabled
     draft = save_start(app)
-    assert "newly installed air handler" in next(b.text for b in draft.blocks if b.key == "activity_summary")
-    assert "Repaired the second pump." in next(b.text for b in draft.blocks if b.key == "activity_summary")
+    assert not any(b.key == "activity_summary" and b.text for b in draft.blocks)
     snapshot = library.save_snapshot(draft, expected_revision=0, entered_editor="Synthetic Editor")
     reopened = library.load_snapshot(draft.profile.contract, draft.profile.key, draft.period)
     assert reopened.draft == snapshot.draft
@@ -86,13 +80,14 @@ def test_period_review_preserves_all_retained_paragraphs_and_edits_not_explicit_
     assert editor.value == expected
     edited = expected + "\n\nReviewed and corrected."
     editor.set_value(edited).run()
-    next(c for c in app.checkbox if c.label == "This work belongs in September 2026").check().run()
     assert next(t for t in app.text_area if "Inspected the air handler." in t.value).value == edited
     draft = save_start(app)
-    assert next(b.text for b in draft.blocks if b.key == "activity_summary") == edited
+    # The reviewed paragraphs and edit stay in the review record; monthly
+    # work starts fresh in the saved report.
+    assert not any(b.key == "activity_summary" and b.text for b in draft.blocks)
     library.save_snapshot(draft, expected_revision=0, entered_editor="Synthetic Editor")
     reopened = library.load_snapshot(draft.profile.contract, draft.profile.key, draft.period)
-    assert next(b.text for b in reopened.draft.blocks if b.key == "activity_summary") == edited
+    assert reopened.draft == draft
     assert library.imported_original(draft.profile.contract, draft.profile.key).read_bytes() == path.read_bytes()
 
 
@@ -106,14 +101,15 @@ def test_stale_cover_priced_work_remains_editable_until_price_removed(monkeypatc
     editor = next(t for t in app.text_area if t.label == "Work completed this month")
     expected = "\n\n".join(paragraphs[1:])
     assert editor.value == expected
-    next(c for c in app.checkbox if c.label == "This work belongs in September 2026").check().run()
-    assert next(b for b in app.button if b.label == "Continue to this month’s updates").disabled
+    # Monthly pricing never blocks a report it cannot populate; the text
+    # stays editable and the price never reaches the saved report.
+    assert not next(b for b in app.button if b.label == "Continue to this month’s updates").disabled
     clean = expected.replace(" for $500", "")
     editor = next(t for t in app.text_area if t.label == "Work completed this month")
     editor.set_value(clean).run()
-    next(c for c in app.checkbox if c.label == "This work belongs in September 2026").check().run()
     draft = save_start(app)
-    assert next(b.text for b in draft.blocks if b.key == "activity_summary") == clean
+    assert not any(b.key == "activity_summary" and b.text for b in draft.blocks)
+    assert "$500" not in str(draft.blocks)
 
 
 def test_confirmed_period_review_remains_reachable_and_edit_requires_reconfirmation(monkeypatch, tmp_path):
@@ -121,9 +117,8 @@ def test_confirmed_period_review_remains_reachable_and_edit_requires_reconfirmat
     path = report_file(tmp_path, month="July 2026", activity=("Inspected the air handler.", "Repaired the second pump."))
     app = start_app(monkeypatch, tmp_path, path)
     next(r for r in app.radio if r.label == "What would you like to do?").set_value("Edit text or change pictures").run()
-    confirm = lambda: next(c for c in app.checkbox if c.label == "This work belongs in September 2026")
     proceed = lambda: next(b for b in app.button if b.label == "Continue to this month’s updates")
-    confirm().check().run()
+    assert not any(c.label == "This work belongs in September 2026" for c in app.checkbox)
     app.run()  # Approval must not remove the only route back to this text.
     assert not proceed().disabled
     # Client-only collapse keeps this editor mounted; AppTest cannot click
@@ -135,11 +130,9 @@ def test_confirmed_period_review_remains_reachable_and_edit_requires_reconfirmat
     editor = next(t for t in app.text_area if t.label == "Work completed this month")
     changed = editor.value + "\n\nCorrected after review."
     editor.set_value(changed).run()
-    assert not confirm().value
-    assert proceed().disabled
-    confirm().check().run()
+    assert not proceed().disabled
     draft = save_start(app)
-    assert next(b.text for b in draft.blocks if b.key == "activity_summary") == changed
+    assert not any(b.key == "activity_summary" and b.text for b in draft.blocks)
     assert not app.exception
 
 
@@ -195,14 +188,13 @@ render_section_setup(p.contract,ReportPeriod(2026,month),"Synthetic Editor",_fie
         next(r for r in app.radio if r.label == 'What would you like to do?').set_value('Edit text or change pictures').run()
         return next(t for t in app.text_area if t.label == 'Work completed this month')
     edit().set_value('First-month private correction.').run()
-    next(c for c in app.checkbox if c.label == 'This work belongs in September 2026').check().run()
     app.selectbox[0].set_value(10).run()
     assert edit().proto.default == 'First unfinished inspection.'
-    assert not next(c for c in app.checkbox if c.label == 'This work belongs in October 2026').value
+    assert not any(c.label == 'This work belongs in October 2026' for c in app.checkbox)
     current[0] = uploads[1]
     app.run()
     assert edit().proto.default == 'Second unfinished repair.'
-    assert not next(c for c in app.checkbox if c.label == 'This work belongs in October 2026').value
+    assert not any(c.label == 'This work belongs in October 2026' for c in app.checkbox)
     assert not app.exception
 
 
@@ -234,19 +226,11 @@ def test_text_source_with_added_photo_retains_lazy_media_review(monkeypatch, tmp
     next(r for r in app.radio if r.label == 'What would you like to do?').set_value('Edit text or change pictures').run()
     assert not next(e for e in app.expander if e.label == 'Monthly Activity Summary').proto.id
     next(t for t in app.text_area if t.label == 'Work completed this month').set_value('Edited before adding a picture.').run()
-    photo = BytesIO()
-    Image.new('RGB', (400, 300), 'navy').save(photo, format='PNG')
-    photo.name = 'synthetic-replacement.png'
-    original_uploader = ui.st.file_uploader
-    monkeypatch.setattr(ui.st, 'file_uploader', lambda label, *a, **k:
-                        photo if label == 'New improvement photo' else original_uploader(label, *a, **k))
+    # Monthly pictures start fresh: no replacement-photo upload is offered
+    # for the monthly improvements slot, and the text edit is retained.
+    assert not any(u.label == 'New improvement photo' for u in app.get('file_uploader'))
     app.run()
-    app.run()  # The retained media plan, not merely original item kinds, owns eligibility.
     assert not app.exception
     text = next(t for t in app.text_area if t.label == 'Work completed this month')
     assert text.value == text.proto.default == 'Edited before adding a picture.'
-    assert next(e for e in app.expander if e.label == 'Monthly Activity Summary').proto.id
-    key = next(k for k in app.session_state.filtered_state if k.endswith('_section_activity_open'))
-    app.session_state[key] = False
-    app.run()
-    assert not any(t.label == 'Work completed this month' for t in app.text_area)
+    assert not next(e for e in app.expander if e.label == 'Monthly Activity Summary').proto.id

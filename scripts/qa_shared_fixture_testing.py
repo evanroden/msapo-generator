@@ -33,6 +33,7 @@ URL = ORIGIN + "/?workflow=monthly&monthly_qa=fixtures"
 MARKER = "shared-fixture-dom-synthetic-only.marker"
 GUARD_LOG = "blocked-external.jsonl"
 SOURCE_TEXT = "Inspected the synthetic pump in October 2026; follow-up is open."
+STANDING_TEXT = "Synthetic Standing Contact"
 MANUAL_TEXT = "My manually corrected synthetic Activity; follow-up remains open."
 REENTRY_TEXT = "Synthetic re-entry after deliberate clearing; follow-up remains open."
 REVIEW_TEXT = "Synthetic unblurred Activity committed by one Next click."
@@ -239,6 +240,13 @@ def synthetic_docx():
     document = Document()
     document.add_heading("Synthetic Site A", 0)
     document.add_paragraph("October 2026 Monthly Report")
+    # Standing contact content populates the new report; the monthly
+    # activity text below must start fresh and never carry over.
+    document.add_heading("1 Organizational Chart", 1)
+    grid = document.add_table(rows=2, cols=2)
+    for row, values in zip(grid.rows, (("Role", "Name"), ("Site lead", STANDING_TEXT))):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
     document.add_heading("2 Monthly Activity Summary", 1)
     document.add_paragraph(SOURCE_TEXT)
     output = BytesIO()
@@ -294,6 +302,30 @@ def durable_activity(page, root, expected):
         client = {"browser_diagnostic_error": type(exc).__name__}
     raise AssertionError("The exact Activity edit did not reach its isolated durable journal; "
                          + json.dumps({"last_committed": summary, "browser": client}, sort_keys=True)[:1000])
+
+
+def durable_imported_draft(page, root):
+    # Poll the atomic journal until the imported draft is durable, then
+    # return its block texts so import assertions read the persisted
+    # source of truth rather than transient widget state.
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        values = journal(root)
+        if len(values) == 1:
+            blocks = values[0]["draft"]["blocks"]
+            texts = []
+            for block in blocks:
+                texts.append(block.get("text", ""))
+                for row in block.get("rows", ()):
+                    texts.extend(str(cell) for cell in row)
+                for table in block.get("extra_tables", ()):
+                    for row in table.get("rows", ()):
+                        texts.extend(str(cell) for cell in row)
+            if any(STANDING_TEXT in text for text in texts):
+                return {"revision": values[0]["revision"], "texts": texts}
+        page.wait_for_timeout(100)
+    raise AssertionError("The imported standing contact content did not reach "
+                         "its isolated durable journal")
 
 
 def sequential_review_journey(page, root, browser):
@@ -474,7 +506,7 @@ def exercise(browser_type, name, base):
             "Source sites": "Synthetic Site A", "Target sites": "Synthetic Site A",
             "Source month (YYYY-MM)": "2026-10", "Target month (YYYY-MM)": "2026-10",
             "Scenario notes": "Independently authored: preserve current incomplete pump work; do not invent completion.",
-            "Expected results": "Activity | include | synthetic pump\nActivity | exclude | " + EXPECTATION_ONLY,
+            "Expected results": "Contacts | include | " + STANDING_TEXT + "\nActivity | exclude | synthetic pump\nActivity | exclude | " + EXPECTATION_ONLY,
         }.items():
             page.get_by_role("textbox", name=label, exact=True).fill(value)
         partial = page.get_by_role("checkbox", name="For the partial-report scenario, I confirm this is the actual half-finished file", exact=True)
@@ -570,9 +602,16 @@ def exercise(browser_type, name, base):
         expect(page.locator('.epc-section-back')).to_be_disabled()
         navigate_sections(page, "monthly_activity")
         expect(activity).to_be_in_viewport()
-        expect(activity).to_have_value(re.compile(re.escape(SOURCE_TEXT)), timeout=30000)
-        check(name, "production Starting report imported source text rather than expectations",
-              SOURCE_TEXT in activity.input_value() and EXPECTATION_ONLY not in activity.input_value())
+        # Monthly work starts fresh: the starting report's activity text
+        # never populates the new report. Standing contact content does.
+        expect(activity).to_have_value("", timeout=30000)
+        imported = durable_imported_draft(page, root)
+        check(name, "production Starting report imported standing source content, monthly work starts fresh",
+              SOURCE_TEXT not in activity.input_value()
+              and EXPECTATION_ONLY not in activity.input_value()
+              and any(STANDING_TEXT in text for text in imported["texts"])
+              and not any(SOURCE_TEXT in text for text in imported["texts"])
+              and not any(EXPECTATION_ONLY in text for text in imported["texts"]))
         capture(page, name, "imported-current-report")
         phase["name"] = "sequential Review with inflight Activity edit"
         sequential_review_journey(page, root, name)

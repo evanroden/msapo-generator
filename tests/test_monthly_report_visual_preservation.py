@@ -211,7 +211,13 @@ def test_uncaptioned_original_photograph_keeps_its_document_section(section, slo
     inspection = DocxInspection(SOURCE, (item,), (), (), 4)
     same = plan_for(inspection)[section]
     assert same["approved"]
-    assert same["selected"] == [item.id]
+    if slot in ("utility_analysis", "training_summary"):
+        # Monthly pictures start fresh: routed to their section, recorded
+        # for review, never selected to populate.
+        assert same["selected"] == []
+        assert same["monthly_not_carried"] == [item.id]
+    else:
+        assert same["selected"] == [item.id]
     assert same["destinations"][item.id] == slot
     # Another client's section pictures are NOT safe to borrow merely to
     # reuse an otherwise compatible report design.
@@ -228,8 +234,11 @@ def test_uncaptioned_vendor_quote_picture_is_not_claimed_price_free():
                       image_width=880, image_height=640)
     inspection = DocxInspection(SOURCE, (item,), (), (), 6)
     plan = plan_for(inspection)["proposals"]
-    assert not plan["approved"]
-    assert plan["questions"]
+    # Proposal pictures are monthly work and never populate, so an unread
+    # quote picture cannot leak prices into the new report; it is
+    # recorded for review instead of being certified price-free.
+    assert plan["approved"]
+    assert plan["monthly_not_carried"] == [item.id]
     assert not plan["selected"]
 
 
