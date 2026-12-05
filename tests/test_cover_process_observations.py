@@ -94,7 +94,7 @@ def test_process_errors_are_explicit_without_paths_or_raw_content(tmp_path, case
     assert result['process_scan_unavailable'] > 0 and 'private' not in json.dumps(result)
 
 
-def test_actual_thread_owned_python_child_is_seen_without_launching_browser():
+def _exercise_actual_thread_owned_python_child():
     ready = threading.Event(); release = threading.Event(); state = {}
     def worker():
         child = subprocess.Popen([sys.executable, '-c', 'import sys;print("ready",flush=True);sys.stdin.read()'],
@@ -113,6 +113,18 @@ def test_actual_thread_owned_python_child_is_seen_without_launching_browser():
     finally:
         release.set(); thread.join(5)
     assert not thread.is_alive()
+
+
+def test_actual_thread_owned_python_child_is_seen_without_launching_browser():
+    # The probe deliberately limits its scan. Run the live process check in a
+    # fresh process so unrelated children of pytest cannot exhaust that limit.
+    result = subprocess.run(
+        [sys.executable, '-c',
+         'from tests.test_cover_process_observations import _exercise_actual_thread_owned_python_child; '
+         '_exercise_actual_thread_owned_python_child()'],
+        cwd=ROOT, capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize('case,expected', [('missing','missing'),('valid','same-boot'),('stale','unverified'),
