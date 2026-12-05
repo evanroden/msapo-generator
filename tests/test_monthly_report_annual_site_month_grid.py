@@ -126,19 +126,16 @@ def test_auto_import_and_word_output_have_only_four_grouped_metric_rows(tmp_path
     }
     mapped, _ = build_starting_import(path, inspection, plans.values(),
                                      profile=profile, period=PERIOD)
-    block = next(b for b in mapped.blocks if b.key == "work_orders")
-    assert len(block.extra_tables) == 1
-    table = block.extra_tables[0]
-    assert table.rows == EXPECTED and table.reference.endswith(item.id)
+    # Work-order counts are monthly work and start fresh: the recognized
+    # grid is recorded but never populates the new report.
+    assert item.id in plans["activity"]["monthly_not_carried"]
+    assert not any(b.key == "work_orders" for b in mapped.blocks)
     draft = imported_draft(profile, PERIOD, "Synthetic Reviewer", mapped)
     word = Document(BytesIO(_build_docx(draft)))
     matching = [t for t in word.tables
                 if any(cell.text == "Work Order Status"
                        for row in t.rows for cell in row.cells)]
-    assert len(matching) == 1
-    assert len(matching[0].rows) == 5
-    values = tuple(tuple(c.text for c in row.cells) for row in matching[0].rows)
-    assert values == (table.columns, *EXPECTED)
+    assert matching == []
     assert path.read_bytes() == original
     assert not any(ch.code == "period" and ch.block_key == "work_orders"
                    for ch in preflight(draft))
@@ -147,12 +144,15 @@ def test_auto_import_and_word_output_have_only_four_grouped_metric_rows(tmp_path
 def test_month_rollover_keeps_original_report_but_creates_no_new_month_values(tmp_path):
     profile = synthetic_profiles()[1]
     path = source(tmp_path / "annual-rollover.docx")
-    inspection, _ = inspected(path)
-    analysis = analyze_starting_report(inspection, profile, PERIOD,
-                                       confirmed_sites=profile.facilities)
-    plans = automatic_section_plans(inspection, analysis, profile=profile, period=PERIOD)
-    mapped, _ = build_starting_import(path, inspection, plans.values(),
-                                     profile=profile, period=PERIOD)
+    _, item = inspected(path)
+    # The September draft carries the grid as entered monthly work; a
+    # starting report itself never populates it.
+    from app.monthly_report_import import MappedImport
+    from app.monthly_report_model import ResolvedBlock
+    table = replace(annual_site_month_table(item), reference=f"docx:synthetic:{item.id}")
+    mapped = MappedImport(
+        blocks=(ResolvedBlock("work_orders", "This month", extra_tables=(table,)),),
+        overrides=(), assets=(), mapped_ids=(item.id,))
     previous = imported_draft(profile, PERIOD, "Synthetic Reviewer", mapped)
     after = new_month_draft(previous, ReportPeriod(2026, 10))
     assert next(b for b in previous.blocks if b.key == "work_orders").extra_tables[0].rows == EXPECTED
@@ -173,11 +173,14 @@ def test_ambiguous_month_or_unapproved_site_requires_review(tmp_path, malformed,
                                        confirmed_sites=profile.facilities)
     plans = automatic_section_plans(inspection, analysis, profile=profile, period=PERIOD)
     activity = plans["activity"]
-    assert not activity["approved"]
-    assert any("annual work-order" in question for question in activity["questions"])
+    # Monthly counts never populate, so an ambiguous grid needs no import
+    # review; it is recorded as not carried over with every original cell
+    # intact in the retained source.
     assert item.id not in activity["selected"]
-    # A manual reviewer can still see every original cell, including the
-    # wrong month heading or unrelated facility; no source was destroyed.
+    assert item.id in activity["monthly_not_carried"]
+    mapped, _ = build_starting_import(path, inspection, plans.values(),
+                                     profile=profile, period=PERIOD)
+    assert not any(b.key == "work_orders" for b in mapped.blocks)
     assert item.rows and ("Nov" in item.rows[0] if malformed else
                          any("Unrelated Client Facility" in row for row in item.rows))
 
@@ -189,8 +192,11 @@ def test_single_site_profile_cannot_silently_import_two_site_counts(tmp_path):
     analysis = analyze_starting_report(inspection, one_site, PERIOD,
                                        confirmed_sites=one_site.facilities)
     plans = automatic_section_plans(inspection, analysis, profile=one_site, period=PERIOD)
-    assert not plans["activity"]["approved"]
     assert item.id not in plans["activity"]["selected"]
+    assert item.id in plans["activity"]["monthly_not_carried"]
+    mapped, _ = build_starting_import(path, inspection, plans.values(),
+                                     profile=one_site, period=PERIOD)
+    assert not any(b.key == "work_orders" for b in mapped.blocks)
 
 
 def test_source_dates_in_real_cells_still_trigger_period_review(tmp_path):

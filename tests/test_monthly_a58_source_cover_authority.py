@@ -61,9 +61,9 @@ def test_auth01_previous_month_same_site_uses_current_dated_work_without_old_com
     assert inspection.cover_title_candidates == (profile.facilities[0].title, "Monthly Report August 2026")
     assert analysis.site_relation == "same" and analysis.source_period == (2026, 8)
     assert analysis.current_items and analysis.older_items
-    activity = next(b for b in draft.blocks if b.key == "activity_summary")
-    assert "September 2026 pump follow-up" in activity.text
-    assert "August 2026 maintenance completed" not in activity.text
+    # Monthly work starts fresh: neither current nor older activity prose
+    # populates; the standing contact table still does.
+    assert not any(b.key == "activity_summary" and b.text for b in draft.blocks)
     assert next(b for b in draft.blocks if b.key == "contact_matrix").extra_tables[0].rows
     assert path.read_bytes() == raw
 
@@ -89,8 +89,10 @@ def test_auth03_incomplete_current_month_keeps_partial_actual_work_and_undated_n
                    work="September 2026 pump repair completed. Pending balance test.")
     _, analysis, draft, _ = draft_from(path, profile)
     assert analysis.site_relation == "same" and analysis.source_period == (2026, 9)
-    activity = next(b for b in draft.blocks if b.key == "activity_summary")
-    assert "pump repair completed" in activity.text and "Pending balance test" in activity.text
+    # Current-month classification is recorded, but monthly work starts
+    # fresh and never populates from the starting report.
+    assert analysis.current_items
+    assert not any(b.key == "activity_summary" and b.text for b in draft.blocks)
 
 
 def test_foreign_site_on_later_unheaded_page_never_becomes_a_cover_site(tmp_path):
@@ -103,7 +105,10 @@ def test_foreign_site_on_later_unheaded_page_never_becomes_a_cover_site(tmp_path
     assert analysis.site_relation == "same" and analysis.source_sites == (north,)
     assert south.title not in inspection.cover_title_candidates
     assert any(south.title in item.text for item in inspection.items)
-    assert "North inspection completed" in next(b.text for b in draft.blocks if b.key == "activity_summary")
+    # The North monthly work is recognized for the right site and starts
+    # fresh; the standing North contacts populate.
+    assert not any(b.key == "activity_summary" and b.text for b in draft.blocks)
+    assert next(b for b in draft.blocks if b.key == "contact_matrix").extra_tables[0].rows
 
 
 def test_unknown_site_with_only_body_alias_is_not_approved(tmp_path):

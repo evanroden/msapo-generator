@@ -323,7 +323,13 @@ def test_real_native_table_contact_edit_survives_three_replacements_and_generate
     route(app)
     initial = save_start(app)
     manual = 'TEST ONLY - retained manual September inspection.'
-    initial = replace(initial, blocks=tuple(replace(b, text=manual) if b.key == 'activity_summary' else b for b in initial.blocks))
+    # Monthly activity starts fresh at import; manual September work is
+    # added in the editor and saved in the snapshot.
+    from app.monthly_report_model import ResolvedBlock
+    blocks = tuple(replace(b, text=manual) if b.key == 'activity_summary' else b for b in initial.blocks)
+    if not any(b.key == 'activity_summary' for b in blocks):
+        blocks = (*blocks, ResolvedBlock('activity_summary', 'This month', text=manual))
+    initial = replace(initial, blocks=blocks)
     library.save_snapshot(initial, expected_revision=0, entered_editor='Synthetic Reviewer')
     real = ui.st.file_uploader
     def upload(label, *args, **kwargs):

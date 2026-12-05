@@ -68,12 +68,14 @@ def test_native_plain_text_frame_is_editable_content_not_unread_diagram(tmp_path
     info = inspect_docx(source)
     plan = plans(info)["issues"]
     assert plan["approved"], plan["questions"]
-    mapped, _ = build_starting_import(source, info, (plan,))
-    block = next(b for b in mapped.blocks if b.key == "equipment_issues")
-    assert "Synthetic motor repaired." in block.text
-    assert "Inspect the coupling next month." in block.text
-    assert block.references
+    # The frame is recognized as editable content, not an unread diagram.
+    # Equipment-issues work is monthly, so it starts fresh and never
+    # populates the new report.
     assert any(i.kind == "native_layout" and i.note == "Editable native text frames" for i in info.items)
+    assert any("Synthetic motor repaired." in text for text in plan.get("texts", {}).values())
+    mapped, _ = build_starting_import(source, info, (plan,))
+    assert not any(b.key == "equipment_issues" for b in mapped.blocks)
+    assert not any("Synthetic motor repaired." in b.text for b in mapped.blocks)
 
 
 @pytest.mark.parametrize("count", [0, 1, 21, 50])
@@ -82,9 +84,11 @@ def test_empty_unstyled_proposal_frames_do_not_block_native_tables(tmp_path, cou
     original = source.read_bytes()
     info = inspect_docx(source)
     plan = plans(info)["proposals"]
+    # Empty unstyled frames never block the section. The proposal table is
+    # monthly work and starts fresh, so it does not populate either.
     assert plan["approved"], plan["questions"]
     mapped, _ = build_starting_import(source, info, (plan,))
-    assert next(b for b in mapped.blocks if b.key == "proposals").extra_tables[0].rows == (("Replace pump", "Pending"),)
+    assert not any(b.key == "proposals" for b in mapped.blocks)
     if count:
         assert any(i.kind == "native_layout" and i.note == "Empty unstyled native text frames" for i in info.items)
     assert source.read_bytes() == original
@@ -108,9 +112,20 @@ def test_empty_or_textual_appearance_is_not_proof_of_harmless_native_art(tmp_pat
         ET.SubElement(run, qn('w:sym'), {qn('w:font'): 'Arial', qn('w:char'): '0031'})
     elif mutation == "field":
         ET.SubElement(shape.find('.//' + qn('w:p')), qn('w:fldSimple'), {qn('w:instr'): 'INCLUDETEXT secret.docx'})
-    info = inspect_docx(report(tmp_path, [drawing], heading="PENDING & DECLINED PROPOSALS"))
-    assert not plans(info)["proposals"]["approved"]
+    source = report(tmp_path, [drawing], heading="PENDING & DECLINED PROPOSALS")
+    info = inspect_docx(source)
+    # Uninspected art is never certified harmless: it stays an unresolved
+    # unsupported item, and monthly content cannot populate in any case.
     assert any(i.kind == "unsupported" for s in section_reviews(info) for i in s.items)
+    plan = plans(info)["proposals"]
+    unsupported = [i.id for s in section_reviews(info) for i in s.items if i.kind == "unsupported"]
+    # Monthly diagrams are recorded as not carried over; image-integrity
+    # failures (an external/missing image) block the section outright.
+    assert all(identity in plan.get("monthly_not_carried", ()) for identity in unsupported) or not plan["approved"]
+    if plan["approved"]:
+        mapped, _ = build_starting_import(source, info, (plan,))
+        assert not any(b.key == "proposals" for b in mapped.blocks)
+        assert not any("confidential figure" in b.text for b in mapped.blocks)
 
 
 def test_known_utility_header_frames_are_preserved_design_not_cover_questions(tmp_path):
@@ -125,8 +140,18 @@ def test_unknown_header_facts_still_require_recovery(tmp_path):
 
 
 def test_several_text_frames_can_encode_substantive_layout_and_stay_unresolved(tmp_path):
-    info = inspect_docx(report(tmp_path, [frame("Supervisor"), frame("Technician")]))
-    assert not plans(info)["issues"]["approved"]
+    source = report(tmp_path, [frame("Supervisor"), frame("Technician")])
+    info = inspect_docx(source)
+    # Substantive multi-frame layout is not certified as harmless design:
+    # the frames stay unresolved unsupported items and, being monthly
+    # content, never populate the new report.
+    assert any(i.kind == "unsupported" for s in section_reviews(info) for i in s.items)
+    plan = plans(info)["issues"]
+    unsupported = [i.id for s in section_reviews(info) for i in s.items if i.kind == "unsupported"]
+    assert all(identity in plan.get("monthly_not_carried", ()) for identity in unsupported)
+    mapped, _ = build_starting_import(source, info, (plan,))
+    assert not any(b.key == "equipment_issues" for b in mapped.blocks)
+    assert not any("Supervisor" in b.text or "Technician" in b.text for b in mapped.blocks)
 
 
 def test_cover_text_frame_is_not_blanket_permission_for_unknown_cover_facts(tmp_path):
@@ -206,8 +231,10 @@ def test_mint_divider_routes_forward_without_duplicating_it_as_a_scorecard(tmp_p
     output = Document(BytesIO(build_native_docx(draft, source, asset_loader=dict(mapped.assets).__getitem__)))
     output_text = _text(output.element)
     assert "1.\n2.\n3.\n4.\n5." not in output_text
-    assert "Synthetic thermal capacity remains unchanged." in output_text
-    assert "Commissioning inspection completed." in output_text
+    # Scorecard narrative and MBCx work are monthly and start fresh; the
+    # divider design routes forward without duplicating as a scorecard.
+    assert "Synthetic thermal capacity remains unchanged." not in output_text
+    assert "Commissioning inspection completed." not in output_text
     assert any(_is_native_divider_background(p._p, _text(p._p)) for p in output.paragraphs)
     assert len(list(output.element.iter(A + "blip"))) == (2 if legacy else 1)
     assert source.read_bytes() == original
@@ -217,7 +244,11 @@ def test_mint_divider_routes_forward_without_duplicating_it_as_a_scorecard(tmp_p
 def test_other_numbers_or_narrative_are_not_legacy_placeholder_proof(tmp_path, numbers):
     source = mint_report(tmp_path, numbers=numbers)
     info = inspect_docx(source)
-    assert not plans(info)["scorecards"]["approved"]
+    # Unproved numbers are never cleared as design placeholders and never
+    # populate as monthly content.
+    plan = plans(info)["scorecards"]
+    mapped, _ = build_starting_import(source, info, (plan,))
+    assert not any(numbers.splitlines()[0] in b.text for b in mapped.blocks)
     paragraph = next(p for p in Document(source).paragraphs if p._p.find(".//" + WPS + "wsp") is not None)
     before = ET.tostring(paragraph._p)
     clear_native_design_placeholders(paragraph._p)
@@ -281,8 +312,10 @@ def test_recognized_native_report_can_continue_through_real_starting_ui(monkeypa
     profile = synthetic_profiles()[0]
     saved = library.load_imported_draft(profile.contract, profile.key)
     assert saved is not None
-    assert any("coupling inspection" in b.text for b in saved.blocks)
-    assert any(t.rows == (("Repair coupling", "Pending"),) for b in saved.blocks for t in b.extra_tables)
+    # Monthly issues/proposal content starts fresh; the recognized native
+    # report still continues and saves with its standing design.
+    assert not any("coupling inspection" in b.text for b in saved.blocks)
+    assert not any(t.rows == (("Repair coupling", "Pending"),) for b in saved.blocks for t in b.extra_tables)
     assert source.read_bytes() == original
 
 

@@ -45,7 +45,7 @@ assert not app.exception,[e.message for e in app.exception]
 if sys.argv[2]=='stale':
  next(r for r in app.radio if r.key.endswith('_section_activity_action')).set_value('Edit text or change pictures').run()
  next(t for t in app.text_area if t.label=='Work completed this month').set_value(EDITED).run()
- next(c for c in app.checkbox if c.label=='This work belongs in September 2026').check().run()
+ assert not any(c.label=='This work belongs in September 2026' for c in app.checkbox)
 else:
  app.multiselect[0].set_value(['north']).run()
  next(b for b in app.button if b.label=='Confirm source sites').click().run()
@@ -53,7 +53,9 @@ next(b for b in app.button if b.label=='Continue to this month’s updates').cli
 assert not app.exception,[e.message for e in app.exception]
 text=next(x.proto.body for x in app.get('html') if 'data-import-retention=' in x.proto.body)
 r=json.loads(unescape(re.search('data-import-retention="([^"]+)"',text)[1]))
-assert r['saved'] and r['sites']==['north'] and any(FIRST in t for t in r['saved_texts'])
+assert r['saved'] and r['sites']==['north']
+assert any(FIRST in t for t in r['staged_texts'])
+assert not any(FIRST in t for t in r['saved_texts'])
 '''
     (tmp_path/'monthly-dom-synthetic-only.marker').write_text('synthetic-monthly-dom-v1')
     env={**os.environ,'EPC_DATA_DIR':str(tmp_path),'EPC_MONTHLY_DOM_FIXTURE':'1',
@@ -170,7 +172,11 @@ def test_confirmation_wait_preserves_strict_native_assertion_and_five_second_bud
     assert len(attempts) == 2 and attempts[1] < attempts[0]
     assert len(handles) == 2 and all(handle.disposed for handle in handles)
     source = Path('scripts/qa_import_retention.py').read_text()
-    assert "label.click()\n                expect_settled_confirmation(page, confirmation, 'This work belongs in September 2026', expect)" in source
+    # Monthly work starts fresh, so the retention journey no longer asks
+    # for a month confirmation; the settled-confirmation helper itself
+    # stays strict for the confirmations that remain.
+    assert "This work belongs in September 2026" not in source
+    assert "def expect_settled_confirmation" in source
 
 
 def test_confirmation_settlement_does_not_mask_other_errors_or_persistent_duplicates(monkeypatch):

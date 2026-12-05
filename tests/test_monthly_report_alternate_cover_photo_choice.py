@@ -121,8 +121,9 @@ def test_selected_occurrence_preserves_photo_role_and_original(tmp_path):
     assert f"docx:{inspection.sha256}:{chosen.id}" in block.references
     assert chosen.id in {m.item_id for m in mappings if m.slot == "cover_photo"}
     assert candidates[1].id not in {m.item_id for m in mappings if m.slot == "cover_photo"}
-    assert any(table.rows for block in mapped.blocks if block.key == "service_calls"
-               for table in block.extra_tables)
+    # Service calls are monthly work: they start fresh and never
+    # populate from the starting report.
+    assert not any(block.key == "service_calls" for block in mapped.blocks)
     assert path.read_bytes() == original
 
 

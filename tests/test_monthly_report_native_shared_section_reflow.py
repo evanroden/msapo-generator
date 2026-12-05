@@ -26,6 +26,7 @@ TRAINING = "Current training information has not been supplied."
 
 @pytest.mark.parametrize("section", [None, "training"])
 def test_training_context_retains_original_section_ownership(sample, section):
+    from app.monthly_report_model import ReportTable, ResolvedBlock
     path, *_ = sample
     document = Document(path)
     document.add_section(WD_SECTION_START.NEW_PAGE)
@@ -42,15 +43,24 @@ def test_training_context_retains_original_section_ownership(sample, section):
     document.save(path)
     fixture = setup(path)
     draft, loader = save_sample(fixture)
-    draft = replace(draft, blocks=tuple(
-        replace(block, text="\n\n".join((TRAINING, TITLE, SCOPE)))
-        if block.key == "training_summary" else block for block in draft.blocks))
+    # Training is monthly work: the starting report populates nothing.
+    # The operator's fresh entry (current statement plus the contract
+    # asset context) is modeled directly; replaced content must retain
+    # the original physical section ownership.
+    training = ResolvedBlock("training_summary", "This month",
+        text="\n\n".join((TRAINING, TITLE, SCOPE)),
+        extra_tables=(ReportTable(("Description", "Campus"),
+                                  (("Synthetic air separator", "Synthetic western campus"),)),))
+    draft = replace(draft, blocks=(*draft.blocks, training),
+        sections=tuple(replace(s, included=True) if s.key == "training" else s
+                       for s in draft.sections))
     output = build_native_docx(draft, path, asset_loader=loader, section_key=section)
     result = Document(BytesIO(output))
     assert result.tables[-1].cell(1, 1).text == "Synthetic western campus"
     assert sum(p.text == TITLE for p in result.paragraphs) == 1
     assert sum(p.text == SCOPE for p in result.paragraphs) == 1
     assert sum(p.text == TRAINING for p in result.paragraphs) == 1
+    assert not any("Old monthly training facts" in p.text for p in result.paragraphs)
 
 
 @pytest.mark.parametrize("section", [None, "water"])
@@ -72,17 +82,22 @@ def test_appended_water_pages_keep_shared_section_with_next_divider(sample, sect
     document.save(path)
     fixture = setup(path)
     draft, loader = save_sample(fixture)
-    water = next(block for block in draft.blocks if block.key == "water_reports")
-    assert len(water.asset_hashes) == 4
+    # Water pages are monthly work: the starting report's four pages do
+    # not populate. The operator's appended current pages are modeled
+    # directly; they must keep the shared physical section with the next
+    # divider instead of splitting it.
+    from app.monthly_report_model import ResolvedBlock
     added = {}
     for color in ("purple", "pink", "gray"):
         raw = raster(color)
         added[library.asset_reference(raw, "png")] = raw
-    water = replace(water, asset_hashes=(*water.asset_hashes, *added),
-                    asset_captions=(*water.asset_captions,
-                                    *("Current synthetic source page" for _ in added)))
-    draft = replace(draft, blocks=tuple(
-        water if block.key == water.key else block for block in draft.blocks))
+    water = ResolvedBlock("water_reports", "This month", asset_hashes=tuple(added),
+        asset_captions=tuple("Current synthetic source page" for _ in added))
+    issues = ResolvedBlock("equipment_issues", "This month",
+        text="Synthetic current issue observation.")
+    draft = replace(draft, blocks=(*draft.blocks, water, issues),
+        sections=tuple(replace(s, included=True) if s.key in ("water", "issues") else s
+                       for s in draft.sections))
     result = Document(BytesIO(build_native_docx(
         draft, path, asset_loader=lambda key: added[key] if key in added else loader(key),
         section_key=section)))
@@ -95,6 +110,11 @@ def test_appended_water_pages_keep_shared_section_with_next_divider(sample, sect
     pictures = [image for node in body[start + 1:end] for image in node.iter(qn("a:blip"))]
     assert [sha256(result.part.related_parts[image.get(qn("r:embed"))].blob).hexdigest()
             for image in pictures] == [ref.split(".")[0] for ref in water.asset_hashes]
+    source_hashes = {sha256(raster(color)).hexdigest()
+                     for color in ("red", "green", "blue", "yellow")}
+    emitted = {sha256(result.part.related_parts[image.get(qn("r:embed"))].blob).hexdigest()
+               for node in body for image in node.iter(qn("a:blip"))}
+    assert source_hashes.isdisjoint(emitted)
     assert sum(p.text == "Current synthetic source page" for p in result.paragraphs) == 3
     if section is None:
         assert "Synthetic current issue observation." in "\n".join(p.text for p in result.paragraphs)

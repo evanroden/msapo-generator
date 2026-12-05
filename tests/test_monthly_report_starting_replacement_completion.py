@@ -17,10 +17,17 @@ from tests.test_monthly_report_starting_review_recovery import (
 
 @pytest.mark.parametrize("section,label", [
     ("cover", "New cover photograph"),
-    ("proposals", "Updated price-free proposal image"),
+    ("organization", "New organization chart"),
 ])
 def test_named_upload_survives_reruns_without_certifying_a_different_role(
         monkeypatch, tmp_path, section, label):
+    if section == "organization":
+        # Standing sections normally preserve drawings automatically;
+        # force the preservation failure the replacement path exists for.
+        from app import monthly_report_visual_preservation as preservation
+        def fail(*args, **kwargs):
+            raise preservation.DiagramPreservationError("Synthetic preservation failure")
+        monkeypatch.setattr(preservation, "preserve_section_diagrams", fail)
     path, _ = drawing_report(tmp_path, section)
     original = path.read_bytes()
     raw = BytesIO()
@@ -51,6 +58,11 @@ def test_named_upload_survives_reruns_without_certifying_a_different_role(
             assert path.read_bytes() == original
             app.run()
         return
+    # The organization source also carries a priced standing line; the
+    # operator removes the price in the card editor before continuing.
+    priced = next(w for w in app.text_area if "$500" in (w.value or ""))
+    priced.set_value("Synthetic contact list.").run()
+    assert not app.exception
     assert not continue_button(app).disabled
     app.run()
     assert not app.exception
@@ -63,7 +75,7 @@ def test_named_upload_survives_reruns_without_certifying_a_different_role(
     assert draft is not None
     assert path.read_bytes() == original
     assert library.imported_original(draft.profile.contract, draft.profile.key).read_bytes() == original
-    replacement = normalize_report_image(raw.getvalue(), ".png", line_art=False)
+    replacement = normalize_report_image(raw.getvalue(), ".png", line_art=(section == "organization"))
     reference = library.asset_reference(replacement.data, replacement.extension)
     assert any(reference in block.asset_hashes for block in draft.blocks)
     assert library.read_asset(draft.profile.contract, draft.profile.key, reference) == replacement.data

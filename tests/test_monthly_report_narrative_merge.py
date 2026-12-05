@@ -299,11 +299,19 @@ def test_real_starting_upload_then_native_edit_save_reopen_and_reimport(tmp_path
 
     monkeypatch.setattr(ui.st, "file_uploader", transported)
     _, initial = starting_app()
+    # Monthly utility prose starts fresh: the first source populates
+    # nothing; the operator's verified reading is entered in the editor.
+    assert not any(b.key == KEY and b.text for b in initial.blocks)
+    initial = replace(initial, blocks=(*initial.blocks, block(existing_text)),
+                      sections=tuple(replace(s, included=True) if s.key == "scorecards" else s
+                                     for s in initial.sections))
     assert item(initial).text == existing_text
     first = library.save_snapshot(initial, expected_revision=0, entered_editor="Synthetic reviewer")
     selected[0] = 1
     start, combined = starting_app(resume=True)
-    assert item(combined).text == existing_text + "\n\n" + INCOMING
+    # The second source's monthly prose does not merge into the report;
+    # the operator's entry is preserved exactly.
+    assert item(combined).text == existing_text
     start.run()
     assert not start.exception and not start.error
     assert library.load_imported_draft(initial.profile.contract, initial.profile.key) == combined

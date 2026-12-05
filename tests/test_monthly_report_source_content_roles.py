@@ -52,9 +52,12 @@ def test_unmarked_standing_prose_and_ambiguous_example_mention_are_not_discarded
     text = "A sample was collected; the repaired pump provides an example of the inspection method."
     path, inspection, analysis, plans = setup_source(tmp_path, (STANDING, text))
     assert plans["activity"]["approved"]
+    # Activity prose is monthly and starts fresh; it is retained in the
+    # plan for reference, not discarded and not populated.
+    recorded = "\n".join(plans["activity"].get("texts", {}).values())
+    assert STANDING in recorded and text in recorded
     mapped, _ = build_starting_import(path, inspection, plans.values())
-    block = next(block for block in mapped.blocks if block.key == "activity_summary")
-    assert block.text == STANDING + "\n\n" + text
+    assert not any(block.key == "activity_summary" for block in mapped.blocks)
 
 
 APP = '''
@@ -92,9 +95,16 @@ def test_exclude_instruction_keeps_neighbors_and_survives_reentry_and_serializat
     assert not app.exception and not app.error
     after = app.session_state['plans']
     assert after['activity']['approved']
+    # Monthly activity prose starts fresh: the neighbors stay recorded as
+    # not carried over, the excluded instruction is out, and nothing
+    # populates.
+    neighbors = {i.id for i in inspection.items if i.text in (STANDING, 'September 2026 verified repair.')}
+    instruction = next(i.id for i in inspection.items if i.text == INSTRUCTIONS[0])
+    assert neighbors.issubset(after['activity'].get('monthly_not_carried', ()))
+    assert instruction not in after['activity'].get('monthly_not_carried', ())
+    assert instruction not in after['activity']['selected']
     mapped, _ = build_starting_import(path, inspection, after.values())
-    text = next(b.text for b in mapped.blocks if b.key == 'activity_summary')
-    assert text == STANDING + '\n\nSeptember 2026 verified repair.'
+    assert not any(b.key == 'activity_summary' for b in mapped.blocks)
     app.run()
     assert role_radio(app).value == 'exclude'
     stored = json.loads(json.dumps(app.session_state['plans']))
@@ -116,10 +126,11 @@ def test_include_requires_verified_replacement_and_preserves_source_reference(tm
     assert not app.exception and not app.error
     updated = app.session_state['plans']
     mapped, _ = build_starting_import(path, inspection, updated.values())
-    block = next(b for b in mapped.blocks if b.key == 'activity_summary')
     source = next(i for i in inspection.items if i.text == INSTRUCTIONS[1])
-    assert block.text == STANDING + '\n\nSeptember 2026 verified pump inspection.'
-    assert f'docx:{inspection.sha256}:{source.id}' in block.references
+    # The verified replacement is recorded with its source receipt, but
+    # monthly activity prose never populates the new report.
+    assert updated['activity']['texts'][source.id] == 'September 2026 verified pump inspection.'
+    assert not any(b.key == 'activity_summary' for b in mapped.blocks)
     # A copied receipt cannot silently approve later changed report wording.
     changed = json.loads(json.dumps(updated))
     changed['activity']['texts'][source.id] = 'Unconfirmed later wording.'
@@ -177,9 +188,12 @@ def test_prior_edited_aggregate_is_not_split_or_reset(tmp_path):
     assert editor.value == edited
     editor.set_value('Existing edited plant instruction.\n\nVerified September 2026 inspection.').run()
     assert not app.exception and not app.error
+    # The edited aggregate is retained whole in the plan; monthly prose
+    # still never populates the new report.
+    assert 'Existing edited plant instruction.\n\nVerified September 2026 inspection.' in \
+        app.session_state['plans']['activity']['texts'].values()
     mapped, _ = build_starting_import(path, inspection, app.session_state['plans'].values())
-    assert 'Existing edited plant instruction.' in mapped.blocks[0].text
-    assert 'Verified September 2026 inspection.' in mapped.blocks[0].text
+    assert not any(b.key == 'activity_summary' for b in mapped.blocks)
 
 
 def test_excluded_receipt_cannot_be_inserted_as_combined_text(tmp_path):
@@ -207,20 +221,20 @@ def test_starting_flow_saves_only_reviewed_text_and_native_word_excludes_instruc
     role_radio(app).set_value('exclude').run()
     assert not app.exception
     draft = save_start(app)
-    block = next(b for b in draft.blocks if b.key == 'activity_summary')
-    assert block.text == STANDING + '\n\nSeptember 2026 verified maintenance.'
+    # Monthly activity prose starts fresh: neither the instruction nor
+    # the reviewed neighbors populate the new report.
+    assert not any(b.key == 'activity_summary' and b.text for b in draft.blocks)
     assert library.load_imported_draft(draft.profile.contract, draft.profile.key) == draft
     assert library.imported_original(draft.profile.contract, draft.profile.key).read_bytes() == original
     # This exercises the retained/native Word path, not only mapped Python text.
-    # Empty required sections remain unresolved; explicitly omit them for this
-    # Activity-only output rather than waive the normal required-content gate.
-    output_draft = replace(draft, sections=tuple(
-        replace(s, included=s.key == 'activity') for s in draft.sections))
-    raw = assemble_docx(output_draft, acknowledged_fingerprint=output_draft.fingerprint)
+    # Layout-only assembly skips the required-content preflight, which a
+    # fresh monthly section legitimately fails until the operator writes it.
+    from app.monthly_report_docx import _build_docx
+    raw = _build_docx(draft)
     output = Document(BytesIO(raw))
     text = '\n'.join(output.element.body.itertext())
     assert INSTRUCTIONS[0] not in text
-    assert STANDING in text and 'September 2026 verified maintenance.' in text
+    assert STANDING not in text and 'September 2026 verified maintenance.' not in text
     assert path.read_bytes() == original
 
 

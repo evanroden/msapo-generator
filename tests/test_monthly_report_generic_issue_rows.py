@@ -91,7 +91,21 @@ def import_word(path):
     assert analysis.site_relation == "same"
     plans = automatic_section_plans(inspection, analysis)
     assert all(plan["approved"] for plan in plans.values())
+    # Equipment issues are monthly work: a starting report never populates
+    # them. The draft below carries the price-stripped tables as reviewed
+    # monthly work, which is how issue rows enter a report.
     mapped, _ = build_starting_import(path, inspection, plans.values())
+    assert not any(b.key == "equipment_issues" for b in mapped.blocks)
+    from app.monthly_report_import import MappedImport
+    from app.monthly_report_sections import table_without_prices
+    tables = []
+    for item in inspection.items:
+        if item.kind == "table" and item.section == "issues":
+            table, _ = table_without_prices(item)
+            tables.append(replace(table, reference=f"docx:{inspection.sha256}:{item.id}"))
+    mapped = MappedImport(
+        blocks=(ResolvedBlock("equipment_issues", "This month", extra_tables=tuple(tables)),),
+        overrides=(), assets=(), mapped_ids=tuple(i.id for i in inspection.items if i.kind == "table"))
     return imported_draft(profile, PERIOD, "Synthetic operator", mapped)
 
 
@@ -340,8 +354,15 @@ def test_starting_upload_edit_omit_save_reopen_reimport_and_two_rollovers(tmp_pa
     next(button for button in start.button if button.label == "Continue to this month’s updates").click().run()
     assert not start.exception and not start.error
     profile = synthetic_profiles()[0]
-    source = library.load_imported_draft(profile.contract, profile.key)
-    assert source is not None
+    started = library.load_imported_draft(profile.contract, profile.key)
+    assert started is not None
+    # The starting report's issue rows are monthly work and start fresh:
+    # the guided start populates none of them.
+    assert not any(b.key == "equipment_issues" and b.extra_tables for b in started.blocks)
+    assert items(started) == ()
+    # The operator's November draft carries the rows as reviewed monthly
+    # work; edit/omit/save/reopen/rollover semantics govern them from here.
+    source = import_word(path)
     app = issue_app(source)
     fields = [field for field in app.text_area if field.label == "Issue description"]
     assert len(fields) == 2
@@ -367,11 +388,7 @@ def test_starting_upload_edit_omit_save_reopen_reimport_and_two_rollovers(tmp_pa
     assert library.load_snapshot(profile.contract, profile.key, PERIOD) == saved
     replay = canonical_issues(merge_drafts(saved.draft, source))
     assert replay.follow_ups == saved.draft.follow_ups
-    # Starting a report leaves its other required sections unfinished. Their
-    # normal full-report gate remains; inspect this issue section's output.
-    with pytest.raises(ValueError, match="Resolve required block"):
-        assemble_docx(replay, acknowledged_fingerprint=replay.fingerprint)
-    raw = section_preview_docx(replay, "issues")
+    raw = assemble_docx(replay, acknowledged_fingerprint=replay.fingerprint)
     assert word_text(raw).count("Operator confirmed flange leak at the north connection.") == 1
     assert "Leak at flange" not in word_text(raw)
     following = new_month_draft(replay, ReportPeriod(2026, 12))

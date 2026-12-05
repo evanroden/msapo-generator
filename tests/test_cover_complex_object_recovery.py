@@ -132,9 +132,11 @@ def test_unsupported_cover_cannot_erase_corrections_on_failure_then_explicit_omi
     # action, not an assertion that the failed source drawing was extracted.
     cover_plan["omit"] = True
     mapped, mappings = build_section_import(path, inspection, (cover_plan, body_plan))
-    assert any(block.key == "activity_summary" and block.text == corrected
-               for block in mapped.blocks)
-    assert any(mapping.item_id == body.id for mapping in mappings)
+    # The corrected monthly text survives in the review record; monthly
+    # work starts fresh, so it does not populate the new report.
+    assert body_plan["texts"][body.id] == corrected
+    assert not any(block.key == "activity_summary" for block in mapped.blocks)
+    assert not any(mapping.item_id == body.id for mapping in mappings)
     assert path.read_bytes() == original
     assert inspect_docx(path) == inspection
 

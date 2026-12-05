@@ -106,6 +106,19 @@ def test_section_import_exports_title_and_records_once(tmp_path, monkeypatch, na
     mapped, _ = build_section_import(path, inspection, ({
         "key": "maintenance", "target": "maintenance", "approved": True, "selected": selected,
     },))
+    # Service calls are monthly work: the starting report populates
+    # nothing. The draft below carries the reviewed table as monthly work.
+    assert not any(b.key == "service_calls" for b in mapped.blocks)
+    from app.monthly_report_import import MappedImport
+    from app.monthly_report_model import ResolvedBlock
+    item = next(i for i in section.items if i.kind == "table")
+    table, _ = table_without_prices(item)
+    table = replace(table, reference=f"docx:{inspection.sha256}:{item.id}")
+    mapped = MappedImport(
+        blocks=(ResolvedBlock("service_calls", "This month", text="Service calls",
+                              extra_tables=(table,),
+                              references=(f"docx:{inspection.sha256}:{item.id}",)),),
+        overrides=(), assets=(), mapped_ids=(item.id,))
     draft = imported_draft(synthetic_profiles()[0], ReportPeriod(2026, 10), "Synthetic Editor", mapped)
     block = next(b for b in draft.blocks if b.key == "service_calls")
     assert block.text == "Service calls"

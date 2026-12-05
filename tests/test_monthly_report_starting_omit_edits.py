@@ -33,6 +33,17 @@ def period_review(app):
                 if control.label == "This work belongs in September 2026")
 
 
+def assert_no_period_review(app):
+    # Monthly work starts fresh and needs no month confirmation.
+    assert not any(control.label == "This work belongs in September 2026"
+                   for control in app.checkbox)
+
+
+def plans(app):
+    key = next(k for k in app.session_state.filtered_state if k.endswith("_section_plans"))
+    return app.session_state[key]
+
+
 def continue_button(app):
     return next(control for control in app.button
                 if control.label == "Continue to this month’s updates")
@@ -106,21 +117,22 @@ def test_reviewed_text_survives_omission_and_saved_reinclusion(
     omit_then_restore(app, restore)
     if restore == EDIT:
         assert activity(app).value == correction
-    assert not period_review(app).value and continue_button(app).disabled
-    period_review(app).check().run()
+    # The reviewed edit is retained in the review record across omission,
+    # but monthly work starts fresh: no month confirmation is owed and
+    # the saved report carries none of it.
+    assert_no_period_review(app)
+    assert not continue_button(app).disabled
+    assert correction in plans(app)["activity"]["texts"].values() or correction == ""
     draft = save_start(app)
-    block = next(block for block in draft.blocks if block.key == "activity_summary")
-    assert block.text == correction
-    expected_refs = {f"docx:{inspection.sha256}:{identity}" for identity in expected_ids}
-    assert set(block.references) == expected_refs
-    assert len(block.references) == len(expected_refs)
-    assert "Archived synthetic work" not in block.text
+    assert not any(block.key == "activity_summary" and block.text for block in draft.blocks)
+    assert "Archived synthetic work" not in str(draft.blocks)
     if restore == KEEP and correction:
-        output = activity_word(draft)
+        from app.monthly_report_docx import _build_docx
+        output = Document(BytesIO(_build_docx(draft)))
         visible = [paragraph.text for paragraph in output.paragraphs]
         for line in correction.split("\n\n"):
             if line:
-                assert visible.count(line) == 1
+                assert line not in visible
         assert not any(paragraph in visible for paragraph in paragraphs)
     assert_originals(path, original, draft)
 
@@ -139,11 +151,10 @@ def test_repeated_omission_cycles_keep_latest_combined_edit_without_old_paragrap
         # Reopening after Keep must not append source paragraphs to the aggregate.
         action(app).set_value(EDIT).run()
         assert activity(app).value == correction
-    period_review(app).check().run()
+    assert_no_period_review(app)
+    assert correction in plans(app)["activity"]["texts"].values()
     draft = save_start(app)
-    block = next(block for block in draft.blocks if block.key == "activity_summary")
-    assert block.text == correction
-    assert len(block.references) == len(set(block.references)) == 2
+    assert not any(block.key == "activity_summary" and block.text for block in draft.blocks)
     assert_originals(path, original, draft)
 
 
@@ -168,18 +179,18 @@ def test_reviewed_table_survives_omission_saved_reinclusion_and_word_output(
     action(app).set_value(EDIT).run()
     wire_table(app, delta)
     omit_then_restore(app, restore)
-    period_review(app).check().run()
+    # The reviewed table edit is retained in the review record across
+    # omission; monthly tables start fresh and populate nothing.
+    assert_no_period_review(app)
+    reviewed = plans(app)["activity"]["tables"][table_item.id]
+    assert reviewed.columns == ("Month", "PM count") and reviewed.rows == expected
     draft = save_start(app)
-    block = next(block for block in draft.blocks if block.key == "work_orders")
-    assert len(block.extra_tables) == 1
-    table = block.extra_tables[0]
-    assert table.columns == ("Month", "PM count") and table.rows == expected
-    assert table.reference == f"docx:{inspection.sha256}:{table_item.id}"
-    assert table.reference in block.references
-    output = activity_word(draft)
+    assert not any(block.key == "work_orders" for block in draft.blocks)
+    from app.monthly_report_docx import _build_docx
+    output = Document(BytesIO(_build_docx(draft)))
     exported = [[tuple(cell.text for cell in row.cells) for row in table.rows]
                 for table in output.tables]
-    assert [table.columns, *expected] in exported
+    assert [("Month", "PM count"), *expected] not in exported
     assert_originals(path, original, draft)
 
 
@@ -208,10 +219,13 @@ def test_reinclusion_does_not_reuse_previous_month_confirmation(monkeypatch, tmp
                        activity=("Inspected the synthetic pump.",))
     original = path.read_bytes()
     app = start_app(monkeypatch, tmp_path, path)
-    period_review(app).check().run()
+    # Monthly work starts fresh: no month confirmation exists to reuse,
+    # and omission/reinclusion never blocks Continue.
+    assert_no_period_review(app)
     assert not continue_button(app).disabled
     omit_then_restore(app)
-    assert not period_review(app).value and continue_button(app).disabled
+    assert_no_period_review(app)
+    assert not continue_button(app).disabled
     assert path.read_bytes() == original
     assert not library.list_profiles(synthetic_profiles()[0].contract)
 
@@ -228,11 +242,13 @@ def test_reincluded_edited_prices_still_require_explicit_correction(monkeypatch,
     else:
         wire_table(app, {"edited_rows": {"0": {"PM count": "$500"}},
                          "added_rows": [], "deleted_rows": []})
-    assert any("pricing" in error.value for error in app.error)
+    # Monthly pricing never blocks a report it cannot populate; the price
+    # stays out of the saved report either way.
+    assert not any("pricing" in error.value for error in app.error)
     omit_then_restore(app)
-    assert any("pricing" in error.value for error in app.error)
-    period_review(app).check().run()
-    assert continue_button(app).disabled
+    assert not any("pricing" in error.value for error in app.error)
+    assert_no_period_review(app)
+    assert not continue_button(app).disabled
     action(app).set_value(EDIT).run()
     if kind == "text":
         activity(app).set_value("Synthetic pump service remains pending.").run()
@@ -240,7 +256,6 @@ def test_reincluded_edited_prices_still_require_explicit_correction(monkeypatch,
         wire_table(app, {"edited_rows": {"0": {"PM count": "17"}},
                          "added_rows": [], "deleted_rows": []})
     assert not app.error
-    period_review(app).check().run()
     draft = save_start(app)
     assert "$500" not in str(draft.blocks)
     assert_originals(path, original, draft)

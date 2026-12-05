@@ -31,9 +31,14 @@ def combined(monkeypatch, tmp_path):
     route(app)
     initial = save_start(app)
     manual = 'TEST ONLY - retained manual September inspection.'
-    initial = replace(initial, blocks=tuple(
-        replace(block, text=manual) if block.key == 'activity_summary' else block
-        for block in initial.blocks))
+    # Monthly activity starts fresh at import; the operator's manual
+    # September work is added in the editor and saved in the snapshot.
+    from app.monthly_report_model import ResolvedBlock
+    blocks = tuple(replace(block, text=manual) if block.key == 'activity_summary' else block
+                   for block in initial.blocks)
+    if not any(block.key == 'activity_summary' for block in blocks):
+        blocks = (*blocks, ResolvedBlock('activity_summary', 'This month', text=manual))
+    initial = replace(initial, blocks=blocks)
     library.save_snapshot(initial, expected_revision=0, entered_editor='Synthetic Reviewer')
     real = ui.st.file_uploader
     def upload(label, *args, **kwargs):

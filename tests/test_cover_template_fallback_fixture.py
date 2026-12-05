@@ -67,7 +67,7 @@ assert not app.exception,[e.message for e in app.exception]
 assert receipt()['saved']
 next(b for b in app.button if b.label=='Build saved synthetic DOCX').click().run()
 assert not app.exception,[e.message for e in app.exception]
-assert receipt()['output']['edited_text_present'] and receipt()['output']['unread_source_art_absent']
+assert receipt()['output']['edited_text_absent'] and receipt()['output']['unread_source_art_absent']
 '''
     (tmp_path/'monthly-dom-synthetic-only.marker').write_text('synthetic-monthly-dom-v1')
     env={**os.environ,'EPC_DATA_DIR':str(tmp_path),'EPC_MONTHLY_DOM_FIXTURE':'1',
