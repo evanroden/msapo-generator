@@ -119,10 +119,10 @@ def render_first_upload(field, contracts):
         st.session_state.pop("report_entry_failed_digest", None)
         st.session_state.pop("report_entry_failed_notice", None)
         return None, None, ()
+    name = Path(str(getattr(upload, "name", "")).replace("\\", "/")).name or "selected report"
     try:
         digest = _upload_digest(upload)
     except (ValueError, OSError) as exc:
-        name = Path(str(getattr(upload, "name", "")).replace("\\", "/")).name or "selected report"
         st.warning(f"Could not read {name}. {starting_docx_failure_notice(exc)}")
         st.button("Retry report analysis", key="report_entry_retry")
         return upload, None, ()
@@ -161,7 +161,7 @@ def render_first_upload(field, contracts):
                 _retire_stage(prior)
                 prior = staged
         if read_failed or st.session_state.get("report_entry_failed_digest") == digest:
-            st.warning(st.session_state["report_entry_failed_notice"])
+            st.warning(f"Could not read {name}. {st.session_state['report_entry_failed_notice']}")
             if failed != digest:
                 st.button("Retry report analysis", key="report_entry_retry")
             return upload, None, ()
