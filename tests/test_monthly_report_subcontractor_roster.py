@@ -46,6 +46,24 @@ def publish(p, block, *, site_keys=None, revision=0, actor="Synthetic Editor"):
                        expected_revision=revision, actor=actor, confirmed=True)
 
 
+def legacy_state(contract):
+    """Rewrite the saved manifest as a pre-rule contract-wide roster.
+
+    Entries saved before the Tier 3 per-report rule carry sites == () and
+    stay usable; apply-time site filtering is what keeps another site's
+    rows out of a one-site report. The newest entry becomes the legacy
+    one, replacing any earlier legacy entry (the old store keyed entries
+    by scope, so a contract-wide re-save replaced the prior version).
+    """
+    root = library._root() / "subcontractor_rosters" / library._contract_directory(contract)
+    manifest = root / "manifest.json"
+    raw = library._read(manifest)
+    raw["entries"] = [entry for entry in raw["entries"] if entry["sites"]]
+    raw["entries"][-1]["sites"] = []
+    manifest.write_bytes(library._json(raw))
+    return load_rosters(contract)
+
+
 def test_explicit_promotion_never_writes_before_confirmation(monkeypatch, tmp_path):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     north = profile("Synthetic Contract A")
@@ -89,40 +107,60 @@ def test_two_sites_and_contracts_have_independent_approved_rosters(monkeypatch, 
     state = publish(both, rows(row(both.facilities[0].title, "Vendor A North"),
                                row(both.facilities[1].title, "Vendor A South", "Not confirmed")))
     assert state.revision == 1 and len(state.entries) == 1
-    assert eligible_rosters(state, north) and eligible_rosters(state, south)
+    # Tier 3 (owner decision 2026-11-29): the roster belongs to the
+    # publishing report's site set. A one-site report is a different
+    # report and cannot reuse the two-site roster.
+    assert eligible_rosters(state, both)
+    assert not eligible_rosters(state, north) and not eligible_rosters(state, south)
     assert not eligible_rosters(state, foreign)
     assert load_rosters(foreign.contract).entries == ()
     assert load_rosters(both.contract) == state
 
-    north_result = apply_roster(state, state.entries[0], north,
-                                ResolvedBlock("subcontractor_matrix", "Omit"),
-                                NATIVE_SPEC)
-    south_result = apply_roster(state, state.entries[0], south,
-                                ResolvedBlock("subcontractor_matrix", "Omit"),
-                                NATIVE_SPEC)
-    assert north_result.rows == (row(north.facilities[0].title, "Vendor A North"),)
-    assert south_result.rows == (row(south.facilities[0].title, "Vendor A South", "Not confirmed"),)
-    assert north_result.source == south_result.source == "Library"
-    assert north_result.references[0].startswith(SHARED_REF_PREFIX)
-    assert north_result.references[0] == south_result.references[0]
+    both_result = apply_roster(state, state.entries[0], both,
+                               ResolvedBlock("subcontractor_matrix", "Omit"),
+                               NATIVE_SPEC)
+    assert both_result.rows == (row(both.facilities[0].title, "Vendor A North"),
+                                row(both.facilities[1].title, "Vendor A South", "Not confirmed"))
+    assert both_result.source == "Library"
+    assert both_result.references[0].startswith(SHARED_REF_PREFIX)
+    with pytest.raises(ValueError, match="selected contract and sites"):
+        apply_roster(state, state.entries[0], north,
+                     ResolvedBlock("subcontractor_matrix", "Omit"), NATIVE_SPEC)
     with pytest.raises(ValueError, match="selected contract and sites"):
         apply_roster(state, state.entries[0], foreign,
                      ResolvedBlock("subcontractor_matrix", "Omit"), NATIVE_SPEC)
 
+    # Each one-site report publishes and reuses its own roster instead.
+    state = publish(north, rows(row(north.facilities[0].title, "Vendor A North")),
+                    revision=1)
+    north_entry = next(e for e in state.entries if e.sites == ("north",))
+    north_result = apply_roster(state, north_entry, north,
+                                ResolvedBlock("subcontractor_matrix", "Omit"),
+                                NATIVE_SPEC)
+    assert north_result.rows == (row(north.facilities[0].title, "Vendor A North"),)
+    assert not eligible_rosters(state, south)
 
-def test_contract_wide_requires_non_site_specific_rows_and_is_explicit(monkeypatch, tmp_path):
+
+def test_contract_wide_publication_is_refused_and_legacy_entries_stay_usable(monkeypatch, tmp_path):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     north = profile("Synthetic Contract A")
     south = profile("Synthetic Contract A", "a2", ("south",))
-    with pytest.raises(ValueError, match="Share it for the reviewed sites"):
-        publish(north, rows(row(north.facilities[0].title, "Site vendor")),
+    both = profile("Synthetic Contract A", "all-sites", ("north", "south"))
+    with pytest.raises(ValueError, match="this report's sites"):
+        publish(north, rows(row("All sites", "Contract vendor", "")),
                 site_keys=())
+    with pytest.raises(ValueError, match="exactly the sites in this report"):
+        publish(both, rows(row(both.facilities[0].title, "North vendor")),
+                site_keys=("north",))
     assert load_rosters(north.contract).revision == 0
-    contract = publish(north, rows(row("All sites", "Contract vendor", "")),
-                       site_keys=())
-    assert contract.entries[0].sites == ()
-    assert eligible_rosters(contract, south)
-    after = apply_roster(contract, contract.entries[0], south,
+    # A roster saved contract-wide before the per-report rule stays readable
+    # and usable until each site set publishes its own; no report loses the
+    # table it already holds.
+    publish(north, rows(row("All sites", "Contract vendor", "")))
+    loaded = legacy_state(north.contract)
+    assert loaded.entries[0].sites == ()
+    assert eligible_rosters(loaded, south)
+    after = apply_roster(loaded, loaded.entries[0], south,
                          ResolvedBlock("subcontractor_matrix", "Omit"), NATIVE_SPEC)
     assert after.rows[0][2] == "Contract vendor"
 
@@ -177,6 +215,10 @@ def test_source_category_bands_zero_blanks_and_provenance_survive_site_filter(
     stored = state.entries[0]
     assert stored.origin_references == ("synthetic:read-source", "synthetic:word:table-1")
     assert stored.tables[0].rows == original_table.rows
+    # Site filtering on apply is what a legacy contract-wide entry relies
+    # on: bands and provenance survive, the other site's rows do not leak.
+    state = legacy_state(both.contract)
+    stored = state.entries[0]
     north = profile("Synthetic Contract A")
     selected = apply_roster(state, stored, north,
                             ResolvedBlock("subcontractor_matrix", "Omit"), NATIVE_SPEC)
@@ -261,8 +303,9 @@ def test_report_word_output_has_only_selected_site_and_preserves_vendor_status(m
     from app.monthly_report_docx import _build_docx
     from app.monthly_report_model import ReportDraft
     both = profile("Synthetic Contract A", "all-sites", ("north", "south"))
-    state = publish(both, rows(row(both.facilities[0].title, "Vendor North", ""),
-                               row(both.facilities[1].title, "Vendor South", "Pending")))
+    publish(both, rows(row(both.facilities[0].title, "Vendor North", ""),
+                       row(both.facilities[1].title, "Vendor South", "Pending")))
+    state = legacy_state(both.contract)
     north = profile("Synthetic Contract A")
     adopted = apply_roster(state, state.entries[0], north,
                            ResolvedBlock("subcontractor_matrix", "Omit"), NATIVE_SPEC)
@@ -292,8 +335,9 @@ def test_real_pdf_renders_shared_vendor_contact_once_without_other_sites(monkeyp
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(pdf_converter, "OUTPUT_DIR", tmp_path)
     both = profile("Synthetic Contract A", "all-sites", ("north", "south"))
-    state = publish(both, rows(row(both.facilities[0].title, "Synthetic Vendor North"),
-                               row(both.facilities[1].title, "Synthetic Vendor South")))
+    publish(both, rows(row(both.facilities[0].title, "Synthetic Vendor North"),
+                       row(both.facilities[1].title, "Synthetic Vendor South")))
+    state = legacy_state(both.contract)
     north = profile("Synthetic Contract A")
     adopted = apply_roster(state, state.entries[0], north,
                            ResolvedBlock("subcontractor_matrix", "Omit"), NATIVE_SPEC)
@@ -323,7 +367,7 @@ def test_ambiguous_site_headers_and_unapproved_scope_fail_closed(monkeypatch, tm
     with pytest.raises(ValueError, match="several possible site headings"):
         publish(north, ResolvedBlock("subcontractor_matrix", "This month",
                                     extra_tables=(ambiguous,)))
-    with pytest.raises(ValueError, match="explicitly selected"):
+    with pytest.raises(ValueError, match="exactly the sites in this report"):
         publish(north, rows(row(north.facilities[0].title, "Vendor")),
                 site_keys=("south",))
     assert load_rosters(north.contract).revision == 0
@@ -342,10 +386,12 @@ def test_site_name_variants_cannot_escape_selected_site_and_all_sites_stays_shar
     )
     # A compound Site/Facility heading cannot automatically leak South's row
     # into a North-only report, even after the shared version is updated.
+    # (Legacy contract-wide entries rely on this apply-time filtering.)
     for column in ("Facility Name", "Site / Facility"):
         revised = replace(table, columns=(column, *table.columns[1:]))
-        state = publish(both, ResolvedBlock("subcontractor_matrix", "This month",
+        publish(both, ResolvedBlock("subcontractor_matrix", "This month",
             extra_tables=(revised,)), revision=load_rosters(both.contract).revision)
+        state = legacy_state(both.contract)
         north = profile("Synthetic Contract A")
         visible = apply_roster(state, state.entries[-1], north,
             ResolvedBlock("subcontractor_matrix", "Omit"), NATIVE_SPEC)

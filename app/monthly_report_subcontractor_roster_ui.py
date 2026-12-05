@@ -1,8 +1,11 @@
-"""Optional, explicit contract-roster actions next to Section 6 contact cards.
+"""Optional, explicit per-report subcontractor roster actions next to Section 6.
 
-The ordinary native contact editor remains the authoritative report editor.
-No stand-alone form or passive rerun can promote its contents to a shared
-master. A shared version is copied only by an explicit report-scoped action.
+The ordinary native contact editor remains the authoritative report editor;
+the report's table is the standing record (Tier 3). No stand-alone form or
+passive rerun can promote its contents. A saved roster is published for
+exactly this report's sites and copied only by an explicit report-scoped
+action. Rosters saved contract-wide before the per-report rule stay usable,
+labeled as legacy.
 """
 from __future__ import annotations
 
@@ -47,15 +50,15 @@ def render_subcontractor_roster(draft, spec, block, prefix, field):
     baseline = st.session_state.setdefault(baseline_key, state.revision)
     fresh = baseline == state.revision
     eligible = eligible_rosters(state, draft.profile)
-    with st.expander("Contract subcontractors (optional)", expanded=False):
+    with st.expander("Subcontractors for these sites (optional)", expanded=False):
         st.caption(
             f"{len(eligible)} reusable subcontractor roster"
             f"{'' if len(eligible) == 1 else 's'} for these sites"
-            f" · contract revision {state.revision}."
+            f" · saved revision {state.revision}."
             if eligible else
-            "No approved shared subcontractor roster covers these sites. Report-only contacts remain editable above."
+            "No saved subcontractor roster covers these sites. Report-only contacts remain editable above."
         )
-        st.caption("Your report-only edits do not change saved contract contacts. Sharing requires an explicit approval.")
+        st.caption("Your report-only edits do not change saved rosters. Saving requires an explicit approval.")
         st.caption("Saved status dates and contact roles are copied as recorded, not reconfirmed for this report month. Blank dates remain unverified.")
         if not fresh:
             st.warning("A shared subcontractor version changed after this form opened. Reload it before saving or using a roster; your report edits remain intact.")
@@ -72,14 +75,17 @@ def render_subcontractor_roster(draft, spec, block, prefix, field):
 
             def label(entry_id):
                 entry = choices[entry_id]
-                scope = "Entire contract" if not entry.sites else (
-                    "Selected sites: " + ", ".join(entry.sites))
+                scope = ("Entire contract (saved before the per-report rule)"
+                         if not entry.sites else
+                         "Sites: " + ", ".join(entry.sites))
                 count = sum(len(table.rows) for table in entry.tables)
                 return f"{scope} · {count} source rows · saved {entry.saved_at}"
 
             chosen = st.selectbox("Saved subcontractor roster", tuple(choices),
                                   format_func=label, key=chosen_key)
             entry = choices[chosen]
+            if not entry.sites:
+                st.caption("This roster was saved for the entire contract before the per-report rule. It stays usable; saving this report's rows binds a roster to these sites.")
             if st.checkbox("Review saved roster rows", key=key + "_show_" + chosen):
                 for table in entry.tables:
                     st.dataframe(_preview_rows(table), hide_index=True)
@@ -105,20 +111,14 @@ def render_subcontractor_roster(draft, spec, block, prefix, field):
                     return revised
 
         if not (block.rows or any(table.rows for table in block.extra_tables)):
-            st.caption("Add editable vendor contact rows above before publishing a reusable contract roster.")
+            st.caption("Add editable vendor contact rows above before saving a reusable roster for these sites.")
             return block
 
         st.markdown("**Save these report rows for future reuse**")
-        labels = ("Only the sites in this report", "Entire contract")
-        scope_key = key + "_share_scope"
-        selected_scope = st.radio("Approved reuse scope", labels, key=scope_key,
-                                  help="Only explicitly approved rows are shared. Uploaded pages and report-specific notes stay here.")
-        selected_sites = (tuple(facility.key for facility in draft.profile.facilities)
-                          if selected_scope == labels[0] else ())
-        if not selected_sites:
-            st.caption("Contract-wide approval is for genuinely shared vendor rows. Rows explicitly naming a facility must use site-specific approval.")
+        selected_sites = tuple(facility.key for facility in draft.profile.facilities)
+        st.caption("The roster is saved for exactly the sites in this report. Uploaded pages and report-specific notes stay here.")
         confirmation = st.checkbox(
-            "I reviewed these vendor contacts and confirm this reuse scope for the contract",
+            "I reviewed these vendor contacts and confirm saving them for these sites",
             key=key + "_confirm_" + block.fingerprint + "_" + str(selected_sites) + "_" + str(baseline),
         )
         if st.button("Save shared subcontractors",
@@ -135,8 +135,8 @@ def render_subcontractor_roster(draft, spec, block, prefix, field):
             else:
                 st.session_state[baseline_key] = saved.revision
                 if saved.revision == baseline:
-                    st.info("This reviewed roster already matches the saved contract version; no new version was created.")
+                    st.info("This reviewed roster already matches the saved version for these sites; no new version was created.")
                 else:
-                    st.success("Saved a reviewed subcontractor roster for the selected contract scope. This report's contents are unchanged.")
+                    st.success("Saved a reviewed subcontractor roster for these sites. This report's contents are unchanged.")
                 st.session_state[prefix + "_period_editor_refresh"] = True
     return block

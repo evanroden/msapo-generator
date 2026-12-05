@@ -3,6 +3,7 @@ from dataclasses import replace
 
 from streamlit.testing.v1 import AppTest
 
+from app import monthly_report_library as library
 from app.monthly_report_model import ReportPeriod, ReportDraft, ReportTable, ResolvedBlock, default_sections
 from app.monthly_report_subcontractor_roster import load_rosters, save_roster
 from app.monthly_report_subcontractor_roster_ui import _preview_rows
@@ -75,7 +76,7 @@ def test_share_is_approval_bound_and_does_not_mutate_report(monkeypatch, tmp_pat
     assert load_rosters(north.contract).revision == 1
 
 
-def test_another_site_cannot_see_site_only_roster_but_can_choose_contract_roster(
+def test_another_site_cannot_see_site_only_roster_but_can_choose_legacy_roster(
         monkeypatch, tmp_path):
     # Set the isolated storage root *before* the first direct save. Previously
     # the initial save went to the default store, then launch changed the root.
@@ -87,11 +88,17 @@ def test_another_site_cannot_see_site_only_roster_but_can_choose_contract_roster
                 expected_revision=0, actor="Synthetic Editor", confirmed=True)
     app = launch(monkeypatch, tmp_path, south, rows())
     assert not any(b.label == "Use saved subcontractors in this report" for b in app.button)
-    # A separate contract-wide version is explicitly approved on a different
-    # report and does not auto-fill South while this UI remains mounted.
+    # A roster saved contract-wide before the per-report rule stays usable,
+    # labeled as legacy, and does not auto-fill South while this UI remains
+    # mounted.
     save_roster(north, rows(row("All sites", "Shared vendor")),
-                NATIVE_SPEC, site_keys=(), expected_revision=1,
+                NATIVE_SPEC, site_keys=("north",), expected_revision=1,
                 actor="Synthetic Editor", confirmed=True)
+    root = library._root() / "subcontractor_rosters" / library._contract_directory(north.contract)
+    manifest = root / "manifest.json"
+    legacy = library._read(manifest)
+    legacy["entries"][-1]["sites"] = []
+    manifest.write_bytes(library._json(legacy))
     app.run()
     assert not app.exception
     assert not any(b.label == "Use saved subcontractors in this report" for b in app.button)
@@ -99,6 +106,7 @@ def test_another_site_cannot_see_site_only_roster_but_can_choose_contract_roster
     assert not app.session_state["vendor_block"].rows
     button(app, "Reload shared subcontractors").click().run()
     assert not app.exception
+    assert any("per-report rule" in c.value for c in app.caption)
     button(app, "Use saved subcontractors in this report").click().run()
     assert not app.exception
     assert app.session_state["vendor_block"].rows == (row("All sites", "Shared vendor"),)
@@ -125,16 +133,29 @@ def test_stale_shared_save_is_blocked_until_reloaded_without_discarding_fields(
     assert load_rosters(north.contract).entries[0].tables[0].rows[0][2] == "Other user's save"
 
 
-def test_risky_contract_wide_promotion_refuses_explicit_site_rows(monkeypatch, tmp_path):
+def test_publication_binds_to_this_reports_sites(monkeypatch, tmp_path):
     north = profile("Synthetic Contract A")
     before = rows(row(north.facilities[0].title, "Site-specific vendor"))
     app = launch(monkeypatch, tmp_path, north, before)
-    next(r for r in app.radio if r.label == "Approved reuse scope").set_value(
-        "Entire contract").run()
+    # Tier 3: no contract-wide publication choice is offered.
+    assert not any(r.label == "Approved reuse scope" for r in app.radio)
     check(app, "I reviewed these vendor contacts").check().run()
     button(app, "Save shared subcontractors").click().run()
     assert not app.exception
-    assert any("names a site" in w.value.lower() for w in app.warning)
+    state = load_rosters(north.contract)
+    assert state.revision == 1
+    assert state.entries[0].sites == ("north",)
+    assert app.session_state["vendor_block"] == before
+
+
+def test_publication_still_refuses_rows_naming_an_unconfirmed_site(monkeypatch, tmp_path):
+    north = profile("Synthetic Contract A")
+    before = rows(row("Unknown location", "Site-specific vendor"))
+    app = launch(monkeypatch, tmp_path, north, before)
+    check(app, "I reviewed these vendor contacts").check().run()
+    button(app, "Save shared subcontractors").click().run()
+    assert not app.exception
+    assert any("unconfirmed site" in w.value.lower() for w in app.warning)
     assert load_rosters(north.contract).revision == 0
     assert app.session_state["vendor_block"] == before
 
