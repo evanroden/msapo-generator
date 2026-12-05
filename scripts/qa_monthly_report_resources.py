@@ -148,6 +148,229 @@ def _fixture(directory):
     return draft, assets, source.stat().st_size
 
 
+def _starting_import_photo(seed, size=(4800, 3200)):
+    texture = (Image.frombytes("L", (480, 320),
+            random.Random(seed).randbytes(480 * 320)).convert("RGB")
+            if os.environ.get("QA_A88_DETERMINISTIC") == "1"
+            else Image.effect_noise((480, 320), 24).convert('RGB'))
+    photo = texture.resize(size, Image.Resampling.BICUBIC)
+    raw = BytesIO()
+    photo.save(raw, format='JPEG', quality=86, optimize=False)
+    photo.close(); texture.close()
+    return raw.getvalue()
+
+
+def _starting_import_fixture(directory, *, monthly_photos=12, photo_size=(4800, 3200)):
+    """Media-heavy synthetic starting report for the #462 import stage.
+
+    Standing content (contact table, org chart, two outage workflow
+    diagrams) populates the new report; monthly activity text and progress
+    photos are recorded as not carried over under the hard rule. All
+    records invented; no client artwork or data.
+    """
+    from docx.shared import Inches as _Inches
+    from app.monthly_report_model import synthetic_profiles
+
+    profile = synthetic_profiles()[0]
+    document = Document()
+    document.add_heading(profile.facilities[0].title, 0)
+    document.add_paragraph('Monthly Report · September 2026')
+    document.add_heading('1 Organizational Chart', 1)
+    grid = document.add_table(rows=2, cols=2)
+    for row, values in zip(grid.rows, (("Role", "Name"), ("Site lead", "Synthetic Contact"))):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    document.add_picture(BytesIO(_starting_import_photo(9101, photo_size)), width=_Inches(5))
+    for caption, seed in (("Outage (Shut-Down) Plan", 9102), ("Critical Events Protocol", 9103)):
+        paragraph = document.add_paragraph(caption)
+        paragraph.add_run().add_picture(BytesIO(_starting_import_photo(seed, photo_size)), width=_Inches(5))
+    document.add_heading('2 Monthly Activity Summary', 1)
+    document.add_paragraph('September 2026 pump repair completed. CANARY-462-ACT')
+    for index in range(monthly_photos):
+        document.add_picture(BytesIO(_starting_import_photo(9200 + index, photo_size)), width=_Inches(5))
+    source = directory / 'synthetic-media-heavy-starting-report.docx'
+    document.save(source)
+    del document
+    gc.collect()
+    return source, profile
+
+
+def _run_starting_import(source, profile):
+    """Full starting-import journey: inspect → analyze → plans → build → draft."""
+    from app.monthly_report_import import inspect_docx, imported_draft
+    from app.monthly_report_model import ReportPeriod
+    from app.monthly_report_start_import import (
+        analyze_starting_report, automatic_section_plans, build_starting_import)
+
+    period = ReportPeriod(2026, 10)
+    inspection = inspect_docx(source)
+    analysis = analyze_starting_report(inspection, profile, period)
+    plans = automatic_section_plans(inspection, analysis)
+    assert all(plan.get("approved") for plan in plans.values()), (
+        "Media-heavy starting fixture must auto-approve: "
+        + repr({key: plan.get("questions") for key, plan in plans.items()
+                if not plan.get("approved")}))
+    mapped, _ = build_starting_import(source, inspection, plans.values(),
+                                      profile=profile, period=period)
+    draft = imported_draft(profile, period, 'Synthetic Editor', mapped)
+    return draft, mapped, inspection, plans
+
+
+def _tree_snapshot(root):
+    snapshot = {}
+    for path in sorted(Path(root).rglob('*')):
+        if path.is_file():
+            snapshot[str(path.relative_to(root))] = (
+                path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest())
+    return snapshot
+
+
+def _expanded_over_budget_variant(source, directory):
+    """Same report plus compressible padding parts: expanded bytes over the
+    package budget while the compressed file stays small."""
+    from app.monthly_report_import import MAX_EXPANDED_BYTES
+
+    variant = directory / 'synthetic-media-heavy-over-expanded.docx'
+    chunk = b'x' * (1024 * 1024)
+    padding_parts = 3
+    padding_each = MAX_EXPANDED_BYTES // padding_parts + 1024 * 1024
+    with ZipFile(source) as original, ZipFile(variant, 'w', compression=8) as archive:
+        for info in original.infolist():
+            archive.writestr(info.filename, original.read(info.filename))
+        for index in range(padding_parts):
+            with archive.open(f'customXml/synthetic-padding-{index}.xml', 'w') as part:
+                remaining = padding_each
+                while remaining > 0:
+                    piece = chunk if remaining >= len(chunk) else chunk[:remaining]
+                    part.write(piece)
+                    remaining -= len(piece)
+    return variant
+
+
+def _starting_import_stage(directory, checkpoint, samples, *, monthly_photos=12,
+                           photo_size=(4800, 3200)):
+    """#462: media-heavy Starting import under the capped profile.
+
+    Success arm builds an editable draft from a media-heavy starting
+    report; two refusal arms prove atomic refusal (original and prior
+    draft byte-identical, no partial writes): the selected-images
+    preparation budget (cap lowered in-process only, never raised — the
+    production value is recorded) and the real expanded-package budget.
+    """
+    from app import monthly_report_sections as sections
+    from app.monthly_report_import import (
+        ImportError as _ImportRefusal, MAX_EXPANDED_BYTES, MAX_NORMALIZED_BYTES)
+
+    def arm_peak(mark):
+        window = [used for _, used in samples[mark:]]
+        return max(window, default=0)
+
+    receipt = {'production_preparation_budget_bytes': MAX_NORMALIZED_BYTES,
+               'production_expanded_budget_bytes': MAX_EXPANDED_BYTES}
+    source, profile = _starting_import_fixture(
+        directory, monthly_photos=monthly_photos, photo_size=photo_size)
+    receipt['source_bytes'] = source.stat().st_size
+    original_sha = hashlib.sha256(source.read_bytes()).hexdigest()
+
+    checkpoint('starting-import-success-start')
+    mark = len(samples)
+    tick = monotonic()
+    draft, mapped, inspection, plans = _run_starting_import(source, profile)
+    blocks = {block.key: block for block in draft.blocks}
+    assert blocks['contact_matrix'].extra_tables, "Standing contact table must populate"
+    for slot in ('org_chart', 'business_hours_workflow', 'after_hours_workflow'):
+        assert blocks[slot].asset_hashes, f"Standing {slot} picture must populate"
+    assert all('CANARY-462-ACT' not in block.text for block in draft.blocks), (
+        "Monthly activity text must not carry over")
+    assert not any(block.key in ('activity_summary', 'improvements') and block.asset_hashes
+                   for block in draft.blocks), "Monthly progress photos must not carry over"
+    prepared_total = sum(len(data) for _, data in mapped.assets)
+    assert 0 < prepared_total <= MAX_NORMALIZED_BYTES
+    receipt['success'] = {
+        'seconds': round(monotonic() - tick, 3),
+        'sampled_peak_bytes': arm_peak(mark),
+        'python_peak_rss_bytes': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
+        'prepared_image_bytes': prepared_total,
+        'prepared_images': len(mapped.assets),
+        'draft_blocks': sorted(blocks),
+        'draft_fingerprint': draft.fingerprint,
+    }
+    checkpoint('starting-import-success-ready')
+
+    draft_state = (draft.fingerprint,
+                   tuple((block.key, block.asset_hashes, block.text) for block in draft.blocks))
+    runtime_root = Path(os.environ['EPC_DATA_DIR'])
+    runtime_before = _tree_snapshot(runtime_root)
+
+    def assert_atomic(label):
+        assert hashlib.sha256(source.read_bytes()).hexdigest() == original_sha, (
+            f"{label}: original starting report changed")
+        assert (draft.fingerprint,
+                tuple((block.key, block.asset_hashes, block.text)
+                      for block in draft.blocks)) == draft_state, (
+            f"{label}: prior draft changed after refusal")
+        assert _tree_snapshot(runtime_root) == runtime_before, (
+            f"{label}: refusal left partial writes in the runtime tree")
+
+    # Refusal arm A: selected-images preparation budget. The cap is
+    # lowered in-process to just under this fixture's prepared total
+    # (never raised); the refusal code path and atomicity are the
+    # production mechanism, exercised at journey scale.
+    checkpoint('starting-import-refusal-budget-start')
+    mark = len(samples)
+    tick = monotonic()
+    lowered = prepared_total - 1
+    assert 0 < lowered < MAX_NORMALIZED_BYTES
+    sections.MAX_NORMALIZED_BYTES = lowered
+    try:
+        try:
+            _run_starting_import(source, profile)
+        except ValueError as refusal:
+            assert 'preparation budget' in str(refusal), str(refusal)
+            refusal_text = str(refusal)
+        else:
+            raise AssertionError("Over-budget starting import was not refused")
+    finally:
+        sections.MAX_NORMALIZED_BYTES = MAX_NORMALIZED_BYTES
+    assert_atomic('preparation-budget refusal')
+    receipt['refusal_preparation_budget'] = {
+        'seconds': round(monotonic() - tick, 3),
+        'sampled_peak_bytes': arm_peak(mark),
+        'python_peak_rss_bytes': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
+        'lowered_cap_bytes': lowered,
+        'observed_prepared_bytes': prepared_total,
+        'refusal': refusal_text,
+        'atomic': True,
+    }
+    checkpoint('starting-import-refusal-budget-ready')
+
+    # Refusal arm B: real expanded-package budget, no cap lowered.
+    checkpoint('starting-import-refusal-expanded-start')
+    mark = len(samples)
+    tick = monotonic()
+    variant = _expanded_over_budget_variant(source, directory)
+    variant_sha = hashlib.sha256(variant.read_bytes()).hexdigest()
+    try:
+        _run_starting_import(variant, profile)
+    except _ImportRefusal as refusal:
+        assert 'Expanded DOCX exceeds' in str(refusal), str(refusal)
+        refusal_text = str(refusal)
+    else:
+        raise AssertionError("Over-expanded starting import was not refused")
+    assert hashlib.sha256(variant.read_bytes()).hexdigest() == variant_sha
+    assert_atomic('expanded-budget refusal')
+    receipt['refusal_expanded_budget'] = {
+        'seconds': round(monotonic() - tick, 3),
+        'sampled_peak_bytes': arm_peak(mark),
+        'python_peak_rss_bytes': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
+        'variant_bytes': variant.stat().st_size,
+        'refusal': refusal_text,
+        'atomic': True,
+    }
+    checkpoint('starting-import-refusal-expanded-ready')
+    return receipt
+
+
 def main():
     from app import pdf_converter
     from app.monthly_report_docx import generate_report
@@ -269,6 +492,7 @@ def main():
                 'source_report_bytes': size,
             }, indent=2) + '\n')
             result['stages'].append({'name': 'foreground-export', 'seconds': round(monotonic()-tick, 3)})
+            result['starting_import'] = _starting_import_stage(directory, checkpoint, samples)
             result['cache'] = store.stats()
             assert result['cache']['pdf_bytes'] <= store.disk_limit
             assert result['cache']['raster_bytes'] <= store.raster_limit

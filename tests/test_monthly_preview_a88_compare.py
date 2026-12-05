@@ -46,6 +46,16 @@ class A88ComparisonTests(unittest.TestCase):
             "fresh_report_press_to_decoded_section_seconds": 2.,
             "native_upload_to_requested_decoded_thumbnail_seconds": 3.,
             "edit_commit_to_current_section_seconds": 1.,
+            "edit_input_to_durable_seconds": 0.5,
+            "edit_input_to_current_seconds": 1.5,
+            "large_file": {
+                "pages": 48,
+                "bytes": 16 * 1024 * 1024,
+                "upload_to_page1_decoded_thumbnail_seconds": 4.,
+                "upload_to_page40_decoded_thumbnail_seconds": 9.,
+                "page1_thumbnail": good_image,
+                "page40_thumbnail": good_image,
+            },
         }
         data = {"engines": {key: [{**one}, {**one}, {**one}]
                             for key in ("chromium", "webkit")}}
@@ -56,6 +66,16 @@ class A88ComparisonTests(unittest.TestCase):
             result = matrix.browser(root)
             self.assertEqual(result["engines"]["chromium"]["capped"][
                 "fresh_report_press_to_decoded_section_seconds"]["n"], 3)
+            self.assertEqual(result["engines"]["chromium"]["capped"][
+                "large_file_upload_to_page40_decoded_thumbnail_seconds"]["median_seconds"], 9.)
+            self.assertEqual(result["engines"]["webkit"]["larger"][
+                "edit_input_to_current_seconds"]["median_seconds"], 1.5)
+            # A receipt missing the larger-file variant is not evidence.
+            del data["engines"]["webkit"][0]["large_file"]
+            (root / "browser-larger.json").write_text(json.dumps(data))
+            with self.assertRaises((AssertionError, KeyError)):
+                matrix.browser(root)
+            data["engines"]["webkit"][0]["large_file"] = one["large_file"]
             data["engines"]["chromium"][1]["thumbnail"] = {"width": 0, "height": 400,
                                                             "decoded_png_sha256": "a" * 64}
             (root / "browser-larger.json").write_text(json.dumps(data))
