@@ -653,11 +653,11 @@
       "promotion": "approved_shared_save",
       "next_month": "carry_context",
       "source": "One table of preferred subcontractors by work area type, with contact name, email and phone number, and a checkbox for whether ENFRA has an active MSA with them; reusable across that specific report. Roster and status are the same table.",
-      "notes": "Roster and status are the same table (owner decision 29 November 2026). The table is the standing record (the MSA checkbox is the agreement fact); the month's service facts are the Tier 4 subcontractor reports. Report-only edits and source-page imagery never silently publish. Facility-directory automatic keeping remains a separate mechanism. The #686 mechanism describes the roster as contract-scoped with versions shareable for explicitly eligible sites; the owner assigns this row Tier 3 \u2014 reconciliation of the mechanism with the Tier 3 assignment is separate work.",
+      "notes": "Roster and status are the same table (owner decision 29 November 2026). The table is the standing record (the MSA checkbox is the agreement fact); the month's service facts are the Tier 4 subcontractor reports. Report-only edits and source-page imagery never silently publish. Facility-directory automatic keeping remains a separate mechanism. The mechanism now matches the Tier 3 assignment: publication binds to the publishing report's site set and reuse requires that exact site set, so no roster crosses to a report covering different sites. A report that already applied a roster keeps its own table regardless of later store changes, so the tightening loses no saved report content.",
       "report_override": "Report-only edits, exclusions and imported pages never update the approved roster; an explicit, revision-checked publication or Use action is required. A report-only status correction does not republish the roster or create a new service event.",
       "version_conflict": "standing_cas",
       "current_mechanism": {
-        "summary": "The merged #686 contract-scoped roster provides an independently versioned contract store with explicit reviewed-row publication, site validation, revision guards and a report-scoped Use action. The ordinary report contact editor, imported grouped trades, untouched original pages and saved report history remain separate. Shared roster application never silently edits an existing report or moves source-page approvals.",
+        "summary": "The roster store (from #686, reconciled with the Tier 3 assignment on 5 December 2026) provides an independently versioned store with explicit reviewed-row publication, site validation, revision guards and a report-scoped Use action. Publication binds to exactly the publishing report's site set, and reuse requires the same site set; contract-wide publication is refused. Entries saved contract-wide before the per-report rule stay readable and usable, labeled legacy, until each site set publishes its own. The ordinary report contact editor, imported grouped trades, untouched original pages and saved report history remain separate. Roster application never silently edits an existing report or moves source-page approvals.",
         "anchors": [
           {
             "path": "app/monthly_report_vendor_groups.py",
@@ -717,9 +717,8 @@
           }
         ],
         "limitations": [
-          "Contract-scoped roster APIs and report UI are merged, but genuine served/published acceptance remains separate; import alone is never roster approval.",
-          "Site scope and contract-wide status are explicit reviewer decisions. No historical report, page receipt or original source bytes are migrated to the roster.",
-          "The #686 mechanism is contract-scoped with versions shareable for explicitly eligible sites; the owner assigns this row Tier 3 (reusable across that specific report). Reconciling the mechanism with the Tier 3 assignment is separate work."
+          "Roster APIs and report UI are merged, but genuine served/published acceptance remains separate; import alone is never roster approval.",
+          "The publishing report's site set is the roster's scope; contract-wide publication is refused. Entries saved contract-wide before the per-report rule remain readable and usable (labeled legacy) until each site set publishes its own. No historical report, page receipt or original source bytes are migrated to the roster."
         ]
       },
       "decision_sources": [
@@ -1435,21 +1434,21 @@
       ],
       "steps": [
         "Import grouped vendor contacts into the October USH report and correct a contact/status in that report; retain its September snapshot.",
-        "Inspect a separate Unity Hospital report and the RRH UMMC report; distinguish retained report/profile copies from a contract roster.",
-        "Explicitly approve the RRH USH + Unity Hospital reviewed vendor roster with revision/site scope and Use that eligible version in Unity Hospital; verify no automatic share from the earlier USH import or report-only edits."
+        "Inspect a separate Unity Hospital report and the RRH UMMC report; distinguish retained report/profile copies from a saved roster.",
+        "Explicitly save the RRH USH + Unity Hospital reviewed vendor roster from that report and Use it in the next USH + Unity Hospital report; verify the Unity-only report cannot reuse it (it publishes its own), and no automatic share from the earlier USH import or report-only edits."
       ],
       "expected": [
-        "Importing a vendor table or editing the USH report does not itself approve a contract master.",
-        "An explicitly published RRH USH + Unity Hospital roster can be selected for eligible USH + Unity Hospital sites only; Unity Hospital report-only edits and deliberate omissions remain intact, while RRH UMMC never inherits RRH USH + Unity Hospital records.",
+        "Importing a vendor table or editing the USH report does not itself approve a shared roster.",
+        "A roster saved from the RRH USH + Unity Hospital report can be selected only by reports covering exactly USH + Unity Hospital; Unity-only report edits and deliberate omissions remain intact, while RRH UMMC never inherits RRH USH + Unity Hospital records.",
         "September USH/Unity Hospital/UMMC versions and their original pages remain retained."
       ],
       "current_expected": [
-        "Merged #686 provides explicit contract-scoped roster publication and report-side Use with site eligibility, revision guards and immutable report history.",
-        "The USH report-only import/correction never advances a shared roster by itself; Unity Hospital and RRH UMMC remain unchanged absent a qualifying explicit action."
+        "The roster store provides explicit per-report publication (bound to the publishing report's site set) and report-side Use with exact site-set eligibility, revision guards and immutable report history. Legacy contract-wide entries remain usable until superseded.",
+        "The USH report-only import/correction never advances a saved roster by itself; Unity Hospital and RRH UMMC remain unchanged absent a qualifying explicit action."
       ],
       "pending_or_decisions": [
-        "Merged #686 is the supported contract roster implementation; closed alternative #563 is not combined with it. The matrix does not authorize new cross-site scope or automatic promotion.",
-        "Roster and status are the same table (owner decision 29 November 2026); the #686 mechanism is contract-scoped while the owner assigns the row Tier 3 \u2014 reconciliation is separate work, and genuine served acceptance remains."
+        "The roster mechanism is reconciled with the Tier 3 assignment (5 December 2026); closed alternative #563 is not combined with it. The matrix does not authorize new cross-site scope or automatic promotion.",
+        "Roster and status are the same table (owner decision 29 November 2026); genuine served acceptance remains."
       ],
       "anchors": [
         {
