@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
 from types import SimpleNamespace
 
@@ -107,9 +108,18 @@ def _exercise_actual_thread_owned_python_child():
     thread = threading.Thread(target=worker); thread.start()
     try:
         assert ready.wait(5)
-        result = probe.processes()
-        found = next(x for x in result['processes'] if x['pid'] == state['pid'])
-        assert found['role'] == 'python-child' and found['rss'] > 0 and found['ppid'] == os.getpid()
+        # Some kernels omit task/children, so the probe falls back to a
+        # deliberately bounded /proc snapshot. Limit that snapshot to the two
+        # live processes under test; both status and task data still come from
+        # the real kernel, including the worker thread's actual child.
+        with tempfile.TemporaryDirectory(prefix='process-probe-test-') as directory:
+            proc = Path(directory)
+            for pid in (os.getpid(), state['pid']):
+                (proc / str(pid)).symlink_to(Path('/proc') / str(pid), target_is_directory=True)
+            result = probe.processes(proc, os.getpid())
+            assert not result['process_scan_truncated']
+            found = next(x for x in result['processes'] if x['pid'] == state['pid'])
+            assert found['role'] == 'python-child' and found['rss'] > 0 and found['ppid'] == os.getpid()
     finally:
         release.set(); thread.join(5)
     assert not thread.is_alive()
