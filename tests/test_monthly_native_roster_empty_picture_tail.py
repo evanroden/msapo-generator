@@ -93,6 +93,8 @@ def test_explicit_false_break_override_is_preserved_against_inherited_true(tmp_p
     supplied = replace(supplied, reference=f'docx:{inspection.sha256}:{item.id}')
     draft = replace(draft, blocks=(replace(draft.blocks[0], extra_tables=(supplied,)),))
     output = Document(BytesIO(build_native_docx(draft, path, section_key='subcontractors')))
-    overrides = [p for p in output.paragraphs if p.style.name == style.name]
+    # Custom style display names are neutralized in output (#296); the
+    # style identity that carries formatting is the styleId.
+    overrides = [p for p in output.paragraphs if p.style.style_id == style.style_id]
     assert len(overrides) == 1
     assert overrides[0].paragraph_format.page_break_before is False

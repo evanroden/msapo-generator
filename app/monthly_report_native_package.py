@@ -189,7 +189,53 @@ def _local(node):
     return XML.QName(node).localname
 
 
-def _passive_markup(root):
+def _field_tokens(instruction):
+    """Split a Word field instruction, keeping quoted bookmark names whole."""
+    import re
+    return [(m.group(0), m.start(), m.end())
+            for m in re.finditer(r'"[^"]*"|\S+', instruction or '')]
+
+
+def _field_is_safe(instruction, bookmarks):
+    """Page fields and proved internal cross-references stay live fields.
+
+    REF/PAGEREF survive only when the target bookmark exists in the retained
+    package and every remaining token is a rendering switch; anything else
+    (external text, missing targets, stray operands) keeps only its cached
+    result, exactly like other non-whitelisted fields.
+    """
+    tokens = _field_tokens(instruction)
+    if not tokens:
+        return False
+    kind = tokens[0][0].upper()
+    if kind in SAFE_FIELDS:
+        return True
+    if kind not in {'REF', 'PAGEREF'} or len(tokens) < 2:
+        return False
+    target = tokens[1][0]
+    if len(target) >= 2 and target.startswith('"') and target.endswith('"'):
+        target = target[1:-1]
+    if target not in bookmarks:
+        return False
+    index = 2
+    while index < len(tokens):
+        token = tokens[index][0]
+        if not token.startswith('\\') or len(token) < 2:
+            return False
+        if token == '\\*':
+            if index + 1 >= len(tokens) or tokens[index + 1][0].upper() not in {'MERGEFORMAT', 'CHARFORMAT'}:
+                return False
+            index += 2
+        elif token in {'\\#', '\\@'}:
+            if index + 1 >= len(tokens):
+                return False
+            index += 2
+        else:
+            index += 1
+    return True
+
+
+def _passive_markup(root, bookmarks=frozenset()):
     from app.monthly_report_revision_view import current_view
     try:
         current_view(root)
@@ -218,8 +264,7 @@ def _passive_markup(root):
                 parent.remove(node)
             continue
         if name == 'fldSimple':
-            instruction = node.get('{' + W + '}instr', '').strip().split()
-            if not instruction or instruction[0].upper() not in SAFE_FIELDS:
+            if not _field_is_safe(node.get('{' + W + '}instr', ''), bookmarks):
                 node.attrib.pop('{' + W + '}instr', None)
                 node.tag = '{' + W + '}sdtContent'
         if name == 'fldChar':
@@ -243,8 +288,8 @@ def _passive_markup(root):
     if stack:
         raise ImportError('This report contains an unbalanced Word field.')
     for group in groups:
-        instruction = ''.join(n.text or '' for n in group if _local(n) == 'instrText').strip().split()
-        if not instruction or instruction[0].upper() not in SAFE_FIELDS:
+        instruction = ''.join(n.text or '' for n in group if _local(n) == 'instrText')
+        if not _field_is_safe(instruction, bookmarks):
             for node in group:
                 parent = node.getparent()
                 if parent is not None:
@@ -265,6 +310,90 @@ _STYLE_REFERENCES = {'pStyle', 'rStyle', 'tblStyle', 'numStyleLink', 'styleLink'
                      'clickAndTypeStyle'}
 
 
+def _retarget_field(instruction, renamed):
+    """Rewrite a REF/PAGEREF target token to its neutral bookmark name."""
+    tokens = _field_tokens(instruction)
+    if len(tokens) < 2 or tokens[0][0].upper() not in {'REF', 'PAGEREF'}:
+        return instruction
+    target = tokens[1][0]
+    unquoted = target[1:-1] if len(target) >= 2 and target.startswith('"') and target.endswith('"') else target
+    if unquoted not in renamed:
+        return instruction
+    _, start, end = tokens[1]
+    return instruction[:start] + renamed[unquoted] + instruction[end:]
+
+
+def _neutral_bookmark_names(output):
+    """Rename bookmarks to neutral identities, keeping every reference live.
+
+    A bookmark name can carry another client's wording (section titles,
+    names, contract codes). Renaming is rendering-neutral only if REF and
+    PAGEREF targets and hyperlink anchors are rewritten to match, so all
+    three move together.
+    """
+    parts = {}
+    renamed = {}
+    for name in sorted(output):
+        if not (name.startswith('word/') and name.endswith('.xml')):
+            continue
+        root = _xml(output[name])
+        parts[name] = root
+        for node in root.iter('{' + W + '}bookmarkStart'):
+            original = node.get('{' + W + '}name')
+            if original and original not in renamed:
+                renamed[original] = f'_native_bm_{len(renamed) + 1}'
+    if not renamed:
+        return
+    for name, root in parts.items():
+        changed = False
+        for node in root.iter():
+            if not isinstance(node.tag, str):
+                continue
+            local = _local(node)
+            if local == 'bookmarkStart':
+                original = node.get('{' + W + '}name')
+                if original in renamed:
+                    node.set('{' + W + '}name', renamed[original])
+                    changed = True
+            anchor = node.get('{' + W + '}anchor')
+            if anchor in renamed:
+                node.set('{' + W + '}anchor', renamed[anchor])
+                changed = True
+            if local == 'fldSimple':
+                instruction = node.get('{' + W + '}instr')
+                if instruction:
+                    rewritten = _retarget_field(instruction, renamed)
+                    if rewritten != instruction:
+                        node.set('{' + W + '}instr', rewritten)
+                        changed = True
+        # Complex fields may split the instruction across runs; retarget
+        # the joined instruction and keep it in the first instrText node.
+        stack, groups = [], []
+        for node in root.iter():
+            if not isinstance(node.tag, str):
+                continue
+            local = _local(node)
+            if local == 'fldChar':
+                if node.get('{' + W + '}fldCharType') == 'begin':
+                    stack.append([])
+                elif stack and node.get('{' + W + '}fldCharType') == 'end':
+                    groups.append(stack.pop())
+            elif local == 'instrText' and stack:
+                stack[-1].append(node)
+        for group in groups:
+            if not group:
+                continue
+            instruction = ''.join(n.text or '' for n in group)
+            rewritten = _retarget_field(instruction, renamed)
+            if rewritten != instruction:
+                group[0].text = rewritten
+                for node in group[1:]:
+                    node.text = ''
+                changed = True
+        if changed:
+            output[name] = XML.tostring(root, encoding='UTF-8', xml_declaration=True, standalone=True)
+
+
 def _neutral_design_names(output):
     """Drop design names another client could recognize, without changing rendering.
 
@@ -283,8 +412,24 @@ def _neutral_design_names(output):
                 if node.get('name') not in (None, neutral):
                     node.set('name', neutral)
                     renamed = True
+        # Theme extensions other than the (renamed) theme-family record are
+        # opaque prior-design payload; custom color names are labels too.
+        for ext_list in list(root.iter('{' + DRAWING + '}extLst')):
+            for ext in list(ext_list):
+                if ext.find('.//' + THEME_FAMILY) is None:
+                    ext_list.remove(ext)
+                    renamed = True
+            if not len(ext_list):
+                ext_list.getparent().remove(ext_list)
+                renamed = True
+        for index, node in enumerate(root.iter('{' + DRAWING + '}custClr'), 1):
+            neutral = f'Custom Color {index}'
+            if node.get('name') not in (None, neutral):
+                node.set('name', neutral)
+                renamed = True
         if renamed:
             output[name] = XML.tostring(root, encoding='UTF-8', xml_declaration=True, standalone=True)
+    _neutral_bookmark_names(output)
     if 'word/styles.xml' not in output:
         return
     used = set()
@@ -317,7 +462,58 @@ def _neutral_design_names(output):
     removed = [node for identity, node in styles.items() if identity not in keep]
     for node in removed:
         root.remove(node)
-    if removed:
+    # A kept custom style still renders by styleId; its display name is a
+    # label another client could recognize, so it takes a neutral name and
+    # the latent-style exceptions keyed by that name follow it.
+    taken = {node.findtext('{' + W + '}name') for node in styles.values()}
+    renamed_styles = {}
+    renamed_by_id = {}
+    def neutral_name(original, suffix=''):
+        number = len(renamed_by_id) + 1
+        neutral = f'Native Style {number}{suffix}'
+        while neutral in taken:
+            number += 1
+            neutral = f'Native Style {number}{suffix}'
+        taken.add(neutral)
+        renamed_styles[original] = neutral
+        return neutral
+    for identity in sorted(keep):
+        node = styles.get(identity)
+        if node is None or node.get('{' + W + '}customStyle') not in {'1', 'true', 'on'}:
+            continue
+        if node.get('{' + W + '}type') == 'character':
+            continue  # linked companions follow their paragraph style below
+        name_node = node.find('{' + W + '}name')
+        if name_node is None or not name_node.get('{' + W + '}val'):
+            continue
+        neutral = neutral_name(name_node.get('{' + W + '}val'))
+        renamed_by_id[identity] = neutral
+        name_node.set('{' + W + '}val', neutral)
+    for identity in sorted(keep):
+        node = styles.get(identity)
+        if node is None or node.get('{' + W + '}customStyle') not in {'1', 'true', 'on'}:
+            continue
+        if node.get('{' + W + '}type') != 'character':
+            continue
+        link = node.find('{' + W + '}link')
+        target = link.get('{' + W + '}val') if link is not None else None
+        name_node = node.find('{' + W + '}name')
+        if name_node is None or not name_node.get('{' + W + '}val'):
+            continue
+        if target in renamed_by_id:
+            neutral = neutral_name(name_node.get('{' + W + '}val'), ' Char')
+            renamed_by_id[identity] = neutral
+            name_node.set('{' + W + '}val', neutral)
+        elif target is None or target not in styles:
+            neutral = neutral_name(name_node.get('{' + W + '}val'))
+            renamed_by_id[identity] = neutral
+            name_node.set('{' + W + '}val', neutral)
+        # A companion of a built-in style keeps Word's standard name.
+    if renamed_styles:
+        for node in root.iter('{' + W + '}lsdException'):
+            if node.get('{' + W + '}name') in renamed_styles:
+                node.set('{' + W + '}name', renamed_styles[node.get('{' + W + '}name')])
+    if removed or renamed_styles:
         output['word/styles.xml'] = XML.tostring(root, encoding='UTF-8', xml_declaration=True, standalone=True)
 
 
@@ -334,6 +530,19 @@ def passive_docx(path: Path) -> bytes:
         overrides = {e.get('PartName', '').lstrip('/'): e.get('ContentType', '') for e in types if _local(e) == 'Override'}
         defaults = {e.get('Extension', '').casefold(): e.get('ContentType', '') for e in types if _local(e) == 'Default'}
         output, visiting = {}, set()
+        # Cross-references may target bookmarks in another retained part
+        # (a header REF to a body bookmark), so collect the retained
+        # bookmark inventory before any part is cloned.
+        bookmarks = set()
+        for part_name in sorted(names):
+            if part_name == 'word/document.xml' or (
+                    part_name.startswith(('word/header', 'word/footer'))
+                    and part_name.endswith('.xml')) or part_name in {
+                    'word/footnotes.xml', 'word/endnotes.xml'}:
+                for node in _xml(archive.read(part_name)).iter('{' + W + '}bookmarkStart'):
+                    if node.get('{' + W + '}name'):
+                        bookmarks.add(node.get('{' + W + '}name'))
+        bookmarks = frozenset(bookmarks)
         doc_rel_path = 'word/_rels/document.xml.rels'
         doc_relationships = _xml(archive.read(doc_rel_path)) if doc_rel_path in names else ()
         doc_relations = {rel.get('Id'): rel for rel in doc_relationships}
@@ -370,7 +579,7 @@ def passive_docx(path: Path) -> bytes:
             else:
                 root = _xml(raw)
                 original_xml = XML.tostring(root)
-                _passive_markup(root)
+                _passive_markup(root, bookmarks)
                 if kind == 'settings' and root.tag == '{' + W + '}settings':
                     # Schema associations can carry the source client's namespace
                     # and local file paths, including inside compatibility choices.
