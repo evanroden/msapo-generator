@@ -9,6 +9,7 @@ from PIL import Image
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from app import monthly_report_ai as ai
 from app import monthly_report_sources as sources
 from app import monthly_report_upload_ui as ui
 from app.monthly_report_model import ReportPeriod, ResolvedBlock, synthetic_profiles
@@ -174,3 +175,94 @@ def test_water_auto_pages_and_monthly_update_survive_snapshot_roundtrip(monkeypa
     assert values["water_reports"].asset_captions == pages.asset_captions
     assert values["business_hours_workflow"] == procedure
     assert sources.source_bytes(profile, restored.sources[0]) == raw
+
+
+def _deny_paid(monkeypatch):
+    """Fail loudly on any paid-reader reservation; count attempts."""
+    calls = []
+
+    def deny_paid(*args, **kwargs):
+        calls.append(1)
+        raise AssertionError("Section 7 Water upload must not call a paid reader")
+
+    monkeypatch.setattr(ai, "reserve_call", deny_paid)
+    return calls
+
+
+def _water_app(monkeypatch, tmp_path, holder):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(ui.st, "file_uploader",
+                        lambda label, **kwargs: [holder["stream"]]
+                        if label == "Water-treatment files" else [])
+    app = AppTest.from_string(APP, default_timeout=30).run()
+    assert not app.exception
+    app.radio[0].set_value("water_reports").run()
+    assert not app.exception
+    return app
+
+
+def _stream(raw, name="water-september.pdf"):
+    stream = BytesIO(raw)
+    stream.name = name
+    return stream
+
+
+def test_water_section_upload_never_calls_paid_reader(monkeypatch, tmp_path):
+    # Happy path and blocked-page path in one Section 7 upload: safe pages
+    # are included, the priced page is blocked, the scanned page is left
+    # for review — all with zero paid-reader reservations.
+    calls = _deny_paid(monkeypatch)
+    profile = synthetic_profiles()[0]
+    raw = water_pdf()
+    app = _water_app(monkeypatch, tmp_path, {"stream": _stream(raw)})
+    assert calls == []
+    block = app.session_state["test_blocks"]["water_reports"]
+    assert len(block.asset_hashes) == 2
+    source = app.session_state["test_sources"][0]
+    assert block.references == tuple(
+        sources.source_reference(source, n) for n in (1, 3))
+    assert any("Page 2" in warning.value for warning in app.warning)
+    assert sources.source_bytes(profile, source) == raw
+    assert sha256(sources.source_bytes(profile, source)).hexdigest() == sha256(raw).hexdigest()
+    app.run()
+    assert not app.exception
+    assert calls == []
+
+
+def test_water_retry_and_replacement_never_call_paid_reader(monkeypatch, tmp_path):
+    # Retry (identical bytes) is a no-op and a corrected replacement upload
+    # is handled natively; neither path may reserve a paid read, and the
+    # original source bytes stay byte-identical throughout.
+    calls = _deny_paid(monkeypatch)
+    profile = synthetic_profiles()[0]
+    raw = water_pdf()
+    holder = {"stream": _stream(raw)}
+    app = _water_app(monkeypatch, tmp_path, holder)
+    assert app.session_state["test_apply_count"] == 1
+    first = app.session_state["test_sources"][0]
+    first_block = app.session_state["test_blocks"]["water_reports"]
+    # Retry: the same upload delivered again changes nothing.
+    app.run()
+    assert not app.exception
+    assert app.session_state["test_apply_count"] == 1
+    assert app.session_state["test_blocks"]["water_reports"].asset_hashes == first_block.asset_hashes
+    assert calls == []
+    # Replacement: corrected bytes (the priced page is now safe text).
+    with fitz.open() as pdf:
+        p = pdf.new_page(width=612, height=792)
+        p.insert_text((42, 55), "Water Treatment Results\nFacility: Demonstration North Facility\nDate: 2026-09-14\nConductivity stable; performed water sample checks.")
+        p = pdf.new_page(width=612, height=792)
+        p.insert_text((42, 55), "Water Treatment Log\nFacility: Demonstration North Facility\nDate: 2026-09-14\nSamples checked; chemical balance stable.")
+        corrected = pdf.tobytes()
+    holder["stream"] = _stream(corrected)
+    app.run()
+    assert not app.exception
+    assert calls == []
+    by_id = {source.id: source for source in app.session_state["test_sources"]}
+    assert first.id in by_id
+    assert sources.source_bytes(profile, by_id[first.id]) == raw
+    replacement = next(source for source in by_id.values() if source.id != first.id)
+    assert sources.source_bytes(profile, replacement) == corrected
+    block = app.session_state["test_blocks"]["water_reports"]
+    assert first_block.references[0] in block.references
+    assert sources.source_reference(replacement, 2) in block.references
