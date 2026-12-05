@@ -198,3 +198,188 @@ def test_legacy_vendor_placement_is_never_auto_moved(monkeypatch, tmp_path):
     assert owners[content.source.id] == {"vendor_reports"}
     assert not section_contents((content,), "improvements", {},
                                 {"vendor_reports": block})
+
+
+def canary_source(monkeypatch, tmp_path, *, filename, pages, prefix):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile = synthetic_profiles()[0]
+    content, _ = sources.ingest(profile, filename, pdf_bytes(pages))
+    source = replace(content.source, classification="Vendor service",
+                     facility=profile.facilities[0].title,
+                     selected_pages=tuple(range(1, pages + 1)),
+                     captions=tuple((n, f"{prefix}-{n}")
+                                    for n in range(1, pages + 1)))
+    source = replace(source, client_page_reviews=tuple(
+        (n, page_fingerprint(source, n)) for n in source.selected_pages))
+    assert all(page_allowed(source, n) for n in source.selected_pages)
+    return replace(content, source=source)
+
+
+def _add_button(app):
+    return next(b for b in app.button
+                if b.label == "Add selected pages and tables to report")
+
+
+def _destination(app, filename):
+    return next(s for s in app.selectbox
+                if s.label == "Report section for " + filename)
+
+
+def _review_file(app, source_id):
+    choose = next(s for s in app.selectbox if s.label == "File to review")
+    if choose.value != source_id:
+        choose.set_value(source_id).run()
+        assert not app.exception
+
+
+def test_mixed_reuse_cancel_retry_destination_change_save_and_export(
+        monkeypatch, tmp_path):
+    """Combined #437 journey: mixed fresh+populated reuse, a cancelled Add,
+    an idempotent retry, a destination change, save/reopen, and exported
+    section placement — each page exactly once, in its chosen section."""
+    from io import BytesIO
+
+    import pymupdf as fitz
+    from docx import Document
+
+    from app import monthly_report_library as library
+    from app.monthly_report_docx import generate_report
+    from app.monthly_report_model import (
+        ReportDraft, ResolvedBlock, default_sections)
+
+    populated = canary_source(monkeypatch, tmp_path, filename="populated.pdf",
+                              pages=1, prefix="CANARY-437-POPULATED")
+    fresh = canary_source(monkeypatch, tmp_path, filename="fresh.pdf",
+                          pages=2, prefix="CANARY-437-FRESH")
+    changed = canary_source(monkeypatch, tmp_path, filename="changed.pdf",
+                            pages=3, prefix="CANARY-437-CHANGED")
+    profile = synthetic_profiles()[0]
+    period = ReportPeriod(2026, 9)
+
+    # Populated: the first file is added at its inferred destination.
+    app = batch_app(monkeypatch, tmp_path, populated)
+    _add_button(app).click().run()
+    assert not app.exception
+    srcs, blocks, _ = app.session_state["routing_result"]
+    assert set(blocks) == {"improvements"}
+    assert blocks["improvements"].references == (
+        sources.source_reference(srcs[0], 1),)
+    assert blocks["improvements"].asset_captions == ("CANARY-437-POPULATED-1",)
+
+    # Mixed: a fresh file arrives; its destination is changed, then the
+    # Add is cancelled (no commit) — the populated placement is untouched
+    # and the fresh pages are nowhere in the report.
+    app.session_state["routing_test_evidence"] = (populated, fresh)
+    app.run()
+    assert not app.exception
+    _review_file(app, fresh.source.id)
+    _destination(app, fresh.source.filename).set_value("vendor_reports").run()
+    assert not app.exception
+    app.run()
+    assert not app.exception
+    srcs, blocks, _ = app.session_state["routing_result"]
+    assert set(blocks) == {"improvements"}
+    assert blocks["improvements"].references == (
+        sources.source_reference(populated.source, 1),)
+
+    # Retry: Add commits the fresh pages to the chosen destination exactly
+    # once; retrying the same accepted selection keeps the occurrences.
+    _add_button(app).click().run()
+    assert not app.exception
+    srcs, blocks, _ = app.session_state["routing_result"]
+    assert set(blocks) == {"improvements", "vendor_reports"}
+    assert blocks["vendor_reports"].references == tuple(
+        sources.source_reference(fresh.source, n) for n in (1, 2))
+    assert blocks["vendor_reports"].asset_captions == (
+        "CANARY-437-FRESH-1", "CANARY-437-FRESH-2")
+    assert blocks["improvements"].references == (
+        sources.source_reference(populated.source, 1),)
+    committed = blocks["vendor_reports"]
+    _add_button(app).click().run()
+    assert not app.exception
+    srcs, blocks, _ = app.session_state["routing_result"]
+    assert blocks["vendor_reports"] == committed
+
+    # Destination change: a third fresh file is routed to Water instead of
+    # its inferred Monthly activity home; owned pages never move.
+    app.session_state["routing_test_evidence"] = (populated, fresh, changed)
+    app.run()
+    assert not app.exception
+    _review_file(app, changed.source.id)
+    _destination(app, changed.source.filename).set_value("water_reports").run()
+    assert not app.exception
+    _add_button(app).click().run()
+    assert not app.exception
+    srcs, blocks, _ = app.session_state["routing_result"]
+    assert set(blocks) == {"improvements", "vendor_reports", "water_reports"}
+    assert blocks["water_reports"].references == tuple(
+        sources.source_reference(changed.source, n) for n in (1, 2, 3))
+    # Owned placements are preserved exactly once; a changed selection
+    # re-prepares occurrences, so placement identity is references,
+    # hashes and captions rather than internal instance keys.
+    assert blocks["vendor_reports"].references == committed.references
+    assert blocks["vendor_reports"].asset_hashes == committed.asset_hashes
+    assert blocks["vendor_reports"].asset_captions == committed.asset_captions
+    assert blocks["improvements"].references == (
+        sources.source_reference(populated.source, 1),)
+    for content in (populated, fresh, changed):
+        from hashlib import sha256
+        assert sha256(sources.source_bytes(
+            profile, content.source)).hexdigest() == content.source.sha256
+
+    # Save/reopen: the committed placements survive a snapshot round-trip.
+    sections = tuple(s for s in default_sections()
+                     if s.key in ("activity", "maintenance", "water"))
+    draft = ReportDraft(
+        profile, period, "Synthetic QA Operator", sections,
+        (ResolvedBlock("activity_summary", "This month",
+                       text="Synthetic activity notes."),
+         blocks["improvements"], blocks["vendor_reports"],
+         blocks["water_reports"]),
+        sources=tuple(srcs), synthetic=True)
+    saved = library.save_snapshot(draft, expected_revision=0,
+                                  entered_editor=draft.prepared_by)
+    reopened = library.load_snapshot(profile.contract, profile.key, period)
+    assert reopened.draft == draft and reopened.revision == saved.revision
+
+    # Export: each canary prints exactly once, under its chosen section.
+    package = generate_report(
+        reopened.draft, acknowledged_fingerprint=reopened.draft.fingerprint,
+        asset_loader=lambda ref: library.read_asset(
+            profile.contract, profile.key, ref))
+    assert package.docx and package.pdf, package.pdf_error
+    document = Document(BytesIO(package.docx))
+    order = []
+    for child in document.element.body:
+        tag = child.tag.rsplit("}", 1)[-1]
+        if tag == "p":
+            order.append("".join(n.text or "" for n in child.iter(
+                "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t")))
+    # Section headings are the last occurrence of each title: the contents
+    # page lists every title before the sections themselves.
+    headings = {title: max(i for i, text in enumerate(order) if title in text)
+                for title in ("Monthly Activity Summary",
+                              "Maintenance Schedule / In-House Maintenance",
+                              "Water Treatment Reports")}
+    placement = {
+        "CANARY-437-POPULATED-1": ("Monthly Activity Summary",
+                                   "Maintenance Schedule / In-House Maintenance"),
+        "CANARY-437-FRESH-1": ("Maintenance Schedule / In-House Maintenance",
+                               "Water Treatment Reports"),
+        "CANARY-437-FRESH-2": ("Maintenance Schedule / In-House Maintenance",
+                               "Water Treatment Reports"),
+        "CANARY-437-CHANGED-1": ("Water Treatment Reports", None),
+        "CANARY-437-CHANGED-2": ("Water Treatment Reports", None),
+        "CANARY-437-CHANGED-3": ("Water Treatment Reports", None),
+    }
+    full_text = "\n".join(order)
+    for canary, (after, before) in placement.items():
+        assert full_text.count(canary) == 1, canary
+        index = next(i for i, text in enumerate(order) if canary in text)
+        assert headings[after] < index, canary
+        if before is not None:
+            assert index < headings[before], canary
+    with fitz.open(stream=package.pdf, filetype="pdf") as pdf:
+        pdf_text = " ".join(" ".join(page.get_text().split()) for page in pdf)
+    for canary in placement:
+        assert pdf_text.count(canary) == 1, canary
