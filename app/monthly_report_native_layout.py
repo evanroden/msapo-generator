@@ -1546,7 +1546,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             with tempfile.TemporaryFile(mode="w+b") as passive_source:
                 passive_docx_into(source_path, passive_source)
                 passive_source.seek(0)
-                document = Document(passive_source)
+                from app.monthly_report_native_document import read_native_document
+                document = read_native_document(passive_source)
         except OSError as exc:
             raise NativeLayoutError("The report could not be prepared in temporary storage. "
                                     "Your original and saved work are unchanged; retry when space is available.") from exc

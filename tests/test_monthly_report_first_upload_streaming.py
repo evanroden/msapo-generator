@@ -274,7 +274,7 @@ assert after + 32 * 1024 < parent_peak, (after, parent_peak)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_85mib_ordinary_starting_report_saves_editable_draft_with_bounded_process_memory(tmp_path):
+def _exercise_85mib_ordinary_flow(tmp_path, peak_limit_kib):
     """Use both ordinary picker screens, then edit and reopen the saved draft."""
     script = r'''
 from dataclasses import replace
@@ -285,7 +285,7 @@ import sys
 from unittest.mock import patch
 from streamlit.testing.v1 import AppTest
 from app import monthly_report_entry_upload as entry, monthly_report_library as library
-from app.monthly_report_model import ReportPeriod
+from app.monthly_report_model import ReportPeriod, ResolvedBlock
 from scripts.qa_large_starting_report_fixture import write_source
 
 root = Path(sys.argv[1])
@@ -309,12 +309,6 @@ render_section_setup(profile.contract, ReportPeriod(2026, 11), 'Synthetic operat
 """, default_timeout=120).run()
     assert not app.exception, [x.message for x in app.exception]
     next(x for x in app.button if x.label == 'Confirm source sites').click().run()
-    pictures = [radio for radio in app.radio if radio.label == 'Use this picture']
-    assert len(pictures) == 3
-    for radio in pictures:
-        radio.set_value('keep')
-    app.run()
-    next(c for c in app.checkbox if c.label.startswith('This work belongs')).check().run()
     button = next(x for x in app.button if x.label == 'Continue to this month’s updates')
     assert not button.disabled
     button.click().run()
@@ -322,26 +316,27 @@ render_section_setup(profile.contract, ReportPeriod(2026, 11), 'Synthetic operat
 
 saved = library.load_imported_draft('Synthetic Contract', 'site-a')
 assert saved is not None
-activity = next(b for b in saved.blocks if b.key == 'activity_summary')
-images = next(b for b in saved.blocks if b.key == 'improvements').asset_hashes
-assert activity.text == 'Synthetic work remains editable.' and len(images) == 3
+assert not any(b.key == 'activity_summary' and b.text for b in saved.blocks)
+picture_keys = ('org_chart', 'business_hours_workflow', 'after_hours_workflow')
+images = {key: next(b for b in saved.blocks if b.key == key).asset_hashes for key in picture_keys}
+assert all(len(value) == 1 for value in images.values())
 original = library.imported_original('Synthetic Contract', 'site-a')
 with source.open('rb') as first, original.open('rb') as second:
     assert file_digest(first, 'sha256').digest() == file_digest(second, 'sha256').digest()
 period = ReportPeriod(2026, 11)
 previous = library.load_snapshot('Synthetic Contract', 'site-a', period)
-edited = replace(saved, blocks=tuple(replace(b, text='Synthetic revised activity.')
-                                    if b.key == 'activity_summary' else b for b in saved.blocks))
+edited = replace(saved, blocks=tuple(b for b in saved.blocks if b.key != 'activity_summary') +
+                 (ResolvedBlock('activity_summary', 'This month', text='Synthetic revised activity.'),))
 library.save_snapshot(edited, expected_revision=previous.revision if previous else 0,
                       entered_editor='Synthetic operator')
 reopened = library.load_snapshot('Synthetic Contract', 'site-a', period).draft
 assert next(b for b in reopened.blocks if b.key == 'activity_summary').text == 'Synthetic revised activity.'
-assert next(b for b in reopened.blocks if b.key == 'improvements').asset_hashes == images
+assert {key: next(b for b in reopened.blocks if b.key == key).asset_hashes for key in picture_keys} == images
 from app.monthly_report_asset_review import approve_all_assets
 from app import monthly_report_render_jobs as jobs, pdf_converter
 from app.monthly_report_docx import generate_report
 from zipfile import ZipFile
-omissions = {'organization', 'issues', 'training'}
+omissions = {'issues', 'training'}
 renderable = replace(reopened,
     blocks=tuple(approve_all_assets(b) if b.asset_hashes else b for b in reopened.blocks),
     sections=tuple(replace(s, included=False) if s.key in omissions else s for s in reopened.sections),
@@ -360,12 +355,20 @@ if sys.platform.startswith('linux'):
     from scripts.qa_process_memory import linux_peak_rss_kib
     peak = linux_peak_rss_kib()
     print(f'Synthetic DOCX: {source.stat().st_size} bytes; process peak RSS: {peak} KiB')
-    assert peak < 450 * 1024, f'Peak RSS {peak} KiB exceeds the isolated 450 MiB budget.'
+    assert peak < int(sys.argv[2]), f'Peak RSS {peak} KiB exceeds the isolated budget.'
 '''
     environment = {**os.environ, "EPC_DATA_DIR": str(tmp_path / "runtime"),
                    "ANTHROPIC_API_KEY": "test-key-not-used", "SMARTSHEET_API_MODE": "disabled"}
-    result = subprocess.run([sys.executable, "-c", script, str(tmp_path)],
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path), str(peak_limit_kib)],
                             cwd=Path(__file__).resolve().parents[1], env=environment,
                             capture_output=True, text=True, timeout=180)
     print(result.stdout, end="")
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_85mib_ordinary_starting_report_saves_editable_draft_with_bounded_process_memory(tmp_path):
+    _exercise_85mib_ordinary_flow(tmp_path, 450 * 1024)
+
+
+def test_85mib_native_assembly_keeps_a_bounded_memory_reserve(tmp_path):
+    _exercise_85mib_ordinary_flow(tmp_path, 420 * 1024)

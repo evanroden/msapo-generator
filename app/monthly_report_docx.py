@@ -62,15 +62,40 @@ def normalize_report_image(raw: bytes, suffix: str, *, line_art: bool = False,
     Logos opt into their original alpha channel. Never infer transparency by
     removing white or dark pixels: those can be intentional parts of a mark.
     """
+    return _normalize_report_image_source(
+        BytesIO(raw), len(raw), raw, suffix, line_art=line_art, frame=frame, dpi=dpi,
+        preserve_transparency=preserve_transparency, cover_photo=cover_photo, frame_index=frame_index,
+    )
+
+
+def normalize_imported_report_image(source, size: int, suffix: str, *, line_art: bool = False,
+                                    frame: tuple[float, float] = (7, 9), dpi: int = 200,
+                                    preserve_transparency: bool = False) -> ReportImage:
+    """Normalize a bounded, fully verified Word-media stream using the same rules.
+
+    The import boundary admits no picture larger than the artwork storage cap.
+    Cover uploads, oversized photo retention and selected MPO frames still use
+    the ordinary byte-based entry point, which performs their additional checks.
+    """
+    if type(size) is not int or size < 0 or size > image_byte_limit():
+        raise ValueError(image_size_error())
+    return _normalize_report_image_source(
+        source, size, None, suffix, line_art=line_art, frame=frame, dpi=dpi,
+        preserve_transparency=preserve_transparency, cover_photo=False, frame_index=None,
+    )
+
+
+def _normalize_report_image_source(source, size, raw, suffix, *, line_art, frame, dpi,
+                                   preserve_transparency, cover_photo, frame_index):
     # Ordinary photos are shrunk to print size below, so they may arrive larger
     # than the 30 MiB storage cap. Logos, line art and transparent marks stay strict.
     photo = not (line_art or preserve_transparency)
-    if len(raw) > (image_upload_limit(cover_photo=cover_photo) if photo else image_byte_limit(cover_photo=cover_photo)):
+    if size > (image_upload_limit(cover_photo=cover_photo) if photo else image_byte_limit(cover_photo=cover_photo)):
         if photo and not cover_photo:
             raise ValueError(f"Choose an image no larger than {image_upload_limit() // (1024 * 1024)} MiB. "
                              "Export a smaller copy; your current artwork is unchanged.")
         raise ValueError(image_size_error(cover_photo=cover_photo))
-    if photo and not cover_photo and len(raw) > image_byte_limit():
+    if photo and not cover_photo and size > image_byte_limit():
         # Oversized originals are re-encoded below; keep the uploaded bytes.
         from app.monthly_report_image_upload import keep_original
         if keep_original(raw) is None:
@@ -87,18 +112,18 @@ def normalize_report_image(raw: bytes, suffix: str, *, line_art: bool = False,
         if type(frame_index) is not int or not 0 <= frame_index < count:
             raise ValueError("Selected MPO frame does not exist.")
     if cover_photo:
-        check_cover_headroom(len(raw))
+        check_cover_headroom(size)
         header = cover_codec_header(raw)
         if header is not None:
             if header.width * header.height > _MAX_PIXELS_PER_FRAME:
                 raise ValueError("Image is too large to decode safely. Resize it before uploading.")
-            check_cover_headroom(len(raw), pixels=header.width * header.height,
+            check_cover_headroom(size, pixels=header.width * header.height,
                                  image_format=header.format, coefficient_bytes=header.coefficient_bytes)
     if suffix.lower() in {".heic", ".heif", ".hif"}:
         from pillow_heif import register_heif_opener
         register_heif_opener(thumbnails=False)
     try:
-        opened = open_image(BytesIO(raw), formats=image_formats_for_suffix(suffix, cover_photo=cover_photo))
+        opened = open_image(source, formats=image_formats_for_suffix(suffix, cover_photo=cover_photo))
     except Image.DecompressionBombError as exc:
         raise ValueError("Image is too large to decode safely. Resize it before uploading.") from exc
     with opened as image:
@@ -117,7 +142,7 @@ def normalize_report_image(raw: bytes, suffix: str, *, line_art: bool = False,
                 raise ValueError("Choose a PNG, JPEG, WebP or HEIC/HEIF photograph.")
             if header is not None and (image.format, image.width, image.height) != (header.format, header.width, header.height):
                 raise ValueError("Choose a fresh PNG or JPEG export; the photograph's dimensions are inconsistent.")
-            check_cover_headroom(len(raw), pixels=image.width * image.height, image_format=image.format,
+            check_cover_headroom(size, pixels=image.width * image.height, image_format=image.format,
                                  coefficient_bytes=header.coefficient_bytes if header else 0)
         target = (round(frame[0] * dpi), round(frame[1] * dpi))
         # All print paths must reduce BEFORE EXIF's transpose/copy. Cover
