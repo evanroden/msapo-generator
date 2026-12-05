@@ -170,7 +170,7 @@ def save_branding(logos, assets, *, expected_revision, actor, confirmed, action=
             _image(raw, logo.asset)
             library._atomic_write(path / "assets" / logo.asset, raw)
         state = BrandingState(expected_revision + 1, logos, actor, library._now(), action)
-        encoded = library._json({"schema": 1, **asdict(state)})
+        encoded = library._store_json_bytes({"schema": 1, **asdict(state)})
         library._atomic_write(path / "history" / f"{state.revision:08d}.json", encoded)
         library._atomic_write(path / "manifest.json", encoded)
         return state

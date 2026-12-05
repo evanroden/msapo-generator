@@ -165,7 +165,7 @@ def _write_snapshot(contract, review):
         if hashlib.sha256(library._json(library._read(path))).hexdigest() != snapshot_digest:
             raise library.LibraryError("The saved reference artwork review changed. Review the original before reusing it.")
     else:
-        library._atomic_write(path, raw)
+        library._atomic_write(path, library._store_json_bytes(review))
     return snapshot_digest
 
 
@@ -295,7 +295,7 @@ def remember_reference(draft, *, source_sha):
             _write_snapshot(source.profile.contract, review)
             state["items"].update(updates)
             state["revision"] += 1
-            library._atomic_write(path / "manifest.json", library._json(state))
+            library._atomic_write(path / "manifest.json", library._store_json_bytes(state))
 
 
 def apply_candidates(draft, assets, *, initial_profile_state):

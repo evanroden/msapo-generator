@@ -992,7 +992,7 @@ def save_capacity(profile, tables, *, expected_revision, actor, reviewed_fingerp
             raw = source_bytes(profile, ReportSource(table.source_sha256, table.source_filename, table.source_sha256, table.source_suffix))
             library._atomic_write(root / "sources" / (table.source_sha256 + table.source_suffix), raw)
         state = CapacityState(directory.canonical_contract(profile.contract), expected_revision + 1, merged, actor, library._now())
-        encoded = library._json({"schema": 1, **asdict(state)})
+        encoded = library._store_json_bytes({"schema": 1, **asdict(state)})
         library._atomic_write(root / "history" / f"{state.revision:08d}.json", encoded)
         library._atomic_write(root / "manifest.json", encoded)
     return state

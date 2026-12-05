@@ -836,7 +836,8 @@ def _cached_extraction(data, digest, suffix):
     if any(type(page) is not int or not 1 <= page <= len(source.page_texts)
            for name in ("selected_pages", "needs_vision") for page in getattr(source, name)):
         raise ValueError("Invalid source extraction cache page.")
-    for name in ("captions", "client_page_reviews", "client_page_exclusions"):
+    for name in ("captions", "client_page_reviews", "client_page_exclusions",
+                 "client_page_include_overrides"):
         if any(not isinstance(pair, list) or len(pair) != 2 or type(pair[0]) is not int
                or not isinstance(pair[1], str) for pair in record.get(name, [])):
             raise ValueError("Invalid source extraction cache page metadata.")
@@ -1245,7 +1246,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                 # The source is already stored and the expensive decode completed.
                 # An interrupted publication leaves only a disposable checkpoint.
                 parsed = SourceContent(source, tables, tuple(image_items), tuple(pdf_ocr_spans))
-                library._atomic_write(stage, library._json(
+                library._atomic_write(stage, library._store_json_bytes(
                     parse_manifest.stage_record(parsed, policies=policies)))
             parse_manifest.qa_stage("parse", extraction_started, "complete")
         elif max_new_text is not None and sum(map(len, source.page_texts)) > max_new_text:
@@ -1260,7 +1261,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             # Publish only after extraction and aggregate-text validation.
             from app.monthly_report_streamed_upload import publish_staged_original
             publish_staged_original(path, staged)
-        library._atomic_write(cache, library._json({"schema": 1, **policies,
+        library._atomic_write(cache, library._store_json_bytes({"schema": 1, **policies,
             "parse_manifest": parse_manifest.make(content, size), **asdict(content)}))
         parse_manifest.qa_stage("publish", cache_started, "complete", artifact=cache)
         # Stages are transient and do not double persistent cache disk occupancy.
@@ -1574,7 +1575,7 @@ def page_image(profile: ReportProfile, content: SourceContent, number: int, *, p
         raise ValueError("This source contains text/tables rather than image pages.")
     ref = library.asset_reference(result.data, result.extension)
     library._atomic_write(directory / ref, result.data)
-    library._atomic_write(cache, library._json({"schema": 1, "asset": ref, "extension": result.extension,
+    library._atomic_write(cache, library._store_json_bytes({"schema": 1, "asset": ref, "extension": result.extension,
                                               "width": result.width, "height": result.height}))
     return result
 

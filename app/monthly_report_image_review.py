@@ -117,7 +117,7 @@ def reserve_review(scope, digest, content):
             if len(value["images"]) >= MAX_IMAGE_REVIEWS:
                 raise ValueError("The report's 20-image reading budget is used. Inspect remaining images manually; none are discarded.")
             value["images"].append(digest)
-            library._atomic_write(budget, library._json(value))
+            library._atomic_write(budget, library._store_json_bytes(value))
     return digest, "", content
 
 
@@ -126,4 +126,4 @@ def complete_review(scope: str, digest: str, text: str):
         raise ValueError("Invalid image review identity.")
     if not isinstance(text, str) or not text.strip() or len(text) > 40000:
         raise ValueError("Image reading was empty or exceeded its text budget. Review the image manually.")
-    library._atomic_write(review_directory(scope) / (digest + ".json"), library._json({"schema": 1, "text": text}))
+    library._atomic_write(review_directory(scope) / (digest + ".json"), library._store_json_bytes({"schema": 1, "text": text}))

@@ -49,6 +49,7 @@ class CoverageLedger:
     ai_attempts: int | None
     ai_pages_covered: int | None
     items: tuple[CoverageItem, ...]
+    compressed_images: int = 0
 
     @property
     def limited(self):
@@ -318,7 +319,22 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
     return CoverageLedger(source.id, source_revision, source.filename, page_count,
                           byte_count, None,
                           len(rows) if content is not None else None, len(candidate_images), sum(len(t.rows) for t in rows),
-                          len(source.facts), None, None, tuple(items))
+                          len(source.facts), None, None, tuple(items),
+                          compressed_images=_compressed_for_source(source))
+
+
+def _compressed_for_source(source) -> int:
+    """Kept originals compressed from this source's own bytes (#1243)."""
+    from app.monthly_report_image_upload import _original_index_entries
+    return sum(1 for entry in _original_index_entries()
+               if entry.get("compressed_to")
+               and entry.get("original") == source.sha256 + ".orig")
+
+
+def compressed_file_count() -> int:
+    """Total files compressed for report use, originals kept (#1243)."""
+    from app.monthly_report_image_upload import compressed_original_count
+    return compressed_original_count()
 
 
 def all_sources_summary(ledgers):
@@ -326,7 +342,8 @@ def all_sources_summary(ledgers):
     return {"files": len(ledgers), "useful_items_added": sum(x.applied for x in ledgers),
             "issues": sum(x.needs_review for x in ledgers),
             "files_limited": sum(x.limited for x in ledgers),
-            "pages_unread": sum(x.unread_pages for x in ledgers)}
+            "pages_unread": sum(x.unread_pages for x in ledgers),
+            "compressed_files": compressed_file_count()}
 
 
 def exact_manifest_scores(ledgers, manifest):

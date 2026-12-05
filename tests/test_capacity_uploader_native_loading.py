@@ -59,13 +59,14 @@ def test_capacity_reserves_before_its_same_native_input_without_state_changes(pr
     assert events[0][3] == {}, "Use the existing visible-label reservation."
     picker, = app.get("file_uploader")
     assert picker.key == "test_capacity_upload"
-    assert picker.proto.max_upload_size_mb == 128
+    from app.monthly_report_import import MAX_DOCX_BYTES
+    assert picker.proto.max_upload_size_mb == MAX_DOCX_BYTES // (1024 * 1024)
     assert {item.casefold() for item in picker.proto.type} == capacity.SUPPORTED
     # The route now states its real limits; keep the exact figures pinned here
     # and the full wording in one place (the guidance helper).
     from app.monthly_report_upload_guidance import capacity_upload_options
     assert picker.proto.help == capacity_upload_options()["help"]
-    assert picker.proto.help.startswith("DOCX: up to 128 MiB. ")
+    assert picker.proto.help.startswith(f"DOCX: up to {MAX_DOCX_BYTES // (1024 * 1024)} MiB. ")
     from app.monthly_report_sources import MAX_FILE_BYTES
     assert f"Other supported files: up to {MAX_FILE_BYTES // (1024 * 1024)} MiB." in picker.proto.help
     panel, = [item for item in app.expander if item.label == "Capacity source and reusable data"]

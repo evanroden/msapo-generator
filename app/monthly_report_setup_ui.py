@@ -6,7 +6,7 @@ import streamlit as st
 
 from app import monthly_report_library as library
 from app.monthly_report_editor import _grid, _key, _signature
-from app.monthly_report_import import ImportMapping, imported_draft, map_items, read_import_image, is_logo_artwork, is_header_artwork
+from app.monthly_report_import import ImportMapping, MAX_DOCX_BYTES, imported_draft, map_items, read_import_image, is_logo_artwork, is_header_artwork
 from app.monthly_report_import_ui import _stage
 from app.monthly_report_content_kind import content_kind_description
 from app.monthly_report_model import Facility, ReportProfile, known_sections, layout_blocks
@@ -71,8 +71,8 @@ def render_legacy_setup(contract, period, prepared, field, *, state=None):
     image_scope = (library.imported_review_scope(contract, state.profile.key, period) if state else "") or prefix
     st.subheader("Use a report you already have")
     st.write("Upload a preferred DOCX. We’ll suggest its sections and reusable site information, then ask what belongs in this month’s report.")
-    st.caption("A report can contain several months. Cover titles and filenames never decide which pages to remove. The original and unmatched items are retained after you confirm a save. Up to 128 MB.")
-    upload = st.file_uploader("Older or partially completed report", type=["docx"], max_upload_size=128, key=prefix + "_upload")
+    st.caption(f"A report can contain several months. Cover titles and filenames never decide which pages to remove. The original and unmatched items are retained after you confirm a save. Up to {MAX_DOCX_BYTES // (1024 * 1024)} MB.")
+    upload = st.file_uploader("Older or partially completed report", type=["docx"], max_upload_size=MAX_DOCX_BYTES // (1024 * 1024), key=prefix + "_upload")
     if st.button("Analyze report", key=prefix + "_analyze", disabled=upload is None):
         staged = _stage(upload)
         old = st.session_state.get(prefix + "_stage")

@@ -30,7 +30,8 @@ def render_coverage(draft, contents, prefix, blocks):
                f"{summary['useful_items_added']} exact useful items added · "
                f"{summary['issues']} issues need review · "
                f"{summary['files_limited']} files limited · "
-               f"{summary['pages_unread']} pages unread")
+               f"{summary['pages_unread']} pages unread · "
+               f"{summary['compressed_files']} compressed files (originals kept)")
     if not ledgers:
         return draft
     key = prefix + "_coverage_expanded"

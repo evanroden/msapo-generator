@@ -97,7 +97,7 @@ def create_sample():
         suffix = uuid4().hex
         contract, control = "Synthetic Logo Recovery " + suffix, "Synthetic Logo Control " + suffix
         receipt = {"schema": 1, "status": "pending", "contract": contract, "control": control}
-        library._atomic_write(receipt_path, library._json(receipt))
+        library._atomic_write(receipt_path, library._store_json_bytes(receipt))
         good = _artwork("SYNTHETIC RECOVERY", "#174237")
         healthy = _artwork("SYNTHETIC CONTROL", "#294f80")
         broken = _broken_png(good)
@@ -121,14 +121,14 @@ def create_sample():
                 raise library.RevisionConflict("The sample logos changed; no artwork was damaged.")
             damaged = replace(target, asset=library.asset_reference(broken, "png"))
             second = replace(first, revision=2, logos=(damaged, sibling), action="synthetic-legacy-artwork")
-            encoded = library._json({"schema": 1, **asdict(second)})
+            encoded = library._store_json_bytes({"schema": 1, **asdict(second)})
             library._atomic_write(path / "assets" / damaged.asset, broken)
             library._atomic_write(path / "history" / "00000002.json", encoded)
             library._atomic_write(path / "manifest.json", encoded)
         receipt.update(status="ready", damaged_asset=damaged.asset, healthy_asset=sibling.asset,
             history_1=sha256(library._json({"schema": 1, **asdict(first)})).hexdigest(),
             history_2=sha256(encoded).hexdigest(), directory_hashes=directory_hashes)
-        library._atomic_write(receipt_path, library._json(receipt))
+        library._atomic_write(receipt_path, library._store_json_bytes(receipt))
         return receipt
 
 

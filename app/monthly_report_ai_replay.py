@@ -119,7 +119,7 @@ def record_acceptance(profile, source, facts):
             if fact.id in accepted and accepted[fact.id] != receipt:
                 raise library.LibraryError("A previously accepted fact changed its source quote.")
             accepted[fact.id] = receipt
-        library._atomic_write(path, library._json({"schema": 1, "scope": scope, "facts": accepted}))
+        library._atomic_write(path, library._store_json_bytes({"schema": 1, "scope": scope, "facts": accepted}))
     return True
 
 
