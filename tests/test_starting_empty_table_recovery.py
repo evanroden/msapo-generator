@@ -10,6 +10,15 @@ from tests.test_monthly_report_start_replay import draft
 
 
 def table_block(rows):
+    # Standing table vehicle: thermal capacity carries over from a starting
+    # report, so the deselection guard and reselection semantics below are
+    # exercised genuinely. Monthly work-order tables start fresh and are
+    # pinned separately at the end of this file.
+    return ResolvedBlock("thermal_capacity", "Last month", extra_tables=(
+        ReportTable(("Recorded", "Status"), rows, "synthetic:original-table"),))
+
+
+def monthly_table_block(rows):
     return ResolvedBlock("work_orders", "This month", extra_tables=(
         ReportTable(("Recorded", "Status"), rows, "synthetic:original-table"),))
 
@@ -28,7 +37,7 @@ def test_empty_imported_schema_is_not_populated_source_content(verified):
 @pytest.mark.parametrize("value", ["0", "NR", "Pending", "Not recorded"])
 def test_operational_values_are_not_discarded_as_empty(value):
     current = draft(table_block((("September", value),)))
-    with pytest.raises(ValueError, match="Work orders is still in this report"):
+    with pytest.raises(ValueError, match="Thermal capacity is still in this report"):
         merge_starting_drafts(current, draft(), current)
     assert current.blocks[0].extra_tables[0].rows == (("September", value),)
 
@@ -37,7 +46,7 @@ def test_empty_table_cannot_hide_another_populated_table():
     empty = table_block(())
     current = draft(replace(empty, extra_tables=(*empty.extra_tables,
         ReportTable(("Item",), (("Human correction",),), "synthetic:other"))))
-    with pytest.raises(ValueError, match="Work orders is still in this report"):
+    with pytest.raises(ValueError, match="Thermal capacity is still in this report"):
         merge_starting_drafts(current, draft(), current)
 
 
@@ -51,7 +60,7 @@ from app.monthly_report_ui import _field
 st.session_state.result = _edit_content(st.session_state.spec,
     st.session_state.block, None, "synthetic_empty_table", {}, _field)
 ''')
-    app.session_state.spec = BlockSpec("work_orders", "table")
+    app.session_state.spec = BlockSpec("thermal_capacity", "table")
     app.session_state.block = previous.blocks[0]
     app.run()
     assert not app.exception
@@ -156,3 +165,23 @@ def test_unchanged_selected_table_does_not_restore_explicitly_cleared_rows():
     selected = draft(table_block((("September", "Pending"),)))
     cleared = draft(table_block(()))
     assert merge_starting_drafts(cleared, selected, selected) == cleared
+
+
+@pytest.mark.parametrize("rows", [(("September", "Pending"),), ()])
+def test_monthly_table_survives_repeated_review_untouched(rows):
+    # Monthly work starts fresh at import, so a repeated starting review
+    # never carries the work-order table. Its absence is not a deselection:
+    # the operator's monthly table — populated or explicitly cleared —
+    # survives the replay exactly, with no recovery guard raised.
+    current = draft(monthly_table_block(rows))
+    result = merge_starting_drafts(current, draft(), current)
+    assert result == current
+    assert result.blocks[0].extra_tables[0].rows == rows
+
+
+def test_monthly_table_absence_needs_no_recovery_even_when_populated():
+    previous = draft(monthly_table_block((("September", "Pending"),)))
+    current = draft(monthly_table_block((("October", "Completed"),)))
+    result = merge_starting_drafts(current, draft(), previous)
+    assert result == current
+    assert result.blocks[0].extra_tables[0].rows == (("October", "Completed"),)

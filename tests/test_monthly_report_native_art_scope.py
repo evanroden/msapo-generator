@@ -214,8 +214,12 @@ def test_page_context_or_identical_route_section_count_cannot_change(sample,case
 
 def test_real_native_full_and_section_outputs_match_input_scope(sample,tmp_path,monkeypatch):
     from dataclasses import replace
+    from pathlib import Path
     from app.monthly_report_model import synthetic_profiles, Facility, ReportPeriod
-    from app.monthly_report_native_layout import build_native_docx
+    from app.monthly_report_native_layout import _build_native_docx
+    from app.monthly_report_native_art_scope import source_emission_proof
+    from app.monthly_report_operational_source import rendition_file
+    from app.monthly_report_source_view_runtime import render_operation
     from test_monthly_report_native_art_lifecycle import save_sample
     monkeypatch.setenv('EPC_DATA_DIR',str(tmp_path/'store'))
     path,view=sample
@@ -225,8 +229,22 @@ def test_real_native_full_and_section_outputs_match_input_scope(sample,tmp_path,
     draft,loader=save_sample((path,view,profile,ReportPeriod(2026,9),None,None))
     for section_key in (None,'cover','activity','training'):
         scope=expected_header_scope(view,section_key)
-        output=build_native_docx(draft,path,asset_loader=loader,source_view=view,section_key=section_key)
-        verify_header_routing(output,scope)
+        # Monthly activity starts fresh at import, so the saved sample's
+        # activity entry is replaced content: body-unit ordinals may
+        # shift, but source-region order, coverage and boundary
+        # ownership must not. Verify with the writer's emission proof,
+        # exactly as production verification does.
+        proofs=[]
+        def observe(body,pages,scope=scope):
+            proofs.append(source_emission_proof(scope,body,pages))
+        with render_operation(draft,view,source_path=path,section_key=section_key) as operation:
+            with rendition_file(operation.view) as derivative:
+                output=_build_native_docx(draft,derivative,asset_loader=loader,section_key=section_key,
+                    source_view=operation.view,original_path=Path(path),
+                    source_section_plan=scope.source_plan,source_header_scope=scope,
+                    source_region_observer=observe)
+        assert len(proofs)==1
+        verify_header_routing(output,scope,emission_proof=proofs[0])
 
 
 def test_moved_nonterminal_boundary_same_routes_and_parts_is_rejected(sample):

@@ -987,9 +987,12 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
             "select No cover photograph before continuing. The original is unchanged.")
 
     def contributes(plan):
+        # Monthly work recorded as not carried still contributes: the build
+        # must see it so an all-monthly starting report yields a valid
+        # fresh report instead of no sections at all.
         return not plan.get("omit") and bool(plan.get("selected") or plan.get("new_assets")
                                              or plan.get("preserved_assets") or plan.get("cover_photo_omitted")
-                                             or plan.get("native_art_review"))
+                                             or plan.get("native_art_review") or plan.get("monthly_not_carried"))
     if not any(contributes(plan) for plan in plans):
         if photo_choice_pending:
             raise photo_choice_refusal()

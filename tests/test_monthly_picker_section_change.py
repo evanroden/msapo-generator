@@ -56,6 +56,21 @@ def test_default_build_populates_no_monthly_blocks(tmp_path):
     assert contact.extra_tables and contact.extra_tables[0].rows
 
 
+def test_all_monthly_starting_report_yields_valid_fresh_import(tmp_path):
+    # No standing content is selected: the only populated source content is
+    # monthly work. The build must still produce a valid fresh import (the
+    # monthly sections start fresh) instead of tripping the
+    # keep-at-least-one-section guard.
+    path = report_file(tmp_path, contact=False,
+                       activity=("September 2026 pump repair completed.",))
+    inspection, plans = _plans(path)
+    assert plans["activity"].get("monthly_not_carried")
+    assert not any(plan.get("selected") for plan in plans.values())
+    mapped, _ = build_starting_import(path, inspection, plans.values())
+    assert not any(block.key == "activity_summary" and block.text
+                   for block in mapped.blocks)
+
+
 def test_forced_monthly_selection_still_populates_nothing(tmp_path):
     # Hard rule: even a plan that explicitly selects monthly items (a stale
     # plan, a programmatic caller) cannot make them populate.

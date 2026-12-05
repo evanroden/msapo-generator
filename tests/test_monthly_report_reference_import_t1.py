@@ -236,14 +236,11 @@ def _output_ready_next_month(draft):
     for key in omitted_blocks:
         if key not in present:
             blocks.append(ResolvedBlock(key, "Omit"))
-    # Equipment issues is a required block in the default design; model
-    # the operator's fresh October entry instead of an omission.
-    from app.monthly_report_model import ReportTable
+    # Equipment issues is a required rich-text block in the default
+    # design; model the operator's fresh October prose entry instead of
+    # an omission.
     blocks = [replace(block, source="This month",
-                       text="October 2026 synthetic bearing review is complete.",
-                       extra_tables=(ReportTable(
-                           ("Equipment", "Issue"),
-                           (("Synthetic pump", "Bearing vibration reviewed"),)),))
+                       text="October 2026 synthetic bearing review is complete.")
               if block.key == "equipment_issues" else block for block in blocks]
     return replace(
         draft,
