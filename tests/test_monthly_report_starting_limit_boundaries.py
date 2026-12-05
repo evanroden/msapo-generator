@@ -324,3 +324,12 @@ def test_saved_asset_budget_at_each_boundary(monkeypatch, allowance, accepted):
     else:
         with pytest.raises(library.LibraryError, match='bounded normalized'):
             library.asset_reference(raw, 'png')
+
+
+def test_existing_upload_guide_matches_artwork_source_limit():
+    from pathlib import Path
+    from app import monthly_report_compatibility_view as view
+
+    text = (Path(__file__).resolve().parents[1] / 'docs' / 'MONTHLY_UPLOAD_LIMITS.md').read_text()
+    row = next(line for line in text.splitlines() if line.startswith('| Starting Report artwork interpretation |'))
+    assert f'{view.MAX_VIEW_SOURCE_BYTES // (1024 * 1024)} MiB source envelope' in row
