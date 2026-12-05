@@ -389,7 +389,11 @@ def merge_drafts(existing: ReportDraft | None, incoming: ReportDraft) -> ReportD
         block = incoming_blocks[block.key]
         old = old_blocks.get(block.key)
         spec = old_specs.get(block.key)
-        if old and spec and spec.type == "image_page" and old.asset_hashes and block.asset_hashes and old.asset_hashes != block.asset_hashes:
+        # An omitted picture is not an occupying one: "No cover photograph"
+        # retains the saved hashes for recovery, but the slot is empty, so an
+        # incoming picture joins it instead of colliding with it (#1332).
+        # merge_blocks already returns the incoming block for an Omit slot.
+        if old and old.source != "Omit" and spec and spec.type == "image_page" and old.asset_hashes and block.asset_hashes and old.asset_hashes != block.asset_hashes:
             raise ValueError("Two different images target a single-image item. Keep the existing one and save the incoming image for reference, then explicitly replace it after import.")
         merged = merge_blocks(old_blocks.get(block.key), block)
         if spec and spec.type == "image_page" and len(merged.asset_hashes) > 1:

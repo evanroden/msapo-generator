@@ -180,6 +180,12 @@ COVER_LEFT_BEHIND_NOTICE = (
     "and remove this report's saved photo when asked."
 )
 
+COVER_LEFT_BEHIND_OMIT_NOTICE = (
+    "This upload's cover photo is left behind; this report's cover photograph is "
+    "left out (No cover photograph). To use this upload's picture instead, "
+    "choose it in the gallery."
+)
+
 
 def cover_photo_left_behind(existing: ReportDraft | None, incoming: ReportDraft,
                             previous: ReportDraft | None, *, verified: bool,
@@ -194,6 +200,17 @@ def cover_photo_left_behind(existing: ReportDraft | None, incoming: ReportDraft,
     """
     if explicit_choice or existing is None:
         return ""
+    # A No-cover omission retains the left-out photo's hashes for recovery.
+    # The slot is empty, so the merge no longer refuses (#1332), but an
+    # undecided upload must not override that explicit No cover photograph
+    # choice: leave the incoming photo behind until it is chosen.
+    present = next((b for b in existing.blocks if b.key == "cover_photo"), None)
+    incoming_cover = next((b for b in incoming.blocks if b.key == "cover_photo"), None)
+    if (present is not None and present.source == "Omit" and present.asset_hashes
+            and incoming_cover is not None and incoming_cover.source != "Omit"
+            and incoming_cover.asset_hashes
+            and incoming_cover.asset_hashes != present.asset_hashes):
+        return COVER_LEFT_BEHIND_OMIT_NOTICE
     for slot, _ in single_image_merge_refusals(existing, incoming, previous, verified=verified):
         if slot == "cover_photo":
             return COVER_LEFT_BEHIND_NOTICE

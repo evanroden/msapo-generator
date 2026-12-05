@@ -1898,13 +1898,14 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 base, incoming_draft, previous, verified=verified,
                 explicit_choice=bool(cover_plan.get("cover_choice_explicit")
                                      or cover_plan.get("cover_photo_omitted")))
+            if left_behind_notice:
+                st.info(left_behind_notice)
             for slot, refusal in single_image_merge_refusals(
                     base, incoming_draft, previous, verified=verified,
                     handled={conflict.slot for conflict in conflicts}):
                 if slot == "cover_photo" and left_behind_notice:
-                    st.info(left_behind_notice)
-                else:
-                    todo.append(refusal)
+                    continue
+                todo.append(refusal)
         except (ValueError, OSError, RenderBusy) as exc:
             decisions.clear()
             st.session_state[incarnation_key] = uuid4().hex
@@ -1939,16 +1940,18 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 # the stripped block as a deliberate leave-out. source_draft
                 # keeps the untouched source record.
                 cover_plan = plans.get("cover", {})
+                cover_explicit = bool(cover_plan.get("cover_choice_explicit")
+                                      or cover_plan.get("cover_photo_omitted"))
                 left_behind_notice = cover_photo_left_behind(
                     base, draft, previous, verified=verified,
-                    explicit_choice=bool(cover_plan.get("cover_choice_explicit")
-                                         or cover_plan.get("cover_photo_omitted")))
+                    explicit_choice=cover_explicit)
                 if left_behind_notice:
                     _without_cover = lambda d: (replace(d, blocks=tuple(b for b in d.blocks if b.key != "cover_photo"))
                                                 if d is not None else None)
                     draft = _without_cover(draft)
                     previous = _without_cover(previous)
-                draft = merge_starting_drafts(base, draft, previous, verified=verified)
+                draft = merge_starting_drafts(base, draft, previous, verified=verified,
+                                              cover_choice_explicit=cover_explicit)
                 # Existing reviewed logos belong to the selected sites/contract.
                 # A starting report must not replace them with older artwork.
                 assets = dict((*working_assets, *mapped.assets))

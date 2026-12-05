@@ -168,7 +168,8 @@ def _guard_carried_capital_tables(existing: ReportDraft, incoming: ReportDraft) 
 
 
 def merge_starting_drafts(existing: ReportDraft | None, incoming: ReportDraft,
-                          previous: ReportDraft | None = None, *, verified: bool = True) -> ReportDraft:
+                          previous: ReportDraft | None = None, *, verified: bool = True,
+                          cover_choice_explicit: bool = False) -> ReportDraft:
     """Three-way, report-scoped replay; unrelated sources use the normal merge.
 
     ``previous`` is the last acknowledged contribution from these exact bytes
@@ -247,6 +248,21 @@ def merge_starting_drafts(existing: ReportDraft | None, incoming: ReportDraft,
                 "before importing again, or keep the earlier source selection."
             )
     for block in incoming.blocks:
+        if (block.key == "cover_photo" and cover_choice_explicit
+                and block.source != "Omit" and block.asset_hashes):
+            # An explicit gallery choice after No cover photograph wins over
+            # the omission (#1332). Three-way replay otherwise preserves the
+            # omission: an unchanged source cover is skipped as consumed, and
+            # a cover absent from the receipt is consumed without importing.
+            # A present saved cover is untouched here; its refusal guidance
+            # (choose No cover photograph first) still governs.
+            present = current.get("cover_photo")
+            if present is None:
+                additions.append(block)
+                continue
+            if present.source == "Omit":
+                replacements[block.key] = block
+                continue
         old = prior.get(block.key)
         if old is None:
             present = current.get(block.key)
