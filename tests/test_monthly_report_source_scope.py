@@ -119,6 +119,7 @@ def test_absent_scope_record_preserves_legacy_source_and_report_fingerprints(sam
     source_record.pop("financial_page_reviews")
     assert source_record.pop("attachment_parent_sha256") == ""
     assert source_record.pop("attachment_index") == 0
+    assert source_record.pop("client_page_include_overrides") == ()
     draft_record = asdict(draft)
     draft_record.pop("cover_recovery_request")  # Private intent did not exist in old reports.
     draft_record.pop("source_row_reviews", None)
@@ -139,6 +140,7 @@ def test_absent_scope_record_preserves_legacy_source_and_report_fingerprints(sam
         source.pop("financial_page_reviews")
         assert source.pop("attachment_parent_sha256") == ""
         assert source.pop("attachment_index") == 0
+        assert source.pop("client_page_include_overrides") == ()
     assert draft.sources[0].fingerprint == old_hash(source_record)
     assert draft.fingerprint == old_hash(draft_record)
     # Independently evaluated on immutable #635 tree3ef4dd54, before adding

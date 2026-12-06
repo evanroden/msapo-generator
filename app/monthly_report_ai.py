@@ -509,7 +509,7 @@ def cached(profile, kind, key):
 
 def save_cache(profile, kind, key, result):
     library._atomic_write(
-        cache_path(profile, kind, key), library._json({"schema": 1, "result": result})
+        cache_path(profile, kind, key), library._store_json_bytes({"schema": 1, "result": result})
     )
 
 
@@ -523,7 +523,7 @@ def reserve_call(profile, period):
                 "This report/month's 80-request drafting allowance is used. Cached results and manual editing remain available; no content was discarded."
             )
         value["calls"] += 1
-        library._atomic_write(path, library._json(value))
+        library._atomic_write(path, library._store_json_bytes(value))
 
 
 def extraction_request(source, pages, *, profile=None, period=None):

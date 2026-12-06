@@ -31,7 +31,7 @@ def create_sample():
         contract = "Synthetic Recovery " + suffix
         control = "Synthetic Recovery Control " + suffix
         receipt = {"schema": 1, "status": "pending", "contract": contract, "control": control}
-        library._atomic_write(receipt_path, library._json(receipt))
+        library._atomic_write(receipt_path, library._store_json_bytes(receipt))
         site = directory.DirectorySite("synthetic-recovery-site", "Synthetic Recovery Site",
             contacts=(directory.DirectoryContact("Site manager", "Synthetic Recovery Person", "202-555-0100",
                                                  "recovery@example.invalid"),))
@@ -51,7 +51,7 @@ def create_sample():
         receipt.update(status="ready", history_sha256=sha256(original).hexdigest(),
                        control_sha256=sha256(library._json({"schema": 1, **asdict(healthy)})).hexdigest(),
                        damaged_sha256=sha256(BROKEN).hexdigest())
-        library._atomic_write(receipt_path, library._json(receipt))
+        library._atomic_write(receipt_path, library._store_json_bytes(receipt))
         return receipt
 
 

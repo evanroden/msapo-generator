@@ -66,7 +66,7 @@ def test_preview_preserves_price_gates_bounds_and_cleans_up(monkeypatch, tmp_pat
     assert not outputs[0].exists()
     monkeypatch.setattr(preview, "MAX_PREVIEW_PAGES", 150)
     monkeypatch.setattr(preview, "MAX_PREVIEW_BYTES", 1)
-    with pytest.raises(ValueError, match="25 MB"):
+    with pytest.raises(ValueError, match="exceeds the size limit even at the lowest resolution"):
         preview.preview_report(draft())
     assert not outputs[-1].exists()
 

@@ -277,8 +277,19 @@ def test_annual_metadata_budget_refuses_write_without_damaging_prior_year(profil
     paths = tuple(training._path(profile.contract).rglob('*.json'))
     originals = {path: path.read_bytes() for path in paths}
     monkeypatch.setattr(library, 'MAX_JSON_BYTES', max(map(len, originals.values())) + 5)
+    # Over-cap metadata is gzip-stored since #1243, so the refusal budget now
+    # binds the compressed size: use an incompressible 2027 matrix whose
+    # stored form still exceeds the cap set just above the prior year's files.
+    import random
+    rng = random.Random(2027)
+    rows = tuple(
+        (''.join(rng.choice('abcdefghijklmnopqrstuvwxyz') for _ in range(60)),
+         'Synthetic North', 'Completed', '')
+        for _ in range(400))
+    oversized = ReportTable(('Team member', 'Site', 'Safety', 'Orientation'), rows,
+                            'training:matrix:v2:2027')
     with pytest.raises(ValueError, match='metadata exceeds the storage limit'):
-        training.save_training(profile, matrix(2027), expected_revision=1, actor='Editor')
+        training.save_training(profile, oversized, expected_revision=1, actor='Editor')
     assert {p: p.read_bytes() for p in training._path(profile.contract).rglob('*.json')} == originals
     assert training.load_training(profile.contract) == saved
 

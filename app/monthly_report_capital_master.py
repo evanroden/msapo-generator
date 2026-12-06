@@ -236,7 +236,7 @@ def save_capital_master(profile: ReportProfile, items: tuple[CapitalItem, ...], 
             return previous
         saved = CapitalMaster(profile.contract, previous.revision + 1,
                               items, actor, library._now())
-        raw = library._json({"schema": 1, **asdict(saved)})
+        raw = library._store_json_bytes({"schema": 1, **asdict(saved)})
         library._atomic_write(folder / "history" / f"{saved.revision:08d}.json", raw)
         library._atomic_write(folder / "manifest.json", raw)
         return saved
