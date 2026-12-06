@@ -82,6 +82,9 @@ class SaveStatus:
     def shared_saved(self, revision):
         self._update(f"Version {revision} is saved", state="shared")
 
-    def failed(self):
-        self._update("Save failed · see error below", state="failed")
+    def failed(self, cause=""):
+        # The error below sits a full editor below this line; name the cause
+        # here so a stale or interrupted render never shows a bare failure.
+        message = ("Save failed · " + cause) if cause else "Save failed · see error below"
+        self._update(message, state="failed")
 

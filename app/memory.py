@@ -231,6 +231,14 @@ CREATE TABLE IF NOT EXISTS device_report_preferences (
     account_name TEXT NOT NULL,
     profile_key TEXT NOT NULL
 );
+-- Additive: the reporting period a browser last worked on, so a reload
+-- recovers the same month's browser draft instead of the fixture default.
+CREATE TABLE IF NOT EXISTS device_report_periods (
+    device_hash TEXT PRIMARY KEY,
+    account_name TEXT NOT NULL,
+    profile_key TEXT NOT NULL,
+    period_key TEXT NOT NULL
+);
 -- Additive (#21): one row per accepted PO package, keyed by its context ID so
 -- a rerun or regeneration of the same package never adds a second row.
 CREATE TABLE IF NOT EXISTS po_history (
@@ -1521,6 +1529,45 @@ def remembered_report_preferences(device_token: str) -> tuple[str, str]:
     except Exception as error:
         _note_failure("remembered_report_preferences", error)
         return "", ""
+    finally:
+        conn.close()
+
+
+@_guarded
+def record_report_period(device_token: str, account: str, profile: str, period_key: str) -> None:
+    """The reporting period a browser last worked on, e.g. "2026-10"."""
+    device = _device_hash(device_token)
+    if not device or not account.strip() or not profile or not period_key.strip():
+        return
+    conn = _connect()
+    if conn is None:
+        return
+    try:
+        with conn:
+            conn.execute("INSERT INTO device_report_periods VALUES (?, ?, ?, ?) "
+                         "ON CONFLICT(device_hash) DO UPDATE SET account_name=excluded.account_name, profile_key=excluded.profile_key, period_key=excluded.period_key",
+                         (device, account, profile, period_key))
+    except Exception as error:
+        _note_failure("record_report_period", error)
+        pass
+    finally:
+        conn.close()
+
+
+@_guarded
+def remembered_report_period(device_token: str) -> str:
+    device = _device_hash(device_token)
+    if not device:
+        return ""
+    conn = _connect()
+    if conn is None:
+        return ""
+    try:
+        row = conn.execute("SELECT period_key FROM device_report_periods WHERE device_hash=?", (device,)).fetchone()
+        return str(row[0]) if row else ""
+    except Exception as error:
+        _note_failure("remembered_report_period", error)
+        return ""
     finally:
         conn.close()
 
