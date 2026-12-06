@@ -66,6 +66,7 @@ def normalize_report_image(raw: bytes, suffix: str, *, line_art: bool = False,
     return _normalize_report_image_source(
         BytesIO(raw), len(raw), raw, suffix, line_art=line_art, frame=frame, dpi=dpi,
         preserve_transparency=preserve_transparency, cover_photo=cover_photo, frame_index=frame_index,
+        use_original=use_original,
     )
 
 
@@ -83,11 +84,12 @@ def normalize_imported_report_image(source, size: int, suffix: str, *, line_art:
     return _normalize_report_image_source(
         source, size, None, suffix, line_art=line_art, frame=frame, dpi=dpi,
         preserve_transparency=preserve_transparency, cover_photo=False, frame_index=None,
+        use_original=False,
     )
 
 
 def _normalize_report_image_source(source, size, raw, suffix, *, line_art, frame, dpi,
-                                   preserve_transparency, cover_photo, frame_index):
+                                   preserve_transparency, cover_photo, frame_index, use_original):
     # Ordinary photos are shrunk to print size below, so they may arrive larger
     # than the 30 MiB storage cap. Logos, line art and transparent marks stay strict.
     photo = not (line_art or preserve_transparency)

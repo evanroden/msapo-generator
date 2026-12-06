@@ -26,6 +26,7 @@ from app.monthly_report_model import (
 
 
 from app.monthly_report_size_limits import limit_bytes as _limit_bytes
+from app.monthly_report_upload_limits import MAX_SAVED_STARTING_REPORT_BYTES
 
 MAX_JSON_BYTES = _limit_bytes("MSAPO_MAX_JSON_MB", 16)
 # Stored JSON above MAX_JSON_BYTES is gzip-compressed (#1243); reads bound
@@ -112,6 +113,8 @@ def _store_json_bytes(value) -> bytes:
     encoded = _json(value)
     if len(encoded) <= MAX_JSON_BYTES:
         return encoded
+    if len(encoded) > MAX_JSON_DECOMPRESSED_BYTES:
+        raise LibraryError("Report metadata exceeds the storage limit.")
     import gzip
     compressed = gzip.compress(encoded, compresslevel=6, mtime=0)
     if len(compressed) > MAX_JSON_BYTES:
@@ -889,7 +892,7 @@ def save_report_setup(profile: ReportProfile, draft: ReportDraft, source: Path, 
             source_draft.profile.contract, source_draft.profile.key, source_draft.period
     ) != (profile.contract, profile.key, draft.period):
         raise LibraryError("Starting contribution does not match the report sites or month.")
-    if source.stat().st_size > 128 * 1024 * 1024:
+    if source.stat().st_size > MAX_SAVED_STARTING_REPORT_BYTES:
         raise LibraryError("Original DOCX exceeds the import limit.")
     with source.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()

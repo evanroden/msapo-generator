@@ -32,6 +32,65 @@ def digest(path):
         return file_digest(source, 'sha256').hexdigest()
 
 
+def test_starting_picker_explains_different_review_and_save_limits(monkeypatch):
+    from app.monthly_report_upload_guidance import starting_upload_options
+
+    monkeypatch.setattr(importer, 'MAX_DOCX_BYTES', 256 * 1024 * 1024)
+    monkeypatch.setattr(entry.st, 'file_uploader', lambda *args, **kwargs: None)
+    app = AppTest.from_string('''
+from app.monthly_report_entry_upload import render_first_upload
+render_first_upload(lambda key, default: key, ())
+''').run()
+    assert not app.exception
+    sentence = 'You can review reports up to 256 MiB, but starting reports over 128 MiB cannot be saved.'
+    assert any(sentence in caption.value for caption in app.caption)
+    assert sentence in starting_upload_options()['help']
+
+
+def test_starting_picker_uses_lower_configured_review_limit(monkeypatch):
+    from app.monthly_report_upload_guidance import starting_report_limit_sentence
+
+    monkeypatch.setattr(importer, 'MAX_DOCX_BYTES', 64 * 1024 * 1024)
+    assert starting_report_limit_sentence() == 'Starting reports up to 64 MiB can be reviewed and saved.'
+
+
+def test_published_inventories_distinguish_review_save_and_processing_budgets():
+    from pathlib import Path
+
+    docs = Path(__file__).resolve().parents[1] / 'docs'
+    detailed = (docs / 'MONTHLY_STARTING_REPORT_LIMITS.md').read_text()
+    routes = (docs / 'MONTHLY_UPLOAD_LIMITS.md').read_text()
+    picker = next(line for line in detailed.splitlines() if line.startswith('| Picker identity'))
+    package = next(line for line in detailed.splitlines() if line.startswith('| ZIP admission'))
+    saved = next(line for line in detailed.splitlines() if line.startswith('| Save original'))
+    route = next(line for line in routes.splitlines() if line.startswith('| Starting Report and'))
+    assert '256 MiB' in picker
+    assert '512 MiB' in package and '128 MiB' in package
+    assert all(limit in saved for limit in ('128 MiB', '16 MiB', '256 MiB'))
+    assert '256 MiB' in route and '128 MiB' in route
+
+
+@pytest.mark.parametrize('offset,expected', [
+    (-1, 'changed during review'), (0, 'changed during review'), (1, 'exceeds the import limit'),
+], ids=['below', 'at', 'above'])
+def test_starting_original_save_limit_at_each_boundary(monkeypatch, tmp_path, offset, expected):
+    from types import SimpleNamespace
+    from app import monthly_report_library as library
+    from app.monthly_report_model import ReportPeriod, synthetic_draft, synthetic_profiles
+
+    profile = synthetic_profiles()[0]
+    draft = synthetic_draft(profile, ReportPeriod(2026, 10))
+    source = tmp_path / 'synthetic-sparse.docx'
+    with source.open('wb') as file:
+        file.truncate(128 * 1024 * 1024 + offset)
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path / 'runtime'))
+    monkeypatch.setattr(library.hashlib, 'file_digest', lambda *_: SimpleNamespace(hexdigest=lambda: 'a' * 64))
+    with pytest.raises(library.LibraryError, match=expected):
+        library.save_report_setup(profile, draft, source, {'sha256': 'b' * 64},
+                                  assets=(), expected_revision=0, actor='Synthetic reviewer', confirmed=True)
+    assert source.stat().st_size == 128 * 1024 * 1024 + offset
+
+
 def measurements(path):
     with ZipFile(path) as archive:
         members = archive.infolist()
@@ -304,10 +363,40 @@ def test_saved_report_metadata_budget_at_each_boundary(monkeypatch, allowance, a
     size = len(library._json(record))
     monkeypatch.setattr(library, 'MAX_JSON_BYTES', size + allowance)
     if accepted:
-        assert len(library._json(record)) == size
+        assert len(library._store_json_bytes(record)) == size
     else:
         with pytest.raises(library.LibraryError, match='metadata exceeds'):
-            library._json(record)
+            library._store_json_bytes(record)
+
+
+def test_compressed_report_metadata_still_enforces_decompressed_limit(monkeypatch):
+    from app import monthly_report_library as library
+
+    record = {'schema': 1, 'activity': 'Synthetic report content. ' * 500}
+    raw_size = len(library._json(record))
+    monkeypatch.setattr(library, 'MAX_JSON_BYTES', 256)
+    stored = library._store_json_bytes(record)
+    assert stored.startswith(b'\x1f\x8b') and len(stored) <= library.MAX_JSON_BYTES
+    assert library._decode_stored_json(stored) == record
+    monkeypatch.setattr(library, 'MAX_JSON_DECOMPRESSED_BYTES', raw_size - 1)
+    with pytest.raises(library.LibraryError, match='metadata exceeds'):
+        library._decode_stored_json(stored)
+
+
+@pytest.mark.parametrize('allowance,accepted', [(1, True), (0, True), (-1, False)],
+                         ids=['below', 'at', 'above'])
+def test_compressed_metadata_never_saves_a_record_that_cannot_be_reopened(monkeypatch, allowance, accepted):
+    from app import monthly_report_library as library
+
+    record = {'schema': 1, 'activity': 'Synthetic report content. ' * 500}
+    size = len(library._json(record))
+    monkeypatch.setattr(library, 'MAX_JSON_BYTES', 256)
+    monkeypatch.setattr(library, 'MAX_JSON_DECOMPRESSED_BYTES', size + allowance)
+    if accepted:
+        assert library._decode_stored_json(library._store_json_bytes(record)) == record
+    else:
+        with pytest.raises(library.LibraryError, match='metadata exceeds'):
+            library._store_json_bytes(record)
 
 
 @pytest.mark.parametrize('allowance,accepted', [(1, True), (0, True), (-1, False)],

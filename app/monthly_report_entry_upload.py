@@ -13,7 +13,7 @@ from app import monthly_report_library as library
 from app.monthly_report_import import MAX_DOCX_BYTES
 from app.monthly_report_import_ui import _stage
 from app.monthly_report_upload_limits import docx_size_error
-from app.monthly_report_upload_guidance import starting_upload_options
+from app.monthly_report_upload_guidance import starting_report_limit_sentence, starting_upload_options
 from app.monthly_report_start_import import source_sites, mentioned_periods
 from app.monthly_report_start_ui import site_choices
 from app.monthly_report_starting_errors import starting_docx_failure_notice
@@ -106,7 +106,8 @@ def render_first_upload(field, contracts):
     the prior staged source, and an unchanged upload is not parsed twice.
     """
     st.subheader("Start with a report")
-    st.caption("Upload last month's Word report or a partly finished report for this month. The source stays unchanged.")
+    st.caption("Upload last month's Word report or a partly finished report for this month. "
+               "The source stays unchanged. " + starting_report_limit_sentence())
     upload = st.file_uploader("Starting report", type=["docx"],
         key=entry_upload_key(), **starting_upload_options())
     prior = st.session_state.get(ENTRY_STAGE)

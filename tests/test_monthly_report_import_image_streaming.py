@@ -68,6 +68,20 @@ def test_streamed_normalization_matches_original_bytes(
         normalize_report_image(raw, suffix, **options))
 
 
+def test_explicit_original_photo_and_streamed_import_keep_their_own_size_policy():
+    """An explicit original choice must not change ordinary imported artwork."""
+    image = BytesIO()
+    Image.new('RGB', (600, 400), 'teal').save(image, 'PNG')
+    raw = image.getvalue()
+    options = {'frame': (1, 1), 'dpi': 96}
+    ordinary = normalize_report_image(raw, '.png', **options)
+    retained = normalize_report_image(raw, '.png', use_original=True, **options)
+    imported = normalize_imported_report_image(BytesIO(raw), len(raw), '.png', **options)
+    assert (ordinary.width, ordinary.height) == (96, 64)
+    assert (retained.width, retained.height) == (600, 400)
+    assert imported == ordinary
+
+
 def test_streamed_normalization_keeps_size_frame_and_pixel_guards(monkeypatch):
     source = BytesIO()
     Image.new('RGB', (3, 3), 'navy').save(source, 'PNG')
