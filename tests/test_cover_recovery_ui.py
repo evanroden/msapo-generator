@@ -188,3 +188,49 @@ def test_held_use_is_invalid_after_shared_revision_stamps_ready_request(setup):
     assert not app.exception and app.session_state.report.blocks==ready.blocks
     next(button for button in app.button if button.label=='Use this photograph').click().run()
     assert app.session_state.report.cover_recovery_request.status=='applied'
+
+
+def test_same_photo_can_be_used_again_after_no_cover_photograph(setup):
+    """Served #1332 follow-up: Use -> No cover photograph -> re-upload same bytes.
+
+    The applied recovery request must not hide the Use button once the cover
+    block no longer shows that photograph; the re-upload is a fresh choice.
+    """
+    app = harness()
+    upload(setup)
+    app.run()
+    assert app.session_state.report.cover_recovery_request.status == 'ready'
+    next(button for button in app.button if button.label == 'Use this photograph').click().run()
+    assert app.session_state.report.cover_recovery_request.status == 'applied'
+    assert app.session_state.report.blocks[0].source != 'Omit'
+    # The omit control reads the block passed into this render, so it appears
+    # on the following pass after the Use click (the editor refreshes then).
+    app.run()
+    next(button for button in app.button if button.label == 'No cover photograph').click().run()
+    assert not app.exception
+    assert app.session_state.report.blocks[0].source == 'Omit'
+    assert app.session_state.report.cover_recovery_request.status == 'applied'
+    upload(setup)
+    app.run()
+    assert not app.exception
+    assert app.session_state.report.cover_recovery_request.status == 'ready'
+    assert any(button.label == 'Use this photograph' for button in app.button)
+    next(button for button in app.button if button.label == 'Use this photograph').click().run()
+    assert not app.exception
+    assert app.session_state.report.cover_recovery_request.status == 'applied'
+    assert app.session_state.report.blocks[0].source != 'Omit'
+    assert app.session_state.report.blocks[0].asset_hashes
+
+
+def test_reuploading_the_photo_already_shown_needs_no_second_use(setup):
+    """Applying the same bytes twice without an Omit in between stays a no-op."""
+    app = harness()
+    upload(setup)
+    app.run()
+    next(button for button in app.button if button.label == 'Use this photograph').click().run()
+    assert app.session_state.report.cover_recovery_request.status == 'applied'
+    assert app.session_state.report.blocks[0].source != 'Omit'
+    app.run()
+    assert not app.exception
+    assert app.session_state.report.cover_recovery_request.status == 'applied'
+    assert app.session_state.report.blocks[0].source != 'Omit'
