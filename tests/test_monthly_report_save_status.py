@@ -90,6 +90,27 @@ def test_failed_save_has_one_explicit_retry_preserving_text_and_shared_history(m
     assert library.load_snapshot(draft.profile.contract, draft.profile.key, draft.period) is None
 
 
+def test_failed_save_names_the_cause_in_the_status_line(monkeypatch, tmp_path):
+    from app import web_ui
+    monkeypatch.setattr(web_ui, "device_token", lambda cookies: TOKEN)
+    app = monthly(monkeypatch, tmp_path)
+    original = active.save
+    calls = []
+
+    def broken(*args, **kwargs):
+        calls.append(1)
+        raise OSError("Synthetic unavailable journal")
+
+    monkeypatch.setattr(active, "save", broken)
+    _field(app).set_value("Synthetic unsaved human work.").run()
+    assert not app.exception
+    assert len(calls) == 1
+    assert "Save failed · recovery could not keep these edits" in _status(app)[0]
+    assert "see error below" not in _status(app)[0]
+    assert any("not saved for a refresh" in item.value for item in app.error)
+    monkeypatch.setattr(active, "save", original)
+
+
 def test_missing_or_invalid_timestamp_is_not_fabricated():
     from app.monthly_report_save_status import _saved_time
     for value in (None, "", "not a timestamp", "2026-10-17T22:45:01"):

@@ -217,7 +217,15 @@ def review_picture_batch(draft, assets, prefix, field, *, incarnation):
         try:
             draft = _apply(draft, assets, incarnation, request)
         except (ValueError, OSError, SyntaxError, Image.DecompressionBombError):
-            st.warning('Those pictures changed or could not be checked. Nothing was marked ready; review them again.')
+            # A rejected batch must not silently drop the operator's leave
+            # decisions: keep the ones still current in this manifest.
+            kept = tuple(e[2] for e in request['left'] if e in entries)
+            if kept:
+                deferred = tuple(fp for fp in deferred if fp not in kept) + kept
+                st.session_state[deferred_key] = deferred
+                st.warning('Those pictures changed or could not be checked. Nothing was marked ready; the pictures you left for correction stay left for correction. Review them again.')
+            else:
+                st.warning('Those pictures changed or could not be checked. Nothing was marked ready; review them again.')
         else:
             left_fingerprints = tuple(e[2] for e in request['left'])
             # Re-deferring a correction moves it behind the other deferred

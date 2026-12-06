@@ -10,8 +10,8 @@ import streamlit as st
 from app import monthly_report_library as library
 from app import monthly_report_active_work as active_work
 from app.config import operator_today
-from app.memory import (record_report_preferences, record_report_preparer,
-                        remembered_report_preferences, remembered_report_preparer)
+from app.memory import (record_report_period, record_report_preferences, record_report_preparer,
+                        remembered_report_period, remembered_report_preferences, remembered_report_preparer)
 from app.monthly_report_busy_ui import recover_render_busy
 from app.monthly_report_checks import preflight
 from app.monthly_report_docx import estimate_bytes, estimated_output_ranges, generate_report, normalize_report_image
@@ -382,10 +382,15 @@ def generation_block_reason(*, conflict, checks, warnings_ok):
     """Explain the existing export gate without weakening it."""
     if conflict:
         return "Another version was saved. Compare the saved changes above and accept the current revision before generating."
-    count = sum(bool(check.blocking) for check in checks)
-    if count:
-        noun = "item" if count == 1 else "items"
-        return f"Resolve the {count} required {noun} listed above to enable Create Word and PDF."
+    blocking = sum(bool(check.blocking) for check in checks)
+    warnings = sum(not check.blocking for check in checks)
+    if blocking:
+        noun = "item" if blocking == 1 else "items"
+        if warnings and not warnings_ok:
+            warning_noun = "warning" if warnings == 1 else "warnings"
+            return (f"Resolve the {blocking} required {noun} and acknowledge the "
+                    f"{warnings} {warning_noun} listed above to enable Create Word and PDF.")
+        return f"Resolve the {blocking} required {noun} listed above to enable Create Word and PDF."
     if not warnings_ok:
         return "Read the specific warnings above, then check ‘I checked these specific warnings’ to enable Create Word and PDF."
     return ""
@@ -1457,6 +1462,18 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     st.session_state["_monthly_source_detail_forms"] = {}
     st.session_state["_monthly_source_details_managed"] = True
     last_contract, last_profile = remembered_report_preferences(browser_token)
+    # The reporting month is remembered the same way as the site profile, so
+    # a reload recovers the same month's browser draft instead of the
+    # fixture/default month and its older journal copy.
+    _last_period = remembered_report_period(browser_token)
+    if _last_period:
+        try:
+            _last_year, _last_month = (int(part) for part in _last_period.split("-", 1))
+        except ValueError:
+            _last_year = _last_month = 0
+        if _last_month in range(1, 13) and _last_year:
+            st.session_state.setdefault("report_month_number", _last_month)
+            st.session_state.setdefault("report_year", _last_year)
     # First-use intake belongs ahead of the account and site forms. Returning
     # editors retain their optional replace-report control inside the editor.
     from app.monthly_report_entry_upload import render_first_upload, ENTRY_STAGE
@@ -1604,6 +1621,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         # Start this deliberate entry at monthly work, once.
         st.session_state[prefix + "_land_on_editor"] = True
         record_report_preferences(browser_token, contract, selected)
+        record_report_period(browser_token, contract, selected, period.key)
         if imported:
             record_report_preparer(browser_token, contract, selected, imported.prepared_by)
     # Keep this status slot on every render. Removing a one-shot root element
@@ -2048,6 +2066,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                     except (library.LibraryError, OSError):
                         st.warning("The report version was saved, but its older browser copy still needs review.")
                 record_report_preferences(browser_token, contract, selected)
+                record_report_period(browser_token, contract, selected, period.key)
                 record_report_preparer(browser_token, contract, selected, prepared)
                 st.success("Report version saved in the shared history.")
                 st.rerun()
@@ -2124,17 +2143,18 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                 save_status.browser_saved(recovered.updated_at)
                 if recovered.revision != previous_sequence or recovery_acknowledged is not None:
                     record_report_preferences(browser_token, contract, selected)
+                    record_report_period(browser_token, contract, selected, period.key)
                     if prepared.strip():
                         record_report_preparer(browser_token, contract, selected, prepared)
             except active_work.ActiveWorkConflict:
-                save_status.failed()
+                save_status.failed("another copy has newer changes")
                 st.error("Another tab or a new working copy has newer changes. "
                          "These edits are still on this page but were not kept for recovery.")
                 from app.monthly_report_active_conflict_ui import render_browser_conflict
                 render_browser_conflict(draft, browser_token, prefix, assets,
                                         st.session_state[prefix + "_revision"])
             except (library.LibraryError, OSError):
-                save_status.failed()
+                save_status.failed("recovery could not keep these edits")
                 st.error("Automatic recovery could not keep these edits. "
                                   "Your current text remains on this page, but is not saved for a refresh. "
                                   "Retry the browser save, or save a shared report version before leaving.")
@@ -2364,6 +2384,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                     except (library.LibraryError, OSError):
                         st.warning("Your finished report was saved, but a browser working copy could not be cleared.")
                 record_report_preferences(browser_token, contract, selected)
+                record_report_period(browser_token, contract, selected, period.key)
                 record_report_preparer(browser_token, contract, selected, prepared)
                 record_shared_save(prefix, package, saved=saved)
                 save_status.shared_saved(saved.revision)
