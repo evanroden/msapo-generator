@@ -110,10 +110,23 @@ from app import monthly_report_render_jobs as jobs
 jobs.memory_headroom=lambda:400*1024*1024 # Unit admission, not actual cgroup certification.
 base=Path(sys.argv[1]);token='d'*32;other='e'*32
 preview.render_section_preview=lambda *a,**kw: None
-incoming={};original=ui.st.file_uploader
+incoming={};original=ui.st.file_uploader;supplied={}
 def upload(label,*args,**kwargs):
     current=original(label,*args,**kwargs)
-    return incoming.get(label,current)
+    item=incoming.get(label)
+    if item is None:
+        supplied.pop(label,None)
+        return current
+    key=kwargs.get('key')
+    if label in supplied and supplied[label]!=key:
+        # The widget remounted under a new key (cover cycle/block change):
+        # the browser clears the selected file, so the stale selection is
+        # gone until the operator chooses a file again. Returning it here
+        # would invent a re-upload the operator never made.
+        incoming.pop(label,None);supplied.pop(label,None)
+        return current
+    supplied[label]=key
+    return item
 ui.st.file_uploader=upload
 with testing.isolated(other):
     testing.data_dir(base);fixture.prepare('prefill')
