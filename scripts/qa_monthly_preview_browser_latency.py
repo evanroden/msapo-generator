@@ -85,6 +85,75 @@ def _open_preview(page, issue, label):
     return click_retry.click_until_shown(click, shown, report=lambda line: print(line, flush=True))
 
 
+def _large_source_pdf(label, pages=48):
+    """Realistic-size evidence PDF: many pages, each with a photograph.
+
+    Distinct page text keeps every page a separate evidence page; a small
+    set of photo-like JPEGs cycles so generation stays fast while the file
+    remains multi-megabyte like a real equipment-inspection bundle.
+
+    The frames are deliberately photo-like (smooth gradient, equipment
+    shapes, mild sensor noise), not pure random noise: a noise frame makes
+    the app's local OCR burn the whole 90-second ingest budget on the first
+    20 pages (several seconds per page) and hallucinate text from the noise,
+    so the upload never reaches the source-review controls inside the
+    journey's 90-second wait. A real photograph reads in well under a
+    second; these frames do the same (~0.3 s per page at the mild noise
+    level used here) while staying multi-megabyte.
+    """
+    import pymupdf
+    from PIL import Image, ImageDraw
+    import random as _random
+    from io import BytesIO as _BytesIO
+
+    frames = []
+    for seed in range(8):
+        rng = _random.Random(9100 + seed)
+        frame = Image.new("RGB", (1600, 1200))
+        draw = ImageDraw.Draw(frame)
+        for y in range(1200):
+            base = (120 + int(60 * y / 1200), 140 + int(40 * y / 1200),
+                    150 + int(30 * y / 1200))
+            draw.line([(0, y), (1600, y)], fill=base)
+        draw.rectangle([200, 300, 700, 950], fill=(90, 100, 110),
+                       outline=(40, 45, 55), width=6)
+        draw.rectangle([750, 450, 1400, 900], fill=(150, 160, 165),
+                       outline=(60, 65, 70), width=6)
+        draw.rectangle([300, 150, 1300, 280], fill=(70, 80, 95),
+                       outline=(30, 35, 45), width=4)
+        for _ in range(24):
+            x0 = rng.randint(100, 1400)
+            y0 = rng.randint(100, 1000)
+            draw.ellipse([x0, y0, x0 + rng.randint(40, 140),
+                          y0 + rng.randint(40, 120)],
+                         fill=(rng.randint(60, 200), rng.randint(60, 200),
+                               rng.randint(60, 200)))
+        noise = Image.frombytes(
+            "L", (400, 300), rng.randbytes(400 * 300)).resize((1600, 1200))
+        frame = Image.blend(frame, Image.merge("RGB", (noise, noise, noise)), 0.06)
+        raw = _BytesIO()
+        frame.save(raw, format="JPEG", quality=92)
+        frames.append(raw.getvalue())
+        frame.close()
+    with pymupdf.open() as document:
+        for number in range(1, pages + 1):
+            page = document.new_page()
+            page.insert_text((45, 65), "TEST ONLY - ALL RECORDS INVENTED")
+            page.insert_text((45, 100), f"Synthetic {label} equipment inspection page {number}.")
+            page.insert_text((45, 135), "September 2026; Demo North; follow-up remains open.")
+            page.insert_image(pymupdf.Rect(45, 160, 545, 535),
+                              stream=frames[(number - 1) % len(frames)])
+        return document.tobytes()
+
+
+def _choose_option(page, combobox, value):
+    """Select a gallery combobox option through its real control."""
+    _idle(page)
+    combobox.click()
+    page.get_by_role("option", name=value, exact=True).click()
+    _idle(page)
+
+
 def _exercise(browser_type, engine):
     browser = browser_type.launch(headless=True)
     records = []
@@ -134,9 +203,21 @@ def _exercise(browser_type, engine):
                 first_seconds = time.perf_counter() - start
 
                 # Browser upload-to-useful-thumbnail includes the native
-                # clicks needed to reveal the requested evidence page.
+                # clicks needed to reveal the requested evidence page. The
+                # batch also carries a realistic-size 48-page photographic
+                # PDF (#491 larger-file variant): it is ingested with the
+                # batch, so the timed edit below runs with that large file
+                # already present in the session. Ingestion is synchronous
+                # (render_structured_uploads calls ingest_batch before the
+                # file selector appears) and the gallery rasterizes only the
+                # selected file's visible page group, also synchronously —
+                # so no large-file page work runs concurrently with the edit;
+                # what the edit measures is input latency while the ingested
+                # large file is held in the session. Its page-1/page-40
+                # thumbnails are timed separately, after the edit.
                 alpha = gallery.source_pdf(f"latency-{sequence}-{engine}", 5)
                 beta = gallery.source_pdf(f"control-{sequence}-{engine}", 2)
+                large = _large_source_pdf(f"large-{sequence}-{engine}")
                 manager = page.get_by_role("button", name="Manage source files", exact=True)
                 if manager.count():
                     manager.click()
@@ -145,7 +226,8 @@ def _exercise(browser_type, engine):
                 upload_started_ns = time.monotonic_ns()
                 uploader.locator('input[type="file"]').set_input_files([
                     {"name": "synthetic-preview-latency.pdf", "mimeType": "application/pdf", "buffer": alpha},
-                    {"name": "synthetic-preview-control.pdf", "mimeType": "application/pdf", "buffer": beta}])
+                    {"name": "synthetic-preview-control.pdf", "mimeType": "application/pdf", "buffer": beta},
+                    {"name": "synthetic-preview-large.pdf", "mimeType": "application/pdf", "buffer": large}])
                 expect(page.get_by_role("combobox", name="File to review", exact=True)).to_be_visible(timeout=90000)
                 page.get_by_role("button", name="Done with source files", exact=True).click()
                 issue = page.locator(gallery.ISSUES)
@@ -166,10 +248,16 @@ def _exercise(browser_type, engine):
                 # never a JPEG inequality, prove a newer result won.
                 revised = (f"MR-021 CURRENT REVISION {engine}-{sequence}: synthetic only.\n"
                            + earlier)
+                # Timed input latency (#491): from the edit commit through
+                # the durable save to the current decoded preview, with the
+                # large file already ingested in the session (see above).
+                # Reported as measurements only — no latency target.
+                edit_started = time.perf_counter()
                 field.fill(revised)
                 field.press("Tab")
                 digest = sha256(revised.encode()).hexdigest()
                 expect(page.get_by_text("QA durable Activity SHA256: " + digest, exact=True)).to_be_visible(timeout=90000)
+                edit_durable_seconds = time.perf_counter() - edit_started
                 update_started = time.perf_counter()
                 qa.scroll_pair(page, qa.ACTIVITY)
                 # Wait for a different *actual component generation* in ready
@@ -191,6 +279,61 @@ def _exercise(browser_type, engine):
                 after_layout = preview_panel.evaluate("(node) => JSON.parse(node._previewState.layout)")
                 assert after_layout[0] != before_generation and after_layout[2] is True and after_layout[3] is False
                 assert field.input_value() == revised, "Manual edit was lost."
+                edit_current_seconds = time.perf_counter() - edit_started
+                # Capture the commit-to-current time here, next to the
+                # input-to-current time: the record is appended only after
+                # the large-file gallery section below, and measuring there
+                # would fold that gallery work into this edit's time.
+                edit_commit_seconds = time.perf_counter() - update_started
+
+                # Larger-file evidence latency: first page and a late page
+                # of the 48-page photographic PDF, decoded in the gallery.
+                # The gallery inspects one source file at a time and pages
+                # through bounded ranges, so select the large file (and
+                # the range holding page 40) through its real controls.
+                qa.scroll_pair(page, gallery.ISSUES)
+                gallery.open_gallery(issue)
+                _choose_option(
+                    page,
+                    issue.get_by_role("combobox", name="Source file to inspect", exact=True),
+                    "synthetic-preview-large.pdf")
+                large_first_clicks = _open_preview(
+                    page, issue, "synthetic-preview-large.pdf · page 1")
+                large_first = _decoded(issue.get_by_test_id("stImage").filter(
+                    has_text="synthetic-preview-large.pdf · page 1 · Preview only; "
+                             "use fullscreen to examine small details.").locator("img"))
+                large_first_seconds = time.perf_counter() - upload_started
+                ranges = issue.get_by_role("combobox", name="Pages to review", exact=True)
+                ranges.click()
+                expect(page.get_by_role("option").first).to_be_visible(timeout=30000)
+                # The listbox renders progressively (and virtualizes long
+                # lists): keep reading, scrolling it down, until the range
+                # covering page 40 exists.
+                target_range = None
+                range_labels = []
+                deadline = time.perf_counter() + 30
+                while time.perf_counter() < deadline:
+                    range_labels = [label.strip() for label in
+                                    page.get_by_role("option").all_text_contents()]
+                    for label in range_labels:
+                        match = re.match(r"Pages\s+(\d+)\s*[–—-]\s*(\d+)\s+of\s+48", label)
+                        if match and int(match.group(1)) <= 40 <= int(match.group(2)):
+                            target_range = label
+                            break
+                    if target_range:
+                        break
+                    page.get_by_role("listbox").evaluate(
+                        "node => { node.scrollTop = node.scrollHeight; }")
+                    page.wait_for_timeout(300)
+                page.keyboard.press("Escape")
+                assert target_range, f"No page range covers page 40: {range_labels!r}"
+                _choose_option(page, ranges, target_range)
+                large_late_clicks = _open_preview(
+                    page, issue, "synthetic-preview-large.pdf · page 40")
+                large_late = _decoded(issue.get_by_test_id("stImage").filter(
+                    has_text="synthetic-preview-large.pdf · page 40 · Preview only; "
+                             "use fullscreen to examine small details.").locator("img"))
+                large_late_seconds = time.perf_counter() - upload_started
                 assert not external and not errors, {"external": external, "pageerrors": errors}
                 records.append({"index": sequence + 1, "cache_path": "cold",
                                  "navigation_to_first_interactive_seconds": round(first_interactive_seconds, 4),
@@ -211,7 +354,19 @@ def _exercise(browser_type, engine):
                                 # More than 1 means a lost click was retried; that
                                 # sample's upload-to-thumbnail time includes the wait.
                                 "preview_click_attempts": preview_clicks,
-                                "edit_commit_to_current_section_seconds": round(time.perf_counter() - update_started, 4),
+                                "edit_commit_to_current_section_seconds": round(edit_commit_seconds, 4),
+                                "edit_input_to_durable_seconds": round(edit_durable_seconds, 4),
+                                "edit_input_to_current_seconds": round(edit_current_seconds, 4),
+                                "large_file": {
+                                    "pages": 48,
+                                    "bytes": len(large),
+                                    "upload_sha256": sha256(large).hexdigest(),
+                                    "upload_to_page1_decoded_thumbnail_seconds": round(large_first_seconds, 4),
+                                    "upload_to_page40_decoded_thumbnail_seconds": round(large_late_seconds, 4),
+                                    "page1_preview_click_attempts": large_first_clicks,
+                                    "page40_preview_click_attempts": large_late_clicks,
+                                    "page1_thumbnail": large_first,
+                                    "page40_thumbnail": large_late},
                                 "first_section_image": first, "thumbnail": thumb, "latest_section_image": latest,
                                 "preview_generation_changed": before_generation != after_layout[0],
                                 "manual_edit_retained": True, "upload_sha256": sha256(alpha).hexdigest(),
@@ -237,6 +392,8 @@ def main():
     evidence = {"fixture": "real isolated Monthly QA native app", "upload_bytes_transport": "localhost Playwright",
                 "backend_resources": "CI-host runner; not the 512MiB/0.5CPU Docker resource job",
                 "upload_metric_boundary": "file-picker selection through gallery navigation and first decoded thumbnail; does NOT isolate transfer bytes",
+                "large_file_boundary": "48-page photographic PDF in the same upload batch; page-1 and page-40 decoded thumbnails timed from batch selection; edit input latency timed with the large file already ingested in the session (ingestion is synchronous, so no large-file page work runs concurrently with the edit)",
+                "latency_target": "none — measurements only (owner decision 2026-11-28: benchmark-only, no invented SLA)",
                 "section_metric_boundary": "button press through decoded first image, including Streamlit rerun",
                 "browser_device": "headless desktop engine; not actual mobile Safari or Render",
                 "commit": os.environ.get("GITHUB_SHA") or os.environ.get("MSAPO_SHA") or "unreported",

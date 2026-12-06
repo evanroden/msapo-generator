@@ -159,15 +159,34 @@ def browser(root):
                     assert im["width"] > 0 and im["height"] > 0
                     assert len(im["decoded_png_sha256"]) == 64
                 assert row["preview_generation_changed"] and row["manual_edit_retained"]
+                # The #491 larger-file variant must be present in every
+                # run; a receipt without it is not comparable evidence.
+                large = row["large_file"]
+                assert large["pages"] == 48 and large["bytes"] > 1024 * 1024
+                for key in ("page1_thumbnail", "page40_thumbnail"):
+                    im = large[key]
+                    assert im["width"] > 0 and im["height"] > 0
+                    assert len(im["decoded_png_sha256"]) == 64
             names = ("fresh_report_press_to_decoded_section_seconds",
                      "native_upload_to_requested_decoded_thumbnail_seconds",
-                     "edit_commit_to_current_section_seconds")
+                     "edit_commit_to_current_section_seconds",
+                     "edit_input_to_durable_seconds",
+                     "edit_input_to_current_seconds")
             summaries[capacity] = {
                 key: {"n": len(rows),
                       "min_seconds": min(r[key] for r in rows),
                       "median_seconds": statistics.median(r[key] for r in rows),
                       "max_seconds": max(r[key] for r in rows)}
                 for key in names}
+            for key in ("upload_to_page1_decoded_thumbnail_seconds",
+                        "upload_to_page40_decoded_thumbnail_seconds"):
+                values = [r["large_file"][key] for r in rows]
+                summaries[capacity]["large_file_" + key] = {
+                    "n": len(values),
+                    "min_seconds": min(values),
+                    "median_seconds": statistics.median(values),
+                    "max_seconds": max(values)}
+            summaries[capacity]["large_file_bytes"] = rows[0]["large_file"]["bytes"]
         result["engines"][name] = summaries
     return result
 
