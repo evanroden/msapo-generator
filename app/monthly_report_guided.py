@@ -27,6 +27,15 @@ MONTHLY_EDIT_KEYS = MONTHLY_BLOCKS | {"equipment_issues", "utility_analysis", "c
 STEPS = ("1 · Report", "2 · This month’s work", "3 · Site information", "4 · Review & download")
 
 
+def _retain_reviewed_workflows(draft, assets):
+    """After a successful save, reviewed outage diagrams become contract defaults."""
+    try:
+        from app.monthly_report_workflow_standards import publish_reviewed_workflows
+        publish_reviewed_workflows(draft, assets)
+    except (ValueError, OSError) as exc:
+        st.warning("The report was saved, but its outage procedure defaults were not changed: " + str(exc))
+
+
 def _same_recoverable_draft(left, right):
     """Output equality alone does not mean a private upload intent was saved."""
     return (left.fingerprint == right.fingerprint
@@ -1685,6 +1694,8 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             from app.monthly_report_capacity import resolve_capacity
             from app.monthly_report_workflow_standards import apply_defaults as apply_workflow_defaults
             draft = apply_workflow_defaults(resolve_capacity(draft), assets)
+            from app.monthly_report_capital_master import apply_capital_defaults
+            draft = apply_capital_defaults(draft)
             from app.monthly_report_org_chart_defaults import apply_defaults as apply_chart_defaults
             draft = apply_chart_defaults(draft, assets)
         st.session_state[draft_key] = draft
@@ -2038,6 +2049,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             else:
                 st.session_state[prefix + "_revision"] = saved.revision
                 st.session_state[draft_key] = saved.draft
+                _retain_reviewed_workflows(saved.draft, assets)
                 if recovery_available:
                     try:
                         st.session_state[prefix + "_active_generation"] = active_work.discard(
@@ -2354,6 +2366,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                                               pending_proposals=pending_proposals)
                 st.session_state[prefix + "_revision"] = saved.revision
                 st.session_state[draft_key] = saved.draft
+                _retain_reviewed_workflows(saved.draft, assets)
                 if recovery_available:
                     try:
                         st.session_state[prefix + "_active_generation"] = active_work.discard(
@@ -2393,6 +2406,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                             pending_proposals=pending_proposals)
                         st.session_state[prefix + "_revision"] = saved.revision
                         st.session_state[draft_key] = saved.draft
+                        _retain_reviewed_workflows(saved.draft, assets)
                         record_shared_save(prefix, package, saved=saved)
                     except (ValueError, OSError) as exc:
                         record_shared_save(prefix, package, error=str(exc))
