@@ -2,10 +2,13 @@
 caps raised/configurable with compress-and-use for JSON, preview
 downsample instead of refusal, coverage counts compressed files.
 """
-import importlib
 import json
+import os
 import random
+import subprocess
+import sys
 from io import BytesIO
+from pathlib import Path
 
 import pymupdf as fitz
 import pytest
@@ -122,26 +125,28 @@ def test_json_decompression_is_bounded(data_dir, monkeypatch):
         library._read_with_bytes(path)
 
 
-def test_json_and_docx_caps_are_env_configurable(monkeypatch):
-    monkeypatch.setenv("MSAPO_MAX_JSON_MB", "32")
-    monkeypatch.setenv("MSAPO_MAX_DOCX_MB", "300")
-    monkeypatch.setenv("MSAPO_MAX_DOCX_EXPANDED_MB", "600")
-    monkeypatch.setenv("MSAPO_MAX_DOCX_MEMBER_MB", "150")
-    lib = importlib.reload(library)
-    imp = importlib.import_module("app.monthly_report_import")
-    imp = importlib.reload(imp)
-    try:
-        assert lib.MAX_JSON_BYTES == 32 * 1024 * 1024
-        assert imp.MAX_DOCX_BYTES == 300 * 1024 * 1024
-        assert imp.MAX_EXPANDED_BYTES == 600 * 1024 * 1024
-        assert imp.MAX_MEMBER_BYTES == 150 * 1024 * 1024
-    finally:
-        monkeypatch.delenv("MSAPO_MAX_JSON_MB")
-        monkeypatch.delenv("MSAPO_MAX_DOCX_MB")
-        monkeypatch.delenv("MSAPO_MAX_DOCX_EXPANDED_MB")
-        monkeypatch.delenv("MSAPO_MAX_DOCX_MEMBER_MB")
-        importlib.reload(library)
-        importlib.reload(imp)
+def test_json_and_docx_caps_are_env_configurable():
+    # Reloading these shared modules in the pytest process replaces exception
+    # classes already imported by other tests. Check fresh imports separately.
+    environment = dict(os.environ)
+    environment.update({
+        "MSAPO_MAX_JSON_MB": "32",
+        "MSAPO_MAX_DOCX_MB": "300",
+        "MSAPO_MAX_DOCX_EXPANDED_MB": "600",
+        "MSAPO_MAX_DOCX_MEMBER_MB": "150",
+    })
+    code = """
+from app import monthly_report_import as imp, monthly_report_library as lib
+assert lib.MAX_JSON_BYTES == 32 * 1024 * 1024
+assert imp.MAX_DOCX_BYTES == 300 * 1024 * 1024
+assert imp.MAX_EXPANDED_BYTES == 600 * 1024 * 1024
+assert imp.MAX_MEMBER_BYTES == 150 * 1024 * 1024
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1],
+        env=environment, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_docx_defaults_raised():
