@@ -164,7 +164,8 @@ def _starting_import_fixture(directory, *, monthly_photos=12, photo_size=(4800, 
     """Media-heavy synthetic starting report for the #462 import stage.
 
     Standing content (contact table, org chart, two outage workflow
-    diagrams) populates the new report; monthly activity text and progress
+    diagrams with explicit business-hours and after-hours captions)
+    populates the new report; monthly activity text and progress
     photos are recorded as not carried over under the hard rule. All
     records invented; no client artwork or data.
     """
@@ -181,7 +182,7 @@ def _starting_import_fixture(directory, *, monthly_photos=12, photo_size=(4800, 
         for cell, value in zip(row.cells, values):
             cell.text = value
     document.add_picture(BytesIO(_starting_import_photo(9101, photo_size)), width=_Inches(5))
-    for caption, seed in (("Outage (Shut-Down) Plan", 9102), ("Critical Events Protocol", 9103)):
+    for caption, seed in (("Outage (Shut-Down) Plan", 9102), ("After-Hours Critical Events Protocol", 9103)):
         paragraph = document.add_paragraph(caption)
         paragraph.add_run().add_picture(BytesIO(_starting_import_photo(seed, photo_size)), width=_Inches(5))
     document.add_heading('2 Monthly Activity Summary', 1)
