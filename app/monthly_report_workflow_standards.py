@@ -227,6 +227,75 @@ def save_standard(draft, block, assets, *, expected_revision, expected_fingerpri
                     expected_revision=expected_revision, actor=draft.prepared_by, confirmed=confirmed)
 
 
+def persist_reference_workflows(draft, assets, *, source_sha):
+    """Publish an accepted reference report's reviewed workflow diagrams.
+
+    Call only at the accepted reference-import boundary, on the original
+    imported draft. A diagram is published only when its pictures are
+    already reviewed and bound to this exact source; pending pictures keep
+    their review state and are skipped, never published unreviewed.
+    Returns the workflow keys published.
+    """
+    return _publish_reviewed_workflows(draft, assets, source_sha=source_sha)
+
+
+def publish_reviewed_workflows(draft, assets):
+    """Retain this report's reviewed workflow diagrams as contract defaults.
+
+    Called after a successful report save: a diagram whose pictures the
+    operator has reviewed becomes the contract standard without a second
+    approval, mirroring reference-import capital persistence. Pending
+    pictures are skipped with their review state intact; unchanged
+    standards are not rewritten. Returns the workflow keys published.
+    """
+    return _publish_reviewed_workflows(draft, assets, source_sha=None)
+
+
+def _publish_reviewed_workflows(draft, assets, *, source_sha):
+    if draft.synthetic:
+        return ()
+    if source_sha is not None and (not isinstance(source_sha, str)
+                                   or not re.fullmatch(r"[0-9a-f]{64}", source_sha)):
+        raise ValueError("Workflow diagrams must belong to the accepted reference source.")
+    published = []
+    failure = None
+    for key in WORKFLOW_KEYS:
+        block = next((b for b in draft.blocks if b.key == key), None)
+        if block is None or block.source == "Omit" or not block.asset_hashes:
+            continue
+        if not any(
+            section.included
+            and section.key not in draft.omitted_sections
+            and section.key not in draft.profile.excluded_sections
+            and any(part.key == key for part in section.blocks)
+            for section in draft.sections
+        ):
+            continue
+        if source_sha is not None:
+            contexts = {ref for index in range(len(block.asset_hashes))
+                        for ref in asset_context(block, index)}
+            bound = any(ref.startswith("docx:" + source_sha + ":") for ref in contexts) or any(
+                ref.startswith("docx:" + source_sha + ":") for ref in block.references)
+            if not bound:
+                raise ValueError("Workflow diagrams must belong to the accepted reference source.")
+        checked = refresh_asset_source_context(block, draft.sources)
+        if not _eligible(checked):
+            continue  # Unreviewed pictures keep their pending state.
+        if not source_pages_allowed(checked, draft.sources, draft.profile):
+            failure = ValueError("Select and review every procedure source page and its selected-site scope before saving a contract default.")
+            continue
+        prepared = {ref: (assets[ref] if ref in assets else library.read_asset(
+            draft.profile.contract, draft.profile.key, ref)) for ref in checked.asset_hashes}
+        current = load_standards(draft.profile.contract)
+        _publish(draft.profile.contract, checked, prepared,
+                 origin_profile=draft.profile.key, origin_fingerprint=checked.fingerprint,
+                 expected_revision=current.revision, actor=draft.prepared_by, confirmed=True)
+        published.append(key)
+    if failure is not None:
+        raise failure
+    return tuple(published)
+
+
 def legacy_candidate(contract, key):
     """Only expose a legacy procedure whose recorded origin matches this contract."""
     return next((item for item in load_standards().workflows

@@ -374,6 +374,19 @@ def persist_reference_capital(draft, *, source_sha, expected_revision):
         actor=draft.prepared_by, confirmed=True)
 
 
+def _table_shape(table):
+    """Classify a Section 9 source table by its heading roles."""
+    from app.monthly_report_start_import import end_of_life_table
+    if end_of_life_table(table):
+        return "end_of_life"
+    roles = {re.sub(r"[^a-z0-9]", "", re.sub(r"\s+\(\d+\)$", "", str(column)).casefold())
+             for column in table.columns}
+    if (roles & _NATIVE_ROLES["facility"] and roles & _NATIVE_ROLES["priority"]
+            and roles & _NATIVE_ROLES["recommendation"]):
+        return "items"
+    return "other"
+
+
 def _reference_native_draft(draft, block):
     """Expose one untouched Starting Report table to the native master reader.
 
@@ -382,11 +395,29 @@ def _reference_native_draft(draft, block):
     Capital master reader validates its input through block rows and matching
     BlockSpec columns, so this creates an in-memory adapter only when one
     exact verified DOCX table is present. Ambiguous/mixed tables remain
-    ineligible for automatic standing data.
+    ineligible for automatic standing data. A covered-asset (end-of-life)
+    table beside the items table is its own standing block: it stays in
+    the report and never blocks or enters the capital master.
     """
-    if block.rows or len(block.extra_tables) != 1:
+    if block.rows:
+        others = [table for table in block.extra_tables if _table_shape(table) != "end_of_life"]
+        if others:
+            return draft, block
+        if not block.extra_tables:
+            return draft, block
+        covered_refs = {table.reference for table in block.extra_tables}
+        adapted = replace(block, extra_tables=(), references=tuple(
+            ref for ref in block.references if ref not in covered_refs))
+        return replace(
+            draft,
+            blocks=tuple(adapted if item.key == "capital_renewal" else item
+                         for item in draft.blocks),
+        ), adapted
+    items_tables = [table for table in block.extra_tables if _table_shape(table) == "items"]
+    if len(items_tables) != 1 or any(
+            _table_shape(table) == "other" for table in block.extra_tables):
         return draft, block
-    table = block.extra_tables[0]
+    table = items_tables[0]
     if (not table.rows or not table.columns or table.reference not in block.references
             or any(not isinstance(value, str) for value in table.columns)):
         return draft, block
