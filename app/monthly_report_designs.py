@@ -239,7 +239,7 @@ def master_section_order(profile):
     if source is None:
         return ()
     order = _inspection_order(inspect_docx(source))
-    library._atomic_write(metadata, library._json({"schema": 1, "hash": digest, "section_order": order}))
+    library._atomic_write(metadata, library._store_json_bytes({"schema": 1, "hash": digest, "section_order": order}))
     return order
 
 
@@ -315,15 +315,15 @@ def install_master(source: Path, *, actor, expected_revision, companion_pdf=None
                 store_file(directory / "working" / (working_hash + ".docx"), working)
             if companion_pdf is not None:
                 store_file(directory / (paired["companion_sha256"] + ".pdf"), Path(companion_pdf))
-            library._atomic_write(directory / "metadata" / (digest + ".json"), library._json(
+            library._atomic_write(directory / "metadata" / (digest + ".json"), library._store_json_bytes(
                 {"schema": 1, "hash": digest, "source_sha256": inspection.sha256,
                  "section_order": _inspection_order(inspection),
                  "working_sha256": working_hash or None,
                  "compatibility_transformations": list(transformations), **paired}))
             value = {"schema": 1, "revision": current["revision"] + 1, "default": digest,
                      "history": [*current.get("history", []), {"hash": digest, "actor": actor, "at": library._now()}]}
-            library._atomic_write(directory / "history" / f'{value["revision"]:08d}.json', library._json(value))
-            library._atomic_write(directory / "manifest.json", library._json(value))
+            library._atomic_write(directory / "history" / f'{value["revision"]:08d}.json', library._store_json_bytes(value))
+            library._atomic_write(directory / "manifest.json", library._store_json_bytes(value))
         return digest
 
 def install(source: Path, profile, *, actor, expected_revision, companion_pdf=None):
@@ -349,13 +349,13 @@ def install(source: Path, profile, *, actor, expected_revision, companion_pdf=No
         if companion_pdf is not None:
             store_file(directory / (paired["companion_sha256"] + ".pdf"), Path(companion_pdf))
         if paired:
-            library._atomic_write(directory / "metadata" / (digest + ".json"), library._json(
+            library._atomic_write(directory / "metadata" / (digest + ".json"), library._store_json_bytes(
                 {"schema": 1, "hash": digest, "section_order": _inspection_order(inspection), **paired}))
         value = {"schema": 1, "revision": current["revision"] + 1,
                  "default": current.get("default") or digest,
                  "profiles": {**current.get("profiles", {}), profile.key: digest},
                  "history": [*current.get("history", []), {"hash": digest, "profile": profile.key,
                               "actor": actor, "at": library._now()}]}
-        library._atomic_write(directory / "history" / f'{value["revision"]:08d}.json', library._json(value))
-        library._atomic_write(directory / "manifest.json", library._json(value))
+        library._atomic_write(directory / "history" / f'{value["revision"]:08d}.json', library._store_json_bytes(value))
+        library._atomic_write(directory / "manifest.json", library._store_json_bytes(value))
     return replace(profile, template=PREFIX + digest)

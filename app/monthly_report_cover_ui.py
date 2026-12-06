@@ -179,7 +179,14 @@ def _upload_picture(block, title, prefix, assets):
     )
     if upload and st.button("Use this " + noun, key=prefix + "_use_" + block.key):
         try:
-            raw = (read_picture_upload(upload, cover_photo=True) if block.key == "cover_photo" else read_photo_upload(upload))
+            if block.key == "cover_photo":
+                raw = read_picture_upload(upload, cover_photo=True)
+            else:
+                from app.monthly_report_image_upload import read_photo_upload_detailed
+                outcome = read_photo_upload_detailed(upload)
+                if outcome.compressed:
+                    st.caption(outcome.line)
+                raw = outcome.data
             block = replace_cover_picture(block, raw, Path(upload.name).suffix, assets)
         except (ValueError, OSError) as exc:
             st.error(_picture_error(exc))

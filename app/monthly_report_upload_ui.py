@@ -666,23 +666,36 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
         source = updated_source
         if pages and page in sources.image_numbers(content):
             kind, reason = page_status(source.page_texts[page-1], unreadable=page in source.needs_vision)
-            blocked_content = kind in ("pricing", "legal", "blank", "signature")
+            from app.monthly_report_content_policy import OVERRIDABLE_PAGE_KINDS, page_include_overridden
+            overridden = page_include_overridden(source, page)
+            blocked_content = kind in ("pricing", "legal", "blank", "signature") and not overridden
             priced_caption = contains_price(caption)
             from app.monthly_report_source_scope import page_site_conflicts
             site_conflict = page_site_conflicts(source.page_texts[page-1], profile)
-            blocked = blocked_content or priced_caption or site_conflict
+            # Signature/legal/blank pages may be included deliberately
+            # (#1245): the operator ticks an explicit override naming the
+            # detected kind; pricing and wrong-site stay hard-blocked.
+            overridable = kind in OVERRIDABLE_PAGE_KINDS and not priced_caption and not site_conflict
+            override_key = p + f"_include_override_{page}"
+            override_ticked = bool(st.session_state.get(override_key)) if overridable else False
+            blocked = (blocked_content and not override_ticked) or priced_caption or site_conflict
             if site_conflict:
                 reason = "This page names a site outside this report's selected sites. Leave it out."
             elif priced_caption:
                 reason = "Remove pricing from the caption before including this page."
             (st.warning if blocked else st.caption)(reason)
+            if overridable and not overridden:
+                st.checkbox(f"I checked this page and want to include it despite: {reason}",
+                            key=override_key)
+            elif overridden:
+                st.caption("Included by your deliberate override of the page detection. Exclude the page to undo it.")
             if (blocked_content or site_conflict) and page in selected_pages:
-                st.error("Leave this page out. Pages with prices, legal-only, blank or signature-only content cannot be included."
+                st.error("Leave this page out. Pages with prices cannot be included; legal-only, blank or signature-only pages need the deliberate override below."
                          if blocked_content else
                          "Leave this page out. It names a site outside this report's selected sites.")
             fingerprint = page_fingerprint(source, page)
             reviews = dict(source.client_page_reviews)
-            st.caption("Include confirms that you checked this page and caption: relevant work, no prices, and no legal-only, blank or signature-only content. That review is kept until the page or caption changes.")
+            st.caption("Include confirms that you checked this page and caption: relevant work and no prices. Legal-only, blank or signature-only pages are included only with the deliberate override above. That review is kept until the page or caption changes.")
             left = _undecided_pages(content, source)
             checked = sum(page_allowed(source, n, profile=profile) for n in source.selected_pages if n in sources.image_numbers(content))
             st.caption(f"{checked} pages ready to include · {len(left)} pages still need a decision")
@@ -712,10 +725,17 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                     chosen.add(page)
                     reviews[page] = fingerprint
                     exclusions.pop(page, None)
+                    if overridable:
+                        overrides = dict(source.client_page_include_overrides)
+                        overrides[page] = fingerprint
+                        source = replace(source, client_page_include_overrides=tuple(sorted(overrides.items())))
                 elif action == "omit":
                     chosen.discard(page)
                     reviews.pop(page, None)
                     exclusions[page] = page_fingerprint(source, page)
+                    overrides = dict(source.client_page_include_overrides)
+                    if overrides.pop(page, None) is not None:
+                        source = replace(source, client_page_include_overrides=tuple(sorted(overrides.items())))
                 source = replace(source, selected_pages=tuple(sorted(chosen)),
                                  client_page_reviews=tuple(sorted(reviews.items())),
                                  client_page_exclusions=tuple(sorted(exclusions.items())))
@@ -1096,7 +1116,12 @@ def _included_page_controls(source, page, prefix, field, blocks, preview_ok, con
     else:
         st.caption("Included in this report. Changes here do not alter the original file.")
     kind, reason = page_status(source.page_texts[page - 1], unreadable=page in source.needs_vision)
-    blocked = kind in ("pricing", "legal", "blank", "signature") or contains_price(caption) or site_conflict
+    from app.monthly_report_content_policy import page_include_overridden
+    # A page included through a deliberate override (#1245) stays
+    # manageable; without one, detected kinds remain blocked here too.
+    blocked = ((kind in ("pricing", "legal", "blank", "signature")
+                and not page_include_overridden(source, page))
+               or contains_price(caption) or site_conflict)
     if blocked:
         st.warning("This page names a site outside this report's selected sites. Leave it out."
                    if site_conflict else
@@ -1301,8 +1326,10 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
             if page_asset_index(block, source.id, page) is not None:
                 caption = included_page_caption(block, source, page)
                 kind, _ = page_status(source.page_texts[page - 1], unreadable=page in source.needs_vision)
+                from app.monthly_report_content_policy import page_include_overridden
                 from app.monthly_report_source_scope import page_site_conflicts
-                blocked = (kind in ("pricing", "legal", "blank", "signature")
+                blocked = ((kind in ("pricing", "legal", "blank", "signature")
+                            and not page_include_overridden(source, page))
                            or contains_price(caption)
                            or page_site_conflicts(source.page_texts[page - 1], profile))
                 stamp = _signature((scope, block.fingerprint, source.fingerprint, page))[:16]
@@ -1321,15 +1348,27 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
             captions[page] = caption
             source = replace(source, captions=tuple(sorted(captions.items())))
         kind, reason = page_status(source.page_texts[page - 1], unreadable=page in source.needs_vision)
+        from app.monthly_report_content_policy import OVERRIDABLE_PAGE_KINDS, page_include_overridden
         from app.monthly_report_source_scope import page_site_conflicts
         site_conflict = page_site_conflicts(source.page_texts[page - 1], profile)
-        blocked = kind in ("pricing", "legal", "blank", "signature") or contains_price(caption) or site_conflict
+        overridden = page_include_overridden(source, page)
+        overridable = kind in OVERRIDABLE_PAGE_KINDS and not contains_price(caption) and not site_conflict
+        override_key = p + f"_include_override_{page}"
+        override_ticked = bool(st.session_state.get(override_key)) if overridable else False
+        blocked = ((kind in ("pricing", "legal", "blank", "signature") and not overridden
+                    and not override_ticked)
+                   or contains_price(caption) or site_conflict)
         if site_conflict:
             reason = "This page names a site outside this report's selected sites. Leave it out."
         elif contains_price(caption):
             reason = "Remove pricing from the caption before including this page."
         (st.warning if blocked else st.caption)(reason)
-        st.caption("Include confirms that you checked this page and caption: relevant work, no prices, and no legal-only, blank or signature-only content.")
+        if overridable and not overridden:
+            st.checkbox(f"I checked this page and want to include it despite: {reason}",
+                        key=override_key)
+        elif overridden:
+            st.caption("Included by your deliberate override of the page detection. Exclude the page to undo it.")
+        st.caption("Include confirms that you checked this page and caption: relevant work and no prices. Legal-only, blank or signature-only pages are included only with the deliberate override above.")
         if section_omitted:
             st.caption("This section is left out. Restore its retained content before adding pages.")
         if len(image_pages) > 1:
@@ -1347,17 +1386,22 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
                 source = replace(source, captions=tuple(sorted({**dict(source.captions), page: caption}.items())))
             selected = set(source.selected_pages)
             reviews, exclusions = dict(source.client_page_reviews), dict(source.client_page_exclusions)
+            overrides = dict(source.client_page_include_overrides)
             if action == "keep":
                 selected.add(page)
                 reviews[page] = page_fingerprint(source, page)
                 exclusions.pop(page, None)
+                if overridable:
+                    overrides[page] = page_fingerprint(source, page)
             else:
                 selected.discard(page)
                 reviews.pop(page, None)
                 exclusions[page] = page_fingerprint(source, page)
+                overrides.pop(page, None)
             source = replace(source, selected_pages=tuple(sorted(selected)),
                              client_page_reviews=tuple(sorted(reviews.items())),
-                             client_page_exclusions=tuple(sorted(exclusions.items())))
+                             client_page_exclusions=tuple(sorted(exclusions.items())),
+                             client_page_include_overrides=tuple(sorted(overrides.items())))
             if auto_include:
                 # Track actual Include clicks in the current review sequence.
                 # A page removed from the report may still be selected in its

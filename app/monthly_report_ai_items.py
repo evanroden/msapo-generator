@@ -65,10 +65,10 @@ def claim(profile, period, key):
         token = uuid4().hex
         # Persist receipt before the budget charge. A write failure must never
         # launch a paid call or silently steal another session's pending work.
-        library._atomic_write(path, library._json({
+        library._atomic_write(path, library._store_json_bytes({
             "schema": 1, "status": "pending", "token": token, "started": time.time()
         }))
-        library._atomic_write(budget_path, library._json({
+        library._atomic_write(budget_path, library._store_json_bytes({
             "schema": 1, "calls": budget["calls"] + 1
         }))
         return "claimed", token
@@ -82,7 +82,7 @@ def accept(profile, period, key, token, value):
         if not token or record.get("token") != token or record.get("status") != "pending":
             return False
         ai.save_cache(profile, "extraction", key, value)
-        library._atomic_write(path, library._json({
+        library._atomic_write(path, library._store_json_bytes({
             "schema": 1, "status": "accepted", "token": token,
             "started": record["started"]
         }))
@@ -96,7 +96,7 @@ def fail(profile, period, key, token):
         record = _receipt(path)
         if not token or record.get("token") != token or record.get("status") != "pending":
             return False
-        library._atomic_write(path, library._json({
+        library._atomic_write(path, library._store_json_bytes({
             "schema": 1, "status": "failed", "token": token,
             "started": record["started"]
         }))

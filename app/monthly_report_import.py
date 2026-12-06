@@ -39,9 +39,11 @@ from app.monthly_report_model import (
     profile_sections,
 )
 
-MAX_DOCX_BYTES = 128 * 1024 * 1024
-MAX_EXPANDED_BYTES = 256 * 1024 * 1024
-MAX_MEMBER_BYTES = 64 * 1024 * 1024
+from app.monthly_report_size_limits import limit_bytes as _limit_bytes
+
+MAX_DOCX_BYTES = _limit_bytes("MSAPO_MAX_DOCX_MB", 256)
+MAX_EXPANDED_BYTES = _limit_bytes("MSAPO_MAX_DOCX_EXPANDED_MB", 512)
+MAX_MEMBER_BYTES = _limit_bytes("MSAPO_MAX_DOCX_MEMBER_MB", 128)
 MAX_XML_BYTES = 32 * 1024 * 1024
 MAX_XML_TOTAL = 64 * 1024 * 1024
 MAX_ITEMS = 6000

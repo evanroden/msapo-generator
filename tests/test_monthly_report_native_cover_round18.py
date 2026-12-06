@@ -1,7 +1,8 @@
 """Round 18 native cover package controls and combined branded PDF geometry.
 
 The package checks intentionally make no claim about physical baselines in a
-wrapped textbox. The held layout repair needs a separate measured regression.
+wrapped textbox; the measured baseline regression lives in
+test_monthly_report_cover_title_fit.py.
 """
 from dataclasses import replace
 from io import BytesIO

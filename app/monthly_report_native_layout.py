@@ -1046,7 +1046,488 @@ def _table(element, columns, rows, *, physical_indices=(), continuation=False, k
                     Paragraph(node, None).paragraph_format.keep_with_next = index < len(band_output) - 1
 
 
-def _cover(element, draft, *, preserve_issue_date=False):
+_MC_CHOICE = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Choice"
+_MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
+_MC_ALTERNATE = "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent"
+
+
+def _theme_latin_fonts(document):
+    """Major/minor latin typefaces from the package theme, or None."""
+    try:
+        for part in document.part.package.parts:
+            if str(part.partname) == "/word/theme/theme1.xml":
+                scheme = part.element.find(".//" + qn("a:fontScheme"))
+                fonts = {}
+                for key, tag in (("major", "a:majorFont"), ("minor", "a:minorFont")):
+                    latin = scheme.find(f"{qn(tag)}/{qn('a:latin')}") if scheme is not None else None
+                    fonts[key] = latin.get("typeface") if latin is not None else None
+                return fonts
+    except (AttributeError, TypeError, ValueError):
+        pass
+    return None
+
+
+def _paragraph_style_id(paragraph, styles):
+    """Explicit paragraph style, else the default paragraph style."""
+    props = paragraph.find(qn("w:pPr"))
+    style = props.find(qn("w:pStyle")) if props is not None else None
+    if style is not None:
+        return style.get(qn("w:val"))
+    if styles is not None:
+        for node in styles.findall(qn("w:style")):
+            if node.get(qn("w:type")) == "paragraph" and node.get(qn("w:default")) in ("1", "true", "on"):
+                return node.get(qn("w:styleId"))
+    return None
+
+
+def _style_chain(styles, style_id):
+    """Style elements for a style and its basedOn ancestors, nearest first."""
+    result, seen = [], set()
+    while style_id and style_id not in seen and styles is not None:
+        seen.add(style_id)
+        style = next((node for node in styles.findall(qn("w:style"))
+                      if node.get(qn("w:styleId")) == style_id), None)
+        if style is None:
+            break
+        result.append(style)
+        based = style.find(qn("w:basedOn"))
+        style_id = based.get(qn("w:val")) if based is not None else None
+    return result
+
+
+def _style_chain_rprs(styles, style_id):
+    """rPr elements for a style and its basedOn ancestors, nearest first."""
+    return [props for style in _style_chain(styles, style_id)
+            if (props := style.find(qn("w:rPr"))) is not None]
+
+
+def _effective_spacing(paragraph, styles):
+    """Paragraph spacing attributes resolved through style inheritance."""
+    chain = []
+    props = paragraph.find(qn("w:pPr"))
+    direct = props.find(qn("w:spacing")) if props is not None else None
+    if direct is not None:
+        chain.append(direct)
+    for style in _style_chain(styles, _paragraph_style_id(paragraph, styles)):
+        style_props = style.find(qn("w:pPr"))
+        spacing = style_props.find(qn("w:spacing")) if style_props is not None else None
+        if spacing is not None:
+            chain.append(spacing)
+    if styles is not None:
+        defaults = styles.find(f"{qn('w:docDefaults')}/{qn('w:pPrDefault')}/{qn('w:pPr')}")
+        spacing = defaults.find(qn("w:spacing")) if defaults is not None else None
+        if spacing is not None:
+            chain.append(spacing)
+    resolved = {}
+    for name in ("before", "after", "line", "lineRule", "beforeAutospacing", "afterAutospacing"):
+        for spacing in chain:
+            value = spacing.get(qn("w:" + name))
+            if value is not None:
+                resolved[name] = value
+                break
+    return resolved
+
+
+def _run_metrics(paragraph, run, styles, theme_fonts):
+    """Effective typography of a run, or None when it cannot be established.
+
+    Resolution follows Word inheritance: direct run properties, character
+    style, paragraph style chain, then document defaults. A size or family
+    that no level supplies makes the run unmeasurable.
+    """
+    chain = []
+    direct = run.find(qn("w:rPr"))
+    if direct is not None:
+        chain.append(direct)
+    char_style = direct.find(qn("w:rStyle")) if direct is not None else None
+    if char_style is not None:
+        chain.extend(_style_chain_rprs(styles, char_style.get(qn("w:val"))))
+    para_style_id = _paragraph_style_id(paragraph, styles)
+    if para_style_id is not None:
+        chain.extend(_style_chain_rprs(styles, para_style_id))
+    if styles is not None:
+        defaults = styles.find(f"{qn('w:docDefaults')}/{qn('w:rPrDefault')}/{qn('w:rPr')}")
+        if defaults is not None:
+            chain.append(defaults)
+
+    def first(tag):
+        for props in chain:
+            node = props.find(qn(tag))
+            if node is not None:
+                return node
+        return None
+
+    def flag(tag):
+        node = first(tag)
+        return node is not None and node.get(qn("w:val"), "1") not in ("0", "false", "off")
+
+    size_node = first("w:sz")
+    try:
+        size_hp = int(size_node.get(qn("w:val"))) if size_node is not None else None
+    except (TypeError, ValueError):
+        size_hp = None
+    family = None
+    fonts = first("w:rFonts")
+    if fonts is not None:
+        for attr in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
+            if fonts.get(qn(attr)):
+                family = fonts.get(qn(attr))
+                break
+        if family is None and theme_fonts:
+            for attr in ("w:asciiTheme", "w:hAnsiTheme"):
+                theme = fonts.get(qn(attr), "")
+                if theme.startswith("major"):
+                    family = theme_fonts.get("major")
+                elif theme.startswith("minor"):
+                    family = theme_fonts.get("minor")
+                if family:
+                    break
+    if size_hp is None or size_hp <= 0 or not family or flag("w:vanish"):
+        return None
+    spacing_node = first("w:spacing")
+    try:
+        spacing_pt = int(spacing_node.get(qn("w:val"), "0")) / 20 if spacing_node is not None else 0.0
+    except (TypeError, ValueError):
+        spacing_pt = 0.0
+    scale_node = first("w:w")
+    try:
+        scale_pct = float(scale_node.get(qn("w:val"), "100")) if scale_node is not None else 100.0
+    except (TypeError, ValueError):
+        scale_pct = 100.0
+    return {"size_hp": size_hp, "family": family, "bold": flag("w:b"),
+            "italic": flag("w:i"), "spacing_pt": spacing_pt,
+            "scale_pct": scale_pct, "caps": flag("w:caps") or flag("w:smallCaps")}
+
+
+def _char_widths(text, metrics, size_pt):
+    """Per-character advances (kerning preserved via prefix differences)."""
+    from app.monthly_report_text_measure import text_width_pt
+    display = text.upper() if metrics["caps"] else text
+    widths, previous = [], 0.0
+    for index in range(len(display)):
+        total = text_width_pt(display[:index + 1], metrics["family"], size_pt,
+                              metrics["bold"], metrics["italic"],
+                              spacing_pt=metrics["spacing_pt"],
+                              scale_pct=metrics["scale_pct"])
+        if total is None:
+            return None
+        widths.append(max(0.0, total - previous))
+        previous = total
+    return widths
+
+
+def _dxa(node, attr, default):
+    try:
+        return int(node.get(qn(attr), str(default))) if node is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _available_widths(paragraph):
+    """(first-line, rest) text widths in points for a paragraph, or None.
+
+    Geometry is read from the paragraph's own container: a text box frame, a
+    table cell, or the governing section's page and margins. Anything not
+    established from the package returns None so the caller falls back.
+    """
+    props = paragraph.find(qn("w:pPr"))
+    ind = props.find(qn("w:ind")) if props is not None else None
+    if ind is not None and any(ind.get(qn("w:" + name)) is not None for name in
+                               ("leftChars", "rightChars", "firstLineChars", "hangingChars")):
+        return None
+    left = _dxa(ind, "w:left", _dxa(ind, "w:start", 0))
+    right = _dxa(ind, "w:right", _dxa(ind, "w:end", 0))
+    first_line = _dxa(ind, "w:firstLine", 0)
+    hanging = _dxa(ind, "w:hanging", 0)
+
+    width_pt = None
+    textbox = next((node for node in paragraph.iterancestors()
+                    if node.tag == qn("w:txbxContent")), None)
+    if textbox is not None:
+        frame = next((node for node in textbox.iterancestors()
+                      if node.tag in (qn("wp:anchor"), qn("wp:inline"))), None)
+        extent = frame.find(qn("wp:extent")) if frame is not None else None
+        body_pr = next((node for node in (frame.iter() if frame is not None else ())
+                        if node.tag in ("{http://schemas.microsoft.com/office/word/2010/wordprocessingShape}bodyPr", qn("a:bodyPr"))), None)
+        if extent is None:
+            alternate = next((node for node in textbox.iterancestors()
+                              if node.tag == _MC_ALTERNATE), None)
+            extent = alternate.find(f".//{qn('wp:extent')}") if alternate is not None else None
+            body_pr = next((node for node in (alternate.iter() if alternate is not None else ())
+                            if node.tag in ("{http://schemas.microsoft.com/office/word/2010/wordprocessingShape}bodyPr", qn("a:bodyPr"))), None)
+        if extent is not None:
+            # Group-scaled frames need their transform proved before the
+            # outer extent can stand in for the text width.
+            for group in (frame.iter(qn("a:grpSpPr")) if frame is not None else ()):
+                transform = group.find(qn("a:xfrm"))
+                ext = transform.find(qn("a:ext")) if transform is not None else None
+                child_ext = transform.find(qn("a:chExt")) if transform is not None else None
+                if ext is not None and child_ext is not None and (
+                        ext.get("cx") != child_ext.get("cx")
+                        or ext.get("cy") != child_ext.get("cy")):
+                    return None
+            try:
+                width_pt = int(extent.get("cx", "0")) / 12700
+            except (TypeError, ValueError):
+                return None
+            inset_left = int(body_pr.get("lIns", "91440")) / 12700 if body_pr is not None else 7.2
+            inset_right = int(body_pr.get("rIns", "91440")) / 12700 if body_pr is not None else 7.2
+            width_pt -= inset_left + inset_right
+        else:
+            shape = next((node for node in textbox.iterancestors()
+                          if node.tag == "{urn:schemas-microsoft-com:vml}shape"), None)
+            style = shape.get("style", "") if shape is not None else ""
+            match = re.search(r"(?:^|;)\s*width\s*:\s*(\d+(?:\.\d*)?|\.\d+)(pt|in|cm|mm|px)\s*(?=;|$)", style)
+            if match is None:
+                return None
+            width_pt = float(match[1]) * {"pt": 1, "in": 72, "cm": 72 / 2.54,
+                                          "mm": 72 / 25.4, "px": .75}[match[2]] - 14.4
+    else:
+        cell = next((node for node in paragraph.iterancestors()
+                     if node.tag == qn("w:tc")), None)
+        if cell is not None:
+            cell_props = cell.find(qn("w:tcPr"))
+            cell_width = cell_props.find(qn("w:tcW")) if cell_props is not None else None
+            if cell_width is not None and cell_width.get(qn("w:type"), "dxa") == "dxa":
+                width_pt = _dxa(cell_width, "w:w", 0) / 20
+            else:
+                table = next((node for node in cell.iterancestors()
+                              if node.tag == qn("w:tbl")), None)
+                grid = table.find(qn("w:tblGrid")) if table is not None else None
+                row = cell.getparent()
+                if grid is None or row is None:
+                    return None
+                index = _dxa(row.find(f"{qn('w:trPr')}/{qn('w:gridBefore')}"), "w:val", 0)
+                for sibling in row.findall(qn("w:tc")):
+                    if sibling is cell:
+                        break
+                    index += _dxa(sibling.find(f"{qn('w:tcPr')}/{qn('w:gridSpan')}"), "w:val", 1)
+                span = _dxa(cell_props.find(qn("w:gridSpan")) if cell_props is not None else None,
+                            "w:val", 1)
+                columns = [_dxa(col, "w:w", 0) for col in grid.findall(qn("w:gridCol"))]
+                if index + span > len(columns):
+                    return None
+                width_pt = sum(columns[index:index + span]) / 20
+            margins = cell_props.find(qn("w:tcMar")) if cell_props is not None else None
+            if margins is None:
+                table = next((node for node in cell.iterancestors()
+                              if node.tag == qn("w:tbl")), None)
+                margins = table.find(f"{qn('w:tblPr')}/{qn('w:tblCellMar')}") if table is not None else None
+            for side in ("w:left", "w:right"):
+                margin = margins.find(qn(side)) if margins is not None else None
+                width_pt -= (_dxa(margin, "w:w", 108) if margin is not None else 108) / 20
+        else:
+            body = next((node for node in paragraph.iterancestors()
+                         if node.tag == qn("w:body")), None)
+            if body is None:
+                return None
+            top = paragraph
+            while top.getparent() is not None and top.getparent() is not body:
+                top = top.getparent()
+            section = None
+            children = list(body)
+            for child in children[children.index(top):]:
+                if child.tag == qn("w:sectPr"):
+                    section = child
+                    break
+                section = child.find(f"{qn('w:pPr')}/{qn('w:sectPr')}")
+                if section is not None:
+                    break
+            if section is None:
+                section = body.find(qn("w:sectPr"))
+            page = section.find(qn("w:pgSz")) if section is not None else None
+            margins = section.find(qn("w:pgMar")) if section is not None else None
+            width_pt = (_dxa(page, "w:w", 12240) - _dxa(margins, "w:left", 1440)
+                        - _dxa(margins, "w:right", 1440) - _dxa(margins, "w:gutter", 0)) / 20
+            columns = section.find(qn("w:cols")) if section is not None else None
+            count = _dxa(columns, "w:num", 1)
+            if count > 1:
+                column_nodes = columns.findall(qn("w:col")) if columns is not None else []
+                if column_nodes and columns.get(qn("w:equalWidth"), "1") in ("0", "false", "off"):
+                    width_pt = _dxa(column_nodes[0], "w:w", 0) / 20
+                else:
+                    width_pt = (width_pt - (count - 1) * _dxa(columns, "w:space", 720) / 20) / count
+    if width_pt is None or width_pt <= 0:
+        return None
+    rest = width_pt - (left + right) / 20
+    # Hanging and first-line indents are mutually exclusive; hanging wins.
+    first = rest + hanging / 20 if hanging else rest - first_line / 20
+    if first <= 0 or rest <= 0:
+        return None
+    return first, rest
+
+
+def _branch_groups(paragraph):
+    """Text nodes grouped by markup-compatibility branch, as _set_text sees them."""
+    groups = {}
+    for node in paragraph.iter(qn("w:t")):
+        nearest = next((ancestor for ancestor in node.iterancestors()
+                        if ancestor.tag == qn("w:p")), None)
+        if nearest is not paragraph:
+            continue
+        branch = next((ancestor for ancestor in node.iterancestors()
+                       if ancestor.tag in (_MC_CHOICE, _MC_FALLBACK)), None)
+        groups.setdefault(branch, []).append(node)
+    return groups
+
+
+def _source_line_budget(paragraph, styles, theme_fonts, widths):
+    """Wrapped line count of the source title at its own size, or None."""
+    from app.monthly_report_text_measure import wrapped_line_count
+    groups = _branch_groups(paragraph)
+    if not groups:
+        return None
+    branch = next((key for key in groups if key is not None and key.tag == _MC_CHOICE),
+                  next(iter(groups)))
+    text, char_widths = [], []
+    for node in groups[branch]:
+        run = next((ancestor for ancestor in node.iterancestors()
+                    if ancestor.tag == qn("w:r")), None)
+        if run is None:
+            return None
+        metrics = _run_metrics(paragraph, run, styles, theme_fonts)
+        if metrics is None:
+            return None
+        segment = node.text or ""
+        measured = _char_widths(segment, metrics, metrics["size_hp"] / 2)
+        if measured is None:
+            return None
+        text.append(segment)
+        char_widths.extend(measured)
+    joined = "".join(text)
+    if not joined.strip():
+        return None
+    return wrapped_line_count(joined, char_widths, widths[0], widths[1])
+
+
+def _legacy_title_shrink(paragraph, title):
+    """The pre-measurement character-count shrink, kept as the fallback."""
+    if len(title) > 22:
+        for run in paragraph.findall(qn("w:r")):
+            props = run.find(qn("w:rPr"))
+            if props is not None:
+                for size in props.findall(qn("w:sz")):
+                    original_size = int(size.get(qn("w:val"), "48"))
+                    size.set(qn("w:val"), str(max(22, int(original_size * min(1, 22 / len(title))))))
+
+
+def _fit_cover_title(paragraph, source_budget, title, styles, theme_fonts):
+    """Shrink a changed cover title only as much as measured glyphs require.
+
+    The chosen size is the largest half-point size whose measured wrapped
+    line count does not exceed the source title's. When the size drops,
+    paragraph spacing compensates the ascent and below-baseline deltas so the
+    title's first baseline and the following text keep their source positions.
+    Any quantity that cannot be established from the package (font metrics,
+    container width, source line budget) falls back to the legacy
+    character-count shrink instead of measuring with wrong inputs.
+    """
+    from app.monthly_report_text_measure import font_metrics, wrapped_line_count
+    widths = _available_widths(paragraph)
+    groups = _branch_groups(paragraph)
+    # Tab advances depend on tab stops, not glyph metrics; a title carrying
+    # one is not measurable here and keeps the legacy behavior.
+    if widths is None or source_budget is None or not groups or not title.strip() or "\t" in title:
+        _legacy_title_shrink(paragraph, title)
+        return
+    margin = max(0.5, 0.01 * widths[1])
+    fit_widths = (widths[0] - margin, widths[1] - margin)
+    if fit_widths[0] <= 0 or fit_widths[1] <= 0:
+        _legacy_title_shrink(paragraph, title)
+        return
+    # Explicit line breaks are author intent: the budget never drops below
+    # the number of explicit lines, so only unintended wrapping is repaired.
+    budget = max(source_budget, title.count("\n") + 1)
+    carrying = []
+    for nodes in groups.values():
+        run = next((ancestor for ancestor in nodes[0].iterancestors()
+                    if ancestor.tag == qn("w:r")), None)
+        if run is None:
+            _legacy_title_shrink(paragraph, title)
+            return
+        metrics = _run_metrics(paragraph, run, styles, theme_fonts)
+        if metrics is None:
+            _legacy_title_shrink(paragraph, title)
+            return
+        carrying.append((run, metrics))
+    factor = 1.0
+    fitted_lines = budget
+    for branch_index, (_run, metrics) in enumerate(carrying):
+        chosen = 22
+        chosen_lines = None
+        for size_hp in range(metrics["size_hp"], 21, -1):
+            char_widths = _char_widths(title, metrics, size_hp / 2)
+            if char_widths is None:
+                _legacy_title_shrink(paragraph, title)
+                return
+            lines = wrapped_line_count(title, char_widths, *fit_widths)
+            if lines <= budget:
+                chosen, chosen_lines = size_hp, lines
+                break
+            chosen_lines = lines
+        if branch_index == 0:
+            fitted_lines = chosen_lines
+        factor = min(factor, chosen / metrics["size_hp"])
+    if factor >= 1.0:
+        return
+    carrying_runs = {id(run) for run, _metrics in carrying}
+    primary_run, primary = carrying[0]
+    applied_hp = max(22, int(primary["size_hp"] * factor))
+    for run in paragraph.iter(qn("w:r")):
+        nearest = next((ancestor for ancestor in run.iterancestors()
+                        if ancestor.tag == qn("w:p")), None)
+        if nearest is not paragraph:
+            continue
+        metrics = _run_metrics(paragraph, run, styles, theme_fonts)
+        if metrics is None:
+            continue
+        if id(run) not in carrying_runs and run.find(f"{qn('w:rPr')}/{qn('w:sz')}") is None:
+            continue
+        props = run.get_or_add_rPr()
+        size = props.find(qn("w:sz"))
+        if size is None:
+            size = OxmlElement("w:sz")
+            props.append(size)
+        size.set(qn("w:val"), str(max(22, int(metrics["size_hp"] * factor))))
+    # Baseline compensation: keep the title's first baseline and the next
+    # paragraph's baseline at their source positions despite the smaller font.
+    measured = font_metrics(primary["family"], primary["bold"], primary["italic"])
+    if measured is None or applied_hp >= primary["size_hp"]:
+        return
+    ascent_em, line_em = measured
+    original_pt, applied_pt = primary["size_hp"] / 2, applied_hp / 2
+    props = paragraph.get_or_add_pPr()
+    if props.find(qn("w:contextualSpacing")) is not None:
+        return  # Same-style spacing suppression would swallow the compensation.
+    spacing = props.get_or_add_spacing()
+    effective = _effective_spacing(paragraph, styles)
+    rule = effective.get("lineRule", "auto")
+    if rule == "exact":
+        height_original = height_applied = int(effective.get("line", "0")) / 20
+    elif rule == "atLeast":
+        floor_pt = int(effective.get("line", "0")) / 20
+        height_original = max(floor_pt, line_em * original_pt)
+        height_applied = max(floor_pt, line_em * applied_pt)
+    else:
+        multiple = int(effective.get("line", "240")) / 240
+        height_original = multiple * line_em * original_pt
+        height_applied = multiple * line_em * applied_pt
+    ascent_delta = ascent_em * (original_pt - applied_pt)
+    # Following-baseline preservation across a possible line-count change:
+    # after absorbs the change in (lines * line height - ascent). A negative
+    # result cannot be expressed as paragraph spacing, so it clamps at zero
+    # and the residual shift stands.
+    after_delta = ((source_budget * height_original - ascent_em * original_pt)
+                   - (fitted_lines * height_applied - ascent_em * applied_pt))
+    if effective.get("beforeAutospacing", "0") not in ("1", "true", "on"):
+        spacing.set(qn("w:before"),
+                    str(int(effective.get("before", "0")) + round(ascent_delta * 20)))
+    if effective.get("afterAutospacing", "0") not in ("1", "true", "on"):
+        spacing.set(qn("w:after"),
+                    str(max(0, int(effective.get("after", "0")) + round(after_delta * 20))))
+
+
+def _cover(element, draft, *, preserve_issue_date=False, styles=None, theme_fonts=None):
     paragraphs = list(element.iter(qn("w:p")))
     for paragraph in paragraphs:
         # Nested paragraphs are handled separately; never flatten the outer shape.
@@ -1074,14 +1555,15 @@ def _cover(element, draft, *, preserve_issue_date=False):
               and "section" not in text.casefold()
               and "table of contents" not in text.casefold()):
             changed_title = text != draft.profile.title
+            source_budget = None
+            if changed_title:
+                widths = _available_widths(paragraph)
+                if widths is not None:
+                    source_budget = _source_line_budget(paragraph, styles, theme_fonts, widths)
             _set_text(paragraph, draft.profile.title)
-            if changed_title and len(draft.profile.title) > 22:
-                for run in paragraph.findall(qn("w:r")):
-                    props = run.find(qn("w:rPr"))
-                    if props is not None:
-                        for size in props.findall(qn("w:sz")):
-                            original_size = int(size.get(qn("w:val"), "48"))
-                            size.set(qn("w:val"), str(max(22, int(original_size * min(1, 22 / len(draft.profile.title))))))
+            if changed_title:
+                _fit_cover_title(paragraph, source_budget, draft.profile.title,
+                                 styles, theme_fonts)
         elif "INSERT IMAGE" in text.upper():
             _set_text(paragraph, "")
 
@@ -2149,7 +2631,9 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             clear_native_design_placeholders(element, cover=any(
                 item.kind == "native_layout" and item.note == "Native cover title and artwork" for item in group))
             if position <= (first_word_end or len(original)):
-                _cover(element, draft, preserve_issue_date=preserve_issue_date)
+                _cover(element, draft, preserve_issue_date=preserve_issue_date,
+                       styles=document.styles.element,
+                       theme_fonts=_theme_latin_fonts(document))
             cover_images(element, group)
             continue
         group = items[position]

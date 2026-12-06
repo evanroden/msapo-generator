@@ -54,7 +54,8 @@ class ReportImage:
 def normalize_report_image(raw: bytes, suffix: str, *, line_art: bool = False,
                            frame: tuple[float, float] = (7, 9), dpi: int = 200,
                            preserve_transparency: bool = False, cover_photo: bool = False,
-                           frame_index: int | None = None) -> ReportImage:
+                           frame_index: int | None = None,
+                           use_original: bool = False) -> ReportImage:
     """Print normalization; vision still uses the stricter OCR request budgets.
 
     Line art must stay lossless, so the JPEG-only vision encoder is unsuitable
@@ -152,7 +153,10 @@ def _normalize_report_image_source(source, size, raw, suffix, *, line_art, frame
         orientation = image.getexif().get(274, 1)
         source_target = target[::-1] if orientation in (5, 6, 7, 8) else target
         # Pillow's thumbnail applies JPEG draft decoding where available.
-        image.thumbnail(source_target, Image.Resampling.LANCZOS)
+        # An operator-chosen original (#1243) keeps its full dimensions;
+        # only the format normalization below still applies.
+        if not use_original:
+            image.thumbnail(source_target, Image.Resampling.LANCZOS)
         oriented = ImageOps.exif_transpose(image)
         if not preserve_transparency and oriented.mode == "RGB":
             # RGB photographs need neither a full RGBA copy nor an all-opaque
@@ -170,7 +174,8 @@ def _normalize_report_image_source(source, size, raw, suffix, *, line_art, frame
         output = BytesIO()
         lossless = line_art or preserve_transparency
         normalized.save(output, format="PNG" if lossless else "JPEG",
-                        **({"optimize": True} if lossless else {"quality": 82, "optimize": True}))
+                        **({"optimize": True} if lossless else
+                           {"quality": 92 if use_original else 82, "optimize": True}))
         return ReportImage(output.getvalue(), "png" if lossless else "jpg", *normalized.size)
 
 

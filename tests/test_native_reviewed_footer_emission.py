@@ -2,6 +2,8 @@
 from copy import deepcopy
 from dataclasses import replace
 from io import BytesIO
+import re
+from zipfile import ZipFile
 
 from docx import Document
 from docx.enum.section import WD_SECTION_START
@@ -191,10 +193,22 @@ def test_ordinary_word_markers_survive_reviewed_footer_replacement(tmp_path, mar
     document.save(path)
     original = path.read_bytes()
     draft = accept_footer(imported(path, normal_review=True))
-    footer = next(iter(parts(_build_native_docx(draft, path)).values()))
+    output = _build_native_docx(draft, path)
+    footer = next(iter(parts(output).values()))
     assert visible_text(footer) == CURRENT
     selected = [node for node in footer.find(qn('w:p')) if node.tag in (start.tag, end.tag)]
-    assert [(node.tag, dict(node.attrib)) for node in selected] == [(start.tag, dict(start.attrib)), (end.tag, dict(end.attrib))]
+    expected_start = dict(start.attrib)
+    if marker == 'bookmark':
+        # The name is anonymized, but marker IDs and order must survive replacement.
+        output_start = next(node for node in selected if node.tag == start.tag)
+        alias = output_start.get(qn('w:name'), '')
+        assert re.fullmatch(r'_native_bm_[1-9][0-9]*', alias)
+        expected_start[qn('w:name')] = alias
+        with ZipFile(BytesIO(output)) as package:
+            assert all(b'SyntheticFooter' not in package.read(name) for name in package.namelist())
+    assert [(node.tag, dict(node.attrib)) for node in selected] == [
+        (start.tag, expected_start), (end.tag, dict(end.attrib)),
+    ]
     assert path.read_bytes() == original
 
 
