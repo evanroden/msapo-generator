@@ -278,17 +278,14 @@ def _read_file(directory, name, maximum):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > maximum:
             raise VaultIntegrityError("Invalid private fixture file.")
-        # Chunked read: a maximum-size original is assembled without ever
-        # holding a second whole-file copy, and growth past the declared
-        # bound is refused as soon as it is observed.
-        chunks, total = [], 0
+        # Single bounded read: the whole original is assembled in one
+        # allocation (never two complete copies at once), and growth past
+        # the declared bound is refused as soon as it is observed.
         with os.fdopen(fd, "rb", closefd=False) as stream:
-            while chunk := stream.read(_CHUNK):
-                total += len(chunk)
-                if total > maximum:
-                    raise VaultIntegrityError("Private fixture exceeds its declared bound.")
-                chunks.append(chunk)
-        return b"".join(chunks)
+            data = stream.read(maximum + 1)
+        if len(data) > maximum:
+            raise VaultIntegrityError("Private fixture exceeds its declared bound.")
+        return data
     finally:
         os.close(fd)
 
