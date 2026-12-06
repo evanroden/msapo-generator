@@ -270,7 +270,7 @@ def render_cover(draft, blocks, prefix, assets, field, asset_loader):
 def _render_recovery_controls(report, revision, prefix, assets, raw, identity, cycle_key, cycle):
     """Prepare selected bytes automatically; keep the familiar explicit Use."""
     from app.monthly_report_cover_recovery import (
-        begin_cover_recovery, attempt_cover_recovery, apply_cover_recovery)
+        _cover_block, begin_cover_recovery, attempt_cover_recovery, apply_cover_recovery)
     raw_digest = sha256(raw).hexdigest() if raw is not None else None
     source = _signature((identity, raw_digest)) if raw is not None else None
     source_key = prefix + '_cover_recovery_upload'
@@ -286,9 +286,17 @@ def _render_recovery_controls(report, revision, prefix, assets, raw, identity, c
             report = replace(report, cover_recovery_request=None)
         st.session_state.pop(source_key, None)
         st.session_state.pop(failed_key, None)
-    already_applied = (report.cover_recovery_request is not None
-        and report.cover_recovery_request.status == 'applied' and raw is not None
-        and report.cover_recovery_request.sha256 == raw_digest)
+    request = report.cover_recovery_request
+    cover = _cover_block(report)
+    # An applied request is only "already applied" while the report actually
+    # shows that photograph. After "No cover photograph" the block is Omit
+    # (hashes retained), so re-uploading the same bytes is a fresh choice:
+    # without this the recovery is skipped, the request stays applied, and
+    # no preview or "Use this photograph" button ever renders.
+    already_applied = (request is not None
+        and request.status == 'applied' and raw is not None
+        and request.sha256 == raw_digest
+        and cover.source != 'Omit' and request.derivative in cover.asset_hashes)
     missing_request = (report.cover_recovery_request is None
         or report.cover_recovery_request.sha256 != raw_digest)
     failed_admission = st.session_state.get(failed_key) == (source, revision)
