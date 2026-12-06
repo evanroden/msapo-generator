@@ -275,6 +275,40 @@ def select_capital(profile: ReportProfile, master: CapitalMaster,
     return CapitalSelection(master.reference, period.key, result, omitted)
 
 
+def apply_capital_defaults(draft):
+    """Start a fresh report from this contract's approved capital master.
+
+    Only an empty, included Section 9 table is filled, scoped to the
+    report's selected sites. A populated table, an explicit omission, or
+    an excluded section is the report's own choice and stays untouched;
+    another contract's master never applies.
+    """
+    master = load_capital_master(draft.profile.contract)
+    if master.revision < 1 or not master.items:
+        return draft
+    excluded = {spec.key for section in draft.sections
+                if not section.included or section.key in draft.omitted_sections
+                or section.key in draft.profile.excluded_sections
+                for spec in section.blocks}
+    if "capital_renewal" in excluded:
+        return draft
+    blocks = []
+    changed = False
+    for block in draft.blocks:
+        if (block.key != "capital_renewal" or block.source == "Omit" or block.rows
+                or any(table.rows for table in block.extra_tables)
+                or block.text.strip() or block.asset_hashes or block.references):
+            blocks.append(block)
+            continue
+        selection = select_capital(draft.profile, master, draft.period)
+        if not selection.occurrences:
+            blocks.append(block)
+            continue
+        blocks.append(capital_report_block(draft.profile, selection, existing=block))
+        changed = True
+    return replace(draft, blocks=tuple(blocks)) if changed else draft
+
+
 def capital_report_block(profile: ReportProfile, selection: CapitalSelection,
                          *, existing: ResolvedBlock | None = None,
                          include_details: bool = True) -> ResolvedBlock:

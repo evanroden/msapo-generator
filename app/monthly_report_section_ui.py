@@ -2110,6 +2110,14 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                         st.session_state[prefix + "_reference_defaults_notice"] = (prior_notice + " " if prior_notice else "") + (
                             "The reference report was saved, but its Capital Renewal defaults were not changed: "
                             + str(exc) + " Reopen the saved original and retry after reviewing the current contract version.")
+                    try:
+                        from app.monthly_report_workflow_standards import persist_reference_workflows
+                        persist_reference_workflows(source_draft, assets, source_sha=inspection.sha256)
+                    except (ValueError, OSError, library.RevisionConflict) as exc:
+                        prior_notice = st.session_state.get(prefix + "_reference_defaults_notice", "")
+                        st.session_state[prefix + "_reference_defaults_notice"] = (prior_notice + " " if prior_notice else "") + (
+                            "The reference report was saved, but its outage procedure defaults were not changed: "
+                            + str(exc) + " Reopen the saved original and retry after reviewing the current contract version.")
                 if capacity_feed_notice:
                     # st.rerun() below discards a transient st.info, which would
                     # hide genuine capacity loss. Carry the notice to the

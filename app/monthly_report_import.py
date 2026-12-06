@@ -490,6 +490,11 @@ def _heading(text: str) -> str | None:
             if re.fullmatch("(?:" + "|".join(sorted(terms, key=len, reverse=True)) + ")+", title)]
     if len(hits) == 1:
         return hits[0]
+    # Appendix procedure material ("CMMS Access, Workflows, and Procedures",
+    # "Maintenance and Repair Strategies & Workflows for Assets") holds the
+    # contract's outage workflow diagrams; it belongs with Organization.
+    if "workflow" in title and any(term in title for term in ("procedure", "outage", "cmms")):
+        return "organization"
     # Unknown numbered headings and common extra sections must not inherit the
     # previous recognized destination (e.g. AR tables becoming capital costs).
     if ((re.match(r"^(?:section\s+)?\d+[.:\s]+[A-Z]", text, re.IGNORECASE) and text.upper() == text)

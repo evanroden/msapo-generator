@@ -604,6 +604,37 @@ def _picture_fallback_slot(section, item):
     return slot
 
 
+def _heading_roles(columns):
+    return {re.sub(r"[^a-z0-9]", "", re.sub(r"\s+\(\d+\)$", "", str(column)).casefold())
+            for column in columns}
+
+
+def end_of_life_table(table) -> bool:
+    """A covered-asset table: facility + asset + replacement timing, no recommendation."""
+    roles = _heading_roles(table.columns)
+    facility = bool(roles & {"facility", "facilityname", "site", "sitename"})
+    asset = bool(roles & {"asset", "assetid", "equipmentid", "coveredasset", "equipment"})
+    timing = bool(roles & {
+        "expectedreplacementtiming", "replacementtiming", "expectedreplacement",
+        "endofusefullife", "usefullifeend", "endoflife", "replacementyear",
+        "expectedendoflife", "usefullife",
+    })
+    recommendation = bool(roles & {"recommendation", "recommendedaction", "capitalrecommendation"})
+    return facility and asset and timing and not recommendation
+
+
+def _workflow_caption_slot(text):
+    """An explicit outage-procedure caption names its workflow slot, or ''."""
+    compact = re.sub(r"[^a-z]", "", str(text).casefold())
+    if "afterhours" in compact:
+        return "after_hours_workflow"
+    if "businesshours" in compact or "criticalevent" in compact:
+        return "business_hours_workflow"
+    if "outage" in compact or "shutdown" in compact:
+        return "business_hours_workflow"
+    return ""
+
+
 def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_design=False, source_view=None,
                             native_art_review=None, source_path=None, profile=None, period=None):
     """Pre-fill recognizable content; ask only about unresolved source content.
@@ -632,10 +663,27 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
         return resolved_slot(section, slot) in MONTHLY_CARRYOVER_BLOCKS
 
     single_picture = {b.key: b.type == "image_page" for s in known_sections() for b in s.blocks}
+    # Appendix outage diagrams often sit outside every recognized section
+    # (they land in cover/other) or under an appendix heading. An explicit
+    # caption directly before the picture in document order identifies its
+    # workflow slot. Section reviews drop heading/caption texts, so pair
+    # captions from the full inspection sequence.
+    workflow_captions = {}
+    caption = None
+    for candidate in inspection.items:
+        if candidate.kind == "text" and candidate.text.strip():
+            caption = candidate
+        elif candidate.kind == "image":
+            if caption is not None and candidate.section in ("", "cover", "other", "organization"):
+                slot = _workflow_caption_slot(caption.text)
+                if slot and not candidate.suggested_slot.startswith("divider_"):
+                    workflow_captions[candidate.id] = (slot, caption.id)
+            caption = None
     result = {}
     for section in section_reviews(inspection, source_view=source_view):
         cover_default = suggested_cover_photo(section.items, native_furniture_ids=furniture_ids) if section.key == "cover" else None
         cover_unknown = {item.id for item in unresolved_cover_artwork(section.items, native_furniture_ids=furniture_ids)} if section.key == "cover" else set()
+        cover_unknown -= set(workflow_captions)
         plan = {"key": section.key, "action": "Keep and review", "target": section.key,
                 "omit": False, "selected": [], "texts": {}, "tables": {}, "destinations": {},
                 "new_assets": [], "image_notes": {}, "automatic": True, "approved": True,
@@ -736,9 +784,11 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                     "pages or provide a clear replacement before continuing."
                 )
                 continue
-            if section.key == "other":
+            if section.key == "other" and item.id not in workflow_captions:
                 questions.append("Choose where the additional content belongs.")
                 continue
+            if item.id in workflow_captions:
+                slot = workflow_captions[item.id][0]
             if item.kind == "image":
                 if item.id in kept_native:
                     continue  # Exact reviewed native preservation, not a mapped or approved image asset.
@@ -817,14 +867,14 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                             + " are set behind this section's title; choose one.")
                         if item.id != sharing[0].id:
                             continue
-                if section.key == "cover" and slot not in ("brand_logo", "client_logo"):
+                if section.key == "cover" and item.id not in workflow_captions and slot not in ("brand_logo", "client_logo"):
                     # Optional cover photo is one chosen image; even when
                     # several pictures exist the gallery does not need one
                     # approval radio for each unrelated logo/photo.
                     if cover_default is None or item.id != cover_default.id:
                         continue
                     slot = "cover_photo"
-                elif small_artwork(item):
+                elif small_artwork(item) and item.id not in workflow_captions:
                     continue
                 if section.key != "cover" and (not slot or (slot in ("cover_photo", "brand_logo", "client_logo")
                                 and sum(i.kind == "image" and i.suggested_slot == slot for i in section.items) > 1)):
@@ -855,6 +905,10 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 table, _ = table_without_prices(item)
                 if not table:
                     continue
+                if section.key == "capital" and end_of_life_table(table):
+                    # The covered-asset table is its own standing block,
+                    # never a second capital-items table.
+                    slot = "end_of_life"
                 if section.key == "activity":
                     from app.monthly_report_annual_work_order_grid import (
                         annual_site_month_table, annual_grid_candidate, annual_grid_matches_profile)
