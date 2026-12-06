@@ -139,6 +139,8 @@ def test_actual_monthly_report_remains_editable_with_damaged_shared_metadata(
     saved = library.save_snapshot(draft, expected_revision=0, assets=tuple(assets.items()))
     profile_before = files(library._profile_path(profile.contract, profile.key))
     healthy_defaults = files(workflows._path())
+    healthy_standards = workflows.load_standards(RRH_CONTRACT)
+    other_before = files(workflows._path(OTHER_CONTRACT))
     path = workflows._path(RRH_CONTRACT) / "manifest.json"
     original = path.read_bytes()
     edit_label = ("Edit business-hours outage procedure" if key == "business_hours_workflow"
@@ -180,7 +182,12 @@ def test_actual_monthly_report_remains_editable_with_damaged_shared_metadata(
     assert library.load_snapshot(profile.contract, profile.key, draft.period) == updated
 
     # Repair of the temporary fixture restores the ordinary explicit action.
-    # Applying it updates this report only and must not rewrite standing data.
+    # Applying it updates this report only. Saving afterwards retains this
+    # report's reviewed diagrams as the contract's standards (#1255), so the
+    # standards store moves forward instead of staying byte-identical: the
+    # adopted diagram stays the standard for its slot and the report's own
+    # reviewed diagram becomes the standard for the other slot. Repair
+    # itself rewrote nothing, and no other contract's standards move.
     path.write_bytes(original)
     app.run()
     button(app, "Use contract default in this report").click().run()
@@ -193,7 +200,24 @@ def test_actual_monthly_report_remains_editable_with_damaged_shared_metadata(
     assert next(b.text for b in adopted.draft.blocks if b.key == "activity_summary") == (
         "Synthetic edit while shared procedures are unavailable.")
     assert library.load_snapshot_version(profile.contract, profile.key, draft.period, updated.revision) == updated
-    assert files(workflows._path()) == healthy_defaults
+    retained = workflows.load_standards(RRH_CONTRACT)
+    assert retained.revision == healthy_standards.revision + 2
+    by_key = {item.key: item for item in retained.workflows}
+    assert by_key[key].block.asset_hashes == expected.asset_hashes
+    assert by_key[other_key].block.asset_hashes == adjacent.asset_hashes
+    assert {item.origin_profile for item in retained.workflows} == {"synthetic-procedure"}
+    root = workflows._path()
+    contract_root = workflows._path(RRH_CONTRACT)
+    final = files(root)
+    assert set(healthy_defaults) <= set(final)
+    changed = {name for name in healthy_defaults if final[name] != healthy_defaults[name]}
+    assert changed == {str((contract_root / "manifest.json").relative_to(root))}
+    assert set(final) - set(healthy_defaults) == {
+        str((contract_root / "assets" / adjacent.asset_hashes[0]).relative_to(root)),
+        *(str((contract_root / "history" / f"{revision:08d}.json").relative_to(root))
+          for revision in range(healthy_standards.revision + 1, retained.revision + 1)),
+    }
+    assert files(workflows._path(OTHER_CONTRACT)) == other_before
 
 
 @pytest.mark.parametrize("operation,field", [
