@@ -1,11 +1,49 @@
 """Preview heap reclamation retains the existing guarded conversion policy."""
 import ctypes
+import gc
 import os
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from app import monthly_report_render_jobs as jobs
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+
+def _rss_mib():
+    with open("/proc/self/statm", encoding="ascii") as handle:
+        pages = int(handle.read().split()[1])
+    return pages * os.sysconf("SC_PAGE_SIZE") / (1024 * 1024)
+
+
+@pytest.mark.skipif(os.name != "posix" or not Path("/proc/self/statm").exists(),
+                    reason="Linux resident-set measurement")
+def test_repeated_large_pdf_ingest_does_not_retain_native_store(monkeypatch, tmp_path):
+    """PyMuPDF's process-wide store must not grow with every ingest.
+
+    Run #286: one 48-page photographic PDF ingest retains ~45 MiB in the
+    store; three ingests retain ~135 MiB and nothing ever releases it, so
+    in a 512 MiB container the preview admission headroom is eaten until
+    every preview is refused. Ingest releases the store when it finishes,
+    so repeated ingests stay near the baseline.
+    """
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from scripts.qa_monthly_preview_browser_latency import _large_source_pdf
+    from scripts.qa_monthly_preview_latency_e2e import _profile
+    from app import monthly_report_sources as sources
+
+    large = _large_source_pdf("heap-reclaim-large")
+    gc.collect()
+    baseline = _rss_mib()
+    for index in range(3):
+        sources.ingest(_profile(f"heap-reclaim-{index}"),
+                       "synthetic-preview-large.pdf", large)
+        gc.collect()
+    growth = _rss_mib() - baseline
+    assert growth < 40, f"three ingests retained {growth:.1f} MiB of native store"
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX conversion lease")
