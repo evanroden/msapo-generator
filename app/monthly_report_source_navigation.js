@@ -165,6 +165,16 @@ globalThis.ENFRASourceReviewNavigation = {
             if (typeof ResizeObserver !== 'function' || !layout) return;
             const interactionRoot = app.closest?.('[data-testid="stMain"]') || app;
             let active = true, frameId = null;
+            const timers = [];
+            const focusedAt = Date.now();
+            function onScroll() {
+                // Only the restore-scroll race is corrected: it lands in
+                // the same settle as the focus. A later scroll is
+                // navigation (a click scrolling its target into view, an
+                // anchor jump) and must not be fought — layout shifts
+                // still correct through the observers below.
+                if (Date.now() - focusedAt <= 3000) scheduleVisibilityCheck();
+            }
             function scheduleVisibilityCheck() {
                 if (!active || frameId !== null) return;
                 frameId = requestAnimationFrame(() => {
@@ -173,7 +183,18 @@ globalThis.ENFRASourceReviewNavigation = {
                         currentWorkspace() !== workspace || sourceBoundary(source, workspace) !== boundary ||
                         !field.isConnected || field.closest('[data-stale="true"]')) {stop();return;}
                     const rect = field.getBoundingClientRect();
-                    if (rect.top < 0 || rect.bottom > window.innerHeight)
+                    // A field can be inside the viewport yet unreachable: a
+                    // date popover positioned from a pre-shift rect, or a
+                    // sticky bar, can cover its center. Re-centering fires
+                    // the scroll the popover listens to, so it repositions
+                    // clear of the field.
+                    const hit = typeof document.elementFromPoint === 'function'
+                        ? document.elementFromPoint(
+                            rect.x + rect.width / 2, rect.y + rect.height / 2)
+                        : null;
+                    const obscured = Boolean(hit) && hit !== field &&
+                        !field.contains(hit) && !hit.contains(field);
+                    if (rect.top < 0 || rect.bottom > window.innerHeight || obscured)
                         field.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
                 });
             }
@@ -184,13 +205,28 @@ globalThis.ENFRASourceReviewNavigation = {
             function stop() {
                 if (!active) return;
                 active = false;observer.disconnect();mutations.disconnect();clearTimeout(deadline);
+                timers.forEach(clearTimeout);
                 if (frameId !== null) cancelAnimationFrame(frameId);
                 for (const type of ['pointerdown','keydown','wheel','touchstart'])
                     interactionRoot.removeEventListener(type, stop, true);
+                interactionRoot.removeEventListener('scroll', onScroll, true);
             }
-            const deadline = setTimeout(stop, 5000);
+            // Layout shifts can land well after focus on a slow device
+            // (a preview finishing, a late disclosure), so the watcher
+            // lives while the field stays focused and untouched; the
+            // gesture, focus-loss, workspace and boundary stops above
+            // bound it, and this deadline only retires a forgotten one.
+            const deadline = setTimeout(stop, 120000);
             for (const type of ['pointerdown','keydown','wheel','touchstart'])
                 interactionRoot.addEventListener(type, stop, true);
+            // A scroll is not a mutation or resize: the workspace's own
+            // restore-scroll can move the port after this focus landed,
+            // stranding the field outside the viewport with no observer
+            // ever firing again. Watch scrolls too, and re-check on a
+            // short fuse for races that settle without any event.
+            interactionRoot.addEventListener('scroll', onScroll, true);
+            timers.push(setTimeout(scheduleVisibilityCheck, 150));
+            timers.push(setTimeout(scheduleVisibilityCheck, 500));
             observer.observe(layout);
             for (let node = boundary; node && node !== layout; node = node.parentElement)
                 observer.observe(node);

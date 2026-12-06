@@ -70,9 +70,16 @@ def test_inline_copy_preserves_relevant_scope_and_safety():
 
 
 def test_guidance_is_used_conditionally_in_the_actual_workflow():
+    # Section bodies render through _render_section_editor_body (the rerun
+    # refactor extracted it from the workflow loop); the guidance call and
+    # its conditional caption live there, and the workflow must render
+    # every section body through that helper.
+    body = inspect.getsource(monthly_report_guided._render_section_editor_body)
+    assert "guidance = editor_section_guidance(section.key)" in body
+    assert "if guidance:\n        st.caption(guidance)" in body
+    assert "st.caption(section_help(section.key).guidance)" not in body
     source = inspect.getsource(monthly_report_guided.render_guided_workflow)
-    assert "guidance = editor_section_guidance(section.key)" in source
-    assert "if guidance:\n                    st.caption(guidance)" in source
+    assert "_render_section_editor_body(" in source
     assert "st.caption(section_help(section.key).guidance)" not in source
     assert "help=editor_section_heading_help(section.key)" in source
 

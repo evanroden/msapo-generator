@@ -637,6 +637,37 @@ def render_ordered_section_preview(draft, section_key, assets, prefix):
     return None
 
 
+def reconcile_preview_requests(draft, assets, prefix):
+    """Re-register preview requests against a draft whose inclusion changed.
+
+    A section-inclusion toggle renumbers every following section without
+    editing its content. Bodies rendered before the deferred apply
+    registered their requests under the old numbering, and preview
+    fragments only consume stored requests, so polling alone can never
+    correct the mismatch — an unchanged section would keep previewing
+    its old number. Re-registering is idempotent: unchanged fingerprints
+    return early, renumbered sections supersede their stale request, and
+    each mounted fragment picks the new request up on its next poll.
+    """
+    state = _ordered_preview_state(prefix)
+    identity = (draft.profile.contract, draft.profile.key,
+                tuple(f.key for f in draft.profile.facilities),
+                draft.period.key, draft.profile.template)
+    _reset_report_preview_identity(state, identity)
+    _sync_preview_order(state, ('cover',) + tuple(
+        section.key for section in draft.sections if section.included))
+    for section in draft.sections:
+        if not section.included:
+            continue
+        try:
+            fingerprint = section_preview_fingerprint(draft, section.key)
+        except Exception:
+            continue
+        _register_preview_request(state, section.key, fingerprint, draft, assets, section.title)
+    refresh_preparation(state)
+    _advance_preview_queue(state)
+
+
 def render_section_preview(draft, section_key, assets, prefix, *, deferred=False):
     # Legacy single-section callers use the same scheduler, not a second
     # synchronous converter/cache that bypasses the resource limits.
