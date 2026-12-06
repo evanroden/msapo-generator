@@ -62,6 +62,20 @@ def _original_jpeg_hashes(source_path: str, revision: tuple[int, int, int, int, 
         return frozenset(hashes)
 
 
+def _has_allowed_photo(archive: ZipFile, allowed: frozenset[str]) -> bool:
+    """Check every member's CRC while hashing only candidate photographs."""
+    found = False
+    for info in archive.infolist():
+        digest = sha256() if _photograph(info.filename) else None
+        with archive.open(info) as source:
+            while chunk := source.read(1024 * 1024):
+                if digest is not None:
+                    digest.update(chunk)
+        if digest is not None and digest.hexdigest() in allowed:
+            found = True
+    return found
+
+
 def compact_native_photos_for_pdf(raw: bytes, *, pinned_source: Path,
                                    max_edge: int = MAX_EDGE) -> bytes:
     """Reduce RGB JPEGs matching the pinned master, and nothing else.
@@ -85,6 +99,12 @@ def compact_native_photos_for_pdf(raw: bytes, *, pinned_source: Path,
         raise ValueError("The pinned Word design changed during PDF preparation. Retry generation.")
     if not allowed:
         return raw
+    # Most user-supplied reports do not contain a byte-identical master JPEG.
+    # Still read every member through EOF to retain ZIP CRC verification, but
+    # avoid building a second whole package when no photo can be eligible.
+    with ZipFile(BytesIO(raw)) as original:
+        if not _has_allowed_photo(original, allowed):
+            return raw
     changed = False
     # Repeated occurrences of the same immutable photo within one DOCX need
     # only one decode/resize. Keep derivatives local to this conversion; a

@@ -94,7 +94,10 @@ def test_only_final_monthly_path_opts_in_and_retains_input_and_failure_contract(
     monkeypatch.setattr(monthly,'rendering_docx',lambda raw,**kw:raw)
     monkeypatch.setattr(designs,'source_for',lambda _:None)
     draft=synthetic_draft(synthetic_profiles()[0],ReportPeriod(2026,9))
-    raw=b'unchanged native Word';seen=[]
+    # Final report inputs are DOCX packages; the PDF admission check inspects
+    # their image headers before dispatching to the converter.
+    document=Document();document.add_paragraph('Synthetic activity')
+    word=BytesIO();document.save(word);raw=word.getvalue();seen=[]
     def convert(path,**kwargs):
         seen.append((path.read_bytes(),kwargs));raise converter.PDFConversionTimeout('Synthetic timeout')
     monkeypatch.setattr(jobs,'convert_to_pdf',convert)

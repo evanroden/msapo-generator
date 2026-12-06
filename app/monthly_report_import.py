@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 import posixpath
 import re
+import tempfile
 from collections import defaultdict
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -24,7 +26,7 @@ from lxml import etree
 from app.image_open import open_image, image_formats_for_suffix
 from app.monthly_report_shape_labels import DrawingLabel, collect_drawing_labels
 from app.monthly_report_xml_parser import parse_xml_stream
-from app.monthly_report_docx import normalize_report_image
+from app.monthly_report_docx import normalize_imported_report_image, normalize_report_image
 from app.monthly_report_model import (
     BlockSpec,
     ColumnSpec,
@@ -48,6 +50,8 @@ MAX_ITEMS = 6000
 MAX_TEXT = 2_000_000
 MAX_CELLS = 100_000
 MAX_NORMALIZED_BYTES = 60 * 1024 * 1024
+_INLINE_IMPORT_IMAGE_BYTES = 4 * 1024 * 1024
+_IMAGE_READ_CHUNK = 1024 * 1024
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -1343,22 +1347,41 @@ def _read_import_image(path, item, *, line_art=True, preview=False, preserve_tra
                                  preserve_transparency=preserve_transparency)
     if item.kind != "image" or not item.image_part.startswith("word/media/"):
         raise ImportError("Select an extractable image.")
-    try:
-        with _package(path) as archive:
-            info = archive.getinfo(item.image_part)
-            if info.file_size > 30 * 1024 * 1024:
-                raise ImportError("This image exceeds 30 MB. Export a smaller copy from Word.")
-            raw = archive.read(item.image_part)
-    except (BadZipFile, KeyError, OSError, RuntimeError) as exc:
-        raise ImportError("This report picture could not be read. Upload the original DOCX again and choose Analyze report. Saved versions were not changed.") from exc
     suffix = Path(item.image_part).suffix.lower()
-    if suffix in {".emf", ".wmf"}:
-        from app.monthly_report_metafiles import rasterize_metafile
-        raw, suffix = rasterize_metafile(raw, suffix), ".png"
     if preserve_transparency is None:
         preserve_transparency = item.suggested_slot in ("brand_logo", "client_logo")
-    return normalize_report_image(raw, suffix, line_art=line_art, preserve_transparency=preserve_transparency,
-                                  frame=(4, 5) if preview else (7, 9), dpi=96 if preview else 200)
+    options = dict(line_art=line_art, preserve_transparency=preserve_transparency,
+                   frame=(4, 5) if preview else (7, 9), dpi=96 if preview else 200)
+    with ExitStack() as resources:
+        try:
+            with _package(path) as archive:
+                info = archive.getinfo(item.image_part)
+                if info.file_size > 30 * 1024 * 1024:
+                    raise ImportError("This image exceeds 30 MB. Export a smaller copy from Word.")
+                if info.file_size > _INLINE_IMPORT_IMAGE_BYTES and suffix not in {".emf", ".wmf"}:
+                    # Validate the entire member (including its CRC) before
+                    # Pillow sees an immutable temporary copy. Only one image
+                    # is staged at once; no whole-image buffer is retained.
+                    staged = resources.enter_context(tempfile.TemporaryFile(mode="w+b"))
+                    count = 0
+                    with archive.open(info) as member:
+                        while chunk := member.read(_IMAGE_READ_CHUNK):
+                            count += len(chunk)
+                            staged.write(chunk)
+                    if count != info.file_size:
+                        raise BadZipFile("The image member was truncated.")
+                    staged.seek(0)
+                    raw = None
+                else:
+                    raw = archive.read(item.image_part)
+        except (BadZipFile, KeyError, OSError, RuntimeError) as exc:
+            raise ImportError("This report picture could not be read. Upload the original DOCX again and choose Analyze report. Saved versions were not changed.") from exc
+        if raw is None:
+            return normalize_imported_report_image(staged, info.file_size, suffix, **options)
+        if suffix in {".emf", ".wmf"}:
+            from app.monthly_report_metafiles import rasterize_metafile
+            raw, suffix = rasterize_metafile(raw, suffix), ".png"
+        return normalize_report_image(raw, suffix, **options)
 
 
 def map_items(path: Path, inspection: DocxInspection, mappings: tuple[ImportMapping, ...], *, source_view=None) -> MappedImport:

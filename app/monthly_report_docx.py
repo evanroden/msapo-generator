@@ -63,15 +63,42 @@ def normalize_report_image(raw: bytes, suffix: str, *, line_art: bool = False,
     Logos opt into their original alpha channel. Never infer transparency by
     removing white or dark pixels: those can be intentional parts of a mark.
     """
+    return _normalize_report_image_source(
+        BytesIO(raw), len(raw), raw, suffix, line_art=line_art, frame=frame, dpi=dpi,
+        preserve_transparency=preserve_transparency, cover_photo=cover_photo, frame_index=frame_index,
+        use_original=use_original,
+    )
+
+
+def normalize_imported_report_image(source, size: int, suffix: str, *, line_art: bool = False,
+                                    frame: tuple[float, float] = (7, 9), dpi: int = 200,
+                                    preserve_transparency: bool = False) -> ReportImage:
+    """Normalize a bounded, fully verified Word-media stream using the same rules.
+
+    The import boundary admits no picture larger than the artwork storage cap.
+    Cover uploads, oversized photo retention and selected MPO frames still use
+    the ordinary byte-based entry point, which performs their additional checks.
+    """
+    if type(size) is not int or size < 0 or size > image_byte_limit():
+        raise ValueError(image_size_error())
+    return _normalize_report_image_source(
+        source, size, None, suffix, line_art=line_art, frame=frame, dpi=dpi,
+        preserve_transparency=preserve_transparency, cover_photo=False, frame_index=None,
+        use_original=False,
+    )
+
+
+def _normalize_report_image_source(source, size, raw, suffix, *, line_art, frame, dpi,
+                                   preserve_transparency, cover_photo, frame_index, use_original):
     # Ordinary photos are shrunk to print size below, so they may arrive larger
     # than the 30 MiB storage cap. Logos, line art and transparent marks stay strict.
     photo = not (line_art or preserve_transparency)
-    if len(raw) > (image_upload_limit(cover_photo=cover_photo) if photo else image_byte_limit(cover_photo=cover_photo)):
+    if size > (image_upload_limit(cover_photo=cover_photo) if photo else image_byte_limit(cover_photo=cover_photo)):
         if photo and not cover_photo:
             raise ValueError(f"Choose an image no larger than {image_upload_limit() // (1024 * 1024)} MiB. "
                              "Export a smaller copy; your current artwork is unchanged.")
         raise ValueError(image_size_error(cover_photo=cover_photo))
-    if photo and not cover_photo and len(raw) > image_byte_limit():
+    if photo and not cover_photo and size > image_byte_limit():
         # Oversized originals are re-encoded below; keep the uploaded bytes.
         from app.monthly_report_image_upload import keep_original
         if keep_original(raw) is None:
@@ -88,18 +115,18 @@ def normalize_report_image(raw: bytes, suffix: str, *, line_art: bool = False,
         if type(frame_index) is not int or not 0 <= frame_index < count:
             raise ValueError("Selected MPO frame does not exist.")
     if cover_photo:
-        check_cover_headroom(len(raw))
+        check_cover_headroom(size)
         header = cover_codec_header(raw)
         if header is not None:
             if header.width * header.height > _MAX_PIXELS_PER_FRAME:
                 raise ValueError("Image is too large to decode safely. Resize it before uploading.")
-            check_cover_headroom(len(raw), pixels=header.width * header.height,
+            check_cover_headroom(size, pixels=header.width * header.height,
                                  image_format=header.format, coefficient_bytes=header.coefficient_bytes)
     if suffix.lower() in {".heic", ".heif", ".hif"}:
         from pillow_heif import register_heif_opener
         register_heif_opener(thumbnails=False)
     try:
-        opened = open_image(BytesIO(raw), formats=image_formats_for_suffix(suffix, cover_photo=cover_photo))
+        opened = open_image(source, formats=image_formats_for_suffix(suffix, cover_photo=cover_photo))
     except Image.DecompressionBombError as exc:
         raise ValueError("Image is too large to decode safely. Resize it before uploading.") from exc
     with opened as image:
@@ -118,7 +145,7 @@ def normalize_report_image(raw: bytes, suffix: str, *, line_art: bool = False,
                 raise ValueError("Choose a PNG, JPEG, WebP or HEIC/HEIF photograph.")
             if header is not None and (image.format, image.width, image.height) != (header.format, header.width, header.height):
                 raise ValueError("Choose a fresh PNG or JPEG export; the photograph's dimensions are inconsistent.")
-            check_cover_headroom(len(raw), pixels=image.width * image.height, image_format=image.format,
+            check_cover_headroom(size, pixels=image.width * image.height, image_format=image.format,
                                  coefficient_bytes=header.coefficient_bytes if header else 0)
         target = (round(frame[0] * dpi), round(frame[1] * dpi))
         # All print paths must reduce BEFORE EXIF's transpose/copy. Cover
@@ -1015,6 +1042,54 @@ def _retry_verified_report_pdf(draft, package, operation):
     return replace(package, pdf=pdf, pdf_error=error)
 
 
+class _PDFMemoryBudget(ValueError):
+    """The current container cannot safely admit this conversion."""
+
+
+def _pdf_conversion_headroom(docx_bytes, decoded_image_bytes=0):
+    """Conservative reserve for Writer and a media-heavy conversion input.
+
+    The fixed allowance covers the renderer itself; the input multiplier
+    reserves space for its package, decoded artwork and PDF working buffers.
+    The already-retained Word and upload bytes are counted in cgroup usage.
+    """
+    if (type(docx_bytes) is not int or docx_bytes < 0
+            or type(decoded_image_bytes) is not int or decoded_image_bytes < 0):
+        raise ValueError("Invalid PDF conversion size.")
+    return 192 * 1024 * 1024 + max(4 * docx_bytes, docx_bytes + decoded_image_bytes)
+
+
+def _pdf_decoded_image_budget(path):
+    """Estimate raster working memory without decoding package images."""
+    from PIL import UnidentifiedImageError
+    total = 0
+    with ZipFile(path) as package:
+        for info in package.infolist():
+            if info.is_dir() or not info.filename.startswith("word/media/"):
+                continue
+            try:
+                with package.open(info) as stream:
+                    with open_image(stream, formats=("JPEG", "PNG", "GIF", "TIFF", "BMP", "WEBP", "WMF")) as image:
+                        width, height = image.size
+                        frames = getattr(image, "n_frames", 1)
+                        if (type(width) is not int or type(height) is not int or type(frames) is not int
+                                or min(width, height, frames) < 1):
+                            raise ValueError("Invalid picture geometry.")
+                        # Writer can keep an input raster and conversion copy
+                        # live together; animations may contain multiple frames.
+                        total += 8 * width * height * frames
+            except Image.DecompressionBombError as exc:
+                # A rejected raster header is not an unknown vector: treating
+                # its small compressed size as a working-set estimate would
+                # admit a potentially enormous decoded image.
+                raise _PDFMemoryBudget() from exc
+            except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError):
+                # Preserve unsupported vectors without decoding. Reserve a
+                # substantial working allowance rather than assuming zero.
+                total += max(64 * 1024 * 1024, 8 * info.file_size)
+    return total
+
+
 def _convert_report_pdf(draft, docx):
     pdf = None
     error = ""
@@ -1054,16 +1129,36 @@ def _convert_report_pdf(draft, docx):
             if cached is not None:
                 return cached, ""
             input_path.write_bytes(converted_copy)
+            conversion_bytes = len(converted_copy)
             del converted_copy
             release_transient_word_memory()
-            actual_pdf = monthly_render_jobs.convert_to_pdf(input_path, wait_seconds=130, lossless_images=True)
+            # Check after waiting for the existing renderer lease: another
+            # user may have consumed memory while this conversion was queued.
+            with monthly_render_jobs.conversion_slot(wait_seconds=130):
+                headroom = monthly_render_jobs.memory_headroom()
+                if headroom is None:
+                    # Match the cover-photo path's bounded fallback on hosts
+                    # that do not expose a usable cgroup counter.
+                    headroom = 256 * 1024 * 1024
+                if headroom < _pdf_conversion_headroom(conversion_bytes):
+                    raise _PDFMemoryBudget()
+                decoded_budget = _pdf_decoded_image_budget(input_path)
+                headroom = monthly_render_jobs.memory_headroom()
+                if headroom is None:
+                    headroom = 256 * 1024 * 1024
+                if headroom < _pdf_conversion_headroom(conversion_bytes, decoded_budget):
+                    raise _PDFMemoryBudget()
+                actual_pdf = monthly_render_jobs.convert_to_pdf(input_path, wait_seconds=130, lossless_images=True)
             pdf = actual_pdf.read_bytes()
             if not pdf.startswith(b"%PDF-"):
                 raise ValueError("The converter returned an invalid PDF.")
             final_cache.remember(conversion, pdf)
     except Exception as exc:  # noqa: BLE001 - keep the finished DOCX on any backend failure
         pdf = None
-        if isinstance(exc, pdf_converter.PDFConversionTimeout):
+        if isinstance(exc, _PDFMemoryBudget):
+            error = ("PDF needs more free memory for this report. The Word file is ready; "
+                     "retry when memory is free or use a smaller import copy.")
+        elif isinstance(exc, pdf_converter.PDFConversionTimeout):
             error = "PDF conversion took too long. The DOCX is ready to download."
         else:
             error = f"PDF conversion failed ({type(exc).__name__}). The DOCX is ready to download; retry PDF generation."

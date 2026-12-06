@@ -21,7 +21,10 @@ not change the pixel-preserving contract of the metadata-only functions.
 from __future__ import annotations
 
 from app.image_open import open_image
+from contextlib import ExitStack
+import shutil
 import struct
+import tempfile
 import zlib
 from io import BytesIO
 from zipfile import BadZipFile, ZipFile, ZipInfo
@@ -46,6 +49,14 @@ _MAX_TRANSPARENT_PNG_CHUNKS = 1024
 def _supported_rgba_png_chunks(raw: bytes):
     """Validated chunks for the narrow transparency path, otherwise None."""
     if not raw.startswith(b"\x89PNG\r\n\x1a\n") or len(raw) > _MAX_TRANSPARENT_PNG_BYTES:
+        return None
+    # Unsupported colour/depth/size can be rejected from IHDR without
+    # retaining thousands of IDAT slices from a large opaque photograph.
+    if len(raw) < 33 or raw[8:16] != b"\x00\x00\x00\x0dIHDR":
+        return None
+    width, height, depth, colour, compression, filtering, interlace = struct.unpack(">IIBBBBB", raw[16:29])
+    if (not width or not height or width * height > _MAX_TRANSPARENT_PNG_PIXELS
+            or (depth, colour, compression, filtering, interlace) != (8, 6, 0, 0, 0)):
         return None
     chunks, pos = [], 8
     while pos + 12 <= len(raw):
@@ -228,6 +239,26 @@ def _png_chunk(kind: bytes, data: bytes) -> bytes:
 def _strip_png(raw: bytes) -> bytes:
     if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
         return raw
+    # An unchanged PNG is common. Verify the same chunk boundaries before
+    # deciding it is unchanged, without building a second full image copy.
+    scan, size = 8, len(raw)
+    while scan < size:
+        if scan + 12 > size:
+            return raw
+        length = struct.unpack(">I", raw[scan:scan + 4])[0]
+        kind = raw[scan + 4:scan + 8]
+        end = scan + 12 + length
+        if end > size:
+            return raw
+        if kind in _PNG_DROP:
+            break
+        if kind == b"IEND":
+            if end == size:
+                return raw
+            break  # The existing rewrite removes bytes after IEND.
+        scan = end
+    else:
+        return raw
     out, pos, size = bytearray(raw[:8]), 8, len(raw)
     while pos < size:
         if pos + 12 > size:
@@ -356,23 +387,126 @@ def sanitize_package_transparency(package: bytes) -> bytes:
     return _transform_package_media(package, clear_transparent_png_rgb)
 
 
+def _drain(stream, count=None):
+    """Read bounded chunks through EOF so ZIP integrity checks still run."""
+    while count is None or count:
+        chunk = stream.read(1024 * 1024 if count is None else min(count, 1024 * 1024))
+        if not chunk:
+            return count is None or count == 0
+        if count is not None:
+            count -= len(chunk)
+    return True
+
+
+def _streamed_unchanged(source, info, transform):
+    """Prove the two common no-change cases without loading a whole image."""
+    if transform is clear_transparent_png_rgb:
+        with source.open(info) as stream:
+            head = stream.read(33)
+            unsupported = (info.file_size > _MAX_TRANSPARENT_PNG_BYTES or len(head) < 33
+                           or head[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
+            if not unsupported:
+                width, height, depth, colour, compression, filtering, interlace = struct.unpack(">IIBBBBB", head[16:29])
+                unsupported = (not width or not height or width * height > _MAX_TRANSPARENT_PNG_PIXELS
+                               or (depth, colour, compression, filtering, interlace) != (8, 6, 0, 0, 0))
+            if unsupported:
+                _drain(stream)
+                return True
+        return False
+    if transform is not strip_image_metadata:
+        return False
+    with source.open(info) as stream:
+        head = stream.read(12)
+        if head[:8] != b"\x89PNG\r\n\x1a\n":
+            if not (head.startswith(b"\xff\xd8") or head.startswith(b"GIF8")
+                    or head.startswith(b"RIFF") and head[8:12] == b"WEBP"):
+                _drain(stream)
+                return True
+            return False
+        stream.seek(8)
+        offset = 8
+        while offset < info.file_size:
+            header = stream.read(8)
+            if len(header) != 8:
+                return False
+            length = struct.unpack(">I", header[:4])[0]
+            kind = header[4:]
+            end = offset + 12 + length
+            if end > info.file_size or kind in _PNG_DROP:
+                return False
+            if not _drain(stream, length + 4):
+                return False
+            offset = end
+            if kind == b"IEND":
+                if offset != info.file_size:
+                    return False
+                _drain(stream)  # Complete the member and its ZIP CRC check.
+                return True
+    return False
+
+
+def _check_transform_headroom(source, info, transform):
+    """Refuse before allocating a potentially large privacy rewrite."""
+    from app.monthly_report_render_jobs import memory_headroom
+    available = memory_headroom()
+    if available is None:
+        available = 256 * 1024 * 1024
+    required = 64 * 1024 * 1024 + 4 * info.file_size
+    if transform is clear_transparent_png_rgb:
+        with source.open(info) as stream:
+            head = stream.read(33)
+        if len(head) == 33 and head[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR":
+            width, height = struct.unpack(">II", head[16:24])
+            required += 16 * width * height
+    if available < required:
+        raise ValueError("Not enough free memory to prepare this report's pictures safely. "
+                         "The original and saved report are unchanged; retry or use a smaller import copy.")
+
+
 def _transform_package_media(package: bytes, transform) -> bytes:
+    try:
+        return _transform_package_media_with_scratch(package, transform)
+    except OSError as exc:
+        raise ValueError("The report pictures could not be prepared safely in temporary storage. "
+                         "Your original and saved work are unchanged; retry when space is available.") from exc
+
+
+def _transform_package_media_with_scratch(package: bytes, transform) -> bytes:
     try:
         source = ZipFile(BytesIO(package))
     except BadZipFile:
         return package
-    output = BytesIO()
-    changed = False
-    with source, ZipFile(output, "w") as target:
-        for info in source.infolist():
+    with source, ExitStack() as temporary:
+        infos = source.infolist()
+        changes = {}
+        for index, info in enumerate(infos):
+            if info.is_dir():
+                continue
+            if _streamed_unchanged(source, info, transform):
+                continue
+            _check_transform_headroom(source, info, transform)
             data = source.read(info)
-            if not info.is_dir():
-                clean = transform(data)
-                if clean != data:
-                    changed, data = True, clean
-            entry = ZipInfo(info.filename, info.date_time)
-            entry.compress_type = info.compress_type
-            entry.create_system = info.create_system
-            entry.external_attr = info.external_attr
-            target.writestr(entry, data)
-    return output.getvalue() if changed else package
+            clean = transform(data)
+            if clean != data:
+                staged = temporary.enter_context(tempfile.TemporaryFile(mode="w+b"))
+                staged.write(clean)
+                staged.seek(0)
+                changes[index] = staged
+            del data, clean
+        if not changes:
+            return package
+        output = temporary.enter_context(tempfile.TemporaryFile(mode="w+b"))
+        with ZipFile(output, "w") as target:
+            for index, info in enumerate(infos):
+                entry = ZipInfo(info.filename, info.date_time)
+                entry.compress_type = info.compress_type
+                entry.create_system = info.create_system
+                entry.external_attr = info.external_attr
+                with target.open(entry, "w") as destination:
+                    if index in changes:
+                        shutil.copyfileobj(changes[index], destination, 1024 * 1024)
+                    else:
+                        with source.open(info) as original:
+                            shutil.copyfileobj(original, destination, 1024 * 1024)
+        output.seek(0)
+        return output.read()

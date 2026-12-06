@@ -113,6 +113,8 @@ def _store_json_bytes(value) -> bytes:
     encoded = _json(value)
     if len(encoded) <= MAX_JSON_BYTES:
         return encoded
+    if len(encoded) > MAX_JSON_DECOMPRESSED_BYTES:
+        raise LibraryError("Report metadata exceeds the storage limit.")
     import gzip
     compressed = gzip.compress(encoded, compresslevel=6, mtime=0)
     if len(compressed) > MAX_JSON_BYTES:
