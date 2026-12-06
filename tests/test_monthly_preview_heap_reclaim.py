@@ -31,7 +31,7 @@ def test_repeated_large_pdf_ingest_does_not_retain_native_store(monkeypatch, tmp
     so repeated ingests stay near the baseline.
     """
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
-    from scripts.qa_monthly_preview_browser_latency import _large_source_pdf
+    from scripts.qa_large_source_pdf import _large_source_pdf
     from scripts.qa_monthly_preview_latency_e2e import _profile
     from app import monthly_report_sources as sources
 
