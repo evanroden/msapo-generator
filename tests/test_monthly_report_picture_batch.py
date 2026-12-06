@@ -136,6 +136,25 @@ def test_deferred_form_switch_has_no_approval_until_submit():
     assert len(pending_asset_indexes(app.session_state.draft.blocks[0]))==16
 
 
+def test_rejected_batch_keeps_left_for_correction_choices(monkeypatch):
+    app=AppTest.from_string(APP.replace('sample(21)','sample(7)')).run()
+    app.checkbox[0].check()
+    original=batch._read_picture
+    def boom(*args):
+        if args[2][1]==1:
+            raise OSError('Synthetic unreadable picture')
+        return original(*args)
+    monkeypatch.setattr(batch,'_read_picture',boom)
+    submit(app).click().run()
+    assert not app.exception
+    draft=app.session_state.draft
+    _,entries,_=batch._manifest(draft,'epoch')
+    deferred=dict(app.session_state.filtered_state).get('synthetic_picture_batch_deferred',())
+    assert entries[0][2] in deferred
+    assert 0 in pending_asset_indexes(draft.blocks[0])
+    assert any('left for correction' in w.value for w in app.warning)
+
+
 def test_old_individual_session_cache_cannot_approve_new_batch():
     app=AppTest.from_string(APP).run()
     block=app.session_state.draft.blocks[0]

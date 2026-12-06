@@ -435,8 +435,22 @@ def render(browser_token: str, browser_timezone: str, field, move, live_storage_
         # the testing header still describes the September fixture.
         # setdefault honors any deliberate selection already in this session.
         st.session_state.setdefault("report_contract", fixture.CONTRACT)
-        st.session_state.setdefault("report_month_number", fixture.PERIOD.month)
-        st.session_state.setdefault("report_year", fixture.PERIOD.year)
+        # A period this browser already worked on wins over the fixture
+        # default, so a changed month survives a reload with its own draft.
+        from app.memory import remembered_report_period
+        _remembered_period = remembered_report_period(browser_token)
+        _remembered_month = _remembered_year = 0
+        if _remembered_period:
+            try:
+                _remembered_year, _remembered_month = (int(part) for part in _remembered_period.split("-", 1))
+            except ValueError:
+                _remembered_month = _remembered_year = 0
+        if _remembered_month in range(1, 13) and _remembered_year:
+            st.session_state.setdefault("report_month_number", _remembered_month)
+            st.session_state.setdefault("report_year", _remembered_year)
+        else:
+            st.session_state.setdefault("report_month_number", fixture.PERIOD.month)
+            st.session_state.setdefault("report_year", fixture.PERIOD.year)
         site_prefix = "report_sites_" + _key(fixture.CONTRACT)
         # A fresh session honors the remembered report for this contract
         # instead of force-selecting both fixture sites, so a single-site
