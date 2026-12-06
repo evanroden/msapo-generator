@@ -34,6 +34,18 @@ def root(tmp_path, monkeypatch):
     return tmp_path
 
 
+def test_larger_reader_limit_does_not_expand_saved_fixture_budgets():
+    """The saved-report limit and existing shared disk reservations remain bounded."""
+    from app import monthly_report_import as importer
+    from app import monthly_report_shared_fixtures as shared
+
+    save_limit = 128 * 1024 * 1024
+    effective_limit = min(importer.MAX_DOCX_BYTES, save_limit)
+    assert shared.MAX_SHARED_FIXTURE_BYTES == effective_limit
+    assert shared.MAX_SHARED_LIBRARY_BYTES == effective_limit + storage._MANIFEST_LIMIT + 4096
+    assert admission.MAX_ACTIVE_COPY_BYTES == effective_limit + 128 * 1024 + 4096
+
+
 def test_reservation_is_durable_and_repeated_same_generation_cannot_spend_twice(root):
     with run("a" * 32) as context:
         with admission.admit_run_copy(context, 2048) as reserved:

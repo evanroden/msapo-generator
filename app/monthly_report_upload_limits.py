@@ -1,6 +1,8 @@
 """Exact byte-limit wording; native uploader limits are only an admission ceiling."""
 
 MIB = 1024 * 1024
+# The saved Starting Report original has a separate, existing storage bound.
+MAX_SAVED_STARTING_REPORT_BYTES = 128 * MIB
 
 
 def byte_limit_label(limit_bytes: int) -> str:

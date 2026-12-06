@@ -21,11 +21,13 @@ from uuid import uuid4
 from app import monthly_report_fixture_vault as storage
 from app import monthly_report_testing as testing
 from app.monthly_report_import import MAX_DOCX_BYTES
+from app.monthly_report_upload_limits import MAX_SAVED_STARTING_REPORT_BYTES
 
 
 # The original 128 MiB copy budget plus only the largest allowed lineage and
 # commit record, so a source exactly at the Starting Report limit can fit.
-MAX_ACTIVE_COPY_BYTES = MAX_DOCX_BYTES + 128 * 1024 + 4096
+_MAX_FIXTURE_SOURCE_BYTES = min(MAX_DOCX_BYTES, MAX_SAVED_STARTING_REPORT_BYTES)
+MAX_ACTIVE_COPY_BYTES = _MAX_FIXTURE_SOURCE_BYTES + 128 * 1024 + 4096
 MIN_FREE_BYTES = 256 * 1024 * 1024
 _BUCKET = "_enfra_fixture_run_admission_v1"
 _INDEX = "reservations.json"
@@ -118,7 +120,7 @@ def fixture_install_receipt(files):
 
 
 def _validate_receipt(receipt, reservation):
-    limits = {"source.docx": MAX_DOCX_BYTES, "lineage.json": 128 * 1024,
+    limits = {"source.docx": _MAX_FIXTURE_SOURCE_BYTES, "lineage.json": 128 * 1024,
               storage._TRANSACTION: 4096}
     if not isinstance(receipt, dict) or set(receipt) != set(limits):
         raise ValueError("Invalid fixture install receipt")

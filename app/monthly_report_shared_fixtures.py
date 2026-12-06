@@ -26,11 +26,12 @@ import os
 
 from app import monthly_report_fixture_vault as storage
 from app.monthly_report_import import MAX_DOCX_BYTES
+from app.monthly_report_upload_limits import MAX_SAVED_STARTING_REPORT_BYTES
 
 
 _FIXTURES = "_enfra_shared_fixtures_v1"
 _RUNS = "_enfra_shared_fixture_runs_v1"
-MAX_SHARED_FIXTURE_BYTES = MAX_DOCX_BYTES
+MAX_SHARED_FIXTURE_BYTES = min(MAX_DOCX_BYTES, MAX_SAVED_STARTING_REPORT_BYTES)
 # Preserve the 128 MiB storage budgets, adding only their maximum record
 # overhead so that a source exactly at the Starting Report limit can fit.
 MAX_SHARED_LIBRARY_BYTES = MAX_SHARED_FIXTURE_BYTES + storage._MANIFEST_LIMIT + 4096
