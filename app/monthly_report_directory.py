@@ -1091,7 +1091,7 @@ def save_directory(contract, sites, *, expected_revision, actor, confirmed, raw=
         # separately saved collision remains explicitly addressable.
         stored_contract = current.contract if current else canonical_contract(contract)
         state = DirectoryState(stored_contract, expected_revision + 1, sites, actor, library._now(), source_sha256, source_sheet, action, _archived, contacts)
-        encoded = library._json({"schema": 1, **asdict(state)})
+        encoded = library._store_json_bytes({"schema": 1, **asdict(state)})
         if raw is not None:
             # Kept 30 days after its latest import (#291); history never reads it.
             from app.monthly_report_directory_retention import store_import

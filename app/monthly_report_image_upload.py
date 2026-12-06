@@ -64,7 +64,7 @@ def shrink_image(raw: bytes, limit: int) -> bytes | None:
         return None
 
 
-def keep_original(raw: bytes) -> str | None:
+def keep_original(raw: bytes, *, used: bytes | None = None) -> str | None:
     """Keep an oversized original, content-addressed, with an index line. Returns its name."""
     import hashlib, json, time
     try:
@@ -74,6 +74,9 @@ def keep_original(raw: bytes) -> str | None:
         if not target.exists():
             _atomic_write(target, raw)
             entry = {"original": name, "bytes": len(raw), "saved_at": int(time.time())}
+            if used is not None:
+                entry["used_bytes"] = len(used)
+                entry["compressed_to"] = hashlib.sha256(used).hexdigest()
             index = _root() / "originals" / "index" / (name + ".json")
             _atomic_write(index, json.dumps(entry, sort_keys=True).encode())
         return name
@@ -81,20 +84,126 @@ def keep_original(raw: bytes) -> str | None:
         return None
 
 
+def load_original(name: str | None) -> bytes | None:
+    """Read a kept original by its content-addressed name."""
+    if not name or "/" in name or not name.endswith(".orig"):
+        return None
+    try:
+        from app.monthly_report_library import _root
+        target = _root() / "originals" / name
+        return target.read_bytes() if target.is_file() else None
+    except Exception:
+        return None
+
+
+def _original_index_entries() -> list[dict]:
+    import json
+    try:
+        from app.monthly_report_library import _root
+        folder = _root() / "originals" / "index"
+        entries = []
+        for path in sorted(folder.glob("*.json")):
+            try:
+                entry = json.loads(path.read_bytes())
+            except Exception:
+                continue
+            if isinstance(entry, dict):
+                entries.append(entry)
+        return entries
+    except Exception:
+        return []
+
+
+def compressed_original_count() -> int:
+    """How many kept originals were compressed for report use (#1243)."""
+    return sum(1 for entry in _original_index_entries() if entry.get("compressed_to"))
+
+
+def register_original_asset(raw: bytes, extension: str, original_name: str | None) -> str:
+    """Register an operator-chosen original asset above the storage cap.
+
+    Returns the asset reference. The registration is what lets the
+    library store and read back an asset larger than MAX_ASSET_BYTES:
+    the operator explicitly chose the original over the compressed copy.
+    """
+    import hashlib, json
+    from app.monthly_report_library import _atomic_write, _root
+    reference = hashlib.sha256(raw).hexdigest() + "." + extension
+    if original_name:
+        index = _root() / "originals" / "index" / (original_name + ".json")
+        try:
+            entry = json.loads(index.read_bytes()) if index.is_file() else {"original": original_name}
+        except Exception:
+            entry = {"original": original_name}
+        assets = list(entry.get("assets", ()))
+        if reference not in assets:
+            assets.append(reference)
+        entry["assets"] = assets
+        _atomic_write(index, json.dumps(entry, sort_keys=True).encode())
+    return reference
+
+
+def original_asset_allowed(reference: str) -> bool:
+    """True when this asset was registered as an operator-chosen original."""
+    return any(reference in entry.get("assets", ())
+               for entry in _original_index_entries())
+
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class PhotoUploadOutcome:
+    """What an ordinary photo upload became, for the visible notice."""
+
+    data: bytes
+    original_name: str | None
+    original_bytes: int
+    used_bytes: int
+
+    @property
+    def compressed(self) -> bool:
+        return self.original_name is not None and self.used_bytes < self.original_bytes
+
+    @property
+    def line(self) -> str:
+        def mb(value):
+            return f"{value / (1024 * 1024):.1f} MB" if value >= 1024 * 1024 else f"{value / 1024:.0f} KB"
+        return (f"Compressed from {mb(self.original_bytes)} to {mb(self.used_bytes)} "
+                f"for the report. Original kept.")
+
+
+def read_photo_upload_detailed(upload) -> PhotoUploadOutcome:
+    """read_photo_upload with the compression outcome for display (#1243)."""
+    limit = image_byte_limit()
+    size = getattr(upload, "size", 0)
+    if size > limit:
+        if size > MAX_REPORT_IMAGE_UPLOAD_BYTES or not hasattr(upload, "getvalue"):
+            return PhotoUploadOutcome(read_picture_upload(upload), None, size, size)
+        original = bytes(upload.getvalue())
+        shrunk = shrink_image(original, limit)
+        name = keep_original(original, used=shrunk) if shrunk is not None else None
+        if shrunk is None or name is None:
+            raise ValueError("This image is over the 30 MiB storage cap and could not be reduced safely. "
+                             "Export a smaller copy; your current artwork is unchanged.")
+        return PhotoUploadOutcome(shrunk, name, len(original), len(shrunk))
+    data = read_picture_upload(upload)
+    return PhotoUploadOutcome(data, None, len(data), len(data))
+
+
+def compression_choice(key: str, outcome: PhotoUploadOutcome) -> bool:
+    """Show the compressed line + Use-original choice; True = use original."""
+    if not outcome.compressed:
+        return False
+    import streamlit as st
+    st.caption(outcome.line)
+    return bool(st.checkbox("Use original instead", key=key,
+                            help="Keep the full original photo in the report instead of the compressed copy."))
+
+
 def read_photo_upload(upload) -> bytes:
     """Read an ordinary (non-cover) photo upload, shrinking it when over the storage cap.
 
     An oversized original is kept in the originals store before the shrunk copy is used.
     """
-    limit = image_byte_limit()
-    size = getattr(upload, "size", 0)
-    if size > limit:
-        if size > MAX_REPORT_IMAGE_UPLOAD_BYTES or not hasattr(upload, "getvalue"):
-            return read_picture_upload(upload)  # raises the ordinary size message
-        original = bytes(upload.getvalue())
-        shrunk = shrink_image(original, limit)
-        if shrunk is None or keep_original(original) is None:
-            raise ValueError("This image is over the 30 MiB storage cap and could not be reduced safely. "
-                             "Export a smaller copy; your current artwork is unchanged.")
-        return shrunk
-    return read_picture_upload(upload)
+    return read_photo_upload_detailed(upload).data

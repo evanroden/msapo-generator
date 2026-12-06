@@ -237,7 +237,7 @@ def save_roster(profile: ReportProfile, block: ResolvedBlock, spec, *,
         entry = ApprovedRoster(uuid4().hex, site_keys, labels, snapshot, reference,
                                actor, library._now())
         state = RosterState(profile.contract, current.revision + 1, (*previous, entry))
-        raw = library._json({"schema": 1, **asdict(state)})
+        raw = library._store_json_bytes({"schema": 1, **asdict(state)})
         library._atomic_write(path / "history" / f"{state.revision:08d}.json", raw)
         library._atomic_write(path / "manifest.json", raw)
         return state

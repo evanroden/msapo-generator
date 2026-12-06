@@ -11,7 +11,8 @@ from datetime import date
 import re
 
 from app.monthly_report_content_policy import (
-    contains_price, page_allowed, page_fingerprint, page_status,
+    contains_price, is_near_blank, page_allowed, page_fingerprint,
+    page_include_overridden, page_status,
 )
 from app.monthly_report_mbcx_financial_pages import has_financial_page_review
 from app.monthly_report_source_scope import page_site_conflicts, reviewed_scope
@@ -197,12 +198,24 @@ def route_pages(contents, profile=None, *, period=None, overrides=None, owned=No
             # decided by the destination-aware policy below (MBCx only), not
             # by this generic pricing veto. Captions and other kinds still veto.
             financial = kind == "pricing" and has_financial_page_review(source, number)
-            if ((kind in {"pricing", "legal", "blank", "signature"} and not financial)
+            # A signature/legal/blank page with a deliberate-include
+            # receipt on its exact content routes like any reviewed page
+            # (#1245); pricing and priced captions stay hard-blocked.
+            overridden = page_include_overridden(source, number)
+            if ((kind in {"pricing", "legal", "blank", "signature"} and not financial
+                    and not overridden)
                     or contains_price(dict(source.captions).get(number, ""))):
                 result.append(PageRoute(*base, None, "blocked", BLOCKED_PAGE))
                 continue
             if number not in source.selected_pages:
                 result.append(PageRoute(*base, None, "excluded", "Not selected for this report."))
+                continue
+            if is_near_blank(text) and dict(source.client_page_reviews).get(
+                    number) != page_fingerprint(source, number):
+                # Near-blank pages are surfaced for an explicit choice,
+                # never silently suggested or dropped (#1245).
+                result.append(PageRoute(*base, None, "review",
+                                        "Near-blank page — confirm this page carries real content before including it."))
                 continue
             if ambiguous and override is None:
                 result.append(PageRoute(*base, None, "review", "Multiple section headings; choose a destination for this page."))

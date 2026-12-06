@@ -123,7 +123,7 @@ def test_compressed_source_notice_uses_the_exact_configured_binding_limit(monkey
     _assert_preserved_and_blocked(app, path, original, inspection)
     warning = _require_processing_guidance(app)
     assert "limited to 32 KiB" in warning
-    assert "uploads can be up to 128 MiB" in warning
+    assert f"uploads can be up to {MAX_DOCX_BYTES // (1024 * 1024)} MiB" in warning
 
 
 def test_current_32_mib_source_limit_notice_remains_available(monkeypatch, tmp_path):

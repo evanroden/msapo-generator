@@ -275,7 +275,7 @@ def save(token: str, draft: ReportDraft, *, expected_revision: int,
                  "draft": asdict(draft)}
         if operation_id:
             value["save_operation"] = {**operation, "revision": next_revision, "generation": next_generation}
-        library._atomic_write(path, library._json(value))
+        library._atomic_write(path, library._store_json_bytes(value))
         return ActiveWork(draft, next_revision, base_snapshot_revision, generation=next_generation,
                           updated_at=value["updated_at"])
 
@@ -316,7 +316,7 @@ def discard(token: str, contract: str, key: str, period: ReportPeriod, *,
         next_generation = uuid.uuid4().hex
         tombstone = {"schema": 1, "kind": "browser_active_work_discarded_v1",
                      "revision": revision + 1, "generation": next_generation}
-        library._atomic_write(path, library._json(tombstone))
+        library._atomic_write(path, library._store_json_bytes(tombstone))
         assets = folder / "assets"
         if assets.is_dir():
             for picture in assets.iterdir():

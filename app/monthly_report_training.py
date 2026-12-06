@@ -209,7 +209,7 @@ def save_training(profile, table, *, expected_revision, actor):
             value["sites"] = saved_sites
         else:
             value["years"] = {**current.get("years", {}), str(year): {"sites": saved_sites}}
-        raw = library._json(value)
+        raw = library._store_json_bytes(value)
         library._atomic_write(path / "history" / f'{value["revision"]:08d}.json', raw)
         library._atomic_write(path / "manifest.json", raw)
         return value

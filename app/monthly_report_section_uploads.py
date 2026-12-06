@@ -151,7 +151,8 @@ def automatic_water_upload(profile, period, content, blocks):
             kind, reason = page_status(text, unreadable=number in source.needs_vision)
             caption = dict(source.captions).get(
                 number, f"{source.filename} · page/item {number}")
-            if kind != "technical" or contains_price(caption):
+            from app.monthly_report_content_policy import page_include_overridden
+            if (kind != "technical" and not page_include_overridden(source, number)) or contains_price(caption):
                 exceptions.append(label + ("Caption may contain pricing." if contains_price(caption) else reason))
                 continue
             if number not in source.selected_pages:

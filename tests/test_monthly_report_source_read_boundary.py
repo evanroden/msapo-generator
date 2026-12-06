@@ -194,7 +194,7 @@ def test_one_bad_source_does_not_change_independent_saved_sibling(profile, monke
     assert path_two.read_bytes() == raw_two
 
 
-def test_real_small_docx_uses_128_mib_byte_cap_without_allocating_it(profile, monkeypatch):
+def test_real_small_docx_uses_docx_byte_cap_without_allocating_it(profile, monkeypatch):
     doc = Document()
     doc.add_heading("Synthetic prior-month report", 1)
     doc.add_paragraph("No private report content is present.")
@@ -205,7 +205,8 @@ def test_real_small_docx_uses_128_mib_byte_cap_without_allocating_it(profile, mo
     assert attachments == ()
     source = content.source
     path = sources._path(profile, source.sha256, source.suffix)
-    expected = 128 * 1024 * 1024 + 1
+    from app.monthly_report_import import MAX_DOCX_BYTES
+    expected = MAX_DOCX_BYTES + 1
     calls = track_binary_reads(monkeypatch, path, expected_bound=expected)
     assert sources.source_bytes(profile, source) == raw
     assert calls == [expected]

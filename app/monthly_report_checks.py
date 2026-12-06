@@ -324,6 +324,19 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                             if decision.reason in (OUTPUT_PRICE_BLOCK, OUTPUT_UNREADABLE_BLOCK):
                                 checks.append(ReportCheck("pricing", decision.reason,
                                                           True, block.key, targets))
+                        if decision.allowed and page in source.selected_pages:
+                            # Flag a deliberately included blank page before
+                            # sharing: it prints as a blank output page (#1245).
+                            from app.monthly_report_content_policy import page_status
+                            if 1 <= page <= len(source.page_texts) and page_status(
+                                    source.page_texts[page - 1],
+                                    unreadable=page in source.needs_vision)[0] == "blank":
+                                targets = tuple(picture_target(draft, block, n, source=source, page=page)
+                                                for n in range(len(block.asset_hashes))
+                                                if reference in asset_context(block, n))
+                                checks.append(ReportCheck("blank_output_page",
+                                    f"Page {page} of {source.filename} is blank and will appear as a blank page in the generated report. Leave it out unless the blank page is intended.",
+                                    False, block.key, targets))
             for table in block.extra_tables:
                 month_labels = _annual_work_order_month_cells(block.key, table)
                 texts.extend((block.key, cell, None, (r, c) in month_labels)

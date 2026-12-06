@@ -163,53 +163,19 @@ def _preview_verified_report(draft, asset_loader=None, *, source_view=None, fing
                         return ReportPreview(fast, len(native), fingerprint, draft.period.label)
             output = fitz.open()
             try:
-                image_bytes = 0
                 with fitz.open(actual) as pdf:
                     if pdf.page_count > MAX_PREVIEW_PAGES:
                         raise ValueError(
                             "Preview is limited to 150 pages. Preview fewer sections or reduce page selections."
                         )
-                    for source in pdf:
-                        pix = source.get_pixmap(
-                            matrix=fitz.Matrix(96 / 72, 96 / 72), alpha=False
+                    # Downsample the raster until it fits instead of
+                    # refusing the preview outright (#1243).
+                    result = downsampled_preview_pdf(pdf, MAX_PREVIEW_BYTES, watermark=True)
+                    if result is None:
+                        raise ValueError(
+                            "Preview exceeds the size limit even at the lowest resolution. Preview fewer sections or reduce the selected pages."
                         )
-                        image = Image.frombytes(
-                            "RGB", (pix.width, pix.height), pix.samples
-                        )
-                        buffer = BytesIO()
-                        image.save(buffer, "JPEG", quality=65, optimize=True)
-                        image_bytes += len(buffer.getvalue())
-                        if image_bytes > MAX_PREVIEW_BYTES:
-                            raise ValueError(
-                                "Preview exceeds 25 MB. Preview fewer sections or reduce the selected pages."
-                            )
-                        page = output.new_page(
-                            width=source.rect.width, height=source.rect.height
-                        )
-                        page.insert_image(page.rect, stream=buffer.getvalue())
-                        point = fitz.Point(
-                            page.rect.width * 0.18, page.rect.height * 0.63
-                        )
-                        page.insert_text(
-                            point,
-                            "DRAFT - REVIEW ONLY",
-                            fontsize=32,
-                            color=(0.7, 0.08, 0.08),
-                            fill_opacity=0.4,
-                            morph=(point, fitz.Matrix(35)),
-                        )
-                        page.insert_text(
-                            (25, 22),
-                            "DRAFT PREVIEW - NOT A FINISHED CLIENT REPORT",
-                            fontsize=9,
-                            color=(0.65, 0.05, 0.05),
-                        )
-                result = output.tobytes(garbage=3, deflate=True)
-                if len(result) > MAX_PREVIEW_BYTES:
-                    raise ValueError(
-                        "Preview exceeds 25 MB. Preview fewer sections or reduce the selected pages."
-                    )
-                return ReportPreview(result, len(output), fingerprint, draft.period.label)
+                    return ReportPreview(result, pdf.page_count, fingerprint, draft.period.label)
             finally:
                 output.close()
     finally:
@@ -218,6 +184,43 @@ def _preview_verified_report(draft, asset_loader=None, *, source_view=None, fing
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def downsampled_preview_pdf(pdf, max_bytes, *, watermark=False):
+    """Rasterize a preview PDF down until it fits ``max_bytes`` (#1243).
+
+    Tries descending resolution/quality steps and returns the first
+    result inside the budget, or None when even the floor step is too
+    large. The page count and page geometry never change.
+    """
+    for dpi, quality in ((96, 65), (72, 55), (54, 45), (36, 35)):
+        output = fitz.open()
+        try:
+            total = 0
+            for source in pdf:
+                pix = source.get_pixmap(matrix=fitz.Matrix(dpi / 72, dpi / 72), alpha=False)
+                image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                buffer = BytesIO()
+                image.save(buffer, "JPEG", quality=quality, optimize=True)
+                total += len(buffer.getvalue())
+                if total > max_bytes:
+                    break
+                page = output.new_page(width=source.rect.width, height=source.rect.height)
+                page.insert_image(page.rect, stream=buffer.getvalue())
+                if watermark:
+                    point = fitz.Point(page.rect.width * 0.18, page.rect.height * 0.63)
+                    page.insert_text(point, "DRAFT - REVIEW ONLY", fontsize=32,
+                                     color=(0.7, 0.08, 0.08), fill_opacity=0.4,
+                                     morph=(point, fitz.Matrix(35)))
+                    page.insert_text((25, 22), "DRAFT PREVIEW - NOT A FINISHED CLIENT REPORT",
+                                     fontsize=9, color=(0.65, 0.05, 0.05))
+            else:
+                result = output.tobytes(garbage=3, deflate=True)
+                if len(result) <= max_bytes:
+                    return result
+        finally:
+            output.close()
+    return None
 
 
 def preview_page(preview, index, *, dpi=150):
@@ -475,8 +478,6 @@ def _preview_verified_section(draft, section_key, asset_loader=None, *, source_v
             del compatible
             with phase("section_pdf_conversion"):
                 actual = monthly_render_jobs.convert_to_pdf(path, wait_seconds=0)
-            if actual.stat().st_size > MAX_PREVIEW_BYTES:
-                raise ValueError("This section preview exceeds 25 MB. Reduce the size of its pictures.")
             with fitz.open(actual) as pdf:
                 if len(pdf) > MAX_PREVIEW_PAGES:
                     raise ValueError("This section preview is limited to 150 pages.")
@@ -486,7 +487,10 @@ def _preview_verified_section(draft, section_key, asset_loader=None, *, source_v
                 # shown in the editor, outside the page, so layout stays legible.
                 result = pdf.tobytes(garbage=3, deflate=True)
                 if len(result) > MAX_PREVIEW_BYTES:
-                    raise ValueError("This section preview exceeds 25 MB. Reduce the size of its pictures.")
+                    # Downsample instead of refusing (#1243).
+                    result = downsampled_preview_pdf(pdf, MAX_PREVIEW_BYTES)
+                    if result is None:
+                        raise ValueError("This section preview exceeds the size limit even at the lowest resolution. Reduce the size of its pictures.")
                 _, section = _section_scope(draft, section_key)
                 return ReportPreview(result, len(pdf), fingerprint,
                                      draft.period.label, section_initial_page(pdf, section))

@@ -532,6 +532,42 @@ def page_fingerprint(source, page):
     return hashlib.sha256(f"client-pages-v1\0{source.sha256}\0{page}\0{text}\0{caption}".encode()).hexdigest()
 
 
+# Page kinds the operator may include deliberately despite detection
+# (#1245). Pricing is a hard monetary-exclusion block and is never
+# overridable; a priced caption blocks every kind.
+OVERRIDABLE_PAGE_KINDS = frozenset({"legal", "blank", "signature"})
+
+
+def page_include_overridden(source, page):
+    """True only for a deliberate-include receipt on the exact page content."""
+    if type(page) is not int or not 1 <= page <= len(source.page_texts):
+        return False
+    kind, _ = page_status(source.page_texts[page - 1],
+                          unreadable=page in source.needs_vision)
+    if kind not in OVERRIDABLE_PAGE_KINDS:
+        return False
+    return (dict(getattr(source, "client_page_include_overrides", ())).get(page)
+            == page_fingerprint(source, page))
+
+
+def is_near_blank(text):
+    """A page with a few words and no work evidence: surface, don't suggest.
+
+    Near-blank pages sometimes carry genuine closing notes, so they are
+    neither auto-suggested nor silently dropped — the operator chooses.
+    """
+    words = re.findall(r"[A-Za-z]+", text)
+    if not words or len(words) > 8 or re.search(r"\d", text):
+        return False
+    normalized = " ".join(text.casefold().split())
+    return not re.search(
+        r"\b(?:repair|inspected|inspection|finding|defects?|found|completed|"
+        r"result|equipment|service performed|tested|passed|replaced|installed|"
+        r"checked|measured|verified|operating|limits?|pressure|temperature|"
+        r"readings?|values?|pump|motor|valve|filter|damper|fan|boiler|chiller)\b",
+        normalized)
+
+
 def page_allowed(source, page, *, profile=None, destination=None, output_captions=()):
     from app.monthly_report_financial_policy import financial_output_gate
     if not financial_output_gate(source=source, page=page, profile=profile,
@@ -549,4 +585,5 @@ def page_allowed(source, page, *, profile=None, destination=None, output_caption
 
 def suggested_pages(source):
     return tuple(n for n, text in enumerate(source.page_texts, 1)
-                 if page_status(text, unreadable=n in source.needs_vision)[0] == "technical")
+                 if page_status(text, unreadable=n in source.needs_vision)[0] == "technical"
+                 and not is_near_blank(text))
