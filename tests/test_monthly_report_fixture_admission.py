@@ -196,7 +196,8 @@ def _competing_process(root, token, start, results):
     try:
         with run(token) as context:
             start.wait(10)
-            with admission.admit_run_copy(context, 70 * 1024 * 1024):
+            # Each request fits alone; together they overrun the budget.
+            with admission.admit_run_copy(context, admission.MAX_ACTIVE_COPY_BYTES * 3 // 5):
                 results.put("admitted")
     except storage.VaultQuotaExceeded:
         results.put("quota")
@@ -224,7 +225,7 @@ def test_two_independent_processes_cannot_overrun_global_budget(root):
             child.join(timeout=10)
         assert all(child.exitcode == 0 for child in children)
         assert outcomes == ["admitted", "quota"]
-        assert sum(item["added_bytes"] for item in records(root)) == 70 * 1024 * 1024
+        assert sum(item["added_bytes"] for item in records(root)) == admission.MAX_ACTIVE_COPY_BYTES * 3 // 5
     finally:
         for child in children:
             if child.is_alive():

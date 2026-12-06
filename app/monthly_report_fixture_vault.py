@@ -218,8 +218,11 @@ def _identifier(value):
 
 def _check_native_package(original):
     # Validate central-directory bounds before ZipFile allocates member objects.
-    # The shared AUTH route needs to ingest a real 28.5 MB original, but may
-    # never trade the native parser's expanded/XML safety budgets for size.
+    # The shared AUTH route ingests authentic originals above the former
+    # 32 MiB cap (up to the 256 MiB fixture bound), but may never trade the
+    # native parser's expanded/XML safety budgets for size. These budgets
+    # mirror the production importer's raised caps: 512 MiB expanded,
+    # 128 MiB per member, 64 MiB XML total, 32 MiB per XML part.
     offset = original.rfind(b"PK\x05\x06", max(0, len(original) - 65557))
     if offset < 0 or len(original) - offset < 22:
         raise ValueError("Fixture must be a native Starting report DOCX.")
@@ -237,8 +240,8 @@ def _check_native_package(original):
                 raise ValueError("Fixture must be a native Starting report DOCX with unique package members.")
             if any(name.startswith("/") or "\\" in name or ".." in name.split("/") for name in names):
                 raise ValueError("Fixture contains an unsafe package path.")
-            if (sum(member.file_size for member in info) > 256 * 1024 * 1024
-                    or any(member.file_size > 64 * 1024 * 1024 or member.flag_bits & 1
+            if (sum(member.file_size for member in info) > 512 * 1024 * 1024
+                    or any(member.file_size > 128 * 1024 * 1024 or member.flag_bits & 1
                            for member in info)):
                 raise ValueError("Fixture DOCX expanded package exceeds the native-reader budget.")
             xml = [member for member in info if member.filename.endswith((".xml", ".rels"))]
@@ -266,17 +269,45 @@ def _root(path):
         os.close(fd)
 
 
+_CHUNK = 1024 * 1024
+
+
 def _read_file(directory, name, maximum):
     fd = os.open(name, _FILE_FLAGS, dir_fd=directory)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > maximum:
             raise VaultIntegrityError("Invalid private fixture file.")
+        # Chunked read: a maximum-size original is assembled without ever
+        # holding a second whole-file copy, and growth past the declared
+        # bound is refused as soon as it is observed.
+        chunks, total = [], 0
         with os.fdopen(fd, "rb", closefd=False) as stream:
-            data = stream.read(maximum + 1)
-        if len(data) > maximum:
-            raise VaultIntegrityError("Private fixture exceeds its declared bound.")
-        return data
+            while chunk := stream.read(_CHUNK):
+                total += len(chunk)
+                if total > maximum:
+                    raise VaultIntegrityError("Private fixture exceeds its declared bound.")
+                chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _hash_file(directory, name, maximum):
+    """Chunked size + SHA-256 verification; never holds the whole file."""
+    fd = os.open(name, _FILE_FLAGS, dir_fd=directory)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > maximum:
+            raise VaultIntegrityError("Invalid private fixture file.")
+        digest, total = sha256(), 0
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            while chunk := stream.read(_CHUNK):
+                total += len(chunk)
+                if total > maximum:
+                    raise VaultIntegrityError("Private fixture exceeds its declared bound.")
+                digest.update(chunk)
+        return total, digest.hexdigest()
     finally:
         os.close(fd)
 
@@ -284,8 +315,10 @@ def _read_file(directory, name, maximum):
 def _write_file(directory, name, data):
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
     try:
+        view = memoryview(data)
         with os.fdopen(fd, "wb", closefd=False) as stream:
-            stream.write(data)
+            for offset in range(0, len(view), _CHUNK):
+                stream.write(view[offset:offset + _CHUNK])
             stream.flush()
             os.fsync(fd)
     finally:
@@ -368,7 +401,15 @@ class FixtureVault:
                 with _marked_dir(parent, identity, (bucket + "|1|" + identity).encode("ascii"), create) as child:
                     yield child, self._root / bucket / identity
 
-    def _load(self, directory, fixture_id):
+    @contextmanager
+    def _entry(self, directory, fixture_id):
+        """Validate one entry's manifest and commit record.
+
+        Yields the entry descriptor, its receipt, the original's filename
+        and the manifest+transaction byte count. The original itself is
+        verified by the caller, chunked, so listing a library of large
+        fixtures never holds every original in memory at once.
+        """
         fd = os.open(_identifier(fixture_id), _DIRECTORY_FLAGS, dir_fd=directory)
         try:
             if os.fstat(fd).st_mode & 0o077:
@@ -393,6 +434,8 @@ class FixtureVault:
                     or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
                     or value["media_type"] != "application/vnd.openxmlformats-officedocument.wordprocessingml.document"):
                 raise VaultIntegrityError("Invalid private fixture manifest identity.")
+            if type(value["original_size"]) is not int:
+                raise VaultIntegrityError("Private fixture original hash/size does not match.")
             name = digest + ".docx"
             if set(os.listdir(fd)) != {"manifest.json", name, _TRANSACTION}:
                 raise VaultIntegrityError("Private fixture entry has unexpected content.")
@@ -400,16 +443,28 @@ class FixtureVault:
             if json.loads(transaction) != {"schema": 1, "kind": "fixture", "target": fixture_id,
                                            "files": {name: value["original_size"], "manifest.json": len(encoded)}}:
                 raise VaultIntegrityError("Private fixture commit record does not match.")
-            original = _read_file(fd, name, self._max_fixture)
-            if (type(value["original_size"]) is not int or value["original_size"] != len(original)
-                    or sha256(original).hexdigest() != digest):
-                raise VaultIntegrityError("Private fixture original hash/size does not match.")
-            receipt = FixtureReceipt(fixture_id, digest, len(original), value["media_type"], metadata)
-            return FixtureOriginal(receipt, original), len(encoded) + len(transaction)
+            receipt = FixtureReceipt(fixture_id, digest, value["original_size"], value["media_type"], metadata)
+            yield fd, receipt, name, len(encoded) + len(transaction)
         except (KeyError, TypeError, ValueError, RecursionError) as exc:
             raise VaultIntegrityError("Private fixture manifest is invalid.") from exc
         finally:
             os.close(fd)
+
+    def _load(self, directory, fixture_id):
+        with self._entry(directory, fixture_id) as (fd, receipt, name, manifest_size):
+            original = _read_file(fd, name, self._max_fixture)
+            if (len(original) != receipt.original_size
+                    or sha256(original).hexdigest() != receipt.original_sha256):
+                raise VaultIntegrityError("Private fixture original hash/size does not match.")
+            return FixtureOriginal(receipt, original), manifest_size
+
+    def _verify(self, directory, fixture_id):
+        """Receipt + accounting after chunked hash verification, bytes discarded."""
+        with self._entry(directory, fixture_id) as (fd, receipt, name, manifest_size):
+            size, digest = _hash_file(fd, name, self._max_fixture)
+            if size != receipt.original_size or digest != receipt.original_sha256:
+                raise VaultIntegrityError("Private fixture original hash/size does not match.")
+            return receipt, manifest_size
 
     def _scan(self, directory):
         receipts, recovery, total = [], [], 0
@@ -423,9 +478,9 @@ class FixtureVault:
                 continue
             if not _ID.fullmatch(name):
                 raise VaultIntegrityError("Uncommitted or unrecognized vault content requires review.")
-            original, manifest_size = self._load(directory, name)
-            receipts.append(original.receipt)
-            total += len(original.original) + manifest_size
+            receipt, manifest_size = self._verify(directory, name)
+            receipts.append(receipt)
+            total += receipt.original_size + manifest_size
         return VaultListing(tuple(receipts), tuple(recovery)), total
 
     def _pending(self, parent, name):
@@ -527,9 +582,14 @@ class FixtureVault:
         return receipt
 
     @staticmethod
-    def _transaction(kind, name, files):
+    def _transaction_from_sizes(kind, name, sizes):
         return _json_bytes({"schema": 1, "kind": kind, "target": name,
-                            "files": {filename: len(data) for filename, data in files.items()}})
+                            "files": dict(sizes)})
+
+    @staticmethod
+    def _transaction(kind, name, files):
+        return FixtureVault._transaction_from_sizes(
+            kind, name, {filename: len(data) for filename, data in files.items()})
 
     @staticmethod
     def _install(parent, name, files, reauthorize, *, kind):

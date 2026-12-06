@@ -15,6 +15,8 @@ import time
 
 import pytest
 
+from app import monthly_report_fixture_admission as admission
+
 
 _REPO = Path(__file__).resolve().parents[1]
 _QA = "_enfra_monthly_report_qa_v1"
@@ -33,6 +35,11 @@ from app.monthly_report_fixture_vault import VaultQuotaExceeded
 
 mode, root, token = sys.argv[1:]
 root = Path(root)
+
+# Durability/lock checks only: the budget-sized seed reservation must not
+# depend on this host's free disk (admission tests stub fstatvfs the same way).
+import types
+admission.os.fstatvfs = lambda _: types.SimpleNamespace(f_bavail=2 ** 34, f_frsize=1)
 
 def pause(value):
     print(json.dumps(value), flush=True)
@@ -155,7 +162,7 @@ def test_sigkill_recovery_follows_the_persisted_admission_index(staged, checkpoi
     assert _finish(_start(root, "recover")) == {"recovered": True}
     assert _reservations(root) == saved
     if checkpoint == "before-index":
-        assert saved == [dict(first, added_bytes=128 * 1024 * 1024)]
+        assert saved == [dict(first, added_bytes=admission.MAX_ACTIVE_COPY_BYTES)]
         assert (abandoned / "synthetic-copy.bin").read_bytes() == b"SYNTHETIC partial staged copy"
     else:
         assert len(saved) == 1 and saved[0]["scope"] != first["scope"]
@@ -180,10 +187,10 @@ def test_another_process_holding_namespace_lock_prevents_idle_reclaim(staged):
     try:
         assert _ready(holder) == {"locked": first["scope"]}
         denied = _finish(_start(root, "admit", _TOKENS[1]))
-        assert "128 MiB budget" in denied["quota"]
+        assert f"{admission.MAX_ACTIVE_COPY_BYTES // (1024 * 1024)} MiB budget" in denied["quota"]
         assert "24 hours" in denied["quota"]
         assert abandoned.exists()
-        assert _reservations(root) == [dict(first, added_bytes=128 * 1024 * 1024)]
+        assert _reservations(root) == [dict(first, added_bytes=admission.MAX_ACTIVE_COPY_BYTES)]
     finally:
         _kill(holder)
 
