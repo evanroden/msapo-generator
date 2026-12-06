@@ -19,6 +19,16 @@ def test_generation_gate_has_explicit_priority_and_no_extra_blockers(conflict, c
     assert bool(reason) == bool(expected)
 
 
+def test_mixed_gate_counts_blocking_items_and_warnings_separately():
+    checks = (ReportCheck("client_pages", "Check pictures.", True),
+              ReportCheck("source_date_unknown", "Check date.", False),
+              ReportCheck("source_date_unknown", "Check date.", False))
+    assert generation_block_reason(conflict=False, checks=checks, warnings_ok=False) == (
+        "Resolve the 1 required item and acknowledge the 2 warnings listed above to enable Create Word and PDF.")
+    assert generation_block_reason(conflict=False, checks=checks, warnings_ok=True) == (
+        "Resolve the 1 required item listed above to enable Create Word and PDF.")
+
+
 def _generate_ui(monkeypatch, tmp_path):
     from app import monthly_report_guided as guided
     recorded = []

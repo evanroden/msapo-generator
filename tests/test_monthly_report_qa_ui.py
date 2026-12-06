@@ -180,6 +180,28 @@ def test_browser_reconnect_returns_to_same_qa_period_and_recovers_activity(monke
     assert not reopened.error
 
 
+def test_browser_reconnect_returns_to_changed_qa_period_and_recovers_activity(monkeypatch, tmp_path):
+    first = visit(monkeypatch, tmp_path)
+    next(b for b in first.button if b.label == "Load known-value report").click().run()
+    # Work October instead of the fixture's September, keeping both sites so
+    # the saved two-site profile stays the editor's report.
+    first.selectbox("report_month_number").set_value(10).run()
+    assert not first.exception
+    expected = "Synthetic reviewed October pump work, edited before refresh."
+    next(w for w in first.text_area if w.label == "Activity summary").set_value(expected).run()
+    assert not first.exception
+
+    # A new Streamlit session does not inherit any widget keys. The real
+    # recovery journal still owns the latest edit, under the October period.
+    reopened = visit(monkeypatch, tmp_path)
+    assert not reopened.exception
+    assert reopened.selectbox("report_month_number").value == 10
+    assert reopened.selectbox("report_year").value == 2026
+    assert next(w for w in reopened.text_area if w.label == "Activity summary").value == expected
+    assert any("Recovered your unfinished changes" in s.value for s in reopened.success)
+    assert not reopened.error
+
+
 def test_generation_receipt_remains_visible_after_failure_and_newer_edit(monkeypatch, tmp_path):
     from app import monthly_report_docx as output
     app = visit(monkeypatch, tmp_path)
