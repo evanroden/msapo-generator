@@ -344,6 +344,7 @@ class Server:
 
 def exercise(engine, name, scenario, output):
     from playwright.sync_api import expect
+    from app import monthly_report_fixture_admission as admission
     record = {"engine": name, "scenario": scenario, "steps": [], "failures": [],
               "network_attempts": [], "page_errors": [], "frontend": []}
     with tempfile.TemporaryDirectory(prefix="shared-fixture-dom-synthetic-") as temp:
