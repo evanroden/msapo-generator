@@ -72,3 +72,61 @@ jobs:
           path: test-artifacts/workflow-upgrade/
           retention-days: 7
           if-no-files-found: error
+
+  exact-branch-selection:
+    name: Exact selected suite (${{ matrix.lane }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: contact
+            commit: c4a28fe7c00514ab0a6d72dbae040c0482229b3c
+          - lane: upload
+            commit: 48886c93803f09bc3b010e9648face8ba4353ed7
+    env:
+      FONTCONFIG_FILE: ${{ github.workspace }}/runtime/fonts.conf
+      ANTHROPIC_API_KEY: test-key-not-used
+      SMARTSHEET_API_MODE: disabled
+      INDEPENDENT_OUTPUT: ${{ github.workspace }}/test-artifacts/independent-synthetic
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.commit }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - name: Install verified renderer and fonts
+        run: |
+          sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc fontconfig fonts-dejavu-core fonts-dejavu-extra fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fonts-texgyre fonts-opensymbol fonts-urw-base35
+      - name: Install locked dependencies and check renderer
+        run: |
+          python -m pip install -r requirements-dev.lock
+          python -m pip check
+          python runtime/check_renderer.py
+      - name: Run synthetic smoke and exact selected tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '${{ matrix.commit }}'
+          git update-ref refs/remotes/origin/main 02f011207d17bcc913f173b9e88020b556903371
+          mkdir -p test-artifacts/ci-02f-validation
+          python -m pytest -q tests/test_ci_failure_annotations.py tests/test_docs_index.py
+          python scripts/ci_select_tests.py --event pull_request --base origin/main --head HEAD --out /tmp/sel.txt
+          test -s /tmp/sel.txt
+          cp /tmp/sel.txt test-artifacts/ci-02f-validation/selected.txt
+          python -m pytest -q $(cat /tmp/sel.txt) 2>&1 | tee test-artifacts/ci-02f-validation/pytest.log
+      - name: Retain synthetic selection and test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exact-selection-${{ matrix.lane }}
+          path: test-artifacts/ci-02f-validation/
+          retention-days: 7
+          if-no-files-found: warn
