@@ -6,7 +6,7 @@ import re
 
 import streamlit as st
 
-from app import contracts, monthly_report_directory as directory
+from app import contracts, monthly_report_directory as directory, monthly_report_library as library
 from app.monthly_report_editor import _grid, _signature
 from app.monthly_report_ui_text import literal
 from app.monthly_report_upload_limits import uploader_limit_mib
@@ -51,6 +51,238 @@ def _known_sites(contract, state):
     for facility in _site_options(contract):
         saved.setdefault(facility.key, directory.DirectorySite(facility.key, facility.title, facility.aliases))
     return tuple(saved.values())
+
+
+def _norm(value):
+    return " ".join(str(value).casefold().split())
+
+
+def _same_field(field, value, other):
+    return directory.same_contact_value(field, value, other)
+
+
+def _person_matches(contact, other):
+    if contact.name.strip() and other.name.strip():
+        return _norm(contact.name) == _norm(other.name)
+    return (_norm(contact.role) == _norm(other.role)
+            and _same_field("phone", contact.phone, other.phone)
+            and _same_field("email", contact.email, other.email))
+
+
+def _match_people(base, current, proposed):
+    """(base, current, proposed) triples for one person across three versions."""
+    pools = [list(base), list(current)]
+
+    def take(pool, contact):
+        for index, candidate in enumerate(pool):
+            if _person_matches(contact, candidate):
+                return pool.pop(index)
+        return None
+
+    triples = []
+    for contact in proposed:
+        triples.append((take(pools[0], contact), take(pools[1], contact), contact))
+    for contact in pools[1]:
+        triples.append((take(pools[0], contact), contact, None))
+    triples.extend((contact, None, None) for contact in pools[0])
+    return triples
+
+
+def _contact_changed(before, after):
+    return any(not _same_field(f, getattr(before, f), getattr(after, f))
+               for f in ("role", "name", "phone", "email"))
+
+
+def _scope_differences(scope, base, current, proposed):
+    """Field-level differences: saved since the review began, and proposed."""
+    saved, mine, both = [], [], []
+    for before, now, want in _match_people(base, current, proposed):
+        person = want or now or before
+        label = f"{scope} · {person.name or person.role}"
+        if before is None:
+            if now is not None and want is None:
+                saved.append(f"{label} was added")
+            elif want is not None and now is None:
+                mine.append(f"your review adds {label}")
+            elif now is not None and want is not None and _contact_changed(now, want):
+                both.append(f"{label} was added with different details")
+            continue
+        if now is None:
+            saved.append(f"{label} was removed")
+            continue
+        if want is None:
+            mine.append(f"your review removes {label}")
+            continue
+        for field in ("role", "name", "phone", "email"):
+            base_v, now_v, want_v = (getattr(c, field) for c in (before, now, want))
+            now_changed = not _same_field(field, base_v, now_v)
+            want_changed = not _same_field(field, base_v, want_v)
+            if now_changed and want_changed and not _same_field(field, now_v, want_v):
+                both.append(f"{label}: {field} is now {now_v or '(blank)'}; "
+                            f"your review proposed {want_v or '(blank)'}")
+            elif now_changed:
+                saved.append(f"{label}: {field} is now {now_v or '(blank)'} (was {base_v or '(blank)'})")
+            elif want_changed:
+                mine.append(f"{label}: {field} would change from {base_v or '(blank)'} "
+                            f"to {want_v or '(blank)'}")
+    return saved, mine, both
+
+
+def _directory_differences(base_state, current_state, proposed_sites, proposed_contacts):
+    """(saved, mine, both) difference lines between a pinned review and now."""
+    base_sites = {s.key: s for s in base_state.sites} if base_state else {}
+    current_sites = {s.key: s for s in current_state.sites} if current_state else {}
+    proposed_by_key = {s.key: s for s in proposed_sites}
+    saved, mine, both = [], [], []
+    for key in dict.fromkeys((*current_sites, *proposed_by_key, *base_sites)):
+        before, now, want = base_sites.get(key), current_sites.get(key), proposed_by_key.get(key)
+        title = (want or now or before).title
+        if before is None:
+            if now is not None and want is None:
+                saved.append(f"Site {title} was added")
+                continue
+            if want is not None and now is None:
+                mine.append(f"your review adds site {title}")
+                continue
+            # Added on both sides: name where the two versions differ.
+            for field, label in (("title", "name"), ("address", "address")):
+                now_v, want_v = getattr(now, field), getattr(want, field)
+                if _norm(now_v) != _norm(want_v):
+                    both.append(f"{title}: {label} is now {now_v or '(blank)'}; "
+                                f"your review proposed {want_v or '(blank)'}")
+            if now.active != want.active:
+                both.append(f"{title}: marked {'active' if now.active else 'inactive'}; "
+                            f"your review proposed {'active' if want.active else 'inactive'}")
+            lines = _scope_differences(title, (), now.contacts, want.contacts)
+            saved.extend(lines[0]); mine.extend(lines[1]); both.extend(lines[2])
+            continue
+        if now is None:
+            saved.append(f"Site {title} was removed")
+            continue
+        if want is None:
+            mine.append(f"your review removes site {title}")
+            continue
+        for field, label in (("title", "name"), ("address", "address")):
+            base_v, now_v, want_v = (getattr(s, field) for s in (before, now, want))
+            now_changed, want_changed = _norm(base_v) != _norm(now_v), _norm(base_v) != _norm(want_v)
+            if now_changed and want_changed and _norm(now_v) != _norm(want_v):
+                both.append(f"{title}: {label} is now {now_v or '(blank)'}; "
+                            f"your review proposed {want_v or '(blank)'}")
+            elif now_changed:
+                saved.append(f"{title}: {label} is now {now_v or '(blank)'} (was {base_v or '(blank)'})")
+            elif want_changed:
+                mine.append(f"{title}: {label} would change from {base_v or '(blank)'} "
+                            f"to {want_v or '(blank)'}")
+        if before.active != now.active and before.active == want.active:
+            saved.append(f"{title}: marked {'active' if now.active else 'inactive'}")
+        elif before.active != want.active and before.active == now.active:
+            mine.append(f"{title}: would be marked {'active' if want.active else 'inactive'}")
+        elif before.active != now.active and before.active != want.active and now.active != want.active:
+            both.append(f"{title}: marked {'active' if now.active else 'inactive'}; "
+                        f"your review proposed {'active' if want.active else 'inactive'}")
+        lines = _scope_differences(title, before.contacts, now.contacts, want.contacts)
+        saved.extend(lines[0]); mine.extend(lines[1]); both.extend(lines[2])
+    lines = _scope_differences("Contract-wide contacts",
+                               base_state.contract_contacts if base_state else (),
+                               current_state.contract_contacts if current_state else (),
+                               proposed_contacts)
+    saved.extend(lines[0]); mine.extend(lines[1]); both.extend(lines[2])
+    return saved, mine, both
+
+
+def _rebase_contacts(base, current, proposed):
+    """Three-way merge: reviewed edits win where made, newer saves elsewhere."""
+    result = []
+    for before, now, want in _match_people(base, current, proposed):
+        if want is None:
+            if now is not None and before is not None and _contact_changed(before, now):
+                result.append(now)  # changed since the review began; do not silently drop it
+            continue
+        if now is None or before is None:
+            result.append(want)
+            continue
+        merged = {field: getattr(want, field) if not _same_field(field, getattr(before, field), getattr(want, field))
+                  else getattr(now, field)
+                  for field in ("role", "name", "phone", "email")}
+        if all(merged[f] == getattr(now, f) for f in merged):
+            result.append(now)
+        else:
+            result.append(replace(now, **merged,
+                                  source=directory.contact_source_union(now.source, want.source)))
+    return tuple(result)
+
+
+def _rebase_sites(base, current, proposed):
+    base_by_key = {s.key: s for s in base}
+    proposed_by_key = {s.key: s for s in proposed}
+    result = []
+    for now in current:
+        before, want = base_by_key.get(now.key), proposed_by_key.get(now.key)
+        if want is None:
+            result.append(now)
+            continue
+        if before is None:
+            result.append(want)
+            continue
+        merged = {field: getattr(want, field) if _norm(getattr(before, field)) != _norm(getattr(want, field))
+                  else getattr(now, field) for field in ("title", "address")}
+        merged["active"] = want.active if before.active != want.active else now.active
+        merged["aliases"] = want.aliases if before.aliases != want.aliases else now.aliases
+        result.append(replace(now, **merged,
+                              contacts=_rebase_contacts(before.contacts, now.contacts, want.contacts)))
+    result.extend(s for s in proposed if s.key not in {c.key for c in current})
+    return tuple(result)
+
+
+def _clear_editor_keys(prefix, keep=()):
+    for key in [k for k in st.session_state
+                if (k == prefix or k.startswith(prefix + "_")) and k not in keep]:
+        del st.session_state[key]
+
+
+def _mapping_keys(prefix):
+    return {prefix + suffix for suffix in
+            ("_header", "_labels", "_address", "_mapping", "_mapping_data", "_mapping_data_seed")}
+
+
+def _pin_review(prefix, state):
+    """The revision this review is pinned to, set when the review first renders."""
+    if prefix + "_pinned_revision" not in st.session_state:
+        st.session_state[prefix + "_pinned_revision"] = state.revision if state else 0
+        st.session_state[prefix + "_pinned_state"] = state
+    return st.session_state[prefix + "_pinned_revision"], st.session_state[prefix + "_pinned_state"]
+
+
+def _render_conflict_panel(prefix, pinned, pinned_state, state, proposed_sites, proposed_contacts):
+    """Name the newer save and the field differences; require explicit re-review."""
+    reviewing = f"revision {pinned}" if pinned else "a new directory"
+    st.error(literal(
+        f"Someone changed this directory. Revision {state.revision} was saved by {state.actor} "
+        f"at {state.updated_at} while you were reviewing {reviewing}. Your changes were not saved."))
+    saved, mine, both = _directory_differences(pinned_state, state, proposed_sites, proposed_contacts)
+    if saved:
+        st.write(f"Saved in revision {state.revision} since your review began:")
+        for line in saved:
+            st.write("- " + literal(line))
+    if mine:
+        st.write("Your reviewed changes (not saved):")
+        for line in mine:
+            st.write("- " + literal(line))
+    if both:
+        st.write("Changed on both sides:")
+        for line in both:
+            st.write("- " + literal(line))
+    st.caption("Re-review keeps your reviewed values for fields you changed and takes the "
+               "newer revision's values everywhere else. Nothing is saved until you confirm again.")
+    return st.button(f"Re-review against revision {state.revision}", key=prefix + "_rereview")
+
+
+def _render_identity_conflicts(conflicts):
+    if not conflicts:
+        return
+    st.warning("Resolve these contact identity conflicts before saving:")
+    for conflict in conflicts:
+        st.write("- " + literal(conflict))
 
 
 def _edit_contacts(site, prefix):
@@ -105,9 +337,17 @@ def render_selected_directory(contract, facilities, actor, prefix, draft=None):
             if state and state.archived:
                 st.info("This contract's saved contact directory is archived.")
                 return
-            sites = selected_directory_sites(state, facilities)
-            revision = state.revision if state else 0
-            key = prefix + "_selected_directory_" + _signature((contract, tuple(s.key for s in sites), revision))
+            key = prefix + "_selected_directory_" + _signature((contract, tuple(f.key for f in facilities)))
+            pinned, pinned_state = _pin_review(key, state)
+            rebased = st.session_state.get(key + "_rebased")
+            if rebased:
+                rebased_by_key = {s.key: s for s in rebased[0]}
+                sites = tuple(rebased_by_key.get(s.key, s)
+                              for s in selected_directory_sites(pinned_state, facilities))
+                pinned_contacts = rebased[1]
+            else:
+                sites = selected_directory_sites(pinned_state, facilities)
+                pinned_contacts = pinned_state.contract_contacts if pinned_state else ()
             st.write(literal(contract))
             message = st.session_state.pop(prefix + "_directory_saved_message", "")
             if message:
@@ -121,10 +361,26 @@ def render_selected_directory(contract, facilities, actor, prefix, draft=None):
                 st.write(literal(site.title))
                 contacts = _edit_contacts(site, key)
                 edited.append(replace(site, address=addresses[site.key], contacts=contacts))
-            contract_contacts = _edit_contract_contacts(state.contract_contacts if state else (), key)
-            if st.button("Save contacts to directory and report", key=key + "_save", disabled=not sites):
-                merged = directory.merge_sites(state.sites if state else (), tuple(edited))
-                proposed = replace(state, revision=revision + 1, sites=merged, contract_contacts=contract_contacts) if state else directory.DirectoryState(
+            contract_contacts = _edit_contract_contacts(pinned_contacts, key)
+            merged = directory.merge_sites(pinned_state.sites if pinned_state else (), tuple(edited))
+            diverged = (state.revision if state else 0) != pinned
+            if diverged:
+                if _render_conflict_panel(key, pinned, pinned_state, state, merged, contract_contacts):
+                    rebased_sites = _rebase_sites(pinned_state.sites if pinned_state else (),
+                                                  state.sites, merged)
+                    rebased_contacts = _rebase_contacts(
+                        pinned_state.contract_contacts if pinned_state else (),
+                        state.contract_contacts, contract_contacts)
+                    _clear_editor_keys(key)
+                    st.session_state[key + "_pinned_revision"] = state.revision
+                    st.session_state[key + "_pinned_state"] = state
+                    st.session_state[key + "_rebased"] = (rebased_sites, rebased_contacts)
+                    st.rerun()
+            conflicts = directory.contact_identity_conflicts(merged, contract_contacts)
+            _render_identity_conflicts(conflicts)
+            if st.button("Save contacts to directory and report", key=key + "_save",
+                         disabled=not sites or diverged or bool(conflicts)):
+                proposed = replace(state, revision=pinned + 1, sites=merged, contract_contacts=contract_contacts) if state else directory.DirectoryState(
                     contract, 1, merged, actor, "", contract_contacts=contract_contacts)
                 bindings = {facility.key: site.key for facility, site in zip(facilities, edited)}
                 report_contacts, missing = directory.contact_block(proposed, facilities, bindings)
@@ -135,11 +391,19 @@ def render_selected_directory(contract, facilities, actor, prefix, draft=None):
                 # Contacts typed into the report are kept after the directory rows.
                 if draft is not None:
                     directory.apply_contacts(draft, report_contacts, keep_report_rows=True)
-                directory.save_directory(
-                    contract, merged,
-                    expected_revision=revision, actor=actor, confirmed=True,
-                    source_sha256=state.source_sha256 if state else "",
-                    source_sheet=state.source_sheet if state else "", contract_contacts=contract_contacts)
+                try:
+                    saved_state = directory.save_directory(
+                        contract, merged,
+                        expected_revision=pinned, actor=actor, confirmed=True,
+                        source_sha256=state.source_sha256 if state else "",
+                        source_sheet=state.source_sheet if state else "", contract_contacts=contract_contacts)
+                except library.RevisionConflict:
+                    st.rerun()  # the conflict panel renders against the newer revision
+                # Reference the revision actually saved (an unchanged save is a no-op).
+                report_contacts, missing = directory.contact_block(saved_state, facilities, bindings)
+                if missing:
+                    raise ValueError("Cannot save contacts for unmatched sites: " + "; ".join(missing))
+                _clear_editor_keys(key)
                 st.session_state[prefix + "_directory_saved_message"] = "Directory contacts and this report's contact table were updated. A completed report version is retained when generated."
                 return report_contacts
         except (ValueError, OSError) as exc:
@@ -178,7 +442,8 @@ def _site_labels(existing, saved_keys=()):
     return labels
 
 
-def _site_editor(sites, existing, prefix, *, importing=False, site_aliases=None, saved_keys=()):
+def _site_editor(sites, existing, prefix, *, importing=False, site_aliases=None, saved_keys=(),
+                 contact_overrides=None, included_ids=None):
     by_id = {s.key: s for s in sites}
     existing_by_title = _site_labels(existing, saved_keys)
     label_of = {id(site): label for label, site in existing_by_title.items()}
@@ -187,7 +452,8 @@ def _site_editor(sites, existing, prefix, *, importing=False, site_aliases=None,
         title, matched = _suggested_site(site, existing, site_aliases, saved_keys)
         aliases = tuple(dict.fromkeys((*site.aliases, site.title, *((matched.title, *matched.aliases) if matched else ()))))
         aliases = tuple(n for n in aliases if n.casefold() != title.casefold())
-        records.append({"Include": True, "Identity": site.key, "Site": title,
+        records.append({"Include": site.key in included_ids if included_ids is not None else True,
+                        "Identity": site.key, "Site": title,
                         "Aliases": "; ".join(aliases),
                         "Address": site.address or (matched.address if matched else ""), "Active": matched.active if matched else site.active,
                         "Existing site": label_of[id(matched)] if matched else "New site",
@@ -208,6 +474,9 @@ def _site_editor(sites, existing, prefix, *, importing=False, site_aliases=None,
     def proposed(row):
         site = by_id[row["Identity"]]
         old = existing_by_title.get(row.get("Existing site")) if importing else None
+        final_key = old.key if old else site.key
+        if contact_overrides and final_key in contact_overrides:
+            return replace(site, contacts=contact_overrides[final_key])
         return replace(site, contacts=directory.proposed_contacts(old.contacts, site.contacts)) if old else site
     with st.expander("Review and edit leadership / contact details", expanded=True):
         selection_key = prefix + "_contact_site"
@@ -278,15 +547,22 @@ def _render_directory(field):
             return
         contract = st.selectbox("Saved contract directory", names, key="report_directory_existing")
         state = directory.load_directory(contract, include_archived=True)
-        prefix = "report_directory_saved_" + _signature((contract, state.revision))
-        st.caption(literal(f"Revision {state.revision} · entered editor: {state.actor} · {state.updated_at}"))
-        if state.archived:
+        prefix = "report_directory_saved_" + _signature((contract,))
+        pinned, pinned_state = _pin_review(prefix, state)
+        st.caption(literal(f"Revision {pinned} · entered editor: {pinned_state.actor} · {pinned_state.updated_at}"))
+        if pinned_state.archived:
             st.info("This contact list is archived. It is no longer offered for new reports. Restore a saved version below to use it again.")
-            _directory_history(contract, state, prefix, actor)
+            _directory_history(contract, state, prefix, actor, pinned)
             return
-        sites = _site_editor(state.sites, (), prefix)
-        contract_contacts = _edit_contract_contacts(state.contract_contacts, prefix)
-        raw, source_sha, sheet_name = None, state.source_sha256, state.source_sheet
+        rebased = st.session_state.get(prefix + "_rebased")
+        sites = _site_editor(rebased[0] if rebased else pinned_state.sites, (), prefix)
+        contract_contacts = _edit_contract_contacts(rebased[1] if rebased else pinned_state.contract_contacts, prefix)
+        raw, source_sha, sheet_name = None, pinned_state.source_sha256, pinned_state.source_sheet
+
+        def rereview():
+            return (_rebase_sites(pinned_state.sites, state.sites, sites),
+                    _rebase_contacts(pinned_state.contract_contacts, state.contract_contacts, contract_contacts),
+                    None)
     else:
         upload = st.file_uploader("Contract / site directory workbook", type=["xlsx"], max_upload_size=uploader_limit_mib(directory.MAX_UPLOAD_BYTES), key="report_directory_upload")
         st.caption("A confirmed import keeps the uploaded workbook file for 30 days for checking, then deletes it. "
@@ -337,10 +613,11 @@ def _render_directory(field):
         if not contract.strip():
             return
         state = directory.load_directory(contract, include_archived=True)
-        if state and state.archived:
+        prefix = p + "_" + _signature((contract, sheet.name))
+        pinned, pinned_state = _pin_review(prefix, state)
+        if pinned_state and pinned_state.archived:
             st.info("This contract’s contact list is archived. Open Review saved directory and restore it before importing changes.")
             return
-        prefix = p + "_" + _signature((contract, sheet.name, state.revision if state else 0))
         header, label, address, groups = directory.suggest_matrix(sheet)
         with st.expander("Check how the worksheet is read"):
             st.caption("Sites run across columns; contact roles run down rows. These are suggestions, not confirmed identities. Zero means that a field is absent.")
@@ -353,35 +630,74 @@ def _render_directory(field):
         proposed = directory.matrix_sites(inspection, sheet, header, label, address, groups)
         edit_prefix = prefix + "_" + _signature([asdict(s) for s in proposed])
         st.subheader("Confirm sites, aliases and contacts")
-        incoming = _site_editor(proposed, _known_sites(contract, state), edit_prefix, importing=True,
-                                site_aliases=batch.site_alias_targets(contract),
-                                saved_keys={s.key for s in state.sites} if state else set())
+        existing = _known_sites(contract, pinned_state)
+        saved_keys = {s.key for s in pinned_state.sites} if pinned_state else set()
+        aliases = batch.site_alias_targets(contract)
+        rebased = st.session_state.get(prefix + "_rebased")
+        incoming = _site_editor(proposed, existing, edit_prefix, importing=True,
+                                site_aliases=aliases, saved_keys=saved_keys,
+                                contact_overrides={s.key: s.contacts for s in rebased[0]} if rebased else None,
+                                included_ids=rebased[2] if rebased else None)
         if not incoming:
             st.info("Select at least one site to save.")
             return
-        sites = directory.merge_sites(state.sites if state else (), incoming)
+        sites = directory.merge_sites(pinned_state.sites if pinned_state else (), incoming)
         source_sha, sheet_name = inspection.sha256, sheet.name
         st.caption(f"Saving {len(incoming)} reviewed site records; {len(sites) - len(incoming)} other saved records remain unchanged. Other workbook tabs are not imported into this contract.")
-    revision = state.revision if state else 0
-    signature = _signature((contract, revision, [asdict(s) for s in sites], contract_contacts, actor, source_sha, sheet_name))
+
+        def rereview():
+            included_keys = {s.key for s in incoming}
+            included_ids = set()
+            for site in proposed:
+                _title, matched = _suggested_site(site, existing, aliases, saved_keys)
+                if (matched.key if matched else site.key) in included_keys:
+                    included_ids.add(site.key)
+            return (_rebase_sites(pinned_state.sites if pinned_state else (),
+                                  state.sites if state else (), sites),
+                    _rebase_contacts(pinned_state.contract_contacts if pinned_state else (),
+                                     state.contract_contacts if state else (),
+                                     state.contract_contacts if state else ()),
+                    included_ids)
+    diverged = (state.revision if state else 0) != pinned
+    effective_contacts = contract_contacts if contract_contacts is not None else (state.contract_contacts if state else ())
+    if diverged:
+        if _render_conflict_panel(prefix, pinned, pinned_state, state, sites, effective_contacts):
+            rebased = rereview()
+            _clear_editor_keys(prefix, keep=_mapping_keys(prefix))
+            st.session_state[prefix + "_pinned_revision"] = state.revision
+            st.session_state[prefix + "_pinned_state"] = state
+            st.session_state[prefix + "_rebased"] = rebased
+            st.rerun()
+    conflicts = directory.contact_identity_conflicts(sites, effective_contacts)
+    _render_identity_conflicts(conflicts)
+    signature = _signature((contract, pinned, [asdict(s) for s in sites], contract_contacts, actor, source_sha, sheet_name))
     confirmed = st.checkbox("I reviewed all included sites and contacts and confirm this shared save", key=prefix + "_confirm_" + signature)
-    if st.button("Save contract directory", key=prefix + "_save", type="primary", disabled=not ((sites or contract_contacts) and actor.strip() and confirmed)):
-        directory.save_directory(contract, sites, expected_revision=revision, actor=actor, confirmed=confirmed,
-                                 raw=raw, source_sha256=source_sha, source_sheet=sheet_name, contract_contacts=contract_contacts)
-        st.session_state["report_directory_message"] = "Directory saved. Existing reports and their selected sites were not changed. You can review another tab or return to report setup."
+    if st.button("Save contract directory", key=prefix + "_save", type="primary",
+                 disabled=not ((sites or contract_contacts) and actor.strip() and confirmed) or diverged or bool(conflicts)):
+        try:
+            saved = directory.save_directory(contract, sites, expected_revision=pinned, actor=actor, confirmed=confirmed,
+                                             raw=raw, source_sha256=source_sha, source_sheet=sheet_name, contract_contacts=contract_contacts)
+        except library.RevisionConflict:
+            st.rerun()  # the conflict panel renders against the newer revision
+        st.session_state["report_directory_message"] = (
+            f"This directory already matches saved revision {saved.revision}. Nothing was changed."
+            if saved.revision == pinned else
+            "Directory saved. Existing reports and their selected sites were not changed. You can review another tab or return to report setup.")
+        _clear_editor_keys(prefix, keep=_mapping_keys(prefix))
         st.rerun()
     if state:
-        _directory_history(contract, state, prefix, actor)
+        _directory_history(contract, state, prefix, actor, pinned)
         with st.expander("Remove this contact list from use"):
             st.write(f"Archive the shared contact list for **{literal(contract)}**. It will stop supplying site and contact suggestions. Saved reports and directory history stay available; uploaded workbook files are deleted 30 days after their latest import.")
             confirmed_archive = st.checkbox("Archive this contract’s contact list", key=prefix + "_archive_ok_" + _signature(actor))
             if st.button("Archive contact list", key=prefix + "_archive", disabled=not confirmed_archive):
-                directory.archive_directory(contract, expected_revision=state.revision, actor=actor, confirmed=confirmed_archive)
+                directory.archive_directory(contract, expected_revision=pinned, actor=actor, confirmed=confirmed_archive)
                 st.session_state["report_directory_message"] = "Contact list archived. You can restore it from Review saved directory. Saved reports were not changed."
+                _clear_editor_keys(prefix, keep=_mapping_keys(prefix))
                 st.rerun()
 
 
-def _directory_history(contract, state, prefix, actor):
+def _directory_history(contract, state, prefix, actor, pinned):
     with st.expander("History and restoration", expanded=state.archived):
         number = int(st.number_input("Directory version to inspect", 1, state.revision, value=state.revision, key=prefix + "_history"))
         prior = directory.load_directory(contract, number)
@@ -393,8 +709,9 @@ def _directory_history(contract, state, prefix, actor):
                           for c in prior.contract_contacts], hide_index=True)
         restore = st.checkbox("Restore this directory version as a new revision", key=prefix + f"_restore_ok_{number}_" + _signature(actor))
         if st.button("Restore directory", key=prefix + "_restore", disabled=not (restore and actor.strip() and (state.archived or number != state.revision))):
-            directory.restore_directory(contract, number, expected_revision=state.revision, actor=actor, confirmed=restore)
+            directory.restore_directory(contract, number, expected_revision=pinned, actor=actor, confirmed=restore)
             st.session_state["report_directory_message"] = "Directory restored as a new revision. Report snapshots were not changed."
+            _clear_editor_keys(prefix, keep=_mapping_keys(prefix))
             st.rerun()
 
 

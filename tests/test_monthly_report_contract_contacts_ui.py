@@ -42,13 +42,13 @@ def test_contract_only_saved_directory_review_and_save_retains_contacts(monkeypa
     assert not next(button for button in app.button if button.label == "Save contract directory").disabled
     next(button for button in app.button if button.label == "Save contract directory").click().run()
     assert not app.exception
+    # Saving the reviewed directory unchanged retains its contacts without a
+    # new revision (Refs #288).
     saved = directory.load_directory(initial.contract)
-    assert saved.revision == 2
-    assert saved.actor == "Synthetic Reviewer"
+    assert saved == initial
     assert saved.sites == ()
     assert saved.contract_contacts == initial.contract_contacts
-    assert directory.load_directory(initial.contract, 1) == initial
-    assert any("Directory saved" in message.value for message in app.success)
+    assert any("already matches" in message.value for message in app.success)
 
 
 @pytest.mark.parametrize("actor", ["", "   "])

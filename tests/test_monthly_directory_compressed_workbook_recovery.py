@@ -168,10 +168,13 @@ def test_actual_upload_ui_contains_decoder_failure_and_allows_retry(mode, tmp_pa
              "I reviewed all included sites and contacts and confirm this shared save").check().run()
         _click(app, "Save contract directory")
         assert not app.exception
-        assert directory.load_directory(first.contract).revision == 2
-        assert directory.load_directory(first.contract, 1) == first
+        # The retried workbook is identical to the saved directory, so the
+        # save reports it already matches instead of writing a new revision
+        # (Refs #288); the retry still proves the save path recovered.
+        assert any("already matches" in item.value for item in app.success)
+        assert directory.load_directory(first.contract) == first
         app.run()
-        assert not app.exception and directory.load_directory(first.contract).revision == 2
+        assert not app.exception and directory.load_directory(first.contract) == first
 
 
 def test_failed_replacement_keeps_staged_original_for_next_render(tmp_path, monkeypatch):
