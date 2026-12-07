@@ -35,6 +35,83 @@ class A88ComparisonTests(unittest.TestCase):
             matrix._resource({**receipt, "memory_events_delta": {"oom": 1, "oom_kill": 0}},
                              512 * 1024 ** 2, .5)
 
+    def _backend_receipts(self, root, larger_source_bytes, larger_thumb="b" * 64):
+        def samples():
+            return {"samples_ms": [10.0, 9.0, 11.0], "n": 3,
+                    "min_ms": 9.0, "median_ms": 10.0, "max_ms": 11.0}
+
+        def case(name, source_bytes, thumb):
+            return {"workload": name, "fixture_sha256": "c" * 64,
+                    "source_bytes": source_bytes,
+                    "preservation": {"source_pages_or_items": 96,
+                                     "first_thumbnail": {"hash": thumb},
+                                     "first_middle_last_thumbnail_geometry_and_hash": [
+                                         {"hash": thumb}]},
+                    "samples": {"cold_total": samples(), "warm_total": samples()}}
+
+        def receipt(part, memory, cpu, source_bytes, thumb):
+            data = {"part": part,
+                    "environment": {"memory_limit_bytes": memory, "cpu_quota": cpu},
+                    "memory_events_delta": {"oom": 0, "oom_kill": 0},
+                    "peak_process_rss_bytes": 100, "cgroup_peak_bytes": 200,
+                    "elapsed_seconds": 1, "python_process_cpu_seconds": 0.1,
+                    "child_office_cpu_seconds": 0.2}
+            if part == "sources":
+                data["sources"] = [case(name, source_bytes, thumb) for name in
+                                   ("pdf-representative-24", "pdf-bounded-large-96",
+                                    "docx-bounded-large-8image")]
+                data["concurrent_visitor_sources"] = {
+                    name: {"runs": [[{"owner": "a"}, {"owner": "b"}]] * 3,
+                           "cold": samples(), "warm": samples(),
+                           "source_sha256": "d" * 64}
+                    for name in ("pdf-24-page", "pdf-96-page")}
+            else:
+                run = {"native_assemblies": 3,
+                       "samples": [{"total_seconds": 1.0}] * 3,
+                       "native_docx_package_sha256": "e" * 64}
+                data["native_section"] = {
+                    "source_docx_bytes": 12345,
+                    "output_equivalence": {"raster": "same"},
+                    "runs": {"uncached_control": run,
+                             "owner_scoped_reuse": {**run, "native_assemblies": 1}},
+                    "two_visitor_native": {"runs": [
+                        [{"owner": "a", "status": "decoded",
+                          "first_response_seconds": 0.1},
+                         {"owner": "b", "status": "busy",
+                          "first_response_seconds": 0.2}] for _ in range(3)]}}
+            return data
+
+        for capacity, memory, cpu, source_bytes, thumb in (
+                ("capped", 512 * 1024 ** 2, 0.5, 40607, "b" * 64),
+                ("larger", 1024 ** 3, 1.0, larger_source_bytes, larger_thumb)):
+            folder = Path(root) / capacity
+            folder.mkdir(parents=True)
+            for part in ("sources", "native"):
+                (folder / f"backend-{part}.json").write_text(json.dumps(
+                    receipt(part, memory, cpu, source_bytes, thumb)))
+
+    def test_backend_tolerates_regenerated_fixture_byte_length_drift(self):
+        # Each run regenerates its fixtures; PyMuPDF's random trailer /ID
+        # occasionally shifts the byte length by a byte. The rendered
+        # source (pages + thumbnail hashes) is the identity proof.
+        with TemporaryDirectory() as root:
+            self._backend_receipts(root, larger_source_bytes=40606)
+            out = matrix.backend(Path(root))
+            self.assertTrue(out["exact_checks"]["same_rendered_source"])
+            self.assertEqual(
+                out["results"]["capped"]["source_cases"]["pdf-bounded-large-96"]["source_bytes"],
+                40607)
+            self.assertEqual(
+                out["results"]["larger"]["source_cases"]["pdf-bounded-large-96"]["source_bytes"],
+                40606)
+
+    def test_backend_still_refuses_a_different_rendered_source(self):
+        with TemporaryDirectory() as root:
+            self._backend_receipts(root, larger_source_bytes=40606,
+                                   larger_thumb="f" * 64)
+            with self.assertRaisesRegex(AssertionError, "Different rendered source"):
+                matrix.backend(Path(root))
+
     def test_decoded_browser_image_required_for_each_of_three_runs(self):
         good_image = {"width": 300, "height": 400, "decoded_png_sha256": "a" * 64}
         one = {

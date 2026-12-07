@@ -112,11 +112,13 @@ def backend(root):
     a, b = out["results"]["capped"], out["results"]["larger"]
     # Each run regenerates its fixtures, so raw fixture bytes are never
     # identical across runs: PyMuPDF writes a fresh random trailer /ID on
-    # every save (the only differing bytes; rendered first thumbnails match).
-    # Compare the rendered source instead: byte length, page/item count and
-    # the first (and, for PDFs, first/middle/last) thumbnail hashes.
+    # every save, and its encoding occasionally varies the byte length too
+    # (the only differing bytes; rendered thumbnails match). Compare the
+    # rendered source instead: page/item count and the first (and, for
+    # PDFs, first/middle/last) thumbnail hashes. Both byte lengths are
+    # still recorded above for the receipt.
     for name in a["source_cases"]:
-        for key in ("source_bytes", "source_pages_or_items", "first_thumbnail_sha256",
+        for key in ("source_pages_or_items", "first_thumbnail_sha256",
                     "first_middle_last_thumbnail_sha256"):
             assert a["source_cases"][name][key] == b["source_cases"][name][key], (
                 f"Different rendered source between capped and larger runs: {name} ({key})")
