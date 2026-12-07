@@ -123,25 +123,31 @@ def test_json_decompression_is_bounded(data_dir, monkeypatch):
 
 
 def test_json_and_docx_caps_are_env_configurable(monkeypatch):
+    # No module reloads here: importlib.reload replaces LibraryError in the
+    # library module dict, which silently breaks pytest.raises(LibraryError)
+    # in every test module imported earlier in the same process. The caps
+    # are limit_bytes(...) calls, so exercise that helper directly and check
+    # the module constants are wired to it.
+    from app.monthly_report_size_limits import limit_bytes
+    error_before = library.LibraryError
     monkeypatch.setenv("MSAPO_MAX_JSON_MB", "32")
     monkeypatch.setenv("MSAPO_MAX_DOCX_MB", "300")
     monkeypatch.setenv("MSAPO_MAX_DOCX_EXPANDED_MB", "600")
     monkeypatch.setenv("MSAPO_MAX_DOCX_MEMBER_MB", "150")
-    lib = importlib.reload(library)
+    assert limit_bytes("MSAPO_MAX_JSON_MB", 16) == 32 * 1024 * 1024
+    assert limit_bytes("MSAPO_MAX_DOCX_MB", 256) == 300 * 1024 * 1024
+    assert limit_bytes("MSAPO_MAX_DOCX_EXPANDED_MB", 512) == 600 * 1024 * 1024
+    assert limit_bytes("MSAPO_MAX_DOCX_MEMBER_MB", 128) == 150 * 1024 * 1024
+    monkeypatch.delenv("MSAPO_MAX_JSON_MB")
+    monkeypatch.delenv("MSAPO_MAX_DOCX_MB")
+    monkeypatch.delenv("MSAPO_MAX_DOCX_EXPANDED_MB")
+    monkeypatch.delenv("MSAPO_MAX_DOCX_MEMBER_MB")
     imp = importlib.import_module("app.monthly_report_import")
-    imp = importlib.reload(imp)
-    try:
-        assert lib.MAX_JSON_BYTES == 32 * 1024 * 1024
-        assert imp.MAX_DOCX_BYTES == 300 * 1024 * 1024
-        assert imp.MAX_EXPANDED_BYTES == 600 * 1024 * 1024
-        assert imp.MAX_MEMBER_BYTES == 150 * 1024 * 1024
-    finally:
-        monkeypatch.delenv("MSAPO_MAX_JSON_MB")
-        monkeypatch.delenv("MSAPO_MAX_DOCX_MB")
-        monkeypatch.delenv("MSAPO_MAX_DOCX_EXPANDED_MB")
-        monkeypatch.delenv("MSAPO_MAX_DOCX_MEMBER_MB")
-        importlib.reload(library)
-        importlib.reload(imp)
+    assert library.MAX_JSON_BYTES == limit_bytes("MSAPO_MAX_JSON_MB", 16)
+    assert imp.MAX_DOCX_BYTES == limit_bytes("MSAPO_MAX_DOCX_MB", 256)
+    assert imp.MAX_EXPANDED_BYTES == limit_bytes("MSAPO_MAX_DOCX_EXPANDED_MB", 512)
+    assert imp.MAX_MEMBER_BYTES == limit_bytes("MSAPO_MAX_DOCX_MEMBER_MB", 128)
+    assert library.LibraryError is error_before
 
 
 def test_docx_defaults_raised():
