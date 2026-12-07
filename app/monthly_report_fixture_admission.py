@@ -20,9 +20,13 @@ from uuid import uuid4
 
 from app import monthly_report_fixture_vault as storage
 from app import monthly_report_testing as testing
+from app.monthly_report_shared_fixtures import MAX_FIXTURE_BYTES
 
 
-MAX_ACTIVE_COPY_BYTES = 128 * 1024 * 1024
+# Total staged source/lineage bytes across active runs. Sized for two
+# maximum-size fixture copies; the per-admission free-space check below
+# still guarantees 256 MiB remains free after every admitted copy.
+MAX_ACTIVE_COPY_BYTES = 512 * 1024 * 1024
 MIN_FREE_BYTES = 256 * 1024 * 1024
 _BUCKET = "_enfra_fixture_run_admission_v1"
 _INDEX = "reservations.json"
@@ -92,7 +96,7 @@ def fixture_install_receipt(files):
 
 
 def _validate_receipt(receipt, reservation):
-    limits = {"source.docx": 32 * 1024 * 1024, "lineage.json": 128 * 1024,
+    limits = {"source.docx": MAX_FIXTURE_BYTES, "lineage.json": 128 * 1024,
               storage._TRANSACTION: 4096}
     if not isinstance(receipt, dict) or set(receipt) != set(limits):
         raise ValueError("Invalid fixture install receipt")
@@ -205,8 +209,8 @@ def _committed_install(base, reservation, receipt):
                     if set(os.listdir(entry)) != set(receipt):
                         raise storage.VaultIntegrityError("The pending fixture commit has unexpected files.")
                     for name, item in receipt.items():
-                        raw = storage._read_file(entry, name, item["size"])
-                        if len(raw) != item["size"] or sha256(raw).hexdigest() != item["sha256"]:
+                        size, digest = storage._hash_file(entry, name, item["size"])
+                        if size != item["size"] or digest != item["sha256"]:
                             raise storage.VaultIntegrityError("The pending fixture commit does not match its receipt.")
                     # _install can raise after publication when its parent
                     # fsync fails. Visibility alone must not release old work.
@@ -412,8 +416,10 @@ def _check_admission(directory, reservation, retained):
         raise storage.VaultIntegrityError("This fixture generation already reserved a copy; reset this run before retrying.")
     if (len(retained) >= _MAX_RESERVATIONS
             or sum(item.added_bytes for item in retained) + reservation.added_bytes > MAX_ACTIVE_COPY_BYTES):
-        raise storage.VaultQuotaExceeded("Active fixture copies use the 128 MiB budget; reset completed test runs "
-                                         "before staging another. Copies unused for 24 hours are cleared automatically.")
+        raise storage.VaultQuotaExceeded(
+            f"Active fixture copies use the {MAX_ACTIVE_COPY_BYTES // (1024 * 1024)} MiB budget; "
+            "reset completed test runs before staging another. "
+            "Copies unused for 24 hours are cleared automatically.")
     available = os.fstatvfs(directory)
     if available.f_bavail * available.f_frsize < MIN_FREE_BYTES + reservation.added_bytes:
         raise storage.VaultQuotaExceeded("Fixture staging needs 256 MiB of free space after the new source copy.")

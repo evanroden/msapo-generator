@@ -4,14 +4,20 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 from streamlit.testing.v1 import AppTest
 from scripts import qa_fixture_cleanup as qa
 
+from app import monthly_report_fixture_admission as admission
+
 
 @pytest.fixture
 def root(monkeypatch):
+    # fill_budget reserves metadata only; free disk is not under test here.
+    monkeypatch.setattr(admission.os, "fstatvfs",
+                        lambda _: SimpleNamespace(f_bavail=2 ** 34, f_frsize=1))
     with tempfile.TemporaryDirectory(prefix="shared-fixture-dom-synthetic-") as temp:
         base = Path(temp)
         (base / qa.shared.MARKER).write_text("shared-fixture-dom-v1")
@@ -122,7 +128,7 @@ def test_accounting_budget_setup_is_explicitly_one_byte(root):
     receipt = qa.fill_budget(root)
     assert receipt["physical_bytes"] == 1
     assert receipt["reserved_bytes"] > 120 * 1024 * 1024
-    assert sum(item["added_bytes"] for item in qa.snapshot(root, "a" * 32)["reservations"]) == 128 * 1024 * 1024
+    assert sum(item["added_bytes"] for item in qa.snapshot(root, "a" * 32)["reservations"]) == admission.MAX_ACTIVE_COPY_BYTES
 
 
 def test_workflow_is_read_only_and_not_a_production_dispatch():

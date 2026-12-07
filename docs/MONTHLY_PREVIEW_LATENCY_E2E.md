@@ -306,7 +306,16 @@ fixture in Chromium/WebKit with three new browser sessions per engine/cap.
 It records load-press to first decoded image, upload-to-requested decoded
 thumbnail, edit-to-current decoded image, element geometry, image URL hash,
 **decoded PNG screenshot hash**, edit preservation, and native preview revision
-identity. The uncapped host Python run remains a reference only and is not one
+identity. Each upload batch also carries a realistic-size 48-page photographic
+PDF (multi-megabyte): page-1 and page-40 decoded thumbnails are timed from
+batch selection, and the edit's input latency (commit → durable save → current
+decoded preview) is timed with the large file already ingested in the session.
+Ingestion is synchronous — the upload batch is ingested before the file
+selector appears, and the gallery rasterizes only the selected file's visible
+page group, also synchronously — so no large-file page work runs concurrently
+with the edit; what the edit measures is input latency while the ingested
+large file is held in the session. All figures are measurements only — there is no latency target
+(owner decision 2026-11-28). The uncapped host Python run remains a reference only and is not one
 of the two same-image capped samples. These are headless CI browsers, not
 physical Safari, a deployed render service, or real-source acceptance.
 
