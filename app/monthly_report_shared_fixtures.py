@@ -30,6 +30,16 @@ from app import monthly_report_fixture_vault as storage
 _FIXTURES = "_enfra_shared_fixtures_v1"
 _RUNS = "_enfra_shared_fixture_runs_v1"
 
+# Admission bound for one authentic fixture original, matching the raised
+# DOCX intake cap (MAX_DOCX_BYTES in monthly_report_import). A fixture the
+# production Starting-report importer would accept must be admittable here;
+# the vault's expanded/member/XML budgets still guard the native reader.
+MAX_FIXTURE_BYTES = 256 * 1024 * 1024
+# Library and disposable-copy totals hold at least two maximum-size
+# originals, so one large AUTH fixture never blocks the next scenario.
+MAX_LIBRARY_BYTES = 512 * 1024 * 1024
+MAX_RUN_COPY_BYTES = 512 * 1024 * 1024
+
 
 @dataclass(frozen=True)
 class SharedAudience:
@@ -99,9 +109,9 @@ class SharedFixtureLibrary:
     audience = SHARED_AUDIENCE
 
     def __init__(self, storage_root: Path, *,
-                 max_fixture_bytes: int = 32 * 1024 * 1024,
-                 max_library_bytes: int = 128 * 1024 * 1024,
-                 max_run_copy_bytes: int = 128 * 1024 * 1024):
+                 max_fixture_bytes: int = MAX_FIXTURE_BYTES,
+                 max_library_bytes: int = MAX_LIBRARY_BYTES,
+                 max_run_copy_bytes: int = MAX_RUN_COPY_BYTES):
         self._storage = _SharedStorage(
             storage_root,
             max_fixture_bytes=max_fixture_bytes,

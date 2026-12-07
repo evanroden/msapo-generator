@@ -344,6 +344,7 @@ class Server:
 
 def exercise(engine, name, scenario, output):
     from playwright.sync_api import expect
+    from app import monthly_report_fixture_admission as admission
     record = {"engine": name, "scenario": scenario, "steps": [], "failures": [],
               "network_attempts": [], "page_errors": [], "frontend": []}
     with tempfile.TemporaryDirectory(prefix="shared-fixture-dom-synthetic-") as temp:
@@ -478,7 +479,7 @@ def exercise(engine, name, scenario, output):
                     record["quota_setup"] = fill_budget(base)
                     full = snapshot(base, cookies["a"])["reservations"]
                     start(page, succeeds=False)
-                    expect(page.get_by_text("128 MiB budget", exact=False)).to_be_visible()
+                    expect(page.get_by_text(f"{admission.MAX_ACTIVE_COPY_BYTES // (1024 * 1024)} MiB budget", exact=False)).to_be_visible()
                     expect(page.get_by_text("Copies unused for 24 hours are cleared automatically.", exact=False)).to_be_visible()
                     shared.idle(page)
                     assert snapshot(base, cookies["b"])["source_sha256"] is None

@@ -40,11 +40,14 @@ def sample(phase="before", *, commit=BEFORE, when=None):
     25 * 1024 * 1024 + 1,
     28 * 1024 * 1024,
     32 * 1024 * 1024,
+    200 * 1024 * 1024,
+    256 * 1024 * 1024,
 ])
 def test_admitted_large_shared_fixture_is_accepted_by_readonly_redeploy_receipt(size):
-    # The production fixture uploader already accepts 32 MiB originals.
-    # A 25 MiB verifier cap must not block a valid persisted larger original.
-    assert MAX_ORIGINAL == 32 * 1024 * 1024
+    # The production fixture uploader accepts originals up to the 256 MiB
+    # admission bound. A smaller verifier cap must not block a valid
+    # persisted larger original.
+    assert MAX_ORIGINAL == 256 * 1024 * 1024
     before = sample()
     after = sample("after", commit=AFTER)
     before["original_size"] = after["original_size"] = size
