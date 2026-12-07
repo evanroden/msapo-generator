@@ -656,3 +656,19 @@ def test_monthly_overview_step_spine_tracks_shared_isolated_editor(sample, monke
                for element in app.markdown) == 1
     for anchor in ("monthly-step-sections", "monthly-step-sources"):
         assert any(f'id="{anchor}"' in element.value for element in app.markdown)
+
+
+def test_shared_picker_explains_saved_starting_report_original_limit():
+    """A stored fixture can be larger than the original the report can save."""
+    from app.monthly_report_import import MAX_DOCX_BYTES
+    from app.monthly_report_shared_fixtures import MAX_FIXTURE_BYTES
+    from app.monthly_report_upload_limits import MAX_SAVED_STARTING_REPORT_BYTES, byte_limit_label
+
+    app = AppTest.from_string(
+        'from app.monthly_report_shared_testing_ui import _render_upload\n_render_upload()'
+    ).run()
+    assert not app.exception
+    captions = ' '.join(item.value for item in app.caption)
+    saved = min(MAX_DOCX_BYTES, MAX_SAVED_STARTING_REPORT_BYTES)
+    assert byte_limit_label(MAX_FIXTURE_BYTES) in captions
+    assert f'saved Starting Report original is limited to {byte_limit_label(saved)}' in captions
