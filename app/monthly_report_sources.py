@@ -938,11 +938,19 @@ def ingest(profile: ReportProfile, filename: str, raw: bytes | StagedUpload, *,
     # Separate sites never share extraction or mutable report state. The lock
     # also deduplicates in-flight parses in other worker processes on this disk.
     lock = _path(profile, digest, ".json").parent / ".parse-locks" / digest
-    with _parse_lock(lock):
-        result = _ingest_locked(profile, filename, raw, digest, suffix,
-                                staged=staged, size=size, max_new_text=max_new_text)
-    parse_manifest.qa_stage("ingest", started, "complete")
-    return result
+    try:
+        with _parse_lock(lock):
+            result = _ingest_locked(profile, filename, raw, digest, suffix,
+                                    staged=staged, size=size, max_new_text=max_new_text)
+        parse_manifest.qa_stage("ingest", started, "complete")
+        return result
+    finally:
+        # PyMuPDF's process-wide store retains ~45 MiB per 48-page photographic
+        # PDF and never releases it; drop it at the operation boundary so a
+        # long-running capped server does not eat its own preview headroom.
+        # Function-level import: this module must not gain an import-time cycle.
+        from app.monthly_report_render_jobs import release_pdf_store
+        release_pdf_store()
 
 
 @contextmanager

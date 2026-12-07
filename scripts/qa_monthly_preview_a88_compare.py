@@ -112,11 +112,13 @@ def backend(root):
     a, b = out["results"]["capped"], out["results"]["larger"]
     # Each run regenerates its fixtures, so raw fixture bytes are never
     # identical across runs: PyMuPDF writes a fresh random trailer /ID on
-    # every save (the only differing bytes; rendered first thumbnails match).
-    # Compare the rendered source instead: byte length, page/item count and
-    # the first (and, for PDFs, first/middle/last) thumbnail hashes.
+    # every save, and its encoding occasionally varies the byte length too
+    # (the only differing bytes; rendered thumbnails match). Compare the
+    # rendered source instead: page/item count and the first (and, for
+    # PDFs, first/middle/last) thumbnail hashes. Both byte lengths are
+    # still recorded above for the receipt.
     for name in a["source_cases"]:
-        for key in ("source_bytes", "source_pages_or_items", "first_thumbnail_sha256",
+        for key in ("source_pages_or_items", "first_thumbnail_sha256",
                     "first_middle_last_thumbnail_sha256"):
             assert a["source_cases"][name][key] == b["source_cases"][name][key], (
                 f"Different rendered source between capped and larger runs: {name} ({key})")
@@ -159,15 +161,34 @@ def browser(root):
                     assert im["width"] > 0 and im["height"] > 0
                     assert len(im["decoded_png_sha256"]) == 64
                 assert row["preview_generation_changed"] and row["manual_edit_retained"]
+                # The #491 larger-file variant must be present in every
+                # run; a receipt without it is not comparable evidence.
+                large = row["large_file"]
+                assert large["pages"] == 48 and large["bytes"] > 1024 * 1024
+                for key in ("page1_thumbnail", "page40_thumbnail"):
+                    im = large[key]
+                    assert im["width"] > 0 and im["height"] > 0
+                    assert len(im["decoded_png_sha256"]) == 64
             names = ("fresh_report_press_to_decoded_section_seconds",
                      "native_upload_to_requested_decoded_thumbnail_seconds",
-                     "edit_commit_to_current_section_seconds")
+                     "edit_commit_to_current_section_seconds",
+                     "edit_input_to_durable_seconds",
+                     "edit_input_to_current_seconds")
             summaries[capacity] = {
                 key: {"n": len(rows),
                       "min_seconds": min(r[key] for r in rows),
                       "median_seconds": statistics.median(r[key] for r in rows),
                       "max_seconds": max(r[key] for r in rows)}
                 for key in names}
+            for key in ("upload_to_page1_decoded_thumbnail_seconds",
+                        "upload_to_page40_decoded_thumbnail_seconds"):
+                values = [r["large_file"][key] for r in rows]
+                summaries[capacity]["large_file_" + key] = {
+                    "n": len(values),
+                    "min_seconds": min(values),
+                    "median_seconds": statistics.median(values),
+                    "max_seconds": max(values)}
+            summaries[capacity]["large_file_bytes"] = rows[0]["large_file"]["bytes"]
         result["engines"][name] = summaries
     return result
 

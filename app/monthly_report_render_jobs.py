@@ -76,6 +76,24 @@ def _reclaim_preview_heap():
     trim(0)
 
 
+def release_pdf_store():
+    """Release PyMuPDF's process-wide resource store after an operation.
+
+    The store is a cache, never authority: documents re-read from disk when
+    needed. Measured: one 48-page photographic PDF ingest retains ~45 MiB
+    in the store and nothing ever releases it, so three ingests retain
+    ~135 MiB. In a 512 MiB container that eats the preview admission
+    headroom until every preview is refused while the service only looks
+    busy. Best-effort: a failed release must never fail the caller's
+    operation.
+    """
+    try:
+        import pymupdf
+        pymupdf.TOOLS.store_shrink(100)
+    except Exception:
+        pass
+
+
 def convert_to_pdf(path, *, wait_seconds=10, lossless_images=False):
     with conversion_slot(wait_seconds=wait_seconds):
         # Do not count thread/process-lock admission as office execution.
@@ -255,6 +273,13 @@ def work_slot(*, preview=False, review=False, wait_seconds=130,
     with span("job_queue"):
         if preview:
             headroom = memory_headroom()
+            if headroom is not None and headroom < PREVIEW_HEADROOM_BYTES:
+                # Releasable native cache (notably PyMuPDF's resource store)
+                # can be most of the reported use. Release it and re-measure
+                # before refusing: refusing on cache alone leaves a preview
+                # retrying forever while the service only looks busy.
+                release_pdf_store()
+                headroom = memory_headroom()
             if headroom is not None and headroom < PREVIEW_HEADROOM_BYTES:
                 record_span("work_queue", time.monotonic() - queue_started, outcome="busy")
                 raise RenderBusy('Preview is queued while the service is busy. Your edits are still here.')
