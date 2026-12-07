@@ -260,8 +260,8 @@ jobs:
         run: |
           docker run --detach --name msapo-starting-85mib \
             --memory=512m --memory-swap=512m --cpus=0.5 \
-            --user "$(id -u):$(id -g)" --publish 127.0.0.1:18522:8501 \
-            --env HOME=/tmp --env XDG_CACHE_HOME=/tmp/.cache --env EPC_DATA_DIR=/qa-data \
+            --publish 127.0.0.1:18522:8501 \
+            --env EPC_DATA_DIR=/qa-data \
             --env ANTHROPIC_API_KEY=test-key-not-used --env SMARTSHEET_API_MODE=disabled \
             --volume "$PWD/test-artifacts/capped-starting/data:/qa-data" \
             msapo-starting-85mib streamlit run run_web.py --server.address=0.0.0.0 \
@@ -272,7 +272,8 @@ jobs:
       - name: Upload through the actual picker, edit, save and reopen
         timeout-minutes: 18
         run: |
-          python scripts/qa_85_starting_browser.py \
+          sudo env "HOME=$HOME" "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright" \
+            python scripts/qa_85_starting_browser.py \
             --source test-artifacts/capped-starting/fixtures/source.docx \
             --data-root test-artifacts/capped-starting/data \
             --output test-artifacts/capped-starting/receipt
@@ -284,6 +285,7 @@ jobs:
         run: |
           docker inspect msapo-starting-85mib > test-artifacts/capped-starting/receipt/container.json 2>/dev/null || true
           docker logs msapo-starting-85mib > test-artifacts/capped-starting/receipt/service.log 2>&1 || true
+          sudo chown -R "$(id -u):$(id -g)" test-artifacts/capped-starting/receipt || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
