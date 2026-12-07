@@ -253,7 +253,8 @@ def _open_contact_from_summary(prefix, active_key, spec, block, table_index, row
               and existing.get("tables") == tables else {})
     record.update(tables=tables, active=(table_index, row_index),
                   editor_slot=(table_index, row_index), fields=(),
-                  field_scope=uuid4().hex, epoch=uuid4().hex)
+                  field_scope=uuid4().hex, epoch=uuid4().hex,
+                  edit_snapshot=tables)
     record.pop("pending", None)
     st.session_state[editor_key] = record
     _change_part(prefix, active_key, "contact_matrix")

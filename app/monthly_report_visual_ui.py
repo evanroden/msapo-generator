@@ -675,7 +675,8 @@ def edit_contacts(draft, spec, block, prefix, assets, field, *, show_preview=Tru
                 extra_tables=(ReportTable(columns, ()),),
             )
             card_key = p + "_compact_" + _signature((tuple(table.columns for table in new.extra_tables), new.references))
-            st.session_state[card_key] = {"tables": new.extra_tables, "active": (0, 0)}
+            st.session_state[card_key] = {"tables": new.extra_tables, "active": (0, 0),
+                                          "edit_snapshot": new.extra_tables}
             _install(draft, prefix, new, clear=p + "_table_")
         return block
     left, right = st.columns([1, 1]) if show_preview else (st.container(), None)
