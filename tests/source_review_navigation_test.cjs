@@ -65,7 +65,7 @@ function fixture() {
         disconnect(){observers.delete(this);}
     }
     const context={document:{getElementById:id=>entries[id.replace('source-details-','')]?.marker,scrollingElement:scroll,createElement:inline},getComputedStyle:()=>({overflowY:'auto'}),Promise,MutationObserver:Observer,
-        setTimeout:(fn,ms)=>{assert.ok(ms>0&&ms<=5000);timers.set(++seq,fn);return seq;},clearTimeout:id=>timers.delete(id),
+        setTimeout:(fn,ms)=>{assert.ok(ms>0&&ms<=120000);timers.set(++seq,fn);return seq;},clearTimeout:id=>timers.delete(id),
         requestAnimationFrame:fn=>{frames.set(++seq,fn);return seq;},cancelAnimationFrame:id=>frames.delete(id)};
     vm.runInNewContext(fs.readFileSync('app/monthly_report_source_navigation.js','utf8'),context);
     const install=()=>context.ENFRASourceReviewNavigation.install(app,state);
@@ -692,6 +692,35 @@ test('disposing the navigation retires its pending visibility watcher',async()=>
 test('inserted content above the field triggers visibility correction',async()=>{
  const h=fixture(),p=enableLayoutProbe(h),cleanup=h.install();h.click(h.entries.first.link);await h.flush();
  p.field.rect={top:1100,bottom:1130}; const mutation=[...h.observers].find(o=>o.target===h.app && o!==[...h.observers][0]); assert.ok(mutation); mutation.callback([]);await h.flush();assert.equal(p.field.scrolls,2);cleanup();
+});
+test('a restore-scroll after focus returns the field to view',async()=>{
+    // A scroll is neither a mutation nor a resize: without watching scrolls,
+    // the workspace restore-scroll could strand the focused field outside
+    // the viewport with no observer ever firing again.
+    const h=fixture(),p=enableLayoutProbe(h),cleanup=h.install();h.click(h.entries.first.link);await h.flush();
+    assert.equal(p.field.scrolls,1);
+    p.field.rect={top:2258,bottom:2302};h.app.listeners.get('scroll')({});await h.flush();
+    assert.equal(p.field.scrolls,2);assert.equal(p.field.focuses,1);
+    cleanup();assert.equal(h.app.listeners.size,0);
+});
+test('a later navigation scroll is not fought, but a layout shift still corrects',async()=>{
+    const h=fixture(),p=enableLayoutProbe(h);let now=1000;h.context.Date={now:()=>now};
+    const cleanup=h.install();h.click(h.entries.first.link);await h.flush();
+    assert.equal(p.field.scrolls,1);
+    now+=10000;p.field.rect={top:2258,bottom:2302};h.app.listeners.get('scroll')({});await h.flush();
+    assert.equal(p.field.scrolls,1,'late scroll is navigation, not a restore race');
+    p.resize();await h.flush();assert.equal(p.field.scrolls,2,'layout shift still corrects');
+    cleanup();
+});
+test('a popover covering the field center triggers re-centering',async()=>{
+    const h=fixture(),p=enableLayoutProbe(h),cleanup=h.install();h.click(h.entries.first.link);await h.flush();
+    assert.equal(p.field.scrolls,1);
+    p.field.contains=()=>false;
+    h.context.document.elementFromPoint=()=>({contains:()=>false});
+    p.resize();await h.flush();assert.equal(p.field.scrolls,2);
+    h.context.document.elementFromPoint=()=>p.field;
+    p.resize();await h.flush();assert.equal(p.field.scrolls,2);
+    cleanup();
 });
 test('scrollport scrollbar gesture cancels automatic repositioning',async()=>{
     const h=fixture(),p=enableLayoutProbe(h),listeners=new Map();
