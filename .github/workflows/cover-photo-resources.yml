@@ -272,11 +272,20 @@ jobs:
       - name: Upload through the actual picker, edit, save and reopen
         timeout-minutes: 18
         run: |
+          service_pid="$(docker inspect --format='{{.State.Pid}}' msapo-starting-85mib)"
+          sudo env "PATH=$PATH" python scripts/qa_85_cgroup_sample.py --pid "$service_pid" \
+            --output test-artifacts/capped-starting/receipt/memory-samples.jsonl \
+            --stop test-artifacts/capped-starting/receipt/stop-sampling &
+          sampler_pid=$!
+          trap 'touch test-artifacts/capped-starting/receipt/stop-sampling; wait "$sampler_pid" || true' EXIT
           sudo env "HOME=$HOME" "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright" \
             python scripts/qa_85_starting_browser.py \
             --source test-artifacts/capped-starting/fixtures/source.docx \
             --data-root test-artifacts/capped-starting/data \
             --output test-artifacts/capped-starting/receipt
+          touch test-artifacts/capped-starting/receipt/stop-sampling
+          wait "$sampler_pid"
+          trap - EXIT
           test "$(docker inspect --format='{{.State.OOMKilled}}' msapo-starting-85mib)" = false
           docker exec msapo-starting-85mib cat /sys/fs/cgroup/memory.peak | tee test-artifacts/capped-starting/receipt/memory-peak-bytes.txt
           docker exec msapo-starting-85mib cat /sys/fs/cgroup/memory.events | tee test-artifacts/capped-starting/receipt/memory-events.txt
