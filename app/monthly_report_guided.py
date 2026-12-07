@@ -1091,6 +1091,27 @@ def client_table_draft(draft):
     return replace(draft, sections=tuple(sections), blocks=tuple(blocks.values())), tuple(dict.fromkeys(removed))
 
 
+def _render_section_editor_body(draft, section, blocks, specs, state, prefix, assets, field,
+                                *, capture_baselines, prepared):
+    """Render one included section's guidance, editor and preview columns."""
+    from app.monthly_report_section_preview_ui import render_section_preview
+    from app.workspace_layout import workspace_columns
+    guidance = editor_section_guidance(section.key)
+    if guidance:
+        st.caption(guidance)
+    editor_column, preview_column = workspace_columns("monthly_" + section.key)
+    with editor_column:
+        draft, blocks = _render_ordered_section(draft, section, blocks, specs, state, prefix, assets, field,
+                                               capture_baselines=capture_baselines)
+    with preview_column:
+        if section.key in {"organization", "subcontractors", "training"} and not prepared.strip():
+            st.caption("Saved team and contact pages are kept. "
+                       "[Enter Prepared by](#report-prepared-by) above to view them.")
+        else:
+            render_section_preview(replace(draft, blocks=tuple(blocks.values())), section.key, assets, prefix, deferred=True)
+    return draft, blocks
+
+
 def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets, field,
                             *, capture_baselines=None):
     """Edit one report section without splitting standing and monthly content."""
@@ -1904,7 +1925,28 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                         '<span class="epc-section-progress" role="status" aria-live="polite">Cover</span>'
                         '<button type="button" class="epc-section-next" disabled>Next</button></span>', unsafe_allow_html=True)
         from app.monthly_report_section_inclusion import render_section_summary
-        render_section_summary(draft, prefix)
+        from app.monthly_report_model import included_sections
+        # The Include checkboxes' delivered values are already in session
+        # state, so the summary and headings can carry post-toggle
+        # inclusion in this same pass. The summary renders here, before
+        # the section bodies: filling its slot only after the deferred
+        # apply would stream the expander in after the bodies, shifting
+        # every section down mid-pass — a correction target focused in
+        # that window (and its date popover, positioned from the
+        # pre-shift rect) ends up covered by the shifted layout.
+        # Predicted inclusion equals applied inclusion by construction:
+        # both read the same delivered checkbox values.
+        predicted_included = {
+            section.key: bool(st.session_state.get(
+                prefix + "_section_included_" + section.key, section.included))
+            for section in draft.sections}
+        predicted_numbered = {
+            section.key: section for section in included_sections(tuple(
+                replace(section, included=predicted_included[section.key])
+                for section in draft.sections))}
+        render_section_summary(replace(draft, sections=tuple(
+            replace(section, included=predicted_included[section.key])
+            for section in draft.sections)), prefix)
         section_choices = {}
         with workspace_section("monthly_cover", "Cover"):
             editor_column, preview_column = workspace_columns("monthly_cover")
@@ -1947,7 +1989,12 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                         replace(draft, blocks=tuple(blocks.values())), assets, contract, period, state)
                     render_section_preview(proposed_draft, "cover", proposed_assets, prefix, deferred=True)
         from app.monthly_report_section_help import editor_section_title
-        from app.monthly_report_model import included_sections
+        # Editors still render under the pre-toggle inclusion first:
+        # native fields delivered with a checkbox click must reach their
+        # normal collectors before the deferred apply below. Only a section
+        # whose choice changed gets a body slot, refilled after the apply;
+        # unchanged sections keep their exact element paths.
+        changed_bodies = {}
         for section in draft.sections:
             title = editor_section_title(section) or section.key.replace("_", " ").capitalize()
             with workspace_section("monthly_" + section.key, title):
@@ -1963,37 +2010,32 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                     if section != before:
                         draft = replace(draft, sections=tuple(
                             section if item is before else item for item in draft.sections))
-                numbered = next((s for s in included_sections(draft.sections) if s.key == section.key), None)
+                numbered = predicted_numbered.get(section.key)
                 heading = f"{numbered.number}. {title}" if numbered else title
                 st.subheader(heading, anchor="report-section-" + section.key,
                              help=editor_section_heading_help(section.key))
                 from app.monthly_report_section_inclusion import render_section_inclusion
                 section_choices[section.key] = render_section_inclusion(
                     draft, section, prefix, field)
+                body = st.empty() if predicted_included[section.key] != section.included else None
+                if body is not None:
+                    changed_bodies[section.key] = body
                 if not section.included:
-                    st.caption("Not included in this report. Its content is kept; check the box above to restore it.")
-                    continue
-                guidance = editor_section_guidance(section.key)
-                if guidance:
-                    st.caption(guidance)
-                editor_column, preview_column = workspace_columns("monthly_" + section.key)
-                with editor_column:
-                    draft, blocks = _render_ordered_section(draft, section, blocks, specs, state, prefix, assets, field,
-                                                           capture_baselines=capture_baselines)
-                with preview_column:
-                    if section.key in {"organization", "subcontractors", "training"} and not prepared.strip():
-                        st.caption("Saved team and contact pages are kept. "
-                                   "[Enter Prepared by](#report-prepared-by) above to view them.")
+                    if body is None:
+                        st.caption("Not included in this report. Its content is kept; check the box above to restore it.")
                     else:
-                        render_section_preview(replace(draft, blocks=tuple(blocks.values())), section.key, assets, prefix, deferred=True)
-    # This manager is report-wide, not part of Activity output. If Activity is
-    # explicitly unchecked its editor does not render, so mount the one shared
-    # source manager here instead of making all source corrections inaccessible.
-    if not any(section.key == "activity" and section.included
-               for section in draft.sections):
-        from app.monthly_report_source_manager_ui import render_guided_source_manager
-        draft, blocks = render_guided_source_manager(
-            draft, blocks, prefix, field, _apply_prepared, _keep_missing_sources, assets=assets)
+                        with body.container():
+                            st.caption("Not included in this report. Its content is kept; check the box above to restore it.")
+                    continue
+                if body is None:
+                    draft, blocks = _render_section_editor_body(
+                        draft, section, blocks, specs, state, prefix, assets, field,
+                        capture_baselines=capture_baselines, prepared=prepared)
+                else:
+                    with body.container():
+                        draft, blocks = _render_section_editor_body(
+                            draft, section, blocks, specs, state, prefix, assets, field,
+                            capture_baselines=capture_baselines, prepared=prepared)
     changed_section_choices = {key: included for key, included in section_choices.items()
                                if next(s for s in draft.sections if s.key == key).included != included}
     if changed_section_choices:
@@ -2002,7 +2044,46 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         for key, included in changed_section_choices.items():
             draft = set_section_included(draft, key, included)
         st.session_state[draft_key] = draft
-        st.rerun()
+        if changed_section_choices.get("activity") is False:
+            # Activity's editor mounts the shared source manager, which the
+            # fallback below mounts again once Activity is left out. A keyed
+            # widget cannot be instantiated twice in one pass, so this one
+            # transition still redraws through a rerun.
+            st.rerun()
+        # Refill only the changed sections' bodies under the applied
+        # inclusion: a newly excluded editor disappears (its same-event
+        # edits were already collected above), a newly included editor
+        # mounts now for the first time this pass.
+        for key, included in changed_section_choices.items():
+            body = changed_bodies.get(key)
+            if body is None:
+                continue
+            section = next(s for s in draft.sections if s.key == key)
+            body.empty()
+            with body.container():
+                if not included:
+                    st.caption("Not included in this report. Its content is kept; check the box above to restore it.")
+                else:
+                    draft, blocks = _render_section_editor_body(
+                        draft, section, blocks, specs, state, prefix, assets, field,
+                        capture_baselines=capture_baselines, prepared=prepared)
+                    st.session_state[draft_key] = draft
+        # The toggle renumbered every following section. Unchanged bodies
+        # registered their preview requests under the old numbering before
+        # the apply, and preview fragments only consume stored requests,
+        # so reconcile every request against the post-toggle draft here.
+        from app.monthly_report_section_preview_ui import reconcile_preview_requests
+        reconcile_preview_requests(replace(draft, blocks=tuple(blocks.values())), assets, prefix)
+    # This manager is report-wide, not part of Activity output. If Activity is
+    # explicitly unchecked its editor does not render, so mount the one shared
+    # source manager here instead of making all source corrections inaccessible.
+    # Evaluated after the deferred apply so a just-restored Activity mounts
+    # the manager inside its editor only, never twice in one pass.
+    if not any(section.key == "activity" and section.included
+               for section in draft.sections):
+        from app.monthly_report_source_manager_ui import render_guided_source_manager
+        draft, blocks = render_guided_source_manager(
+            draft, blocks, prefix, field, _apply_prepared, _keep_missing_sources, assets=assets)
     blocks = {key: refresh_asset_source_context(block, draft.sources) for key, block in blocks.items()}
     draft = complete_guided_sections(replace(draft, blocks=tuple(blocks.values())))
     footer = blocks.get("footer_text")
