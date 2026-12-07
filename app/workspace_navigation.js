@@ -101,6 +101,62 @@ globalThis.ENFRAWorkspaceNavigation = {
             event.type === 'keydown' && (event.key === 'Enter' || event.key === ' ');
         const keyed = activation ? event.target?.closest?.('[class*="st-key-"]') : null;
         state.lastInputKey = keyed ? Array.from(keyed.classList).find(name => name.startsWith('st-key-')) || null : null;
+        // Newer operator input abandons a pending Escape focus return.
+        if (state.pendingEditFocus && event.timeStamp > state.pendingEditFocus.stamp)
+            state.pendingEditFocus = null;
+    },
+    // Escape inside a native row/contact card editor cancels that editor,
+    // matching the Training editor's explicit Cancel. A visible native
+    // popover (date calendar, select menu) owns Escape first; stale or
+    // disabled controls never act. Only the card containing the reader's
+    // focus is cancelled, through its own native Cancel button.
+    escapeCancelsEditor(state, event) {
+        if (!event.isTrusted || event.key !== 'Escape' ||
+            event.metaKey || event.ctrlKey || event.altKey) return false;
+        const target = event.target;
+        if (!target?.closest) return false;
+        if (target.closest('[data-baseweb="popover"]')) return false;
+        const doc = target.ownerDocument;
+        if (doc?.querySelector?.('[data-baseweb="popover"]')) return false;
+        const card = target.closest('[class*="_card_"], [class*="_active_editor"]');
+        if (!card || card.closest?.('[data-stale="true"]')) return false;
+        for (const button of card.querySelectorAll('button')) {
+            const keyed = button.closest?.('[class*="st-key-"]');
+            const key = keyed ? Array.from(keyed.classList).find(name => name.startsWith('st-key-')) : null;
+            if (!key || !key.includes('_cancel')) continue;
+            if (button.disabled || !button.isConnected || button.closest?.('[data-stale="true"]')) return false;
+            event.preventDefault();
+            button.click();
+            // The rerun removes the focused field; return keyboard focus to
+            // this row's Edit button once the closed card renders it (the
+            // Edit control shares the Cancel control's key stem). Consumed
+            // by returnEditFocus from the layout measurement; any newer
+            // operator input abandons it (see noteInput).
+            state.pendingEditFocus = {
+                key: key.replace('_cancel_', '_open_'),
+                card: Array.from(card.classList || []).find(name => name.startsWith('st-key-')) || null,
+                stamp: event.timeStamp,
+            };
+            return true;
+        }
+        return false;
+    },
+    returnEditFocus(state, root) {
+        const pending = state.pendingEditFocus;
+        if (!pending) return;
+        const holder = root.querySelector('.' + CSS.escape(pending.key));
+        const button = holder?.querySelector('button');
+        if (button && !button.disabled && button.getClientRects().length &&
+            !button.closest?.('[data-stale="true"]')) {
+            state.pendingEditFocus = null;
+            button.focus({preventScroll: true});
+            return;
+        }
+        // The Edit button mounts only when the close rerun lands; keep the
+        // return until then. It is abandoned once the card itself leaves
+        // the page (or by newer operator input, in noteInput).
+        if (!holder && pending.card && !root.querySelector('.' + CSS.escape(pending.card)))
+            state.pendingEditFocus = null;
     },
     // A native Add action may move focus into its new row once. Python
     // renders a hidden marker after that row's fields, so the field exists

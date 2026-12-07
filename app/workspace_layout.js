@@ -44,6 +44,9 @@ export default function(component) {
         document.addEventListener(type, noteInput, {capture:true, passive:true});
         subscriptions.push(() => document.removeEventListener(type, noteInput, {capture:true}));
     }
+    const escapeCancel = event => globalThis.ENFRAWorkspaceNavigation?.escapeCancelsEditor(state, event);
+    document.addEventListener('keydown', escapeCancel, {capture:true});
+    subscriptions.push(() => document.removeEventListener('keydown', escapeCancel, {capture:true}));
     const cancelFocusClear = () => {focusClearUntil = 0;};
     for (const type of ['pointerdown','keydown','wheel','touchstart']) {
         document.addEventListener(type,cancelFocusClear,{capture:true,passive:true});
@@ -456,6 +459,7 @@ export default function(component) {
         navigation?.update(context,sample);
         updateActive(context);
         globalThis.ENFRAWorkspaceNavigation?.focusEntries(state, root);
+        globalThis.ENFRAWorkspaceNavigation?.returnEditFocus(state, root);
         const viewportSignature = JSON.stringify([sample.visual?.width,sample.visual?.height,sample.visual?.scale,sample.layout,sample.textScale,context.mode]);
         const viewportChanged = state.focusViewport && viewportSignature !== state.focusViewport;
         if (viewportChanged) {
