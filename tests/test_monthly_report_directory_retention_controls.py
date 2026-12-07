@@ -235,8 +235,10 @@ def test_real_process_import_expiry_orders_preserve_latest_and_other_data(store,
     assert source.stat().st_nlink == (3 if shared_reference else 2)
     with testing.isolated(TOKEN):
         newest = directory.load_directory(CONTRACT)
-        assert newest.revision == 2 and newest.actor == "Synthetic Newest Confirmed Import"
-        assert newest.sites == store["original"].sites
+        # Re-importing the identical workbook refreshes retention without a
+        # new directory revision (Refs #288); the race invariant is the
+        # retained file and stamp above, not a revision bump.
+        assert newest == store["original"]
         assert directory.load_directory(CONTRACT, 1) == store["original"]
         assert retention.expire(now=NOW) == ()
     assert protected(store) == before

@@ -84,8 +84,10 @@ def test_inactive_or_ambiguous_site_never_falls_back(monkeypatch, tmp_path):
 def test_inline_save_conflict_keeps_concurrent_revision(monkeypatch, tmp_path):
     initial, _ = seed(monkeypatch, tmp_path)
     original_save = directory.save_directory
+    changed = (replace(initial.sites[0], contacts=(
+        replace(initial.sites[0].contacts[0], phone="202-555-0211"),)), *initial.sites[1:])
     def concurrent_save(contract, sites, **kwargs):
-        original_save(contract, initial.sites, expected_revision=1,
+        original_save(contract, changed, expected_revision=1,
                       actor="Concurrent Editor", confirmed=True)
         return original_save(contract, sites, **kwargs)
     monkeypatch.setattr(directory, "save_directory", concurrent_save)
@@ -95,7 +97,7 @@ def test_inline_save_conflict_keeps_concurrent_revision(monkeypatch, tmp_path):
     assert any("Someone changed this directory" in error.value for error in app.error)
     saved = directory.load_directory(initial.contract)
     assert saved.revision == 2 and saved.actor == "Concurrent Editor"
-    assert saved.sites == initial.sites
+    assert saved.sites == changed
 
 
 def test_explicit_directory_save_updates_working_preview_and_saved_report_only(monkeypatch, tmp_path):
