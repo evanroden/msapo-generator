@@ -13,7 +13,7 @@ from app.image_open import open_image
 from app import monthly_report_library as library
 from app.monthly_report_asset_review import (
     approve_asset, asset_context, asset_fingerprint, asset_reviewed,
-    pending_asset_indexes, refresh_asset_source_context,
+    defer_asset, deferred_picture_names, pending_asset_indexes, refresh_asset_source_context,
 )
 from app.monthly_report_model import used_block_keys
 
@@ -143,7 +143,21 @@ def _apply(draft, assets, incarnation, request):
     for entry in chosen:
         if entry not in left:
             blocks[entry[0]] = approve_asset(blocks[entry[0]], entry[1])
+    # Left-for-correction choices are durable draft state, recorded in the
+    # order given so correction navigation survives a reload. Approving a
+    # picture above already cleared any earlier deferral for it.
+    for entry in left:
+        blocks[entry[0]] = defer_asset(blocks[entry[0]], entry[1])
     return replace(draft, blocks=tuple(blocks[b.key] for b in draft.blocks))
+
+
+def _deferred_fingerprints(draft, entries):
+    """Deferred occurrence fingerprints still current, in deferral order."""
+    current = {e[2] for e in entries}
+    ordered = []
+    for block in draft.blocks:
+        ordered.extend(value for value in block.client_asset_deferrals if value in current)
+    return tuple(dict.fromkeys(ordered))
 
 
 def _queue_component(prefix, envelope, key):
@@ -209,8 +223,19 @@ def review_picture_batch(draft, assets, prefix, field, *, incarnation):
             from app.monthly_report_saved_pictures_ui import remove_saved_picture
             draft = replace(draft, blocks=tuple(remove_saved_picture(b, entry[1]) if b.key == entry[0] else b for b in draft.blocks))
             draft, entries, identity = _manifest(draft, incarnation)
-    deferred_key = prefix + '_picture_batch_deferred'
-    deferred = st.session_state.get(deferred_key, ())
+    # Deferrals are durable draft state now. Fold any choices an older
+    # session still holds only in session state into the draft once, so an
+    # in-flight session across the upgrade keeps its leave decisions.
+    legacy_deferred = st.session_state.pop(prefix + '_picture_batch_deferred', ())
+    if legacy_deferred:
+        by_fingerprint = {e[2]: e for e in entries}
+        blocks = {b.key: b for b in draft.blocks}
+        for fingerprint in legacy_deferred:
+            entry = by_fingerprint.get(fingerprint)
+            if entry is not None:
+                blocks[entry[0]] = defer_asset(blocks[entry[0]], entry[1])
+        draft = replace(draft, blocks=tuple(blocks[b.key] for b in draft.blocks))
+        draft, entries, identity = _manifest(draft, incarnation)
     request = st.session_state.pop(prefix + '_picture_batch_request', None)
     if request is not None:
         st.session_state.pop(prefix + '_picture_correction_cursor', None)
@@ -218,21 +243,19 @@ def review_picture_batch(draft, assets, prefix, field, *, incarnation):
             draft = _apply(draft, assets, incarnation, request)
         except (ValueError, OSError, SyntaxError, Image.DecompressionBombError):
             # A rejected batch must not silently drop the operator's leave
-            # decisions: keep the ones still current in this manifest.
-            kept = tuple(e[2] for e in request['left'] if e in entries)
+            # decisions: keep the ones still current in this manifest, now
+            # persisted in the draft like an accepted batch's choices.
+            kept = tuple(e for e in request['left'] if e in entries)
             if kept:
-                deferred = tuple(fp for fp in deferred if fp not in kept) + kept
-                st.session_state[deferred_key] = deferred
+                blocks = {b.key: b for b in draft.blocks}
+                for entry in kept:
+                    blocks[entry[0]] = defer_asset(blocks[entry[0]], entry[1])
+                draft = replace(draft, blocks=tuple(blocks[b.key] for b in draft.blocks))
                 st.warning('Those pictures changed or could not be checked. Nothing was marked ready; the pictures you left for correction stay left for correction. Review them again.')
             else:
                 st.warning('Those pictures changed or could not be checked. Nothing was marked ready; review them again.')
-        else:
-            left_fingerprints = tuple(e[2] for e in request['left'])
-            # Re-deferring a correction moves it behind the other deferred
-            # occurrences, so no doubtful first picture traps navigation.
-            deferred = tuple(fp for fp in deferred if fp not in left_fingerprints) + left_fingerprints
-            st.session_state[deferred_key] = deferred
         draft, entries, identity = _manifest(draft, incarnation)
+    deferred = _deferred_fingerprints(draft, entries)
     selected, raw_images, fallback = _choose(draft, assets, entries, deferred)
     correction_entries = selected
     # Never decode an entire fallback block, including its approved pictures.
@@ -311,6 +334,14 @@ def review_picture_batch(draft, assets, prefix, field, *, incarnation):
                           on_click=_queue_remove, args=(prefix, removal_active, entry))
     else:
         st.session_state.pop(remove_key, None)
+    deferred_names = tuple(name for block in draft.blocks
+                           for name in deferred_picture_names(block, draft.sources))
+    if deferred_names:
+        shown = '; '.join(deferred_names[:3])
+        if len(deferred_names) > 3:
+            shown += f'; and {len(deferred_names) - 3} more'
+        st.caption(f'Left for correction: {shown}. Generation stays blocked until each is approved, '
+                   'replaced, or removed in the Correction controls above.')
     pending_count = sum(len(pending_asset_indexes(b)) for b in draft.blocks if b.key in used_block_keys(draft) and b.source != 'Omit')
     if pending_count > len(selected):
         remaining = pending_count - len(selected)
