@@ -76,10 +76,17 @@ def choose_contract(last_contract, field):
     names = contract_choices()
     current_key = field("report_contract", last_contract if last_contract in names else "")
     current = st.session_state[current_key]
-    if current and not st.session_state.get("report_change_contract", False):
-        selected_logo = find_logo(current, state=state) if state else None
-        selected_title = _contract_label(current, selected_logo)
-        logo = _logo(current, state, images, unavailable=unavailable)
+    # One slot holds either the selected-contract header or the card grid.
+    # A card click or Change click swaps the slot's contents in this same
+    # pass, so opening a report no longer costs a second full script run
+    # just to redraw this choice. Widgets render once: the swap only ever
+    # replaces elements whose keys differ from the incoming ones.
+    slot = st.empty()
+
+    def render_selected(contract):
+        selected_logo = find_logo(contract, state=state) if state else None
+        selected_title = _contract_label(contract, selected_logo)
+        logo = _logo(contract, state, images, unavailable=unavailable)
         if logo:
             picture, identity, action = st.columns((1, 5, 2), vertical_alignment="center")
             picture.image(logo, width=80)
@@ -87,41 +94,57 @@ def choose_contract(last_contract, field):
             identity, action = st.columns((6, 2), vertical_alignment="center")
         with identity:
             st.subheader(literal(selected_title), anchor=False)
-            if selected_title.casefold() != current.casefold():
-                st.caption("Account code: " + literal(current))
-        if action.button("Change contract", key="report_change_contract_button", width="stretch"):
-            st.session_state["report_change_contract"] = True
-            st.rerun()
+            if selected_title.casefold() != contract.casefold():
+                st.caption("Account code: " + literal(contract))
+        return action.button("Change contract", key="report_change_contract_button", width="stretch")
+
+    def render_cards():
+        st.subheader("Choose your contract")
+        query = st.text_input("Find a contract", key=field("report_contract_search", ""), placeholder="Type part of the contract name")
+        cards = [(name, _contract_label(name, find_logo(name, state=state) if state else None))
+                 for name in names]
+        visible = [(code, title) for code, title in cards
+                   if query.casefold() in (code + " " + title).casefold()]
+        if not visible:
+            st.info("No matching contract. Try another name or add one through the contract directory.")
+            from app.monthly_report_admin_ui import admin_url
+            st.link_button("Open contract directory", admin_url("directory"))
+        for offset in range(0, len(visible), 3):
+            for column, (name, title) in zip(st.columns(3), visible[offset:offset+3]):
+                with column, st.container(border=True):
+                    logo = _logo(name, state, images, unavailable=unavailable)
+                    if logo:
+                        st.image(logo, width=160)
+                    else:
+                        _contract_tile(title)
+                    if title.casefold() != name.casefold():
+                        st.caption("Account code: " + literal(name))
+                    # Exact source code is the selection identity. The approved
+                    # full client title is the primary visual label and searchable.
+                    if st.button(literal(title), key="report_contract_card_" + _signature(name), width="stretch"):
+                        return name
+        return None
+
+    if current and not st.session_state.get("report_change_contract", False):
+        with slot.container():
+            change = render_selected(current)
+        if not change:
+            _unavailable_logo_notice(unavailable)
+            return current
+        st.session_state["report_change_contract"] = True
+        slot.empty()
+    with slot.container():
+        chosen = render_cards()
+    if chosen is None:
         _unavailable_logo_notice(unavailable)
-        return current
-    st.subheader("Choose your contract")
-    query = st.text_input("Find a contract", key=field("report_contract_search", ""), placeholder="Type part of the contract name")
-    cards = [(name, _contract_label(name, find_logo(name, state=state) if state else None))
-             for name in names]
-    visible = [(code, title) for code, title in cards
-               if query.casefold() in (code + " " + title).casefold()]
-    if not visible:
-        st.info("No matching contract. Try another name or add one through the contract directory.")
-        from app.monthly_report_admin_ui import admin_url
-        st.link_button("Open contract directory", admin_url("directory"))
-    for offset in range(0, len(visible), 3):
-        for column, (name, title) in zip(st.columns(3), visible[offset:offset+3]):
-            with column, st.container(border=True):
-                logo = _logo(name, state, images, unavailable=unavailable)
-                if logo:
-                    st.image(logo, width=160)
-                else:
-                    _contract_tile(title)
-                if title.casefold() != name.casefold():
-                    st.caption("Account code: " + literal(name))
-                # Exact source code is the selection identity. The approved
-                # full client title is the primary visual label and searchable.
-                if st.button(literal(title), key="report_contract_card_" + _signature(name), width="stretch"):
-                    st.session_state[current_key] = name
-                    st.session_state["report_change_contract"] = False
-                    st.rerun()
+        return None
+    st.session_state[current_key] = chosen
+    st.session_state["report_change_contract"] = False
+    slot.empty()
+    with slot.container():
+        render_selected(chosen)
     _unavailable_logo_notice(unavailable)
-    return None
+    return chosen
 
 
 def site_choices(contract, profiles):

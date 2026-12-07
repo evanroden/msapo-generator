@@ -87,6 +87,41 @@ def test_late_pressure_rejects_active_preview_without_erasing_lease(high_tier):
     assert jobs.preview_memory_guard() is None and jobs._ACTIVE_WORK == 0
 
 
+def test_low_headroom_admits_after_releasing_pdf_store(monkeypatch):
+    """A preview refused only by releasable native cache must be admitted.
+
+    Run #286: in the 512 MiB container the preview admission guard refused
+    every preview once cgroup use passed 352 MiB, because PyMuPDF's
+    process-wide resource store retains ~45 MiB per 48-page photographic
+    PDF ingest and never shrinks on its own. Releasing that cache before
+    re-checking headroom admits the preview when live memory fits.
+    """
+    monkeypatch.setattr(jobs, '_WORK_CAPACITY', 1)
+    monkeypatch.setattr(jobs, '_WORK_SLOT', jobs.threading.Lock())
+    readings = [100 * MIB, 300 * MIB]
+    monkeypatch.setattr(jobs, 'memory_headroom', lambda: readings.pop(0) if readings else 300 * MIB)
+    calls = []
+    monkeypatch.setattr(jobs, 'release_pdf_store', lambda: calls.append('pdf-store'))
+    with jobs.work_slot(preview=True):
+        assert jobs.preview_memory_guard() is not None
+    assert calls == ['pdf-store']
+    assert not jobs._WORK_SLOT.locked()
+
+
+def test_low_headroom_still_refuses_when_store_release_frees_nothing(monkeypatch):
+    """Fail-closed is preserved: genuinely low memory still refuses."""
+    monkeypatch.setattr(jobs, '_WORK_CAPACITY', 1)
+    monkeypatch.setattr(jobs, '_WORK_SLOT', jobs.threading.Lock())
+    monkeypatch.setattr(jobs, 'memory_headroom', lambda: 100 * MIB)
+    calls = []
+    monkeypatch.setattr(jobs, 'release_pdf_store', lambda: calls.append('pdf-store'))
+    with pytest.raises(jobs.RenderBusy, match='Preview is queued'):
+        with jobs.work_slot(preview=True):
+            pass
+    assert calls == ['pdf-store']
+    assert not jobs._WORK_SLOT.locked()
+
+
 def test_constrained_control_retains_original_mutex(monkeypatch):
     monkeypatch.setattr(jobs, '_WORK_CAPACITY', 1)
     monkeypatch.setattr(jobs, '_WORK_SLOT', jobs.threading.Lock())

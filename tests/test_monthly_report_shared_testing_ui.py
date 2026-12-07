@@ -223,7 +223,7 @@ def test_upload_pending_action_commits_shared_original_without_preparing_a_repor
 
 
 def test_shared_upload_streams_an_85mib_native_docx_without_getvalue(sample, monkeypatch, tmp_path):
-    """The shared route matches the ordinary 128 MiB Starting Report admission."""
+    """The shared route streams a realistic-size native Starting Report."""
     root, library, receipt, _original = sample
     source = tmp_path / "synthetic-large-starting-report.docx"
     _write_large_native_docx(source)

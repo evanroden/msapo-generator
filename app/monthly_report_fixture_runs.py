@@ -22,7 +22,7 @@ from app import monthly_report_fixture_vault as storage
 from app import monthly_report_import as starting_import
 from app import monthly_report_testing as testing
 from app.monthly_report_model import ReportPeriod, ReportProfile
-from app.monthly_report_shared_fixtures import SharedFixtureLibrary
+from app.monthly_report_shared_fixtures import MAX_FIXTURE_BYTES, SharedFixtureLibrary
 from app.monthly_report_start import membership_key
 
 
@@ -217,15 +217,19 @@ def read_run_fixture(library: SharedFixtureLibrary, run_token: str) -> RunFixtur
                 expected = json.loads(storage._json_bytes({"schema": 1, **asdict(lineage)}))
                 if raw != expected or not lineage.target_profile_key:
                     raise storage.VaultIntegrityError("The fixture run lineage does not match its shared original.")
-                copied_size, copied_digest = storage._digest_file(
-                    entry, "source.docx", starting_import.MAX_DOCX_BYTES)
+                # Chunked verification: recovering a maximum-size staged
+                # copy never loads the whole source into memory.
+                copied_size, copied_digest = storage._hash_file(
+                    entry, "source.docx", MAX_FIXTURE_BYTES)
                 if (copied_size != receipt.original_size
                         or copied_digest != receipt.original_sha256):
                     raise storage.VaultIntegrityError("The fixture run copy no longer matches its original.")
-                files = {"source.docx": receipt.original_size, "lineage.json": encoded}
                 transaction = storage._read_file(entry, storage._TRANSACTION, 4096)
-                if (set(os.listdir(entry)) != {*files, storage._TRANSACTION}
-                        or transaction != storage.FixtureVault._transaction("fixture-starting-report", _ENTRY, files)):
+                expected_transaction = storage.FixtureVault._transaction_from_sizes(
+                    "fixture-starting-report", _ENTRY,
+                    {"source.docx": copied_size, "lineage.json": len(encoded)})
+                if (set(os.listdir(entry)) != {"source.docx", "lineage.json", storage._TRANSACTION}
+                        or transaction != expected_transaction):
                     raise storage.VaultIntegrityError("The fixture run commit record does not match.")
             finally:
                 os.close(entry)
