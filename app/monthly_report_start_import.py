@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from app.monthly_report_content_policy import contains_price, table_has_pricing
 from app.monthly_report_import import (
     MappedImport, is_logo_artwork, is_header_artwork, report_period_from_title_candidates,
+    workflow_slot_for_label,
 )
 from app.monthly_report_model import known_sections, layout_blocks
 from app.monthly_report_sections import (
@@ -626,13 +627,7 @@ def end_of_life_table(table) -> bool:
 def _workflow_caption_slot(text):
     """An explicit outage-procedure caption names its workflow slot, or ''."""
     compact = re.sub(r"[^a-z]", "", str(text).casefold())
-    if "afterhours" in compact:
-        return "after_hours_workflow"
-    if "businesshours" in compact or "criticalevent" in compact:
-        return "business_hours_workflow"
-    if "outage" in compact or "shutdown" in compact:
-        return "business_hours_workflow"
-    return ""
+    return workflow_slot_for_label(compact)
 
 
 def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_design=False, source_view=None,

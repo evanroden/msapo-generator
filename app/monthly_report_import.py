@@ -505,6 +505,20 @@ def _heading(text: str) -> str | None:
     return None
 
 
+def workflow_slot_for_label(compact: str, *, explicit_only: bool = False) -> str:
+    """Use one label rule in both the Word inspector and Starting Report review."""
+    if "afterhours" in compact:
+        return "after_hours_workflow"
+    if "businesshours" in compact:
+        return "business_hours_workflow"
+    if not explicit_only:
+        if "criticalevent" in compact:
+            return "after_hours_workflow"
+        if "shutdown" in compact or "outage" in compact:
+            return "business_hours_workflow"
+    return ""
+
+
 def _suggest(kind: str, text: str, section: str, *, heading: bool = False, part: str = "") -> str:
     compact = re.sub(r"[^a-z]", "", text.casefold())
     if kind == "image":
@@ -515,10 +529,14 @@ def _suggest(kind: str, text: str, section: str, *, heading: bool = False, part:
         # Procedure pages are often titled "Outage (Shut-Down) Plan" or
         # "Critical Events Protocol" with no literal business/after-hours
         # wording. These suggestions are only defaults the review still shows.
-        for term, slot in (("afterhours", "after_hours_workflow"), ("businesshours", "business_hours_workflow"), ("contact", "contact_matrix"),
-                           ("criticalevent", "after_hours_workflow"), ("shutdown", "business_hours_workflow"), ("outage", "business_hours_workflow")):
-            if term in compact:
-                return slot
+        explicit = workflow_slot_for_label(compact, explicit_only=True)
+        if explicit:
+            return explicit
+        if "contact" in compact:
+            return "contact_matrix"
+        inferred = workflow_slot_for_label(compact)
+        if inferred:
+            return inferred
         return {"organization": "org_chart", "activity": "improvements", "mbcx": "mbcx_report",
                 "maintenance": "vendor_reports", "water": "water_reports", "issues": "equipment_issues_evidence"}.get(section, "cover_photo" if not section else "")
     if kind == "table":

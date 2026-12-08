@@ -41,3 +41,27 @@ def test_explicit_hours_wording_still_wins(tmp_path):
 
 def test_plain_organization_chart_is_unchanged(tmp_path):
     assert slots(tmp_path, [""]) == ["org_chart"]
+
+
+def test_starting_review_keeps_day_and_after_hours_destinations_consistent(tmp_path):
+    from app.monthly_report_model import ReportPeriod, synthetic_profiles
+    from app.monthly_report_start_import import analyze_starting_report, automatic_section_plans
+
+    profile = synthetic_profiles()[0]
+    doc = Document()
+    doc.add_paragraph(profile.facilities[0].title + " — November 2026")
+    doc.add_heading("Organizational Chart", 1)
+    for n, title in enumerate(("Outage (Shut-Down) Plan", "Critical Events Protocol")):
+        doc.add_paragraph(title)
+        doc.add_picture(BytesIO(chart(40 + 60 * n)), width=Inches(6))
+    path = tmp_path / "workflows.docx"
+    doc.save(path)
+    inspection = inspect_docx(path)
+    analysis = analyze_starting_report(inspection, profile, ReportPeriod(2026, 12),
+                                       confirmed_sites=profile.facilities)
+    assert analysis.site_relation == "same"
+    images = [i for i in inspection.items if i.kind == "image"]
+    assert len(images) == 2
+    planned = automatic_section_plans(inspection, analysis)["organization"]["destinations"]
+    assert [planned.get(image.id) for image in images] == [
+        "business_hours_workflow", "after_hours_workflow"]
