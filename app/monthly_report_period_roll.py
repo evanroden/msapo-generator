@@ -5,10 +5,9 @@ Two safe steps, both limited to directly typed (non-AI) narrative text:
 1. Roll period *labels* forward. A bare month name or month/year that names the
    source report's own month ("October 2026", "Oct", "10/2026") becomes the new
    report month. Anything with a day number is a real event and is never edited.
-2. Anything still naming an earlier month is labeled "Historical context:" using
-   the existing per-item decision (same receipt as the one-tap choice), but only
-   when that is allowed (not future, not invalid, not priced). The rest stays for
-   the normal one-tap review.
+2. Dated events are never rewritten and never given a "Historical context:" prefix
+   (the owner's rule: that label does not appear in any report). The optional
+   label_historical helper stays off unless a caller asks for it explicitly.
 
 No client content, no site-specific rules. Source bytes and evidence are untouched.
 """
@@ -108,7 +107,7 @@ class RollSummary:
 
 
 def auto_roll_period_references(draft: ReportDraft, source: ReportPeriod | None = None, *,
-                                label_historical: bool = True) -> tuple[ReportDraft, RollSummary]:
+                                label_historical: bool = False) -> tuple[ReportDraft, RollSummary]:
     source = source or previous_period(draft.period)
     rolled = labeled = 0
     blocks = []
