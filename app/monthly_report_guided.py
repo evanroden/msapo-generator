@@ -1286,6 +1286,9 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
             # One reviewed source owns its derivative. Legacy/manual AR rows
             # keep their existing native table editor when no such receipt exists.
             handled.add("accounts_receivable")
+    from app.monthly_report_clear_section import CLEARABLE, render_clear_buttons
+    if section.key in CLEARABLE:
+        draft, blocks = render_clear_buttons(draft, blocks, section.key, prefix)
     if section.key == "organization":
         from app.monthly_report_organization_ui import render_organization
         blocks = render_organization(draft, blocks, specs, prefix, assets, field,
@@ -1772,7 +1775,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             from app.monthly_report_designs import pin
             pinned_profile = pin(profile, latest_master=True)
             try:
-                draft = new_month_draft(prior_draft, period, profile=pinned_profile, fresh_proposals=True)
+                draft = new_month_draft(prior_draft, period, profile=pinned_profile, fresh_proposals=False)
             except WorkOrderRolloverError as exc:
                 st.error(f"The previous work-order grid needs review before starting this month: {exc} Your saved reports are unchanged.")
                 return
