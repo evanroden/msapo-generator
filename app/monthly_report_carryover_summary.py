@@ -2,7 +2,7 @@
 
 from app.monthly_report_model import known_sections, layout_blocks
 from app.monthly_report_sections import default_slot, table_without_prices
-from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS
+from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS, MONTHLY_PICTURE_BLOCKS
 
 
 _SINGLE_PICTURE_SLOTS = {
@@ -45,7 +45,7 @@ def carryover_summary(section, plan):
                       for identity, item in items.items()
                       if identity in selected and item.kind == "table")
     replacements = [(slot, image) for slot, image in plan.get("new_assets", ())
-                    if slot not in MONTHLY_CARRYOVER_BLOCKS
+                    if slot not in MONTHLY_PICTURE_BLOCKS
                     and not (slot == "cover_photo" and plan.get("cover_photo_omitted"))]
     replaced_slots = {slot for slot, _ in replacements if slot in _SINGLE_PICTURE_SLOTS}
     pictures = [item for identity, item in items.items()
@@ -53,7 +53,7 @@ def carryover_summary(section, plan):
                 and destination(item) not in replaced_slots]
     pages = [(slot, image) for slot, image in plan.get("preserved_assets", ())
              if (plan.get("page_layout") or plan.get("auto_native_diagrams"))
-             and slot not in MONTHLY_CARRYOVER_BLOCKS
+             and slot not in MONTHLY_PICTURE_BLOCKS
              and slot not in replaced_slots]
     # Named single-picture replacements overwrite earlier pictures in that
     # slot. Other slots keep their separate selected additions.
