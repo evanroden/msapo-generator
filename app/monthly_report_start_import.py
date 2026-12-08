@@ -22,7 +22,7 @@ from app.monthly_report_sections import (
     small_artwork,
     table_without_prices,
 )
-from app.monthly_report_setup import MONTHLY_BLOCKS, MONTHLY_CARRYOVER_BLOCKS, PERIOD_REVIEW_BLOCKS
+from app.monthly_report_setup import MONTHLY_BLOCKS, MONTHLY_CARRYOVER_BLOCKS, MONTHLY_PICTURE_BLOCKS, PERIOD_REVIEW_BLOCKS
 from app.monthly_report_source_content_roles import source_text_role, validate_role_reviews
 from app.monthly_report_source_table_roles import source_table_role, validate_table_role_reviews
 
@@ -660,7 +660,7 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
         return slot if slot in known else (default_slot(section.key) if section.key in section_keys else slot)
 
     def monthly_slot(section, slot):
-        return resolved_slot(section, slot) in MONTHLY_CARRYOVER_BLOCKS
+        return resolved_slot(section, slot) in MONTHLY_PICTURE_BLOCKS
 
     single_picture = {b.key: b.type == "image_page" for s in known_sections() for b in s.blocks}
     # Appendix outage diagrams often sit outside every recognized section
@@ -952,7 +952,7 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
             plan["destinations"][item.id] = slot
             if item.kind == "text":
                 plan["texts"][item.id] = item.text
-            if slot in MONTHLY_CARRYOVER_BLOCKS:
+            if slot in (MONTHLY_CARRYOVER_BLOCKS if item.kind in ("text", "table") else MONTHLY_PICTURE_BLOCKS):
                 # Hard rule: monthly work belongs to the starting report's
                 # month and starts fresh. It is recorded so the card and
                 # summary can name it, but it is never selected to populate
