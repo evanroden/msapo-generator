@@ -246,7 +246,7 @@ def test_legacy_master_section_metadata_is_inferred_once(tmp_path, monkeypatch):
     assert designs.pin(synthetic_profiles()[0]).section_order == pinned.section_order
 
 
-def test_optional_ar_does_not_change_default_rrh_and_clears_only_on_new_month():
+def test_optional_ar_does_not_change_default_rrh_and_carries_to_new_month():
     from app.monthly_report_model import default_sections, profile_sections, ReportDraft, ReportPeriod, ResolvedBlock
     from app.monthly_report_setup import new_month_draft
     profile = synthetic_profiles()[0]
@@ -256,7 +256,7 @@ def test_optional_ar_does_not_change_default_rrh_and_clears_only_on_new_month():
     block = ResolvedBlock('accounts_receivable', 'This month', rows=(('Unity', 'INV-001', 'Pending'),))
     draft = ReportDraft(profile, ReportPeriod(2026, 9), 'Editor', profile_sections(profile), (block,))
     assert new_month_draft(draft, ReportPeriod(2026, 9)).blocks[0].rows == block.rows
-    assert not new_month_draft(draft, ReportPeriod(2026, 10)).blocks[0].rows
+    assert new_month_draft(draft, ReportPeriod(2026, 10)).blocks[0].rows == block.rows  # carries forward; the section's Clear buttons trim it
 
 
 @pytest.mark.parametrize('first_ar', [False, True])
