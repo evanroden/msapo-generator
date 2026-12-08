@@ -61,7 +61,7 @@ def click(app, key):
 def start(draft=None, epoch=0):
     app = AppTest.from_string(APP)
     app.session_state['test_draft'] = draft or report()
-    app.session_state['test_chart_default_epoch'] = epoch
+    app.session_state['test_chart_editor_epoch'] = epoch
     app.run()
     assert not app.exception
     click(app, 'test_organization_open_org_chart')
@@ -69,7 +69,8 @@ def start(draft=None, epoch=0):
 
 
 def widget_key(node, field, epoch=0):
-    return f'test_org_person_{node}_{field}' + (f'_chart_default_{epoch}' if epoch else '')
+    # Opening the editor bumps the epoch once, so editing happens at epoch+1.
+    return f'test_org_person_{node}_{field}_chart_epoch_{epoch + 1}'
 
 
 def deliver(app, node, field, value, epoch=0):
