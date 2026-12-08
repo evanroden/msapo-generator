@@ -96,6 +96,15 @@ def is_historical(block, text, period, sources=()):
                and value.get("evidence") == evidence for value in decisions(block, period))
 
 
+def is_kept(block, text, period, sources=()):
+    """An earlier-dated line accepted as written, with no visible change to the report."""
+    if not _manual(block) or not historical_allowed(text, period):
+        return False
+    evidence = _evidence(block, sources)
+    return any(value.get("action") == "keep" and value.get("text") == _digest(text)
+               and value.get("evidence") == evidence for value in decisions(block, period))
+
+
 @dataclass(frozen=True)
 class PeriodItem:
     index: int
@@ -110,7 +119,8 @@ def pending_items(block, period, sources=()):
     return tuple(PeriodItem(index, line, mentions, historical_allowed(line, period))
                  for index, line in enumerate(block.text.splitlines())
                  if (mentions := stale_period_mentions(line, period.year, period.month))
-                 and not is_historical(block, line, period, sources))
+                 and not is_historical(block, line, period, sources)
+                 and not is_kept(block, line, period, sources))
 
 
 def unresolved_mentions(block, period, sources=()):
@@ -149,6 +159,11 @@ def resolve_item(block, period, index, action, *, expected_fingerprint, sources=
         ending = lines[index][len(item.text):]
         lines[index] = exported + ending
         record.update(text=_digest(exported), evidence=_evidence(block, sources))
+    elif action == "keep":
+        # Wording and export are unchanged; only this exact line is accepted.
+        if not item.historical_allowed:
+            raise ValueError("Correct invalid, future or priced wording before keeping it.")
+        record.update(text=_digest(item.text), evidence=_evidence(block, sources))
     elif action == "exclude":
         del lines[index]
         # Retain the exact removed wording only in this draft's receipt so a
