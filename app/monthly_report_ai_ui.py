@@ -41,6 +41,17 @@ document.getElementById('status').textContent=ok?' Copied':' Copy failed. Select
     )
 
 
+def render_copilot_copy(prompt, prefix):
+    copy_prompt(prompt)
+    with st.expander("View prompt text (if copying does not work)"):
+        st.text_area(
+            "Prompt to copy manually if needed",
+            prompt,
+            height=100,
+            key=prefix + "_copilot_prompt_" + ai.digest(prompt),
+        )
+
+
 def copilot_source(text, profile, period):
     lines, unmatched = parse_copilot(text)
     digest = hashlib.sha256(text.encode()).hexdigest()
@@ -956,14 +967,7 @@ def render_drafting(draft, blocks, prefix, field, allowed_keys=None, *, editor_c
                 ai.vendor_names(draft),
                 draft.profile.asset_tags,
             )
-            copy_prompt(prompt)
-            with st.expander("View prompt text (if copying does not work)"):
-                st.text_area(
-                    "Prompt to copy manually if needed",
-                    prompt,
-                    height=100,
-                    key=prefix + "_copilot_prompt_" + ai.digest(prompt),
-                )
+            render_copilot_copy(prompt, prefix)
             pasted = st.text_area(
                 "Paste Copilot's response",
                 key=field(prefix + "_copilot_paste", ""),
