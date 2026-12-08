@@ -88,6 +88,13 @@ def remove_entry_upload():
         pending.clear_pending(token)
 
 
+def retire_committed_pending(digest):
+    """Drop the durable record after its staged source was imported."""
+    token = st.session_state.get(ENTRY_TOKEN, "")
+    if token:
+        pending.retire_committed(token, digest)
+
+
 def _file_digest(path):
     digest = hashlib.sha256()
     with path.open("rb") as source:
@@ -170,6 +177,12 @@ def render_first_upload(field, contracts, browser_token=""):
         if prior is None and token:
             _restore_pending(token)
             prior = st.session_state.get(ENTRY_STAGE)
+        failed = st.session_state.get("report_entry_failed_digest")
+        if prior is not None and failed and failed != prior[2].sha256:
+            # A rejected replacement outranks the earlier stage. Losing the
+            # widget bytes is not a choice to go back to the earlier report,
+            # so it is not offered for import until the user picks a file.
+            prior = None
         if prior is None:
             if st.session_state.get("report_entry_failed_digest"):
                 # A persisted rejection is surfaced, not silenced, even
@@ -177,6 +190,11 @@ def render_first_upload(field, contracts, browser_token=""):
                 st.warning(st.session_state["report_entry_failed_notice"])
                 st.caption("Choose the Word report again to retry its analysis.")
                 if st.button("Dismiss this rejection", key="report_entry_dismiss_rejection"):
+                    # The durable directory goes with the record, so an
+                    # earlier stage it holds is retired too, never re-offered
+                    # with deleted bytes.
+                    _retire_stage(st.session_state.pop(ENTRY_STAGE, None))
+                    st.session_state.pop(ENTRY_RECOVERED, None)
                     st.session_state.pop("report_entry_failed_digest", None)
                     st.session_state.pop("report_entry_failed_notice", None)
                     st.session_state.pop(ENTRY_FILENAME, None)

@@ -2169,6 +2169,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     if st.session_state.get("report_entry_stage") is staged:
                         st.session_state.pop("report_entry_stage", None)
                         st.session_state["report_entry_committed_digest"] = inspection.sha256
+                        from app.monthly_report_entry_upload import retire_committed_pending
+                        retire_committed_pending(inspection.sha256)
                         # This one temporary original can have been reviewed
                         # against more than one proposed site selection. Never
                         # leave a second review pointing to cleaned-up bytes.

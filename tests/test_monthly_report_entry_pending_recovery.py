@@ -278,3 +278,78 @@ def test_replacing_a_staged_upload_keeps_the_new_original_and_its_recovery(monke
     recovered = _app(monkeypatch, tmp_path, supplied)
     assert _review_surfaced(recovered)
     assert recovered.session_state[entry.ENTRY_STAGE][2].sha256 == hashlib.sha256(second).hexdigest()
+
+
+def test_rejected_replacement_is_not_bypassed_when_the_uploader_loses_its_bytes(monkeypatch, tmp_path):
+    """Codex P2 on #1364: a staged report followed by a rejected replacement
+    must not re-offer the earlier report under the replacement's name."""
+    first = _variant_docx(tmp_path, "first.docx", b"first")
+    supplied = {"upload": _uploaded(first, "first.docx")}
+    app = _app(monkeypatch, tmp_path, supplied)
+    assert _review_surfaced(app)
+
+    supplied["upload"] = _uploaded(_over_budget_docx(tmp_path), "rejected.docx")
+    app.run()
+    assert not app.exception
+    assert any("512 MiB" in node.value for node in app.warning)
+
+    # The uploader loses its bytes without a deliberate clear.
+    supplied["upload"] = None
+    app.run()
+    assert not app.exception
+    assert not app.session_state["entry_stage_present"]
+    assert any("512 MiB" in node.value for node in app.warning)
+    assert not any("Loaded file" in node.value for node in app.markdown)
+
+    # Dismissing the rejection retires the earlier stage with the record.
+    next(b for b in app.button if b.label == "Dismiss this rejection").click().run()
+    assert not app.exception
+    assert not app.session_state["entry_stage_present"]
+    assert entry.ENTRY_STAGE not in app.session_state
+    assert pending.read_pending(TOKEN) is None
+
+
+def test_successful_import_retires_the_pending_record(monkeypatch, tmp_path):
+    """Codex P2 on #1364: after the staged source is committed, a fresh
+    session must not try to recover it."""
+    raw = _variant_docx(tmp_path, "first.docx", b"first")
+    supplied = {"upload": _uploaded(raw, "first.docx")}
+    app = _app(monkeypatch, tmp_path, supplied)
+    assert _review_surfaced(app)
+    assert pending.pending_exists(TOKEN)
+    next(b for b in app.button if b.label == "Continue to this month’s updates").click().run()
+    assert not app.exception
+    assert app.session_state["report_entry_committed_digest"] == hashlib.sha256(raw).hexdigest()
+    assert not pending.pending_exists(TOKEN)
+
+    supplied["upload"] = None
+    fresh = _app(monkeypatch, tmp_path, supplied)
+    assert not fresh.session_state["entry_stage_present"]
+    assert not any("could not be recovered" in node.value for node in fresh.warning)
+
+
+def test_concurrent_pending_writes_each_use_their_own_temporary_file(monkeypatch, tmp_path):
+    """Codex P2 on #1364: two tabs writing the record at once must not
+    collide on one temporary file."""
+    import threading
+
+    directory = tmp_path / "pending"
+    directory.mkdir()
+    errors = []
+    barrier = threading.Barrier(2)
+
+    def write(n):
+        barrier.wait()
+        try:
+            for i in range(200):
+                pending._write_record(directory, {"writer": n, "i": i})
+        except Exception as exc:  # pragma: no cover - the failure being tested
+            errors.append(exc)
+
+    threads = [threading.Thread(target=write, args=(n,)) for n in (1, 2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert sorted(p.name for p in directory.iterdir()) == ["pending.json"]

@@ -61,9 +61,14 @@ def _valid_source(source) -> bool:
 
 
 def _write_record(directory: Path, record: dict) -> None:
-    temporary = directory / (_PENDING_FILE + ".tmp")
-    temporary.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
-    os.replace(temporary, directory / _PENDING_FILE)
+    # Each write owns its temporary file, so two tabs of one browser writing
+    # at once never rename (or publish) each other's record.
+    temporary = directory / (_PENDING_FILE + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        temporary.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+        os.replace(temporary, directory / _PENDING_FILE)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def record_staged(token: str, *, digest: str, filename: str, source: Path) -> None:
@@ -130,6 +135,20 @@ def pending_exists(token: str) -> bool:
     """Cheap existence check so the entry surface mounts for a recovery."""
     directory = pending_directory(token)
     return directory is not None and (directory / _PENDING_FILE).is_file()
+
+
+def retire_committed(token: str, digest: str) -> None:
+    """Drop the record once its staged source has been imported.
+
+    Only a record for this exact digest is removed; a newer stage or
+    rejection written by another tab stays.
+    """
+    directory = pending_directory(token)
+    if directory is None:
+        return
+    record = read_pending(token)
+    if record is not None and record["digest"] == digest:
+        (directory / _PENDING_FILE).unlink(missing_ok=True)
 
 
 def clear_pending(token: str) -> None:
