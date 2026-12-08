@@ -7,7 +7,10 @@ import time
 
 _NAMES = frozenset({'_prepare_merge', 'build_starting_import', '_build_starting_import',
                     '_read_import_image', '_normalize_report_image_source',
-                    'save_report_setup', 'store_file', 'inspect_docx'})
+                    'save_report_setup', 'store_file', 'inspect_docx',
+                    'read_native_document', 'read_asset', '_verified_source_view',
+                    'render_section_setup', '_build_docx', 'rendering_docx',
+                    'render_first_upload', '_stage', 'read_import_image'})
 
 
 def _profile(frame, event, arg):

@@ -261,7 +261,7 @@ jobs:
           docker run --detach --name msapo-starting-85mib \
             --memory=512m --memory-swap=512m --cpus=0.5 \
             --publish 127.0.0.1:18522:8501 \
-            --env EPC_DATA_DIR=/qa-data \
+            --env EPC_DATA_DIR=/qa-data --env PYTHONPATH=/app/scripts/qa_starting_trace \
             --env ANTHROPIC_API_KEY=test-key-not-used --env SMARTSHEET_API_MODE=disabled \
             --volume "$PWD/test-artifacts/capped-starting/data:/qa-data" \
             msapo-starting-85mib streamlit run run_web.py --server.address=0.0.0.0 \
