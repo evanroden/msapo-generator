@@ -359,7 +359,8 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
             # when rendered, so a bare numeric cell under a pricing heading is
             # a price even though the fragment alone carries no schema (#1270).
             for table in fold_continuation_tables(block.extra_tables):
-                if not financial_output_gate(table_pricing=table_has_pricing(table.columns, table.rows)).allowed:
+                if not financial_output_gate(table_pricing=table_has_pricing(
+                        table.columns, table.rows, destination=block.key)).allowed:
                     checks.append(ReportCheck("pricing", "Remove pricing or clarify ambiguous total rows in the client table.", True, block.key))
     layout_keys = {spec.key for spec in layout_blocks()} & used_block_keys(draft)
     for block in draft.blocks:
@@ -425,7 +426,8 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                 if block.rows:
                     if not financial_output_gate(table_pricing=table_has_pricing(
                             tuple(c.title for c in spec.columns), block.rows,
-                            work_orders=spec.type == "work_order_grid")).allowed:
+                            work_orders=spec.type == "work_order_grid",
+                            destination=spec.key)).allowed:
                         checks.append(ReportCheck("pricing", "Remove pricing or clarify ambiguous total rows in the client table.", True, spec.key))
                     texts.extend((spec.key, col.title) for col in spec.columns)
                     if any(any(i < len(r) and r[i].strip() for r in block.rows)
@@ -448,7 +450,8 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                 "text_character",
                 f"Remove unsupported text characters ({codes}) from {key.replace('_', ' ')} before creating the report.",
                 True, key, correction_targets))
-        if not financial_output_gate(text=text).allowed:
+        # The destination lets the gate read bare AR amounts as money (#458).
+        if not financial_output_gate(text=text, destination=key).allowed:
             checks.append(ReportCheck("pricing", f"Remove pricing from {key.replace('_', ' ')}. Client reports cannot contain prices.", True, key, correction_targets))
         # Preserve deliberate human edits for correction rather than silently
         # deleting them. Official contact/contract identity sections have their
