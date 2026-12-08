@@ -125,7 +125,7 @@ def test_unreviewed_proposal_still_blocks_download_and_issue_edits_are_independe
     next(value for value in app.text_input if value.label == "Prepared by").set_value("Synthetic Editor").run()
     draft_key, draft = working_state(app)
     issue = ReportFollowUp("follow-synthetic-pump", "issue", "Pump vibration.", "2026-08")
-    proposal = ReportFollowUp("follow-synthetic-controls", "proposal", "Controls renewal.", "2026-08", status="pending")
+    proposal = ReportFollowUp("follow-synthetic-controls", "proposal", "Controls renewal.", "", status="pending")
     app.session_state[draft_key] = replace(draft, follow_ups=(issue, proposal))
     step(app, 2)
     assert any(value.label == "Issue description" for value in app.text_area)
