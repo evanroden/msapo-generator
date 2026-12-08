@@ -1058,6 +1058,12 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             # Consume its *same* validated bytes; never show a duplicate picker.
             if entry_stage is not None:
                 st.session_state[prefix + "_stage"] = entry_stage
+                # The loaded-file card names the pending source; the entry
+                # picker recorded it when the file was staged or recovered.
+                entry_filename = (getattr(entry_upload, "name", None)
+                                  or st.session_state.get("report_entry_filename"))
+                if entry_filename:
+                    st.session_state[prefix + "_uploaded_filename"] = entry_filename
             upload = entry_upload
             loaded_card_slot = st.empty()
             if state:

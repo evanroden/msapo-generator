@@ -1507,8 +1507,13 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     # First-use intake belongs ahead of the account and site forms. Returning
     # editors retain their optional replace-report control inside the editor.
     from app.monthly_report_entry_upload import render_first_upload, ENTRY_STAGE
+    from app.monthly_report_entry_pending import pending_exists
     from app.monthly_report_directory_ui import contract_choices
-    entry_active = not bool(last_profile) or bool(st.session_state.get(ENTRY_STAGE))
+    # A durable pending first-use review mounts the entry surface even when
+    # this browser already has a remembered report, so a lost session
+    # re-offers the review instead of discarding the upload silently.
+    entry_active = (not bool(last_profile) or bool(st.session_state.get(ENTRY_STAGE))
+                    or pending_exists(browser_token))
     entry_upload = entry_stage = None
     inferred_accounts = ()
     # One keyed slot on every run, filled only while the entry upload applies.
@@ -1518,7 +1523,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     # show the old and new copies of the editor together.
     with st.container(key="monthly_entry_upload_slot"):
         if entry_active:
-            entry_upload, entry_stage, inferred_accounts = render_first_upload(field, contract_choices())
+            entry_upload, entry_stage, inferred_accounts = render_first_upload(field, contract_choices(), browser_token)
             if len(inferred_accounts) == 1 and not last_contract:
                 contract_key = field("report_contract", "")
                 if not st.session_state.get(contract_key) and not st.session_state.get("report_change_contract"):

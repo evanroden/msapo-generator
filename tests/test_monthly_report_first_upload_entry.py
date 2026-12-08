@@ -85,6 +85,9 @@ st.session_state["synthetic_result"] = (stage[2].sha256 if stage else "", contra
     assert calls == [b"synthetic-good-a", b"synthetic-bad", b"synthetic-good-b"]
     assert cleaned == [b"synthetic-good-a"]
     selected["upload"] = None
+    # A deliberate picker clear fires the uploader's change callback; a run
+    # that merely loses widget bytes must not retire the pending review.
+    app.session_state[entry.ENTRY_CHANGED] = True
     app.run()
     assert cleaned == [b"synthetic-good-a", b"synthetic-good-b"]
     assert app.session_state["synthetic_result"] == ("", ())
@@ -95,6 +98,7 @@ st.session_state["synthetic_result"] = (stage[2].sha256 if stage else "", contra
     app.run()
     assert calls == [b"synthetic-good-a", b"synthetic-bad", b"synthetic-good-b"]
     selected["upload"] = None
+    app.session_state[entry.ENTRY_CHANGED] = True
     app.run()
     selected["upload"] = _upload(b"synthetic-good-b")
     app.run()

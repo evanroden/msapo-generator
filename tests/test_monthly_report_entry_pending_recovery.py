@@ -1,0 +1,234 @@
+"""Primary Starting Report picker: staging outcomes always surface (#471 S1.4).
+
+Served evidence (2026-12-08): a 42 MiB DOCX through the first-use picker
+finished with no review and no rejection, while the alternate picker
+surfaced both. The first-use staging shared its script run with the full
+editor render and kept its result only in session state, so a run that did
+not complete discarded the upload silently. These tests drive the real
+staged upload/ZIP parsing at a size crossing the 32 MiB artwork-view budget
+(the served file's regime) and assert the review or the named rejection
+surfaces across the staging run boundary and across session loss.
+"""
+from io import BytesIO
+import hashlib
+import os
+import zipfile
+
+from streamlit.testing.v1 import AppTest
+
+from app import monthly_report_entry_pending as pending
+from app import monthly_report_entry_upload as entry
+from app import monthly_report_import_ui as import_ui
+from test_monthly_report_start_import import report_file
+
+TOKEN = "81818181818181818181818181818181"
+
+APP = """
+import streamlit as st
+from app.monthly_report_entry_upload import render_first_upload
+from app.monthly_report_section_ui import render_section_setup
+from app.monthly_report_model import ReportPeriod, synthetic_profiles
+from app.monthly_report_ui import _field
+profile = synthetic_profiles()[0]
+upload, stage, contracts = render_first_upload(
+    _field, (profile.contract,), "81818181818181818181818181818181")
+st.session_state["entry_stage_present"] = stage is not None
+if stage is not None:
+    render_section_setup(profile.contract, ReportPeriod(2026, 9), "QA Operator", _field,
+                         identity=profile, entry_upload=upload, entry_stage=stage,
+                         entry_active=True)
+"""
+
+
+def _uploaded(raw, name="synthetic-start.docx"):
+    stream = BytesIO(raw)
+    stream.name, stream.size = name, len(raw)
+    return stream
+
+
+def _large_docx(tmp_path):
+    """A supported DOCX above the 32 MiB artwork-view budget, like the
+    served 42 MiB file: real sections and a real picture, plus one large
+    stored media member."""
+    source = report_file(tmp_path, photo=True)
+    target = tmp_path / "synthetic-large.docx"
+    with zipfile.ZipFile(source) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    source.unlink()
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+        archive.writestr("word/media/padding.png", os.urandom(33 * 1024 * 1024))
+    raw = target.read_bytes()
+    target.unlink()
+    return raw
+
+
+def _over_budget_docx(tmp_path):
+    """A small DOCX whose contents expand past the 512 MiB parsing limit."""
+    source = report_file(tmp_path)
+    target = tmp_path / "synthetic-over-budget.docx"
+    with zipfile.ZipFile(source) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+        archive.writestr("word/media/padding.png", b"\x00" * (520 * 1024 * 1024))
+    return target.read_bytes()
+
+
+def _app(monkeypatch, tmp_path, supplied, stage_calls=None):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(entry.st, "file_uploader",
+                        lambda *a, **k: supplied["upload"])
+    if stage_calls is not None:
+        native_stage = import_ui._stage
+
+        def counted_stage(upload, **kwargs):
+            stage_calls.append(upload.getvalue())
+            return native_stage(upload, **kwargs)
+
+        monkeypatch.setattr(entry, "_stage", counted_stage)
+    app = AppTest.from_string(APP, default_timeout=120)
+    app.run()
+    assert not app.exception
+    return app
+
+
+def _review_surfaced(app):
+    return (app.session_state["entry_stage_present"]
+            and any("Loaded file" in node.value for node in app.markdown)
+            and any(b.label == "Continue to this month’s updates" for b in app.button))
+
+
+def test_large_entry_upload_review_survives_session_loss(monkeypatch, tmp_path):
+    raw = _large_docx(tmp_path)
+    assert len(raw) > 32 * 1024 * 1024
+    stage_calls = []
+    supplied = {"upload": _uploaded(raw, "synthetic-large.docx")}
+    app = _app(monkeypatch, tmp_path, supplied, stage_calls)
+    assert _review_surfaced(app)
+    assert stage_calls == [raw]
+    record = pending.read_pending(TOKEN)
+    assert record and record["digest"] == hashlib.sha256(raw).hexdigest()
+    assert record["filename"] == "synthetic-large.docx"
+
+    # A fresh session (lost run/process) with no widget bytes re-offers the
+    # same review from the durable record instead of an empty picker.
+    supplied["upload"] = None
+    recovered = _app(monkeypatch, tmp_path, supplied, stage_calls)
+    assert _review_surfaced(recovered)
+    assert stage_calls == [raw], "Recovery re-inspects the staged original; it does not restage an upload."
+    assert any("Recovered your unfinished starting-report review" in node.value
+               for node in recovered.caption)
+    assert any("Loaded file" in node.value and "synthetic" in node.value
+               for node in recovered.markdown)
+
+
+def test_entry_staging_ends_its_run_before_downstream_render(monkeypatch, tmp_path):
+    raw = _large_docx(tmp_path)
+    supplied = {"upload": _uploaded(raw, "synthetic-large.docx")}
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(entry.st, "file_uploader", lambda *a, **k: supplied["upload"])
+    stage_calls = []
+    native_stage = import_ui._stage
+
+    def counted_stage(upload, **kwargs):
+        stage_calls.append(upload.getvalue())
+        return native_stage(upload, **kwargs)
+
+    monkeypatch.setattr(entry, "_stage", counted_stage)
+    app = AppTest.from_string("""
+import streamlit as st
+from app.monthly_report_entry_upload import render_first_upload
+from app.monthly_report_model import synthetic_profiles
+from app.monthly_report_ui import _field
+passes = st.session_state.setdefault("passes", [])
+passes.append(len(passes) + 1)
+profile = synthetic_profiles()[0]
+upload, stage, contracts = render_first_upload(
+    _field, (profile.contract,), "81818181818181818181818181818181")
+st.session_state.setdefault("downstream", []).append(
+    (passes[-1], stage is not None))
+""", default_timeout=120)
+    app.run()
+    assert not app.exception
+    # The staging pass never reaches downstream rendering; the review pass
+    # starts with the stage already committed, like the alternate picker.
+    assert app.session_state["downstream"] == [(2, True)]
+    assert stage_calls == [raw]
+
+
+def test_over_budget_entry_rejection_surfaces_and_survives_session_loss(monkeypatch, tmp_path):
+    raw = _over_budget_docx(tmp_path)
+    supplied = {"upload": _uploaded(raw, "synthetic-over-budget.docx")}
+    app = _app(monkeypatch, tmp_path, supplied)
+    warnings = [node.value for node in app.warning if "512 MiB" in node.value]
+    assert len(warnings) == 1
+    assert "original file and existing report were not changed" in warnings[0]
+    assert any(b.label == "Retry report analysis" for b in app.button)
+    assert not app.session_state["entry_stage_present"]
+
+    # Session loss must not turn the named rejection into silence.
+    supplied["upload"] = None
+    recovered = _app(monkeypatch, tmp_path, supplied)
+    warnings = [node.value for node in recovered.warning if "512 MiB" in node.value]
+    assert len(warnings) == 1
+    assert any(b.label == "Dismiss this rejection" for b in recovered.button)
+    next(b for b in recovered.button if b.label == "Dismiss this rejection").click().run()
+    assert not recovered.exception
+    assert not any("512 MiB" in node.value for node in recovered.warning)
+    assert pending.read_pending(TOKEN) is None
+
+
+def test_deliberate_picker_clear_retires_pending_review(monkeypatch, tmp_path):
+    raw = _large_docx(tmp_path)
+    supplied = {"upload": _uploaded(raw, "synthetic-large.docx")}
+    app = _app(monkeypatch, tmp_path, supplied)
+    assert _review_surfaced(app)
+    supplied["upload"] = None
+    app.session_state[entry.ENTRY_CHANGED] = True
+    app.run()
+    assert not app.exception
+    assert not app.session_state["entry_stage_present"]
+    assert pending.read_pending(TOKEN) is None
+    # And it does not resurrect on the next session.
+    recovered = _app(monkeypatch, tmp_path, supplied)
+    assert not recovered.session_state["entry_stage_present"]
+
+
+def test_valid_large_picture_preview_renders_and_invalid_bytes_are_named(monkeypatch, tmp_path):
+    from app.monthly_report_import import inspect_docx, read_import_image
+
+    valid = report_file(tmp_path, photo=True)
+    inspection = inspect_docx(valid)
+    picture = next(item for item in inspection.items if item.kind == "image")
+    preview = read_import_image(valid, picture, preview=True)
+    assert preview.data[:8] == b"\x89PNG\r\n\x1a\n"
+
+    # The served fixture's members are random bytes with image names: the
+    # preview failure is the invalid bytes, surfaced by name in the review.
+    damaged_dir = tmp_path / "damaged"
+    damaged_dir.mkdir()
+    damaged = report_file(damaged_dir, photo=True)
+    with zipfile.ZipFile(damaged) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    media = next(name for name in parts if name.startswith("word/media/"))
+    parts[media] = os.urandom(len(parts[media]))
+    with zipfile.ZipFile(damaged, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+    inspection = inspect_docx(damaged)
+    picture = next(item for item in inspection.items if item.kind == "image")
+    try:
+        read_import_image(damaged, picture, preview=True)
+    except (ValueError, OSError):
+        pass
+    else:
+        raise AssertionError("Invalid image bytes must not produce a preview.")
+
+    supplied = {"upload": _uploaded(damaged.read_bytes(), "synthetic-damaged.docx")}
+    app = _app(monkeypatch, tmp_path, supplied)
+    assert _review_surfaced(app)
+    surfaced = [node.value for node in (*app.caption, *app.warning)]
+    assert any("could not be displayed" in value for value in surfaced)
