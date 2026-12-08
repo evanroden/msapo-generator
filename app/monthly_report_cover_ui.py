@@ -36,7 +36,7 @@ def replace_cover_picture(block, data, suffix, assets):
     return preserve_asset_reviews(block, replace(
         block, source="Replace once", asset_hashes=(reference,), cover_original=None,
         asset_captions=(), references=picture_replacement_references(block), reviewed_fingerprint="",
-        client_reviewed_fingerprint="", asset_provenance=((reference, ()),), client_asset_reviews=(),
+        client_reviewed_fingerprint="", asset_provenance=((reference, ()),), client_asset_reviews=(), client_asset_deferrals=(),
     ))
 
 

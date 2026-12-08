@@ -22,7 +22,7 @@ def _content(block: ResolvedBlock | None):
     # A saved review or carry label is not a new contribution from the source.
     # Retain all actual text, rows, captions, evidence and per-picture provenance.
     return replace(block, source="Omit" if block.source == "Omit" else "This month", reviewed_fingerprint="",
-                   client_reviewed_fingerprint="", client_asset_reviews=())
+                   client_reviewed_fingerprint="", client_asset_reviews=(), client_asset_deferrals=())
 
 
 def retain_automatic_logo_contributions(incoming: ReportDraft,

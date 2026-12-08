@@ -369,7 +369,7 @@ def use_standard(draft, block, assets, *, expected_revision, expected_fingerprin
     result = replace(block, source="This month", asset_hashes=item.block.asset_hashes,
                      asset_captions=(), asset_instances=(), asset_provenance=item.block.asset_provenance,
                      references=tuple(dict.fromkeys((*references, *item.block.references))),
-                     reviewed_fingerprint="", client_reviewed_fingerprint="", client_asset_reviews=())
+                     reviewed_fingerprint="", client_reviewed_fingerprint="", client_asset_reviews=(), client_asset_deferrals=())
     result = approve_all_assets(result)
     assets.update(prepared)
     return result

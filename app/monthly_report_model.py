@@ -282,6 +282,10 @@ class ResolvedBlock:
     # Picture review is independent of surrounding prose and table edits. The
     # provenance map is keyed by content-addressed asset reference, not position.
     client_asset_reviews: tuple[str, ...] = ()
+    # Pictures the operator explicitly left for correction, by the same
+    # content-bound fingerprint, in deferral order. Durable review metadata
+    # like the approvals above: a reload must restore the choice exactly.
+    client_asset_deferrals: tuple[str, ...] = ()
     asset_provenance: tuple[tuple[str, tuple[str, ...]], ...] = ()
     asset_instances: tuple[AssetInstance, ...] = ()
     cover_original: CoverOriginalOccurrence | None = None
@@ -295,6 +299,7 @@ class ResolvedBlock:
         # be migrated safely. Neither review metadata nor its derived provenance
         # map changes the content represented by the original fields.
         value.pop("client_asset_reviews")
+        value.pop("client_asset_deferrals")
         value.pop("asset_provenance")
         if self.cover_original is None:
             value.pop("cover_original")
@@ -507,6 +512,8 @@ def _digest(value: object) -> str:
                 block.pop("cover_original", None)
             if not block.get("asset_instances"):
                 block.pop("asset_instances", None)
+            if not block.get("client_asset_deferrals"):
+                block.pop("client_asset_deferrals", None)
         for source in record["sources"]:
             for field in ("financial_source_review", "financial_page_reviews"):
                 if not source.get(field):

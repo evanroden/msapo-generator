@@ -374,6 +374,10 @@ def review_message(check, draft):
     if check.code in {"review", "ai_evidence", "ai_number"}:
         return f"Check the wording and linked evidence for {label.lower()} above, then confirm its review." + (" Correct any unsupported numbers." if check.code == "ai_number" else "")
     if check.code == "client_pages":
+        from app.monthly_report_asset_review import deferred_picture_names
+        block = next((b for b in draft.blocks if b.key == key), None)
+        if block is not None and deferred_picture_names(block, draft.sources):
+            return check.message + " The Correction controls are in the picture review in Review and download below."
         return f"Review the new or changed pictures in {label} above and confirm they are relevant and have no prices. Unchanged reviewed pictures stay ready."
     if check.code == "library_save":
         return f"The shared replacement for {label.lower()} needs confirmation before it can be saved. Keep the existing saved content to continue."
@@ -422,7 +426,12 @@ def generation_block_actions(draft, *, conflict, checks, warnings_ok):
                         if section.key == key or any(block.key == key for block in section.blocks)), None)
         source = next((source for source in draft.sources if source.id == key), None)
         if check.code == "client_pages":
-            message = "Review the new or changed pictures and confirm that they are relevant and contain no prices."
+            from app.monthly_report_asset_review import deferred_picture_names
+            block = next((b for b in draft.blocks if b.key == key), None)
+            if block is not None and deferred_picture_names(block, draft.sources):
+                message = review_message(check, draft)
+            else:
+                message = "Review the new or changed pictures and confirm that they are relevant and contain no prices."
             target, label = "#report-review", "Review pictures"
         elif source is not None and check.code in {"source_facility", "source_period", "source_date_unknown"}:
             message = review_message(check, draft)
@@ -1033,12 +1042,12 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
             previous = block
             from app.monthly_report_asset_instances import new_asset_instance, with_asset_instances
             block = with_asset_instances(replace(block, source="Replace once", asset_hashes=(reference,), asset_captions=(),
-                                                 references=picture_replacement_references(block), client_asset_reviews=(),
+                                                 references=picture_replacement_references(block), client_asset_reviews=(), client_asset_deferrals=(),
                                                  reviewed_fingerprint="", client_reviewed_fingerprint=""),
                                          (new_asset_instance(reference),))
             if spec.key in ("brand_logo", "client_logo"):
                 block = replace(block, reviewed_fingerprint="", client_reviewed_fingerprint="",
-                                asset_provenance=((reference, ()),), client_asset_reviews=())
+                                asset_provenance=((reference, ()),), client_asset_reviews=(), client_asset_deferrals=())
             if spec.type == "pdf_pages":
                 st.session_state[key + "_replacement_undo"] = (block.fingerprint, previous)
             st.image(image.data, width="stretch", caption="Added page in this report" if adding_page else "Updated image in this report")
