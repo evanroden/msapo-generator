@@ -489,27 +489,39 @@ def render(browser_token: str, browser_timezone: str, field, move, live_storage_
                         and name.lower().endswith("." + sample_format.lower())
                     )
                 if selected:
+                    # Stage into the report currently on screen, not the
+                    # fixture's September two-site identity: after a month
+                    # or site change the staged files must still be listed
+                    # for review in the current report. The fixture identity
+                    # is only the fallback before any report has rendered.
+                    current_key = st.session_state.get("monthly_current_draft_key")
+                    current = st.session_state.get(current_key) if current_key else None
+                    if current is not None and current.profile.contract == fixture.CONTRACT:
+                        stage_profile, stage_period = current.profile, current.period
+                    else:
+                        stage_profile, stage_period = fixture.profile(), fixture.PERIOD
                     editor = "report_guided_" + _signature((
-                        fixture.CONTRACT, fixture.profile().key, fixture.PERIOD.key))
+                        stage_profile.contract, stage_profile.key, stage_period.key))
                     cache_key = editor + "_evidence"
                     previous = st.session_state.get(cache_key, ())
                     try:
                         with st.spinner("Ingesting synthetic sources in isolated QA…"):
                             contents, notices = monthly_sources.ingest_batch(
-                                fixture.profile(), selected, previous)
+                                stage_profile, selected, previous)
                     except (ValueError, OSError):
                         st.error("The synthetic source import did not finish. Existing test edits were not applied.")
                     else:
                         st.session_state[cache_key] = contents
                         st.session_state[cache_key + "_messages"] = notices
                         st.session_state[editor + "_batch_files_open"] = True
+                        st.session_state[editor + "_batch_files_open_open_request"] = True
                         st.session_state["monthly_qa_bad_docs_stage_result"] = (
                             sample_format, len(contents))
                         st.rerun()
             if staged_result := st.session_state.get("monthly_qa_bad_docs_stage_result"):
                 st.caption(f"Staged {staged_result[1]} synthetic source files "
-                           f"({staged_result[0]}). Review pages under Activity → "
-                           "Add work-order spreadsheets before including anything.")
+                           f"({staged_result[0]}). Review them under Activity → "
+                           "Manage source files (File to review) before including anything.")
 
         x, y = st.columns(2)
         x.button("Compare fixture facts", key="monthly_qa_compare",

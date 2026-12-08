@@ -189,21 +189,18 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
     opened = bool(st.session_state[manager_key])
     st.markdown('<span id="monthly-step-sources" class="po-step-anchor" aria-hidden="true"></span>',
                 unsafe_allow_html=True)
-    with st.container(key=prefix + "_source_file_status"):
-        status_line = _source_status_caption(states, pending)
-        if status_line:
-            st.caption(status_line)
+    # The status line, coverage ledger and manifest audit are filled after
+    # this render's corrections, additions and page decisions have been
+    # applied (see the end of this function), so the counts a newcomer
+    # reads always describe the draft the review panel is gating on —
+    # never the snapshot this render opened with.
+    status_slot = st.empty()
     st.button("Done with source files" if opened else "Manage source files",
               key=prefix + "_source_manager_" + str(opened),
               on_click=_open_manager if not opened else _close_manager,
               args=(manager_key, selection_key, "") if not opened else (manager_key,))
-    from app.monthly_report_coverage_ui import render_coverage
-    draft = render_coverage(draft, st.session_state.get(prefix + "_evidence", ()),
-                            prefix, blocks)
-    # Operator-only, read-only ledger. Keep source acceptance/generation unchanged.
-    from app.monthly_report_source_manifest_ui import render_source_manifest_audit
-    render_source_manifest_audit(replace(draft, blocks=tuple(blocks.values())),
-        st.session_state.get(prefix + "_evidence", ()), prefix)
+    coverage_slot = st.empty()
+    manifest_slot = st.empty()
     panel_key = prefix + "_source_manager_panel"
     # Keep child keys and delta paths stable. Native form buffers are not sent
     # by an unrelated file-selection click and cannot be reconstructed in Python.
@@ -429,6 +426,36 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
             st.session_state[active_key] = requested
             st.session_state[prefix + "_period_editor_refresh"] = True
     if st.session_state.pop(manager_key + "_close_request", False):
+        st.session_state[manager_key] = False
+        st.session_state[prefix + "_period_editor_refresh"] = True
+    # Fill the status surfaces from the settled state of this render: the
+    # correction, page decision or addition delivered above must be the
+    # state the counts describe, in this same interaction.
+    final_states = _statuses(draft, blocks, prefix)
+    with status_slot.container():
+        with st.container(key=prefix + "_source_file_status"):
+            status_line = _source_status_caption(
+                final_states, _pending_source_selection(prefix))
+            if status_line:
+                st.caption(status_line)
+    from app.monthly_report_coverage_ui import render_coverage
+    with coverage_slot.container():
+        draft = render_coverage(draft, st.session_state.get(prefix + "_evidence", ()),
+                                prefix, blocks)
+    # Operator-only, read-only ledger. Keep source acceptance/generation unchanged.
+    from app.monthly_report_source_manifest_ui import render_source_manifest_audit
+    with manifest_slot.container():
+        render_source_manifest_audit(replace(draft, blocks=tuple(blocks.values())),
+            st.session_state.get(prefix + "_evidence", ()), prefix)
+    # Resolution can complete inside this render (a delivered correction or
+    # page decision), not only before it. Close the workspace on that same
+    # transition so completion never needs an extra Done click.
+    final_resolution = {item.source_id: item.resolved for item in final_states}
+    if (not open_requested and not _pending_source_selection(prefix)
+            and resolution.keys() == final_resolution.keys()
+            and not all(resolution.values()) and final_resolution
+            and all(final_resolution.values())
+            and st.session_state.get(manager_key)):
         st.session_state[manager_key] = False
         st.session_state[prefix + "_period_editor_refresh"] = True
     st.session_state[status_key] = {item.source_id: item.resolved

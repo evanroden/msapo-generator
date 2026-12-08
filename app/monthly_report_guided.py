@@ -1463,23 +1463,73 @@ def _current_source_detail(source, contents):
 
 
 def _monthly_step_markup(draft, prefix):
-    """Presentation only: reuse source review's existing resolved-state receipts."""
+    """Presentation only, derived from the generation gate's own checks.
+
+    The step states must never contradict the review panel in the same
+    render: Sources completes when every source review receipt is resolved
+    and no source-owned blocking check remains (whether or not the source
+    workspace is still open), and Sections completes when no blocking
+    check of any kind remains. Deriving both from the same preflight the
+    Create gate uses keeps the navigation and the gate in agreement on
+    the interaction that resolves the last required item.
+    """
     from app.monthly_report_source_manager_ui import _statuses, _pending_source_selection
     from app.monthly_report_step_spine import monthly_step_spine, monthly_step_states
 
     statuses = _statuses(draft, {block.key: block for block in draft.blocks}, prefix)
     package = st.session_state.get(prefix + "_package")
     generated = bool(package and package.fingerprint == draft.fingerprint and package.docx)
+    assets = st.session_state.get(prefix + "_assets", {})
+    try:
+        estimated = estimate_bytes(draft, lambda ref: assets[ref] if ref in assets
+                                   else library.read_asset(draft.profile.contract,
+                                                           draft.profile.key, ref))
+    except (library.LibraryError, OSError, KeyError):
+        estimated = 0
+    blocking = [check for check in preflight(draft, estimated)
+                if check.blocking and check.code != "empty"]
+    source_codes = {"source_facility", "source_period", "source_date_unknown",
+                    "client_pages", "unavailable_source"}
+    # A quiet source (retained reference, plain included text) is not
+    # "resolved" in the manager's approval sense, but it presents no
+    # actionable task and the gate does not block on it; only a status
+    # carrying a reason is a required source item.
     sources_ready = generated or (
-        not st.session_state.get(prefix + "_batch_files_open", not statuses)
-        and not _pending_source_selection(prefix)
-        and all(item.resolved for item in statuses)
+        not _pending_source_selection(prefix)
+        and all(item.resolved or not item.reason for item in statuses)
+        and not any(check.code in source_codes for check in blocking)
     )
-    sections_ready = generated or bool(monthly_entries_by_section(draft))
+    sections_ready = generated or (sources_ready and not blocking)
     return monthly_step_spine(monthly_step_states(
         report_ready=True, sources_ready=sources_ready,
         sections_ready=sections_ready, generated=generated,
     ), section_count=len(draft.sections))
+
+
+def _finish_review_section(prefix):
+    """Retire replaced review elements when this section's render completes.
+
+    Streamlit 1.61.1 retains a former render's stale children inside a
+    container until the whole report finishes, so during generation the
+    previous estimate/Create block could show beside its replacement.
+    Only direct stale children of this one keyed section are hidden, and
+    only after the last current section element arrives (mirrors the
+    contact/row-card rule). Remove this compatibility rule when a pinned
+    Streamlit upgrade retires replaced children before later native
+    actions become available.
+    """
+    if getattr(st, "__version__", None) != "1.61.1":
+        return
+    import re
+    selector = ".st-key-" + re.sub(r"[^a-zA-Z0-9_-]", "-", (prefix + "_review_section").strip())
+    child = ' > [data-testid="stElementContainer"]'
+    marker = "[data-enfra-review-finished]"
+    current = child + '[data-stale="false"] ' + marker
+    st.html('<span hidden data-enfra-review-finished="true"></span><style>'
+            + selector + ":has(" + current + ")" + child
+            + '[data-stale="true"]{display:none;}'
+            + selector + child + ":has(" + marker + "){display:none;}"
+            + "</style>")
 
 
 @recover_render_busy
@@ -2202,7 +2252,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         st.session_state.pop(prefix + "_package", None)
         package = None
     st.divider()
-    with st.container():
+    with st.container(key=prefix + "_review_section"):
         st.subheader("Review and download", anchor="report-review")
         from app.monthly_report_picture_batch_ui import review_picture_batch
         if prepared.strip():
@@ -2541,6 +2591,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                                                    session_scope=_rich_text_scope(prefix))
             if package.pdf_error:
                 st.warning(package.pdf_error)
+        _finish_review_section(prefix)
 
     from app.monthly_report_followup_navigation import NOTICE as FOLLOWUP_NOTICE
     pending_followup = st.session_state.pop(prefix + "_followup_navigation_pending", None)
