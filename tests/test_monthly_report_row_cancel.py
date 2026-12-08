@@ -379,3 +379,99 @@ def test_cancel_reverts_contact_opened_from_summary(monkeypatch, tmp_path):
     assert directory.load_directory(profile.contract).sites[0].contacts[0].name == 'Invented 0x'
     _org_press(app, 'Cancel editing')
     _assert_directory_reverted(app, profile, original, before)
+
+
+# --- Immediate reopen under production widget-state mirroring ----------------
+# The served app mirrors registered widget values into a draft mirror and
+# restores them at workflow start, so a cancelled session's text survives in
+# session state under its field keys. Reopening must seed the editor from the
+# draft row, never from that retained text; reopen-then-Close must not commit
+# the cancelled value.
+
+MIRRORED_SCRIPT = '''
+from dataclasses import replace
+from types import SimpleNamespace
+import streamlit as st
+from app.monthly_report_guided import _edit_content
+from app.monthly_report_model import BlockSpec, ColumnSpec, ReportPeriod, ReportTable, ResolvedBlock, synthetic_draft, synthetic_profiles
+from app.monthly_report_ui import _field, preserve_report_draft_state, restore_report_draft_state
+restore_report_draft_state()
+draft = st.session_state.setdefault('draft', synthetic_draft(synthetic_profiles()[0], ReportPeriod(2026, 9)))
+block = st.session_state.setdefault('block', INITIAL)
+spec = SPEC
+changed = _edit_content(spec, block, SimpleNamespace(profile=draft.profile), 'row_test', {}, _field, draft)
+st.session_state['result'] = changed
+if st.session_state.get('commit', True):
+    st.session_state['block'] = changed
+preserve_report_draft_state(finalize=True)
+'''
+
+
+def mirrored_workspace(key='proposals', rows=None):
+    spec = spec_for(key)
+    if rows is None:
+        rows = {'proposals': PROPOSAL_ROWS, 'rfi_matrix': RFI_ROWS, 'service_calls': ONSITE_ROWS}[key]
+    block = ResolvedBlock(key, 'This month', rows=rows, references=('synthetic-owned-source',))
+    return AppTest.from_string(MIRRORED_SCRIPT.replace('INITIAL', repr(block)).replace('SPEC', repr(spec))).run()
+
+
+def test_cancelled_proposal_text_does_not_resurface_on_immediate_reopen():
+    app = mirrored_workspace()
+    press(app, 'Edit proposal')
+    field(app, 'Technical Notes', 'text_area').set_value('Keep 99 gpm').run()
+    assert rows(app)[0][-1] == 'Keep 99 gpm'  # autosave fired
+    press(app, 'Cancel editing')
+    assert rows(app) == PROPOSAL_ROWS
+    press(app, 'Edit proposal')  # immediate reopen, no reload
+    assert field(app, 'Technical Notes', 'text_area').value == 'Keep 45 gpm'
+    press(app, 'Close editing')  # reopen-then-Close must not commit the cancelled text
+    assert rows(app) == PROPOSAL_ROWS
+
+
+def test_cancelled_request_text_does_not_resurface_on_immediate_reopen():
+    app = mirrored_workspace('rfi_matrix')
+    press(app, 'Edit request')
+    field(app, 'Requested item', 'text_area').set_value('Cancelled RFI wording').run()
+    assert rows(app)[0][1] == 'Cancelled RFI wording'
+    press(app, 'Cancel editing')
+    assert rows(app) == RFI_ROWS
+    press(app, 'Edit request')
+    assert field(app, 'Requested item', 'text_area').value == 'Replace the failed pump seal'
+    press(app, 'Close editing')
+    assert rows(app) == RFI_ROWS
+
+
+def test_cancelled_onsite_date_does_not_resurface_on_immediate_reopen():
+    app = mirrored_workspace('service_calls')
+    press(app, 'Edit onsite call')
+    field(app, 'Finish Date', 'date_input').set_value(date(2026, 9, 20)).run()
+    assert rows(app)[0][1] == '2026-09-20'
+    press(app, 'Cancel editing')
+    assert rows(app) == ONSITE_ROWS
+    press(app, 'Edit onsite call')
+    assert field(app, 'Finish Date', 'date_input').value == date(2026, 9, 12)
+    press(app, 'Close editing')
+    assert rows(app) == ONSITE_ROWS
+
+
+def test_switch_under_mirrored_state_keeps_first_row_edit():
+    app = mirrored_workspace()
+    press(app, 'Edit proposal')
+    field(app, 'Technical Notes', 'text_area').set_value('First row note kept across switch.')
+    press(app, 'Edit proposal')  # switch to the second row; first edit commits
+    assert rows(app)[0][-1] == 'First row note kept across switch.'
+    assert field(app, 'Technical Notes', 'text_area').value == 'Keep second source note'
+    press(app, 'Close editing')
+    assert rows(app)[0][-1] == 'First row note kept across switch.'
+    assert rows(app)[1] == PROPOSAL_ROWS[1]
+
+
+def test_closed_proposal_edit_shows_committed_value_on_reopen():
+    app = mirrored_workspace()
+    press(app, 'Edit proposal')
+    field(app, 'Decision').set_value('Approved with the named condition').run()
+    press(app, 'Close editing')
+    press(app, 'Edit proposal')
+    assert field(app, 'Decision').value == 'Approved with the named condition'
+    press(app, 'Close editing')
+    assert rows(app)[0][5] == 'Approved with the named condition'

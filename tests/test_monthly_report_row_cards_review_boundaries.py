@@ -48,13 +48,15 @@ def test_blank_imported_headings_get_display_labels_without_changing_saved_or_wo
     field(app, "Column 2").set_value("Synthetic edited custom value")
     button(app, "Close editing").click().run()
     button(app, "Edit proposal").click().run()
-    assert field(app, "Column 2").proto.id == identity
+    # Fresh field keys per editor session; the committed value is seeded
+    # from the draft row under its display label.
+    assert field(app, "Column 2").proto.id != identity
     assert field(app, "Column 2").value == "Synthetic edited custom value"
     button(app, "Close editing").click().run()
     assert_saved_word(app, spec, columns, (original[0], "Synthetic edited custom value", original[2]), tmp_path)
 
 
-def test_multiline_custom_value_keeps_native_editor_identity_and_exact_saved_word_lines(tmp_path, monkeypatch):
+def test_multiline_custom_value_keeps_native_editor_and_exact_saved_word_lines(tmp_path, monkeypatch):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     columns = ("Proposal #", "Task", "Custom field")
     original = ("0007", "Inspect pump\nRetain the second line", "Unchanged source detail")
@@ -73,7 +75,9 @@ def test_multiline_custom_value_keeps_native_editor_identity_and_exact_saved_wor
     field(app, "Task", "text_area").set_value(edited)
     button(app, "Close editing").click().run()
     button(app, "Edit proposal").click().run()
-    assert field(app, "Task", "text_area").proto.id == identity
+    # Fresh field keys per editor session; exact multiline text is seeded
+    # from the draft row and stays in the native text editor.
+    assert field(app, "Task", "text_area").proto.id != identity
     assert field(app, "Task", "text_area").value == edited
     button(app, "Close editing").click().run()
     assert_saved_word(app, spec, columns, (original[0], edited, original[2]), tmp_path)

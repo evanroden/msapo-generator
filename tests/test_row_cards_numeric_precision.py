@@ -84,7 +84,9 @@ def test_exact_source_survives_sibling_edit_close_reopen_and_literal_correction(
     assert edited.references == original.references
     button(app, "Edit proposal").click().run()
     assert field(app, "Reading").value == value
-    assert field(app, "Reading").proto.id == identity
+    # Fresh field keys per editor session; exact text is seeded from the
+    # draft row and the reopened session keeps one stable text editor.
+    identity = field(app, "Reading").proto.id
     field(app, "Reading").set_value("0.123456789012345678901").run()
     assert field(app, "Reading").proto.id == identity and not app.number_input
     field(app, "Reading").set_value("").run()
