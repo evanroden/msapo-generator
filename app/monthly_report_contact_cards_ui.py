@@ -5,11 +5,40 @@ in the reviewed row-card editor. One block-wide receipt binds actions to the
 rendered schema/rows and epoch, not a contact name or a shifting row label.
 """
 from dataclasses import replace
+import re
 from uuid import uuid4
 
 import streamlit as st
 
 from app.monthly_report_ui_text import literal
+
+
+def _key_class(key):
+    return "st-key-" + re.sub(r"[^a-zA-Z0-9_-]", "-", key.strip())
+
+
+def _finish_card(key):
+    """Retire this card's replaced elements when its native render completes.
+
+    Streamlit 1.61.1 retains a former editor's stale fields inside the card
+    until the entire report finishes rendering, so switching contact editors
+    could show the previous row's fields below its summary card. Only direct
+    stale children of this one keyed card are hidden, and only after the last
+    current card element arrives (mirrors the row-card rule). Remove this
+    compatibility rule when a pinned Streamlit upgrade retires replaced card
+    children before later native actions become available.
+    """
+    if getattr(st, "__version__", None) != "1.61.1":
+        return
+    selector = "." + _key_class(key)
+    child = ' > [data-testid="stElementContainer"]'
+    marker = '[data-enfra-card-finished]'
+    current = child + '[data-stale="false"] ' + marker
+    st.html('<span hidden data-enfra-card-finished="true"></span><style>'
+            + selector + ':has(' + current + ')' + child
+            + '[data-stale="true"]{display:none;}'
+            + selector + child + ':has(' + marker + '){display:none;}'
+            + '</style>')
 
 
 def _vendor_summary(columns, row, label):
@@ -68,18 +97,33 @@ def _queue(key, epoch, expected, active, fields, action, target=None):
     prior = record.get('pending')
     if prior and action == 'edit' and prior['action'] != 'edit':
         return  # A late field echo must not undo its delivered Close/Remove.
+    if action == 'cancel':
+        # Discard every change since this editor opened, including autosaves
+        # already committed: the pending result is the exact tables captured
+        # at open/Add, so the parent reverts the draft (and any directory
+        # correction) to them. Field text delivered with the Cancel click
+        # itself is never captured.
+        snapshot = record.pop('edit_snapshot', None)
+        result = snapshot if snapshot is not None else expected
+        record['pending'] = dict(expected=expected, corrected=result, result=result,
+                                 active=None, action='cancel')
+        st.session_state[key] = record
+        return
     corrected = _capture(expected, active, fields)
     result = list(corrected)
     next_active = active
     if action == 'open':
         next_active = target
         record.pop('add_category', None)
+        record['edit_snapshot'] = corrected
     elif action == 'add':
         table_index, category = target if isinstance(target, tuple) else (target, "")
         next_active = (table_index, len(result[table_index].rows))
         record['add_category'] = category
+        record['edit_snapshot'] = corrected
     elif action == 'close':
         next_active = None
+        record.pop('edit_snapshot', None)
     elif action == 'remove':
         table_index, row_index = target
         table = result[table_index]
@@ -87,6 +131,7 @@ def _queue(key, epoch, expected, active, fields, action, target=None):
             result[table_index] = replace(table, rows=tuple(
                 row for index, row in enumerate(table.rows) if index != row_index))
         next_active = None
+        record.pop('edit_snapshot', None)
     record['pending'] = dict(expected=expected, corrected=corrected,
                              result=tuple(result), active=next_active, action=action)
     st.session_state[key] = record
@@ -97,6 +142,7 @@ def _resolve_conflict(key, expected, pending, use_pending):
     record = dict(st.session_state.get(key, {}))
     if record.get('pending') != pending:
         return
+    record.pop('edit_snapshot', None)
     result = pending['corrected'] if use_pending else expected
     record['pending'] = dict(expected=expected, corrected=result, result=result,
                              active=None, action='close')
@@ -169,6 +215,7 @@ def edit_contact_tables(tables, key, field, label, *, vendor=False, prepare=None
     if record.get('tables') != tables:
         # External canonical changes retire row-index bindings, including duplicates.
         record['active'] = None
+        record.pop('edit_snapshot', None)
     active = record.get('active')
     if prepare is not None:
         prepared = tuple(prepare(tables, intermediate))
@@ -246,6 +293,7 @@ def edit_contact_tables(tables, key, field, label, *, vendor=False, prepare=None
                     st.write(literal(_vendor_summary(table.columns, row, summary) if vendor else summary))
                     st.button('Edit ' + noun, key=key + f'_open_{ti}_{ri}',
                               on_click=_queue, args=(*args, 'open', (ti, ri)))
+                _finish_card(card_key)
         if category_index is not None:
             seen_categories = []
             for row in table.rows:
@@ -279,5 +327,9 @@ def _fields(table, fields, field, args, vendor):
         st.text_input(literal(label), value=initial, key=native_key, max_chars=500,
                       on_change=_queue, args=(*args, 'edit'))
     st.button('Close editing', key=args[0] + '_close', on_click=_queue, args=(*args, 'close'))
+    cancel_suffix = f'_cancel_{args[3][0]}_{args[3][1]}' if args[3] is not None else '_cancel'
+    st.button('Cancel editing', key=args[0] + cancel_suffix,
+              on_click=_queue, args=(*args, 'cancel'),
+              help='Discards every change made since this editor opened, including changes already saved while typing.')
     st.button('Remove contact', key=args[0] + '_remove', on_click=_queue,
               args=(*args, 'remove', args[3]))

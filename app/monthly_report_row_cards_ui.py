@@ -69,6 +69,29 @@ def _queue(key, expected, tokens, active, fields, action="edit", target=None, *,
     record = dict(st.session_state.get(key, {}))
     if group and action == "edit" and record.get("group_closed"):
         return  # A late field echo cannot reopen the row a sibling action closed.
+    cancelled = record.get("cancelled")
+    if action == "edit" and cancelled and (expected, tokens, active) == (
+            cancelled["expected"], cancelled["tokens"], cancelled["active"]):
+        return  # A late blur echo must not resurrect a cancelled edit session.
+    if action == "cancel":
+        # Discard every change since this editor opened, including autosaves
+        # already committed by the parent: the pending result is the exact
+        # snapshot captured at open/Add, so the parent reverts the draft to
+        # it and a reload shows the original values. Field text delivered
+        # with the Cancel click itself is never captured.
+        snapshot = record.pop("edit_snapshot", None)
+        result = tuple(snapshot["rows"]) if snapshot else tuple(expected)
+        result_tokens = tuple(snapshot["tokens"]) if snapshot else tuple(tokens)
+        record.pop("acknowledged_delivery", None)
+        record["cancelled"] = {"expected": expected, "tokens": tokens, "active": active}
+        record["pending"] = {"baseline": expected, "expected": expected, "result": result,
+                             "tokens": result_tokens, "active": None, "draft_token": None,
+                             "draft_index": len(result), "input_action": "cancel",
+                             "input_tokens": tokens, "input_active": active, "intermediates": ()}
+        if group:
+            record["group_closed"] = True
+        st.session_state[key] = record
+        return
     if group and action in {"open", "add", "remove", "undo_remove"}:
         for other_key in group:
             if other_key == key:
@@ -99,6 +122,7 @@ def _queue(key, expected, tokens, active, fields, action="edit", target=None, *,
         draft_token = active
         draft_index = prior_delivery["tokens"].index(active)
     changed_fields = False
+    undone = None
     if active and fields:
         values = _values(fields)
         if active in identities:
@@ -143,12 +167,38 @@ def _queue(key, expected, tokens, active, fields, action="edit", target=None, *,
         if removed and tuple(identities) == removed["remaining_tokens"]:
             rows.insert(removed["index"], removed["row"])
             identities.insert(removed["index"], removed["token"])
+            undone = removed
         elif removed:
             record["undo_notice"] = "The table changed since removal. Current rows were kept; restore the removed content from saved history if needed."
     if changed_fields and not preserve_empty:
         retained = [(row, token) for row, token in zip(rows, identities)
                     if any(value is not None and str(value).strip() for value in row)]
         rows, identities = [row for row, _ in retained], [token for _, token in retained]
+    # The edit-session snapshot is what Cancel restores: the exact rows and
+    # identities delivered when this editor opened, after any switch captured
+    # the previous row. Removals during the session are their own undoable
+    # actions, so they adjust the snapshot instead of being reverted by it.
+    if action in {"open", "add"} and active is not None:
+        record["edit_snapshot"] = {"rows": tuple(rows), "tokens": tuple(identities)}
+        record.pop("cancelled", None)
+    elif action == "close":
+        record.pop("edit_snapshot", None)
+    elif action == "remove":
+        snapshot = record.get("edit_snapshot")
+        if snapshot is not None and target == input_active:
+            record.pop("edit_snapshot", None)
+        elif snapshot is not None and target in snapshot["tokens"]:
+            index = snapshot["tokens"].index(target)
+            record["edit_snapshot"] = {
+                "rows": snapshot["rows"][:index] + snapshot["rows"][index + 1:],
+                "tokens": snapshot["tokens"][:index] + snapshot["tokens"][index + 1:]}
+    elif action == "undo_remove":
+        snapshot = record.get("edit_snapshot")
+        if snapshot is not None and undone is not None:
+            index = min(undone["index"], len(snapshot["rows"]))
+            record["edit_snapshot"] = {
+                "rows": snapshot["rows"][:index] + (undone["row"],) + snapshot["rows"][index:],
+                "tokens": snapshot["tokens"][:index] + (undone["token"],) + snapshot["tokens"][index:]}
     # Consecutive callbacks may arrive before the parent commits. A field's
     # blur and Close can also share the same rendered snapshot and deliver
     # the same complete row. Keep that row's original uncommitted baseline;
@@ -184,6 +234,8 @@ def _queue(key, expected, tokens, active, fields, action="edit", target=None, *,
 
 def _choose_conflict(key, expected, result, tokens):
     record = dict(st.session_state[key])
+    record.pop("edit_snapshot", None)
+    record.pop("cancelled", None)
     record["pending"] = {"baseline": expected, "expected": expected, "result": result, "tokens": tokens,
                          "active": None, "draft_token": None, "draft_index": len(result)}
     st.session_state[key] = record
@@ -375,6 +427,10 @@ def _edit_table(columns, rows, types, key, noun, add_label, field, *, onsite=Fal
         record["rows"] = incoming
         if record.get("active") not in record["tokens"]:
             record["active"] = None
+            # An external change ended this edit session; its snapshot and
+            # cancel guard no longer describe the current table.
+            record.pop("edit_snapshot", None)
+            record.pop("cancelled", None)
     tokens = record.setdefault("tokens", tuple(uuid4().hex for _ in rows))
     active = record.get("active")
     draft_token = record.get("draft_token")
@@ -437,6 +493,8 @@ def _edit_table(columns, rows, types, key, noun, add_label, field, *, onsite=Fal
                 st.write("Edit " + noun)
                 widget_keys = _render_fields(columns, fields, args, field, queue, prose=prose)
                 st.button("Close editing", key=key + "_close_" + token, on_click=queue, args=(*args, "close"))
+                st.button("Cancel editing", key=key + "_cancel_" + token, on_click=queue, args=(*args, "cancel"),
+                          help="Discards every change made since this editor opened, including changes already saved while typing.")
             else:
                 _summary(columns, row, noun, visible_index if onsite else index, prose)
                 st.button("Edit " + noun, key=key + "_open_" + token,

@@ -309,9 +309,16 @@ def test_legacy_lowercase_contract_reuses_storage_and_history(tmp_path, monkeypa
     history = (path / "history" / "00000001.json").read_bytes()
     assert directory.directory_contracts() == ("Rochester Regional Health",)
     assert directory.load_directory("Rochester Regional Health") == prior
-    updated = directory.save_directory(" Rochester   Regional Health ", sites,
+    # Restating the identical directory under another spelling is a no-op
+    # (Refs #288): it must not fork storage or bump the revision.
+    restated = directory.save_directory(" Rochester   Regional Health ", sites,
         expected_revision=1, actor="Synthetic Editor", confirmed=True)
-    assert updated.revision == 2
+    assert restated == prior
+    assert len(list((library._root() / "directory").glob("*/manifest.json"))) == 1
+    changed = (replace(sites[0], address="1 Synthetic Way"), *sites[1:])
+    updated = directory.save_directory(" Rochester   Regional Health ", changed,
+        expected_revision=1, actor="Synthetic Editor", confirmed=True)
+    assert updated.revision == 2 and updated.contract == prior.contract
     assert directory.load_directory("ROCHESTER REGIONAL HEALTH") == updated
     assert (path / "history" / "00000001.json").read_bytes() == history
     assert len(list((library._root() / "directory").glob("*/manifest.json"))) == 1

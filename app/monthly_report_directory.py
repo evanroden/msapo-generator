@@ -1035,6 +1035,100 @@ def directory_contracts(*, include_archived=False, unavailable=None):
     return tuple(sorted(result.values(), key=str.casefold))
 
 
+def _identity_text(value):
+    return " ".join(value.casefold().split())
+
+
+def contact_identity_conflicts(sites, contract_contacts=()):
+    """Same-person rows whose details disagree, and duplicate rows, per scope.
+
+    A person is identified by name within one site (or the contract-wide
+    list), the same name matching proposed_contacts uses. Rows for one named
+    person conflict when both populate a phone or email with different
+    values (compared with same_contact_value, so a reformatted number is
+    not a conflict); exact duplicate rows and one person's details split
+    across rows (each row carrying only part of the details) are duplicates
+    to merge. One person may hold two roles with the same details, and may
+    serve different sites with different details, without conflict. Unnamed
+    rows have no person identity; only exact duplicates are flagged.
+    """
+    conflicts = []
+    scopes = [(site.title, site.contacts) for site in sites]
+    if contract_contacts:
+        scopes.append(("Contract-wide contacts", contract_contacts))
+    for scope, contacts in scopes:
+        by_name, unnamed = {}, {}
+        for contact in contacts:
+            name = _identity_text(contact.name)
+            if name:
+                by_name.setdefault(name, []).append(contact)
+            else:
+                key = (_identity_text(contact.role), _phone_identity(contact.phone),
+                       _identity_text(contact.email))
+                unnamed.setdefault(key, []).append(contact)
+        for rows in unnamed.values():
+            if len(rows) > 1:
+                conflicts.append(
+                    f"{scope}: the {rows[0].role} contact row is listed more than once. Keep one row.")
+        for rows in by_name.values():
+            if len(rows) < 2:
+                continue
+            person = rows[0].name
+            row_keys = {(_identity_text(c.role), _phone_identity(c.phone),
+                         _identity_text(c.email)) for c in rows}
+            if len(row_keys) == 1:
+                conflicts.append(
+                    f"{scope}: the contact row for {person} ({rows[0].role}) is listed "
+                    "more than once. Keep one row.")
+                continue
+            differing = []
+            for field in ("phone", "email"):
+                distinct = []
+                for contact in rows:
+                    value = getattr(contact, field)
+                    if value.strip() and not any(
+                            same_contact_value(field, value, seen) for seen in distinct):
+                        distinct.append(value)
+                if len(distinct) > 1:
+                    differing.append(f"{field}: {' vs '.join(sorted(distinct))}")
+            if differing:
+                conflicts.append(
+                    f"{scope}: {person} has conflicting contact details "
+                    f"({'; '.join(differing)}). Review that person and keep one row "
+                    "with the correct details.")
+                continue
+            signatures = {(_phone_identity(c.phone) if c.phone.strip() else "",
+                           _identity_text(c.email)) for c in rows}
+            if len(signatures) > 1:
+                details = []
+                for field in ("phone", "email"):
+                    values = sorted({getattr(c, field) for c in rows if getattr(c, field).strip()})
+                    if values:
+                        details.append(f"{field}: {', '.join(values)}")
+                conflicts.append(
+                    f"{scope}: {person} is listed in more than one row with details "
+                    f"split between them ({'; '.join(details)}). "
+                    "Keep one row with the complete details.")
+    return tuple(conflicts)
+
+
+def _directory_content_equal(sites, contacts, current):
+    """Same reviewed content, ignoring provenance spellings and phone formatting."""
+    def contact_key(contact):
+        return (_identity_text(contact.role), _identity_text(contact.name),
+                _phone_identity(contact.phone), _identity_text(contact.email))
+
+    def site_key(site):
+        return (site.key, _identity_text(site.title),
+                tuple(sorted(_identity_text(alias) for alias in site.aliases)),
+                _identity_text(site.address), site.active,
+                tuple(contact_key(c) for c in site.contacts))
+
+    return ([site_key(s) for s in sites] == [site_key(s) for s in current.sites]
+            and [contact_key(c) for c in contacts]
+            == [contact_key(c) for c in current.contract_contacts])
+
+
 def _validate_contacts(contacts):
     if len(contacts) > MAX_CONTACTS or any(
         len(getattr(c, field)) > 2000
@@ -1087,6 +1181,22 @@ def save_directory(contract, sites, *, expected_revision, actor, confirmed, raw=
         _validate_contacts(contacts)
         if not sites and not contacts:
             raise ValueError("Confirm at least one site or contract-wide contact.")
+        # Reviewed saves never persist a same-person contradiction or duplicate
+        # rows silently; restoring or archiving a legacy record stays possible
+        # so its conflicts can be reviewed and resolved, not trapped.
+        if action in ("save", "workbook-import"):
+            conflicts = contact_identity_conflicts(sites, contacts)
+            if conflicts:
+                raise ValueError("Resolve the contact identity conflicts before saving: "
+                                 + " ".join(conflicts))
+        # Re-saving the reviewed content unchanged is a no-op, not a new
+        # revision; provenance-only restatements keep the saved record.
+        if (current is not None and action == "save" and not _archived
+                and _directory_content_equal(sites, contacts, current)):
+            if raw is not None:
+                from app.monthly_report_directory_retention import store_import
+                store_import(source_sha256, raw)
+            return current
         # Preserve legacy spelling when updating its existing history so a
         # separately saved collision remains explicitly addressable.
         stored_contract = current.contract if current else canonical_contract(contract)
@@ -1453,10 +1563,15 @@ def automatically_keep_directory_contact_edits(profile, before, after, actor):
     proposed_sites = tuple(
         replace(site, contacts=changes[site.key][1]) if site.key in changes else site
         for site in newest.sites)
+    # Automatic promotion keeps positional row identity (no person is matched
+    # by display name), so it is not a reviewed save and does not pass the
+    # reviewed-save identity gate; same-name rows stay distinct records here
+    # and remain reviewable in directory administration.
     updated = save_directory(
         profile.contract, proposed_sites, expected_revision=newest.revision,
         actor=actor, confirmed=True,
         source_sha256=newest.source_sha256, source_sheet=newest.source_sheet,
+        action="report-edit",
         contract_contacts=newest.contract_contacts)
     shared, missing = contact_block(updated, profile.facilities, bindings)
     if missing:

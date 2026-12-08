@@ -74,7 +74,9 @@ def test_real_guided_sidebar_undo_preserves_later_section_edits_and_reopen(
     restored = current_draft(app, profile.key)
     assert next(b for b in restored.blocks if b.key == "contact_matrix").rows == (local,)
     assert activity in restored.blocks
-    assert directory.load_directory(initial.contract).revision == initial.revision + 1
+    # Applying unchanged directory contacts restates the directory without a
+    # new revision (Refs #288); undo never touches the shared directory.
+    assert directory.load_directory(initial.contract) == initial
 
     next(b for b in app.button if b.label == "Save shared version").click().run()
     assert not app.exception

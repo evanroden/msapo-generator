@@ -415,6 +415,110 @@ test('a stale marker or an unavailable field is consumed without focus',()=>{
     }
 });
 
+function escapeHarness({popover=false, disabled=false, staleButton=false, inCard=true}={}) {
+    const context={document:{},CSS:{escape:value=>value}};
+    vm.runInNewContext(fs.readFileSync('app/workspace_navigation.js','utf8'),context);
+    const navigation=context.ENFRAWorkspaceNavigation;
+    let clicks=0, prevented=0;
+    const holder={classList:['stElementContainer','st-key-row_cancel_tok']};
+    const button={disabled, isConnected:true,
+        closest:selector=>selector==='[class*="st-key-"]'?holder:
+            selector==='[data-stale="true"]'&&staleButton?{}:null,
+        click(){clicks++;}};
+    const card={closest:()=>null,
+        querySelectorAll:selector=>selector==='button'?[button]:[]};
+    const document={querySelector:selector=>selector==='[data-baseweb="popover"]'&&popover?{}:null};
+    const target={ownerDocument:document,
+        closest:selector=>selector==='[data-baseweb="popover"]'?null:
+            selector.includes('_card_')&&inCard?card:null};
+    const escape=(overrides={})=>navigation.escapeCancelsEditor({},{isTrusted:true,key:'Escape',
+        preventDefault(){prevented++;},target,...overrides});
+    return {escape,counts:()=>({clicks,prevented})};
+}
+
+test('Escape inside a card editor clicks its native Cancel exactly once',()=>{
+    const h=escapeHarness();
+    assert.equal(h.escape(),true);
+    assert.deepEqual(h.counts(),{clicks:1,prevented:1});
+});
+
+test('Escape never cancels through a popover, outside a card, or scripted input',()=>{
+    for (const options of [{popover:true},{inCard:false}]) {
+        const h=escapeHarness(options);
+        assert.equal(h.escape(),false);
+        assert.deepEqual(h.counts(),{clicks:0,prevented:0});
+    }
+    const h=escapeHarness();
+    assert.equal(h.escape({isTrusted:false}),false);
+    assert.equal(h.escape({key:'Enter'}),false);
+    assert.equal(h.escape({ctrlKey:true}),false);
+    assert.deepEqual(h.counts(),{clicks:0,prevented:0});
+});
+
+test('Escape does not act on a disabled or stale Cancel control',()=>{
+    for (const options of [{disabled:true},{staleButton:true}]) {
+        const h=escapeHarness(options);
+        assert.equal(h.escape(),false);
+        assert.deepEqual(h.counts(),{clicks:0,prevented:0});
+    }
+});
+
+test('the layout adapter wires Escape to the navigation cancel handler',()=>{
+    const layout=fs.readFileSync('app/workspace_layout.js','utf8');
+    assert.match(layout,/escapeCancelsEditor\(state, event\)/);
+    assert.match(layout,/addEventListener\('keydown', escapeCancel, \{capture:true\}\)/);
+    assert.match(layout,/returnEditFocus\(state, root\)/);
+});
+
+test('Escape records a focus return to the row Edit button and consumes it once rendered',()=>{
+    const context={document:{},CSS:{escape:value=>value}};
+    vm.runInNewContext(fs.readFileSync('app/workspace_navigation.js','utf8'),context);
+    const navigation=context.ENFRAWorkspaceNavigation;
+    const state={};
+    const holder={classList:['st-key-row_cancel_tok']};
+    const cancel={disabled:false,isConnected:true,
+        closest:selector=>selector==='[class*="st-key-"]'?holder:null,click(){}};
+    const card={classList:['st-key-row_card_tok'],closest:()=>null,querySelectorAll:()=>[cancel]};
+    const target={ownerDocument:{querySelector:()=>null},
+        closest:selector=>selector.includes('_card_')?card:null};
+    assert.equal(navigation.escapeCancelsEditor(state,{isTrusted:true,key:'Escape',timeStamp:10,
+        preventDefault(){},target}),true);
+    assert.equal(state.pendingEditFocus.key,'st-key-row_open_tok');
+    assert.equal(state.pendingEditFocus.card,'st-key-row_card_tok');
+    assert.equal(state.pendingEditFocus.stamp,10);
+    let focused=0;
+    const edit={disabled:false,getClientRects:()=>[{}],closest:()=>null,focus(){focused++;}};
+    const root={querySelector:selector=>selector==='.st-key-row_open_tok'?{querySelector:()=>[edit][0]}:null};
+    navigation.returnEditFocus(state,root);
+    assert.equal(focused,1);
+    assert.equal(state.pendingEditFocus,null);
+    navigation.returnEditFocus(state,root);
+    assert.equal(focused,1,'consumed exactly once');
+});
+
+test('focus return waits for a fresh Edit button and abandons on newer input',()=>{
+    const context={document:{},CSS:{escape:value=>value}};
+    vm.runInNewContext(fs.readFileSync('app/workspace_navigation.js','utf8'),context);
+    const navigation=context.ENFRAWorkspaceNavigation;
+    const state={pendingEditFocus:{key:'st-key-row_open_tok',card:'st-key-row_card_tok',stamp:10}};
+    let focused=0;
+    const staleEdit={disabled:false,getClientRects:()=>[{}],closest:()=>({}),focus(){focused++;}};
+    const root={querySelector:selector=>selector==='.st-key-row_open_tok'?{querySelector:()=>staleEdit}:null};
+    navigation.returnEditFocus(state,root);
+    assert.equal(focused,0);
+    assert.equal(state.pendingEditFocus.key,'st-key-row_open_tok','kept while stale');
+    // The Edit button has not mounted yet but the card is still present:
+    // the return survives until the close rerun lands.
+    navigation.returnEditFocus(state,{querySelector:selector=>selector==='.st-key-row_card_tok'?{}:null});
+    assert.equal(state.pendingEditFocus.key,'st-key-row_open_tok','kept before the rerun lands');
+    navigation.noteInput(state,{isTrusted:true,type:'keydown',key:'Tab',timeStamp:11,
+        target:{closest:()=>null}});
+    assert.equal(state.pendingEditFocus,null,'newer input abandons the return');
+    state.pendingEditFocus={key:'st-key-row_open_tok',card:'st-key-row_card_tok',stamp:10};
+    navigation.returnEditFocus(state,{querySelector:()=>null});
+    assert.equal(state.pendingEditFocus,null,'a vanished card clears the return');
+});
+
 test('the adapter consumes entry focus from its existing measurement and records native input',()=>{
     const layout=fs.readFileSync('app/workspace_layout.js','utf8');
     const measure=layout.split('function measure() {')[1].split('\n    function schedule()')[0];
