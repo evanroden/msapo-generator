@@ -35,21 +35,29 @@ def test_year_rollover():
     assert previous_period(ReportPeriod(2027, 1)) == ReportPeriod(2026, 12)
 
 
-def test_import_rolls_labels_keeps_earlier_events_silently_and_never_prefixes():
-    d = draft("Summary for October 2026.\nChiller serviced September 16, 2026.\nBelt replaced October 14, 2026.")
-    assert any(c.code == "period" for c in preflight(d))
+def test_import_rolls_labels_and_drops_earlier_dated_lines_with_no_prefix():
+    d = draft("Summary for October 2026.\nChiller serviced September 16, 2026.\nBelt replaced October 14, 2026.\n"
+              "Filter swap planned November 20, 2026.")
     out, summary = auto_roll_period_references(d)
-    assert out.blocks[0].text.splitlines() == ["Summary for November 2026.", "Chiller serviced September 16, 2026.",
-                                               "Belt replaced October 14, 2026."]
+    assert out.blocks[0].text.splitlines() == ["Summary for November 2026.", "Filter swap planned November 20, 2026."]
     assert "Historical context" not in out.blocks[0].text
     assert not any(c.code == "period" for c in preflight(out))
-    assert summary.rolled_blocks == 1 and summary.kept_blocks == 1 and "Updated" in summary.note
+    assert summary.rolled_blocks == 1 and summary.dropped_blocks == 1 and "Updated" in summary.note
 
 
-def test_editing_a_kept_line_brings_the_check_back():
-    out, _ = auto_roll_period_references(draft("Chiller serviced September 16, 2026."))
-    edited = replace(out.blocks[0], text="Chiller serviced September 17, 2026.")
-    assert any(c.code == "period" for c in preflight(replace(out, blocks=(edited,))))
+def test_a_repeat_import_does_not_restore_dropped_lines():
+    from app.monthly_report_period_items import apply_exclusions
+    out, _ = auto_roll_period_references(draft("Chiller serviced September 16, 2026.\nSummary."))
+    block = out.blocks[0]
+    assert block.text.strip() == "Summary."
+    again = replace(block, text="Chiller serviced September 16, 2026.\nSummary.")
+    assert apply_exclusions(again, NOV).text.strip() == "Summary."
+
+
+def test_a_line_mixing_earlier_and_current_dates_is_left_for_review():
+    d = draft("Serviced September 16 and again November 2, 2026.")
+    out, summary = auto_roll_period_references(d)
+    assert out.blocks[0].text == d.blocks[0].text and not summary.note
 
 
 def test_future_dates_prices_and_invalid_dates_still_need_review():
