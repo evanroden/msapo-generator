@@ -1601,6 +1601,16 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     identity_slot.caption(identity_summary(existing or candidate) if candidate else "Select report sites.")
     if not candidate:
         return
+    from app.monthly_report_ai_ui import render_copilot_copy
+    from app.monthly_report_prompts import copilot_prompt
+    active_profile = existing or candidate
+    with st.container(key="monthly_copilot_source_intake"):
+        st.caption("Copy the prompt into Microsoft 365 Copilot with your work account. No data is sent by this button.")
+        render_copilot_copy(
+            copilot_prompt(active_profile, period, tags=active_profile.asset_tags,
+                           contract_facilities=site_choices(contract, profiles)),
+            "monthly_start",
+        )
     if not existing:
         starting_choice(candidate, profiles, period, "", field,
                         entry_upload=entry_upload, entry_stage=entry_stage,
