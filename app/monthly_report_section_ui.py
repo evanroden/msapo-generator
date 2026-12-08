@@ -152,9 +152,7 @@ def _replacement_pictures(section, p, plan):
         is_cover_photo = slot == "cover_photo"
         upload = st.file_uploader(label, type=["png", "jpg", "jpeg", "heic", "heif", "webp"],
                                   key=p + "_replacement_" + slot,
-                                  max_upload_size=uploader_limit_mib(image_upload_limit(cover_photo=is_cover_photo)),
-                                  help=f"Up to {byte_limit_label(image_byte_limit(cover_photo=True))} and 40 million pixels; large photos may need resizing when the service is busy."
-                                       if is_cover_photo else None)
+                                  max_upload_size=uploader_limit_mib(image_upload_limit(cover_photo=is_cover_photo)))
         if upload:
             try:
                 if is_cover_photo:
