@@ -132,7 +132,8 @@ def test_no_redundant_cover_panel_and_cover_preview_stays_with_import():
     setup = inspect.getsource(section_ui.render_section_setup)
     assert 'st.button("Analyze report"' not in setup
     assert "st.file_uploader(\"Starting report\"" in setup
-    assert "hashlib.sha256(upload.getvalue()).hexdigest()" in setup
+    # Identity remains content-based while the picker reads bounded chunks.
+    assert "_upload_digest(upload)" in setup
     assert 'with st.expander("Cover photograph"' in setup
     assert '"This section is ready' not in inspect.getsource(section_ui._approve_plan)
 
