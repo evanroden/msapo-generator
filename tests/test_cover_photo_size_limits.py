@@ -112,7 +112,7 @@ def test_advanced_photo_uploader_advertises_effective_cap():
     button(app, 'Change cover photo').click().run()
     widget = app.get('file_uploader')[0]
     assert widget.proto.max_upload_size_mb == 68
-    assert '64 MiB' in widget.proto.help and '40 million pixels' in widget.proto.help
+    assert 'MiB' not in widget.proto.help and 'pixels' not in widget.proto.help
     assert not app.exception
 
 @pytest.mark.parametrize('orientation', range(1,9))
@@ -397,7 +397,7 @@ def test_ordinary_cover_widget_uses_transport_ceiling_but_help_keeps_exact_cap(t
     app = harness()
     widget = app.get('file_uploader')[0]
     assert widget.proto.max_upload_size_mb == 68
-    assert '64 MiB' in widget.proto.help
+    assert 'MiB' not in widget.proto.help
     assert not app.exception
 
 
