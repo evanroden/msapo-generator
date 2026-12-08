@@ -1669,6 +1669,9 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             if not plans[section.key].get("approved") or plans[section.key].get("questions"):
                 for message in seed[section.key]["questions"]:
                     st.caption(section.title + ": " + message)
+            # Quiet "done for you" notes: the choice is already made.
+            for note in plans[section.key].get("auto_notes", ()):
+                st.caption(section.title + ": " + note)
             _section_card(section, path, inspection, period, p, field, plans,
                           index == 0 or section.key == first_open,
                           cover_photo_ids=cover_photo_ids if section.key == "cover" else (),

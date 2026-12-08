@@ -396,8 +396,8 @@ def test_subset_source_offers_picture_review_for_covered_site_only(tmp_path):
     assert analysis.source_sites == (north,)
     plans = automatic_section_plans(inspection, analysis)
     organization = plans["organization"]
-    assert "4 pictures are set as organization chart; choose one." in organization["questions"]
-    assert not organization["approved"]
+    assert "4 pictures are set as organization chart; the first is used. You can swap it in the picture choices." in organization["auto_notes"]
+    assert organization["approved"] and organization["review_required"]
     assert organization.get("covered_sites") == ("north",)
     pictures = [item for item in inspection.items if item.kind == "image"]
     assert len(pictures) == 4

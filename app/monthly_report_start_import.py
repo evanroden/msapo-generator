@@ -697,6 +697,7 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
             # the sites it actually covers; the uncovered sites get nothing.
             plan["covered_sites"] = tuple(s.key for s in analysis.source_sites)
         questions = []
+        auto_notes = []
         # A dated title typed in the same Word paragraph as its one picture
         # is that picture's caption (vendor, report type, date), not
         # last month's narrative. Keep it with the picture when the picture
@@ -845,11 +846,14 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                     # actual conflict instead of a generic unclear purpose.
                     best = next((o for o in colliders if o.suggested_slot == slot), colliders[0])
                     count = len(colliders)
-                    questions.append(
+                    # Zero-warning rule: the best match is already chosen, so
+                    # this is a quiet note with a swap in the picture choices,
+                    # not a question that blocks the review.
+                    auto_notes.append(
                         ("Two pictures" if count == 2 else f"{count} pictures")
                         + " are set as "
                         + _SINGLE_PICTURE_LABELS.get(slot, slot.replace("_", " "))
-                        + "; choose one.")
+                        + "; the first is used. You can swap it in the picture choices.")
                     if item.id != best.id:
                         continue
                 if slot.startswith("divider_") and section.key not in ("cover", "other"):
@@ -862,9 +866,9 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                         if other.kind == "image" and other.id not in kept_native
                         and other.suggested_slot == slot and not small_artwork(other))
                     if len(sharing) > 1:
-                        questions.append(
+                        auto_notes.append(
                             ("Two pictures" if len(sharing) == 2 else f"{len(sharing)} pictures")
-                            + " are set behind this section's title; choose one.")
+                            + " are set behind this section's title; the first is used. You can swap it in the picture choices.")
                         if item.id != sharing[0].id:
                             continue
                 if section.key == "cover" and item.id not in workflow_captions and slot not in ("brand_logo", "client_logo"):
@@ -973,11 +977,12 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
             plan["destinations"][title_id] = plan["destinations"].get(picture_id) or default_slot(section.key)
             plan["texts"][title_id] = title.text
         plan["questions"] = tuple(dict.fromkeys(questions))
+        plan["auto_notes"] = tuple(dict.fromkeys(auto_notes))
         plan["approved"] = not questions
         # A section that needed review — or that holds monthly work that
         # starts fresh — keeps its review card reachable after approval, so
         # choices can always be revisited.
-        plan["review_required"] = bool(questions) or bool(plan.get("monthly_not_carried"))
+        plan["review_required"] = bool(questions) or bool(auto_notes) or bool(plan.get("monthly_not_carried"))
         result[section.key] = plan
     return result
 
