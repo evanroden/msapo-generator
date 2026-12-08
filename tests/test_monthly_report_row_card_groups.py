@@ -64,7 +64,9 @@ def test_switch_captures_same_event_text_and_preserves_both_tables(key, noun, te
         (t.columns, t.reference) for t in original.extra_tables)
     control(app, 'Edit ' + noun, first).click().run()
     one_editor(app)
-    assert field(app, text, 'text_area').proto.id == identity
+    # Switching back opens a new editor session with fresh field keys; the
+    # delivered text must be seeded from the draft row, not retained state.
+    assert field(app, text, 'text_area').proto.id != identity
     assert field(app, text, 'text_area').value == 'Delivered with the other table Edit.'
     assert app.session_state['block'] == changed
 

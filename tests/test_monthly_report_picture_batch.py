@@ -149,8 +149,9 @@ def test_rejected_batch_keeps_left_for_correction_choices(monkeypatch):
     assert not app.exception
     draft=app.session_state.draft
     _,entries,_=batch._manifest(draft,'epoch')
-    deferred=dict(app.session_state.filtered_state).get('synthetic_picture_batch_deferred',())
-    assert entries[0][2] in deferred
+    # The leave choice is durable draft state now, not a session cache.
+    assert entries[0][2] in draft.blocks[0].client_asset_deferrals
+    assert 'synthetic_picture_batch_deferred' not in dict(app.session_state.filtered_state)
     assert 0 in pending_asset_indexes(draft.blocks[0])
     assert any('left for correction' in w.value for w in app.warning)
 

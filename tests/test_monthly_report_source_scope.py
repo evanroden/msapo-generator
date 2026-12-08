@@ -132,6 +132,7 @@ def test_absent_scope_record_preserves_legacy_source_and_report_fingerprints(sam
     for block in draft_record["blocks"]:
         block.pop("asset_instances")
         block.pop("cover_original")
+        block.pop("client_asset_deferrals")
     for source in draft_record["sources"]:
         source.pop("scope_review")
         source.pop("pdf_text_blocks")
