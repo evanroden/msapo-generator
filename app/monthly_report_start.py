@@ -217,5 +217,5 @@ def save_design_start(draft, assets, *, actor, confirmed):
 def returning_draft(state, period, actor):
     prior = latest_snapshot(state.profile.contract, state.profile.key, period)
     if prior:
-        return replace(new_month_draft(prior.draft, period, profile=state.profile, fresh_proposals=True), prepared_by=actor), prior
+        return replace(new_month_draft(prior.draft, period, profile=state.profile, fresh_proposals=False), prepared_by=actor), prior
     return None, None
