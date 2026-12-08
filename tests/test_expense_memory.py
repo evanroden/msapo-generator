@@ -341,3 +341,23 @@ def test_legacy_name_only_approver_schema_is_migrated_in_place(
         ).fetchone()[0]
     assert primary_key == ("account_key", "approver_key", "email")
     assert event_email == "alex@example.invalid"
+
+
+def test_confirmed_expense_coding_persists_and_is_isolated(monkeypatch, tmp_path):
+    from app import memory
+    for mount in ("render-local", "azure-volume"):
+        storage = tmp_path / mount
+        monkeypatch.setenv("EPC_DATA_DIR", str(storage))
+        key = ("browser-a", "Demo Contract", "Facilities", "Demo Employee", "007", None)
+        saved = ("00420001", "01DEM", "0004")
+        assert memory.record_expense_coding(*key, saved)
+        assert memory.remembered_expense_coding(*key) == saved
+        for index, changed in enumerate(("browser-b", "Demo Two", "Development",
+                                         "Different Employee", "008", 2)):
+            other = (*key[:index], changed, *key[index + 1:])
+            assert memory.remembered_expense_coding(*other) == ()
+        assert not memory.record_expense_coding(*key, ("00420001", "", "0004"))
+        with sqlite3.connect(storage / "epc_memory.db") as conn:
+            row = conn.execute("SELECT * FROM device_expense_coding").fetchone()
+        assert row[2:] == saved
+        assert len(row[0]) == len(row[1]) == 64

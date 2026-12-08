@@ -100,6 +100,8 @@ from app.memory import (
     _requester_key as _memory_requester_key,
     expense_approvers,
     record_expense_profile,
+    record_expense_coding,
+    remembered_expense_coding,
     record_expense_approver,
     remembered_device_account_manager,
     remembered_expense_employee_number,
@@ -730,6 +732,19 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
         # block collapsed. It is a seed, not a value: _seed_job_allocation only
         # applies it where the operator has not overridden the field.
         allocation_seed = _default_job_allocation(account, service_year, division=division)
+        coding_scope = (browser_token, account, division, employee_name, employee_number,
+                        service_year if contracts.is_rrh(account) and not divisions else None)
+        if not name_guess or employee_name != name_guess:
+            remembered_coding = remembered_expense_coding(*coding_scope)
+        else:
+            remembered_coding = ()
+        if remembered_coding and remembered_coding[0] in expense_jobs(account, division):
+            allocation_seed = ExpenseAllocation(
+                kind=ALLOCATION_JOB, job_number=remembered_coding[0],
+                account_cost_type=remembered_coding[1], cost_code_or_wo_type=remembered_coding[2],
+            )
+            st.caption("Review the coding remembered on this browser for this employee and charge context.")
+
 
         # employee_signature_confirmed is deliberately False here and replaced below
         # via dataclasses.replace once the checkbox has rendered. The details object
@@ -893,6 +908,15 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
                 "Generate again to refresh the files and email draft after your change."
             )
 
+        reviewed_allocations = {row.allocation for row in (*items, *mileage_items)}
+        remember_coding = False
+        if browser_token and not problems and len(reviewed_allocations) == 1:
+            remember_key = "expense_remember_job_coding_" + hashlib.sha256(
+                repr(coding_scope[1:]).encode()).hexdigest()[:16]
+            remember_coding = st.checkbox(
+                "Remember this job and cost coding on this browser",
+                key=remember_key,
+            )
         if st.button(
             "Generate expense report and email draft",
             type="primary",
@@ -948,6 +972,13 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
                     # approver or a mis-selected job number never reaches the store,
                     # so the next report's prefill can only ever be a combination
                     # the operator actually carried through to a finished package.
+                    if remember_coding:
+                        reviewed = next(iter(reviewed_allocations))
+                        if record_expense_coding(*coding_scope, (
+                                reviewed.job_number, reviewed.account_cost_type, reviewed.cost_code_or_wo_type)):
+                            st.caption("Saved this coding for the next report on this browser.")
+                        else:
+                            st.warning("The report was generated, but coding could not be remembered.")
                     _remember_profile(
                         browser_token=browser_token,
                         details=details,

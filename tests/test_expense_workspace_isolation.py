@@ -250,3 +250,25 @@ def test_division_switch_preserves_receipt_but_isolates_job_fields(isolated_expe
     choose().select("Facilities").run()
     assert not app.exception
     assert _field(app, first_prefix + "_cost_code").value == "0009"
+
+
+def test_opt_in_coding_survives_a_fresh_expense_session(isolated_expenses, monkeypatch):
+    receipt_id, receipt = _receipt("red")
+    inputs = [(receipt_id, "synthetic.png", receipt)]
+    prefix = "expense_receipt_allocation_" + receipt_id[:12]
+    monkeypatch.setattr(expense_ui, "build_expense_package", lambda *_a, **_kw:
+                        ExpensePackage(basename="synthetic", workbook_bytes=b"synthetic",
+                                       pdf_bytes=None, total=Decimal("30.00"), receipt_count=1))
+    first = _session(isolated_expenses, "A", inputs)
+    _field(first, prefix + "_cost_code").set_value("0007").run()
+    next(x for x in first.checkbox if x.label.startswith("I confirm this generated")).set_value(True).run()
+    next(x for x in first.checkbox if x.label.startswith("Remember this job")).set_value(True).run()
+    next(x for x in first.button if x.key == "generate_expense_package").click().run()
+    assert not first.exception
+    assert any(c.value.startswith("Saved this coding") for c in first.caption)
+    returning = _session(isolated_expenses, "A", inputs)
+    assert _field(returning, prefix + "_cost_code").value == "0007"
+    _field(returning, prefix + "_cost_code").set_value("0008").run()
+    assert _field(returning, prefix + "_cost_code").value == "0008"
+    other = _session(isolated_expenses, "B", inputs)
+    assert _field(other, prefix + "_cost_code").value != "0007"

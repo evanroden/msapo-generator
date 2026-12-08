@@ -53,7 +53,9 @@ Synthetic example (not JDE policy):
 ]
 ```
 
-The account name must be exact for existing approval routing. If it also appears
+The account name must be exact for existing approval routing. Here an account is a
+charge context: a site, project, branch or cost center can be configured without
+being present in the Sustainability site registry. If it also appears
 in the legacy account registry, configured divisions replace its legacy job
 choices. Every app user who can access this instance can see its configured
 options; use an appropriately restricted instance until access by division exists.
@@ -61,3 +63,16 @@ Selecting a division never assigns an approver. Job IDs are text to preserve
 leading zeros; approval pairs are optional, offered only for the exact job, and
 never applied automatically. The global PO dropdown is not an Expense fallback.
 The job-only export guard still prevents Work Order and Other/Overhead coding.
+
+## Returning employees
+
+After a valid report using one consistent coding choice, the employee can save
+that choice for this browser. Memory uses the existing persistent data directory
+and separates the employee, account, division and (legacy RRH) service year.
+The current job allowlist is checked before recall; remembered selections remain
+editable. Receipt files, descriptions and amounts are not written by this feature.
+
+This works independently per host if `EPC_DATA_DIR` is persistent and the browser
+keeps its device cookie. It does not copy private codes across Render and Azure,
+across browsers, or to another user. Any cross-host or cross-device portability
+requires trusted signed-in user identity and an authorized shared data store.
