@@ -33,7 +33,7 @@ from app.monthly_report_sections import (
     section_reviews,
     table_without_prices,
 )
-from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS, design_profile, item_findings
+from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS, MONTHLY_PICTURE_BLOCKS, design_profile, item_findings
 
 
 def _cover_action_key(prefix):
@@ -140,7 +140,7 @@ def _replacement_pictures(section, p, plan):
         st.caption("Choose “Leave out” on the old picture when replacing it. Complete vendor, chemical and MBCx files can be added in This month’s work after setup.")
     # Monthly parts start fresh and are filled in the monthly editors, so
     # import never offers a replacement upload into a monthly slot.
-    labels = {slot: label for slot, label in labels.items() if slot not in MONTHLY_CARRYOVER_BLOCKS}
+    labels = {slot: label for slot, label in labels.items() if slot not in MONTHLY_PICTURE_BLOCKS}
     if not labels:
         st.caption("This section's pictures are monthly work. They start fresh and can be added in This month’s work after setup.")
         return
