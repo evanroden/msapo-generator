@@ -57,7 +57,8 @@ MAX_SOURCES = 50
 MAX_REPORT_TEXT = 800_000
 MAX_PAGES = 500
 MAX_EMBED_PAGES = 150
-MAX_CACHED_PAGE_IMAGE_BYTES = 60 * 1024 * 1024  # A single included page cannot exceed this report budget.
+from app.monthly_report_size_limits import MAX_PREPARED_IMAGES_BYTES, MAX_PREPARED_IMAGES_MB
+MAX_CACHED_PAGE_IMAGE_BYTES = MAX_PREPARED_IMAGES_BYTES  # A single included page cannot exceed this report budget.
 MAX_VISION_PAGES = ocr._MAX_PDF_PAGES
 MAX_TABLE_CELLS = 200_000
 MAX_TABLE_ROWS = 20_000
@@ -1703,9 +1704,15 @@ def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
     # The read scope closes last: each used original is reverified on exit.
     with _page_read_scope(), closing(_prepared_page_images(profile, planned)) as prepared:
         for content, slot, number, normalized in prepared:
+            if total + len(normalized.data) > MAX_PREPARED_IMAGES_BYTES:
+                from app.monthly_report_image_shrink import shrink_image_bytes
+                smaller = shrink_image_bytes(normalized.data, MAX_PREPARED_IMAGES_BYTES - total)
+                if smaller is not None and len(smaller[0]) < len(normalized.data):
+                    normalized = replace(normalized, data=smaller[0], extension=smaller[1],
+                                         width=smaller[2], height=smaller[3])
             total += len(normalized.data)
-            if total > 60 * 1024 * 1024:
-                raise ValueError("Prepared images exceed 60 MB. Reduce the selected pages or image dimensions.")
+            if total > MAX_PREPARED_IMAGES_BYTES:
+                raise ValueError(f"Prepared images exceed {MAX_PREPARED_IMAGES_MB} MB. Reduce the selected pages or image dimensions.")
             ref = library.asset_reference(normalized.data, normalized.extension)
             library._atomic_write(library._profile_path(profile.contract, profile.key) / "assets" / ref, normalized.data)
             caption = dict(content.source.captions).get(number, f"{content.source.filename} · page/item {number}")
