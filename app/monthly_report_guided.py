@@ -1552,8 +1552,8 @@ def _finish_review_section(prefix):
 
 @recover_render_busy
 def render_guided_workflow(browser_token, browser_timezone, field, move):
-    from app.monthly_rerun_timing import timed
-    with timed("total_run"):
+    from app.monthly_rerun_timing import timed_page_run
+    with timed_page_run("total_run"):
         return _render_guided_workflow(browser_token, browser_timezone, field, move)
 
 
