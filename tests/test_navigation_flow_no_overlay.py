@@ -33,3 +33,32 @@ def test_progress_absorbs_attention_width_without_moving_next():
 
 def test_attention_leaves_room_for_section_progress_on_small_screens():
     assert any('max-width:38%' in rule for rule in declarations(INITIAL,'.epc-navigation-attention'))
+
+
+LAYOUT_JS=(ROOT/'workspace_layout.js').read_text()
+
+
+def test_scroll_containers_reserve_pager_clearance():
+    # Browser-driven scrolls (Tab focus, anchor jumps, scrollIntoView) must
+    # land below the sticky pager, not underneath it.
+    rules=declarations(CSS,'[data-testid="stMain"]:has(.epc-workspace)')
+    assert any('scroll-padding-top:var(--epc-nav-clearance' in r for r in rules)
+    confined=declarations(CSS,'data-epc-mode="tabletop"')
+    assert any('scroll-padding-top:var(--epc-nav-clearance' in r for r in confined)
+
+
+def test_sections_and_review_clear_the_sticky_pager():
+    pairs=declarations(CSS,'st-key-epc_pair_')
+    assert any('scroll-margin-top:var(--epc-nav-clearance' in r for r in pairs)
+    anchors=declarations(CSS,'report-section-')
+    assert any('scroll-margin-top:var(--epc-nav-clearance' in r for r in anchors)
+    review=declarations(CSS,'#report-review')
+    assert any('scroll-margin-top:var(--epc-nav-clearance' in r for r in review)
+    # End-of-page scroll room: the last Review lines must be able to scroll
+    # above the fixed pager instead of ending underneath it.
+    assert any('padding-bottom:var(--epc-nav-clearance' in r for r in review)
+
+
+def test_layout_adapter_publishes_measured_pager_clearance():
+    assert "scrollport.style.setProperty?.('--epc-nav-clearance'" in LAYOUT_JS
+    assert "removeProperty?.('--epc-nav-clearance')" in LAYOUT_JS

@@ -19,6 +19,16 @@
 /* Keep the small controls reachable while allowing clicks through the empty
    wrapper, rather than painting a full-width bar over the report. */
 .epc-workspace > [data-testid="stLayoutWrapper"]:has(> .st-key-monthly_report_navigation) {position:sticky;top:var(--epc-nav-top,3rem);z-index:15;pointer-events:none;}
+/* The sticky pager overlays whatever scrolls beneath it. Reserve its
+   clearance for every native scroll path (Tab focus, anchor jumps,
+   scrollIntoView): scroll-padding on the scroll containers, scroll-margin
+   on the section and Review targets, and end-of-page room so the last
+   lines can scroll above the pager instead of ending underneath it. The
+   adapter publishes the measured clearance as --epc-nav-clearance; the
+   fallback covers the window before its first measure. */
+[data-testid="stMain"]:has(.epc-workspace) {scroll-padding-top:var(--epc-nav-clearance,7.5rem);}
+.epc-workspace [class*="st-key-epc_pair_"], .epc-workspace [id^="report-section-"] {scroll-margin-top:var(--epc-nav-clearance,7.5rem);}
+[data-testid="stMainBlockContainer"]:has(.epc-workspace) #report-review {scroll-margin-top:var(--epc-nav-clearance,7.5rem);padding-bottom:var(--epc-nav-clearance,7.5rem);}
 .epc-section-selector:focus-visible {outline:3px solid #557f7f;outline-offset:2px;}
 .epc-workspace[data-epc-review-open="true"] .st-key-monthly_report_navigation {min-height:var(--epc-nav-space,0px);box-sizing:border-box;}
 .epc-workspace[data-epc-review-open="true"] .epc-section-navigation {position:fixed;top:var(--epc-nav-top);left:var(--epc-nav-left);width:min(var(--epc-nav-width),25rem);box-sizing:border-box;z-index:15;pointer-events:auto;}
@@ -35,7 +45,7 @@
    sticky section navigation (--epc-preview-top), or "Back to editing" sits under them and a tap misses it. */
 .epc-workspace[data-epc-mode="compact"] [class*="st-key-epc_reference_"] {scroll-margin-top:var(--epc-preview-top,7.5rem);}
 .epc-workspace[data-epc-mode="compact"] .epc-workspace-pair:not([data-epc-preview-open="true"]) .epc-reference-column {display:none;}
-.epc-workspace[data-epc-mode="tabletop"], .epc-workspace[data-epc-confined="true"] {position:fixed; z-index:14; left:var(--epc-editor-left); top:var(--epc-editor-top); width:var(--epc-editor-width); height:var(--epc-editor-height); overflow:auto; overscroll-behavior-y:contain; background:var(--enfra-workspace-surface,var(--background-color,#fff)); padding:.5rem; box-sizing:border-box;}
+.epc-workspace[data-epc-mode="tabletop"], .epc-workspace[data-epc-confined="true"] {position:fixed; z-index:14; left:var(--epc-editor-left); top:var(--epc-editor-top); width:var(--epc-editor-width); height:var(--epc-editor-height); overflow:auto; overscroll-behavior-y:contain; background:var(--enfra-workspace-surface,var(--background-color,#fff)); padding:.5rem; box-sizing:border-box; scroll-padding-top:var(--epc-nav-clearance,7.5rem); padding-bottom:var(--epc-nav-clearance,7.5rem);}
 .epc-workspace[data-epc-mode="tabletop"] .epc-workspace-row {grid-template-columns:minmax(0,1fr); gap:0 !important;}
 .epc-workspace[data-epc-mode="tabletop"] .epc-reference-column {position:static; width:0 !important; height:0; min-height:0;}
 .epc-workspace[data-epc-mode="tabletop"] .epc-workspace-reference {position:fixed; left:var(--epc-reference-left); top:var(--epc-reference-top); width:var(--epc-reference-width); height:var(--epc-reference-height) !important; overflow:auto; box-sizing:border-box; padding:.5rem; background:var(--enfra-workspace-surface,var(--background-color,#fff)); visibility:hidden; pointer-events:none;}
