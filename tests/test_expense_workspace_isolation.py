@@ -214,3 +214,39 @@ def test_expense_generation_is_explicit_and_remembers_only_in_temporary_storage(
     assert not app.exception
     assert not any(button.label == "Download combined PDF packet" for button in app.get("download_button"))
     assert len(generated) == 1 and len(gate["business_writes"]) == 2
+
+
+def test_division_switch_preserves_receipt_but_isolates_job_fields(isolated_expenses, monkeypatch):
+    import json
+    monkeypatch.setenv("EPC_EXPENSE_CODING_JSON", json.dumps([
+        {"account": ACCOUNT, "division": "Facilities", "jobs": [
+            {"id": "00420001", "label": "Demo East", "travel_type": "01DEMO", "travel_code": "0042"}
+        ]},
+        {"account": ACCOUNT, "division": "Development", "jobs": [
+            {"id": "00420002", "label": "Demo West"}
+        ]},
+    ]))
+    receipt_id, raw = _receipt("blue")
+    app = _session(isolated_expenses, "Scoped", [(receipt_id, "synthetic.png", raw)])
+    token = receipt_id[:12]
+    choose = lambda: next(w for w in app.selectbox if w.label == "Division to charge *")
+    assert choose().value == ""
+    choose().select("Facilities").run()
+    assert not app.exception
+    first_prefix = expense_ui._receipt_coding_prefix(token, ACCOUNT, "Facilities")
+    second_prefix = expense_ui._receipt_coding_prefix(token, ACCOUNT, "Development")
+    assert next(w for w in app.selectbox if w.key == first_prefix + "_job_number").value == "00420001"
+    assert _field(app, first_prefix + "_cost_code").value == ""
+    next(w for w in app.button if w.key == first_prefix + "_use_travel").click().run()
+    assert _field(app, first_prefix + "_cost_code").value == "0042"
+    _field(app, first_prefix + "_cost_code").set_value("0009").run()
+    _field(app, f"expense_description_{token}").set_value("Keep my receipt edit").run()
+    assert _field(app, f"expense_employee_home_bu_code_{ACCOUNT_TOKEN}").value == ""
+    choose().select("Development").run()
+    assert not app.exception
+    assert next(w for w in app.selectbox if w.key == second_prefix + "_job_number").value == "00420002"
+    assert _field(app, second_prefix + "_cost_code").value == ""
+    assert _field(app, f"expense_description_{token}").value == "Keep my receipt edit"
+    choose().select("Facilities").run()
+    assert not app.exception
+    assert _field(app, first_prefix + "_cost_code").value == "0009"

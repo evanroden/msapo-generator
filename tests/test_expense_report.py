@@ -835,3 +835,41 @@ def test_the_flatten_matches_the_one_in_ocr():
     ):
         assert '"RGBA", "LA", "PA"' in source
         assert 'rgba.split()[-1]' in source or "split()[-1]" in source
+
+
+def test_configured_divisions_validate_and_export_exact_job_codes(monkeypatch):
+    import json
+    from app.expense_coding import CATALOG_ENV
+    monkeypatch.setenv(CATALOG_ENV, json.dumps([
+        {"account": "Demo Contract", "division": "Facilities",
+         "jobs": [{"id": "00420001", "label": "Demo East"}]},
+        {"account": "Demo Contract", "division": "Development",
+         "jobs": [{"id": "00420002", "label": "Demo West"}]},
+    ]))
+    details = _details(account="Demo Contract", division="Facilities", employee_home_bu="007")
+    item = _item(allocation=_job_allocation(job="00420001", cost_type="02SYN", cost_code="0072"))
+    assert not validate_expense_report(details, [item])
+    workbook = load_workbook(BytesIO(build_expense_workbook(details, [item])))
+    job_sheet = workbook.worksheets[0]
+    for position, value in (("K5", "007"), ("I24", "00420001"), ("J24", "02SYN"), ("K24", "0072")):
+        assert job_sheet[position].value == value
+        assert job_sheet[position].data_type == "s"
+    for column in "LMNOPQ":
+        assert job_sheet[f"{column}24"].value is None
+    assert "select the division to charge" in validate_expense_report(replace(details, division=""), [item])
+    assert any("selected account" in p for p in validate_expense_report(
+        replace(details, division="Development"), [item]))
+    assert any("Home Business Unit code" in p for p in validate_expense_report(
+        replace(details, employee_home_bu="Demo Contract"), [item]))
+    assert any("selected account" in p for p in validate_expense_report(
+        replace(details, account="Unmapped Elsewhere", division=""), [
+            replace(item, allocation=_job_allocation())
+        ]))
+
+
+def test_malformed_catalog_cannot_fall_back_to_legacy_scope(monkeypatch):
+    from app.expense_coding import CATALOG_ENV
+    monkeypatch.setenv(CATALOG_ENV, '[{"unexpected": "private configure failure"}]')
+    problems = validate_expense_report(_details(), [_item()])
+    assert "ask your administrator to correct the Expense job catalog" in problems
+    assert "private configure failure" not in " ".join(problems)

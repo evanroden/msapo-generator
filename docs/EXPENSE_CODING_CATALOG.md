@@ -1,0 +1,63 @@
+# Expense coding across contracts and divisions
+
+Expense reimbursement uses the existing JDE Excel form. Receipt review, mileage,
+approval routing, and PDF handoff do not change. A contract and its charged division
+do not determine the employee's Home Business Unit. Enter the employee's own code;
+the existing RRH default is retained only for the legacy RRH workflow.
+
+## Prepare private evidence
+
+On an authorized computer, run from the repository root:
+
+```bash
+python -m scripts.inspect_expense_coding /private/overhead.xlsx /private/setup.xlsm /private/candidates.json
+```
+
+This reads only expected lookup cells. It does not execute macros, read cached
+formulas, follow external links, or publish output. The new private JSON is
+**not** deployment configuration. Do not commit the workbooks, the extracted rows,
+a mapping containing internal codes, or their related personnel/contact details.
+
+- **Active Jobs** supplies project/service site/job and optional travel coding.
+  A row can share its job with other sites. Map project/site to the exact Expense
+  account and division; confirm current status, resolve duplicates and verify
+  which components of the travel reference belong in JDE columns J and K.
+- **Development Jobs** is a distinct candidate list, not a fallback for active
+  work. Confirm development billing before approving any job.
+- **WBS** supplies area, activity and description for review. It is not a universal
+  reimbursement cost-code lookup. Validate any WBS-to-reimbursement crosswalk
+  separately for the correct job and division. Don't import example values, setup
+  approvers, journal/vehicle entries, or hidden job-creation sheets as policy.
+
+## Configure an authorized pilot
+
+On an authenticated deployment whose audience is approved to view the mapped
+jobs, give `EPC_EXPENSE_CODING_JSON` a private server value. Before enabling it,
+have the accounting owner confirm the account/division mapping and any travel
+pairs. No access permissions are inferred from the spreadsheet and the catalog
+does not itself authorize users to see otherwise restricted jobs. Do not install
+a private catalog on an unauthenticated deployment.
+
+Synthetic example (not JDE policy):
+
+```json
+[
+  {
+    "account": "Demo Contract",
+    "division": "Facilities",
+    "jobs": [
+      {"id": "00420001", "label": "Demo East"},
+      {"id": "00420002", "label": "Demo West", "travel_type": "01DEMO", "travel_code": "0042"}
+    ]
+  }
+]
+```
+
+The account name must be exact for existing approval routing. If it also appears
+in the legacy account registry, configured divisions replace its legacy job
+choices. Every app user who can access this instance can see its configured
+options; use an appropriately restricted instance until access by division exists.
+Selecting a division never assigns an approver. Job IDs are text to preserve
+leading zeros; approval pairs are optional, offered only for the exact job, and
+never applied automatically. The global PO dropdown is not an Expense fallback.
+The job-only export guard still prevents Work Order and Other/Overhead coding.
