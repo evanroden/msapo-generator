@@ -3,10 +3,12 @@
 Limited to directly typed (non-AI) narrative text. Roll period *labels* forward. A bare month name or month/year that names the
    source report's own month ("October 2026", "Oct", "10/2026") becomes the new
    report month. Anything with a day number is a real event and is never edited.
-Items with real earlier dates keep their wording exactly (no "Historical context:"
-label is ever added, owner decision 8 Dec). Each allowed line (earlier dates only, not
-future, invalid or priced) gets a silent "keep" receipt so it stops warning; editing the
-line brings the warning back. The rest stays for the normal one-tap review.
+Lines whose dates are all earlier than the report month are removed from the carried
+text (owner decision 8 Dec): no prefix, no warning, no prompt. The removal reuses the
+existing per-item "exclude" receipt, so a repeat import of the same file does not
+bring them back and the explicit Undo still works. Lines with future, invalid or
+priced wording, and lines mixing earlier and current dates, are left for the normal
+one-tap review.
 
 No client content, no site-specific rules. Source bytes and evidence are untouched.
 """
@@ -79,7 +81,7 @@ def roll_block_labels(block, source: ReportPeriod, target: ReportPeriod):
                                                  client_reviewed_fingerprint=""))
 
 
-def keep_earlier_dated_items(block, period: ReportPeriod, sources=()):
+def drop_earlier_dated_items(block, period: ReportPeriod, sources=()):
     from app.monthly_report_period_items import pending_items, resolve_item
     if block.key in SKIP_KEYS:
         return block
@@ -87,7 +89,7 @@ def keep_earlier_dated_items(block, period: ReportPeriod, sources=()):
         item = next((i for i in pending_items(block, period, sources) if i.historical_allowed), None)
         if item is None:
             break
-        block = resolve_item(block, period, item.index, "keep",
+        block = resolve_item(block, period, item.index, "exclude",
                              expected_fingerprint=block.fingerprint, sources=sources)
     return block
 
@@ -95,26 +97,26 @@ def keep_earlier_dated_items(block, period: ReportPeriod, sources=()):
 @dataclass(frozen=True)
 class RollSummary:
     rolled_blocks: int = 0
-    kept_blocks: int = 0
+    dropped_blocks: int = 0
 
     @property
     def note(self) -> str:
-        total = self.rolled_blocks + self.kept_blocks
+        total = self.rolled_blocks + self.dropped_blocks
         return "" if not total else (
             f"Updated old month references in {total} item{'s' if total != 1 else ''} for you.")
 
 
 def auto_roll_period_references(draft: ReportDraft, source: ReportPeriod | None = None) -> tuple[ReportDraft, RollSummary]:
     source = source or previous_period(draft.period)
-    rolled = kept = 0
+    rolled = dropped = 0
     blocks = []
     for block in draft.blocks:
         new = roll_block_labels(block, source, draft.period)
         rolled += new is not block
-        again = keep_earlier_dated_items(new, draft.period, draft.sources)
-        kept += again is not new
+        again = drop_earlier_dated_items(new, draft.period, draft.sources)
+        dropped += again is not new
         blocks.append(again)
-    return replace(draft, blocks=tuple(blocks)), RollSummary(rolled, kept)
+    return replace(draft, blocks=tuple(blocks)), RollSummary(rolled, dropped)
 
 
 def auto_roll_imported_blocks(draft: ReportDraft, keys, source: ReportPeriod | None = None) -> ReportDraft:
