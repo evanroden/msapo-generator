@@ -1979,6 +1979,10 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     previous = _without_cover(previous)
                 draft = merge_starting_drafts(base, draft, previous, verified=verified,
                                               cover_choice_explicit=cover_explicit)
+                # Old month wording that came in with the starting report is
+                # fixed here instead of becoming a warning at export.
+                from app.monthly_report_period_roll import auto_roll_imported_blocks
+                draft = auto_roll_imported_blocks(draft, {b.key for b in source_draft.blocks})
                 # Existing reviewed logos belong to the selected sites/contract.
                 # A starting report must not replace them with older artwork.
                 assets = dict((*working_assets, *mapped.assets))
