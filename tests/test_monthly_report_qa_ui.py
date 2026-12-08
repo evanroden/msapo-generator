@@ -199,7 +199,8 @@ def test_browser_reconnect_returns_to_changed_qa_period_and_recovers_activity(mo
     assert reopened.selectbox("report_year").value == 2026
     assert next(w for w in reopened.text_area if w.label == "Activity summary").value == expected
     assert any("Recovered your unfinished changes" in s.value for s in reopened.success)
-    assert not reopened.error
+    # A carried proposal that was never confirmed still asks for its decision.
+    assert not [e for e in reopened.error if "Confirm this proposal" not in e.value]
 
 
 def test_generation_receipt_remains_visible_after_failure_and_newer_edit(monkeypatch, tmp_path):
