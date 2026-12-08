@@ -1938,8 +1938,13 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                           on_click=st.session_state.__setitem__,
                           args=(prefix + "_comparison_retry", review_scope))
                 todo.append("Report page comparison is waiting for capacity. Your report and upload are unchanged.")
+                from app.monthly_report_busy_ui import auto_retry_when_free
+                auto_retry_when_free(prefix + "_comparison_retry", review_scope)
             else:
                 todo.append("Resolve the existing report conflict before continuing; your report and upload are unchanged.")
+        else:
+            from app.monthly_report_busy_ui import clear_auto_retry
+            clear_auto_retry(prefix + "_comparison_retry")
     for message in todo:
         st.info(message)
     if not todo:
