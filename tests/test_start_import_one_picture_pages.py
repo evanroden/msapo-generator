@@ -50,7 +50,7 @@ def organization_plan(tmp_path, count, native_chart=False):
     return pictures, automatic_section_plans(inspection, analysis)["organization"]
 
 
-def test_two_charts_one_defaults_and_the_conflict_is_named(tmp_path):
+def test_two_charts_one_defaults_with_a_quiet_note(tmp_path):
     pictures, plan = organization_plan(tmp_path, 2)
     assert len(pictures) == 2
     # Only the best match (document order, neither chart suggested) may
@@ -58,9 +58,9 @@ def test_two_charts_one_defaults_and_the_conflict_is_named(tmp_path):
     # unassigned, and the question names the actual conflict.
     assert plan["destinations"].get(pictures[0]) == "org_chart"
     assert pictures[1] not in plan["selected"]
-    assert "Two pictures are set as organization chart; choose one." in plan["questions"]
+    assert "Two pictures are set as organization chart; the first is used. You can swap it in the picture choices." in plan["auto_notes"]
     assert "A picture's purpose is not clear." not in plan["questions"]
-    assert not plan["approved"]
+    assert plan["approved"] and not plan["questions"]
 
 
 def test_three_charts_still_default_exactly_one(tmp_path):
@@ -69,8 +69,8 @@ def test_three_charts_still_default_exactly_one(tmp_path):
     defaulted = [item_id for item_id in plan["selected"] if plan["destinations"].get(item_id) == "org_chart"]
     assert defaulted == [pictures[0]]
     assert not set(pictures[1:]) & set(plan["selected"])
-    assert "3 pictures are set as organization chart; choose one." in plan["questions"]
-    assert not plan["approved"]
+    assert "3 pictures are set as organization chart; the first is used. You can swap it in the picture choices." in plan["auto_notes"]
+    assert plan["approved"] and not plan["questions"]
 
 
 def test_one_chart_still_goes_to_the_org_chart_page(tmp_path):
@@ -90,16 +90,16 @@ def test_native_team_chart_sends_two_unlabeled_pictures_to_the_outage_workflows(
     assert plan["approved"]
 
 
-def test_native_team_chart_with_three_unlabeled_pictures_still_asks(tmp_path):
+def test_native_team_chart_with_three_unlabeled_pictures_uses_first_with_a_note(tmp_path):
     pictures, plan = organization_plan(tmp_path, 3, native_chart=True)
     assert len(pictures) == 3
-    assert "3 pictures are set as organization chart; choose one." in plan["questions"]
+    assert "3 pictures are set as organization chart; the first is used. You can swap it in the picture choices." in plan["auto_notes"]
     assert not any(plan["destinations"].get(p, "").endswith("_workflow") for p in pictures)
-    assert not plan["approved"]
+    assert plan["approved"] and not plan["questions"]
 
 
 def test_two_unlabeled_pictures_without_a_native_chart_still_conflict(tmp_path):
     pictures, plan = organization_plan(tmp_path, 2, native_chart=False)
     assert plan["destinations"].get(pictures[0]) == "org_chart"
     assert pictures[1] not in plan["selected"]
-    assert "Two pictures are set as organization chart; choose one." in plan["questions"]
+    assert "Two pictures are set as organization chart; the first is used. You can swap it in the picture choices." in plan["auto_notes"]
