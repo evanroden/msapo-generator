@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from app import monthly_report_library as library
@@ -60,6 +61,24 @@ def _valid_source(source) -> bool:
         isinstance(source, str) and _STAGED_SOURCE.fullmatch(source) is not None)
 
 
+@contextmanager
+def _record_lock(directory: Path):
+    """Serialize record publication and retirement for one browser token.
+
+    Two tabs of one browser share the record, so a retirement that read an
+    older record must not delete a replacement published in between.
+    """
+    import fcntl
+
+    directory.mkdir(parents=True, exist_ok=True)
+    with open(directory / ".record.lock", "a+b") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def _write_record(directory: Path, record: dict) -> None:
     # Each write owns its temporary file, so two tabs of one browser writing
     # at once never rename (or publish) each other's record.
@@ -79,10 +98,11 @@ def record_staged(token: str, *, digest: str, filename: str, source: Path) -> No
     relative = Path(source).relative_to(directory).as_posix()
     if not _valid_source(relative) or relative == _SOURCE_FILE:
         raise ValueError("The staged original is outside its stage directory.")
-    _write_record(directory, {
-        "version": _VERSION, "digest": digest, "filename": filename,
-        "source": relative, "notice": None,
-    })
+    with _record_lock(directory):
+        _write_record(directory, {
+            "version": _VERSION, "digest": digest, "filename": filename,
+            "source": relative, "notice": None,
+        })
 
 
 def record_rejected(token: str, *, digest: str, filename: str, notice: str) -> None:
@@ -92,11 +112,11 @@ def record_rejected(token: str, *, digest: str, filename: str, notice: str) -> N
     directory = pending_directory(token)
     if directory is None:
         return
-    directory.mkdir(parents=True, exist_ok=True)
-    _write_record(directory, {
-        "version": _VERSION, "digest": digest, "filename": filename,
-        "source": None, "notice": notice,
-    })
+    with _record_lock(directory):
+        _write_record(directory, {
+            "version": _VERSION, "digest": digest, "filename": filename,
+            "source": None, "notice": notice,
+        })
 
 
 def read_pending(token: str) -> dict | None:
@@ -146,9 +166,12 @@ def retire_committed(token: str, digest: str) -> None:
     directory = pending_directory(token)
     if directory is None:
         return
-    record = read_pending(token)
-    if record is not None and record["digest"] == digest:
-        (directory / _PENDING_FILE).unlink(missing_ok=True)
+    if not (directory / _PENDING_FILE).is_file():
+        return
+    with _record_lock(directory):
+        record = read_pending(token)
+        if record is not None and record["digest"] == digest:
+            (directory / _PENDING_FILE).unlink(missing_ok=True)
 
 
 def clear_pending(token: str) -> None:

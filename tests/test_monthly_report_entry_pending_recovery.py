@@ -353,3 +353,66 @@ def test_concurrent_pending_writes_each_use_their_own_temporary_file(monkeypatch
         thread.join()
     assert errors == []
     assert sorted(p.name for p in directory.iterdir()) == ["pending.json"]
+
+
+def test_reselecting_the_retained_report_replaces_the_durable_rejection(monkeypatch, tmp_path):
+    """Codex P2 on #1364: staging A, rejecting B, then choosing A again must
+    leave A's review as the durable record, not B's rejection."""
+    first = _variant_docx(tmp_path, "first.docx", b"first")
+    supplied = {"upload": _uploaded(first, "first.docx")}
+    app = _app(monkeypatch, tmp_path, supplied)
+    assert _review_surfaced(app)
+
+    supplied["upload"] = _uploaded(_over_budget_docx(tmp_path), "rejected.docx")
+    app.run()
+    assert pending.read_pending(TOKEN)["notice"]
+
+    supplied["upload"] = _uploaded(first, "first.docx")
+    app.run()
+    assert not app.exception
+    assert _review_surfaced(app)
+    record = pending.read_pending(TOKEN)
+    assert record["digest"] == hashlib.sha256(first).hexdigest()
+    assert record["notice"] is None and record["filename"] == "first.docx"
+    assert pending.pending_source(TOKEN, record).read_bytes() == first
+
+    # A fresh session recovers A's review, never B's rejection.
+    supplied["upload"] = None
+    fresh = _app(monkeypatch, tmp_path, supplied)
+    assert not fresh.exception
+    assert fresh.session_state["entry_stage_present"]
+    assert not any("512 MiB" in node.value for node in fresh.warning)
+
+
+def test_retirement_never_deletes_a_record_published_after_its_read(monkeypatch, tmp_path):
+    """Codex P2 on #1364: another tab's newer record, written between the
+    retirement's read and its delete, must survive."""
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(pending, "enabled", lambda token: True)
+    stage = pending.stage_directory(TOKEN)
+    source = stage / "source.docx"
+    source.write_bytes(b"old")
+    pending.record_staged(TOKEN, digest="a" * 64, filename="old.docx", source=source)
+
+    original_read = pending.read_pending
+    published = []
+
+    def racing_read(token):
+        record = original_read(token)
+        if not published:
+            import threading
+            # The other tab tries to publish while the retirement holds the
+            # lock; it can only finish after the retirement completes.
+            writer = threading.Thread(target=pending.record_rejected, args=(token,),
+                kwargs=dict(digest="b" * 64, filename="new.docx", notice="Synthetic rejection."))
+            writer.start()
+            writer.join(timeout=0.3)
+            published.append(writer)
+        return record
+
+    monkeypatch.setattr(pending, "read_pending", racing_read)
+    pending.retire_committed(TOKEN, "a" * 64)
+    published[0].join(timeout=5)
+    monkeypatch.setattr(pending, "read_pending", original_read)
+    record = pending.read_pending(TOKEN)
+    assert record is not None and record["digest"] == "b" * 64

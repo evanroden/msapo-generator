@@ -262,8 +262,18 @@ def render_first_upload(field, contracts, browser_token=""):
                 st.button("Retry report analysis", key="report_entry_retry")
             return upload, None, ()
     else:
-        st.session_state.pop("report_entry_failed_digest", None)
+        rejected = st.session_state.pop("report_entry_failed_digest", None)
         st.session_state.pop("report_entry_failed_notice", None)
+        if rejected and token:
+            # Choosing the retained report again replaces the durable
+            # rejection too, so a fresh session recovers this review, not
+            # the rejected file, and a later import can retire the record.
+            filename = getattr(upload, "name", "Uploaded Word report")
+            st.session_state[ENTRY_FILENAME] = filename
+            try:
+                pending.record_staged(token, digest=digest, filename=filename, source=prior[1])
+            except ValueError:
+                pass  # A session-only stage has no durable record to point at.
     if prior is None or prior[2].sha256 != digest:
         return upload, None, ()
     contracts = inferred_contracts(prior[2], contracts)
