@@ -36,6 +36,8 @@ from app.monthly_report_sections import (
 from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS, design_profile, item_findings
 
 
+_CALM = "\x00calm:"  # marks a progress line shown quietly instead of as a notice
+
 def _cover_action_key(prefix):
     """Retire only the cover radio when an explicit template action replaces it."""
     epoch = st.session_state.get(prefix + "_cover_action_epoch", "")
@@ -1942,13 +1944,16 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
         except (ValueError, OSError, RenderBusy) as exc:
             decisions.clear()
             st.session_state[incarnation_key] = uuid4().hex
-            st.error(str(exc))
+            if isinstance(exc, RenderBusy):
+                st.caption("Preparing the page comparison. Your report and upload are unchanged.")
+            else:
+                st.error(str(exc))
             if isinstance(exc, RenderBusy):
                 st.button("Retry report page comparison",
                           key=p + "_retry_page_comparison_" + review_scope,
                           on_click=st.session_state.__setitem__,
                           args=(prefix + "_comparison_retry", review_scope))
-                todo.append("Report page comparison is waiting for capacity. Your report and upload are unchanged.")
+                todo.append(_CALM + "Report page comparison is waiting for capacity. Your report and upload are unchanged.")
                 from app.monthly_report_busy_ui import auto_retry_when_free
                 auto_retry_when_free(prefix + "_comparison_retry", review_scope)
             else:
@@ -1957,7 +1962,10 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             from app.monthly_report_busy_ui import clear_auto_retry
             clear_auto_retry(prefix + "_comparison_retry")
     for message in todo:
-        st.info(message)
+        if message.startswith(_CALM):
+            st.caption(message[len(_CALM):])
+        else:
+            st.info(message)
     if not todo:
         st.success("Your sites and sections are ready. Continue to add this month’s files and finish the report.")
     st.caption("Saving remembers this design and its site information for next month. Saved content is shared in this public internal-testing app. Your entered name records the change; it is not a login.")
