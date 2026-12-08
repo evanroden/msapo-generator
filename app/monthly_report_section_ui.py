@@ -1315,6 +1315,14 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
         st.info("The starting report does not clearly name its sites. Confirm them once so another site's contacts and work are not copied into this report.")
         from app.monthly_report_start_import import source_sites
         inferred_source = {site.key for site in source_sites(inspection, known_sites.values())}
+        target_keys = [site.key for site in candidate.facilities if site.key in known_sites]
+        if target_keys:
+            def _same_sites_as_report(keys=tuple(target_keys)):
+                for site_key in keys:
+                    st.session_state[field(p + "_source_site_" + site_key, True)] = True
+            st.button("These are the same sites as this report", key=p + "_source_same_sites",
+                      on_click=_same_sites_as_report,
+                      help="One tap selects this report's own sites. Change the boxes if the starting report covered other sites.")
         source_keys = [
             site.key for site in known_sites.values()
             if st.checkbox(site.title, key=field(p + "_source_site_" + site.key,
