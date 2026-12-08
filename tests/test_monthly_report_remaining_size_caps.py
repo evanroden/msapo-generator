@@ -12,11 +12,16 @@ import pytest
     ],
 )
 def test_cap_default_and_env_override(monkeypatch, module, attr, env, default_mb):
+    # No module reloads: reload replaces class objects in the module dict and
+    # breaks exception identity for test modules imported earlier in the same
+    # process. The caps are limit_bytes(...) calls; exercise the helper and
+    # check the module constant is wired to it.
+    from app.monthly_report_size_limits import limit_bytes
     monkeypatch.delenv(env, raising=False)
-    assert getattr(importlib.reload(importlib.import_module(module)), attr) == default_mb * 1024 * 1024
+    assert getattr(importlib.import_module(module), attr) == limit_bytes(env, default_mb)
+    assert limit_bytes(env, default_mb) == default_mb * 1024 * 1024
     monkeypatch.setenv(env, "200")
-    assert getattr(importlib.reload(importlib.import_module(module)), attr) == 200 * 1024 * 1024
+    assert limit_bytes(env, default_mb) == 200 * 1024 * 1024
     monkeypatch.setenv(env, "junk")
-    assert getattr(importlib.reload(importlib.import_module(module)), attr) == default_mb * 1024 * 1024
+    assert limit_bytes(env, default_mb) == default_mb * 1024 * 1024
     monkeypatch.delenv(env, raising=False)
-    importlib.reload(importlib.import_module(module))

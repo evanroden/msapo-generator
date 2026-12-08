@@ -61,11 +61,12 @@ def test_existing_site_edits_preserve_contract_contacts_until_explicitly_changed
 
 
 def test_contract_only_save_can_preserve_contacts_and_cannot_clear_last_record():
-    save(contract_contacts=(LEAD,))
-    assert save(revision=1).contract_contacts == (LEAD,)
+    first = save(contract_contacts=(LEAD,))
+    # A restating save preserves the contacts without a new revision (#288).
+    assert save(revision=1) == first
     with pytest.raises(ValueError, match="at least one"):
-        save(revision=2, contract_contacts=())
-    assert directory.load_directory(CONTRACT).revision == 2
+        save(revision=1, contract_contacts=())
+    assert directory.load_directory(CONTRACT) == first
     assert directory.load_directory(CONTRACT).contract_contacts == (LEAD,)
 
 

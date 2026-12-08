@@ -2,13 +2,14 @@
 caps raised/configurable with compress-and-use for JSON, preview
 downsample instead of refusal, coverage counts compressed files.
 """
-import json
+import importlib
 import os
-import random
 import subprocess
 import sys
-from io import BytesIO
 from pathlib import Path
+import json
+import random
+from io import BytesIO
 
 import pymupdf as fitz
 import pytest
@@ -125,7 +126,35 @@ def test_json_decompression_is_bounded(data_dir, monkeypatch):
         library._read_with_bytes(path)
 
 
-def test_json_and_docx_caps_are_env_configurable():
+def test_json_and_docx_caps_are_env_configurable(monkeypatch):
+    # No module reloads here: importlib.reload replaces LibraryError in the
+    # library module dict, which silently breaks pytest.raises(LibraryError)
+    # in every test module imported earlier in the same process. The caps
+    # are limit_bytes(...) calls, so exercise that helper directly and check
+    # the module constants are wired to it.
+    from app.monthly_report_size_limits import limit_bytes
+    error_before = library.LibraryError
+    monkeypatch.setenv("MSAPO_MAX_JSON_MB", "32")
+    monkeypatch.setenv("MSAPO_MAX_DOCX_MB", "300")
+    monkeypatch.setenv("MSAPO_MAX_DOCX_EXPANDED_MB", "600")
+    monkeypatch.setenv("MSAPO_MAX_DOCX_MEMBER_MB", "150")
+    assert limit_bytes("MSAPO_MAX_JSON_MB", 16) == 32 * 1024 * 1024
+    assert limit_bytes("MSAPO_MAX_DOCX_MB", 256) == 300 * 1024 * 1024
+    assert limit_bytes("MSAPO_MAX_DOCX_EXPANDED_MB", 512) == 600 * 1024 * 1024
+    assert limit_bytes("MSAPO_MAX_DOCX_MEMBER_MB", 128) == 150 * 1024 * 1024
+    monkeypatch.delenv("MSAPO_MAX_JSON_MB")
+    monkeypatch.delenv("MSAPO_MAX_DOCX_MB")
+    monkeypatch.delenv("MSAPO_MAX_DOCX_EXPANDED_MB")
+    monkeypatch.delenv("MSAPO_MAX_DOCX_MEMBER_MB")
+    imp = importlib.import_module("app.monthly_report_import")
+    assert library.MAX_JSON_BYTES == limit_bytes("MSAPO_MAX_JSON_MB", 16)
+    assert imp.MAX_DOCX_BYTES == limit_bytes("MSAPO_MAX_DOCX_MB", 256)
+    assert imp.MAX_EXPANDED_BYTES == limit_bytes("MSAPO_MAX_DOCX_EXPANDED_MB", 512)
+    assert imp.MAX_MEMBER_BYTES == limit_bytes("MSAPO_MAX_DOCX_MEMBER_MB", 128)
+    assert library.LibraryError is error_before
+
+
+def test_json_and_docx_caps_are_env_configurable_on_fresh_import():
     # Reloading these shared modules in the pytest process replaces exception
     # classes already imported by other tests. Check fresh imports separately.
     environment = dict(os.environ)
@@ -147,6 +176,7 @@ assert imp.MAX_MEMBER_BYTES == 150 * 1024 * 1024
         env=environment, capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
 
 
 def test_docx_defaults_raised():

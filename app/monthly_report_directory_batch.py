@@ -556,6 +556,10 @@ def prepare_workbook(workbook, *, contract_aliases=None, site_aliases=None):
         contacts, contact_conflicts, contact_changes = _merge_contacts(old_contacts, tuple(item["contacts"]),
                                                                        contract + " (contract-wide)")
         conflicts.extend((*site_conflicts, *contact_conflicts))
+        # The merged result is what would be saved: one named person whose
+        # rows disagree (even across different roles) needs review first.
+        conflicts.extend(c for c in directory.contact_identity_conflicts(sites, contacts)
+                         if c not in conflicts)
         changed = sites != old_sites or contacts != old_contacts
         entries.append(ContractPlan(contract, current.revision if current else 0, sites, contacts, tuple(item["sheets"]),
                        tuple(conflicts), changed, current is not None, len(item["sites"]),
@@ -619,6 +623,10 @@ def _save_selected_entries(plan, raw, actor, selected, create, accept):
                 unchanged.append(entry.contract)
                 continue
             sites, contacts = _apply_changes(entry, accepted)
+            identity = directory.contact_identity_conflicts(sites, contacts)
+            if identity:
+                blocked.append((entry.contract, " ".join(identity)))
+                continue
             result = directory.save_directory(entry.contract, sites, contract_contacts=contacts,
                 expected_revision=entry.expected_revision, actor=actor, confirmed=True, raw=raw,
                 source_sha256=plan.workbook_sha256, source_sheet=entry.source_sheets[0], action="workbook-import")
