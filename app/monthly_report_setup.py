@@ -23,7 +23,13 @@ PERIOD_REVIEW_BLOCKS = frozenset({"utility_analysis", "mbcx_status", "equipment_
 # subcontractor and chemical reports, quotes and measurement/MBCx data belong
 # to the starting report's month and start fresh, even if selected. Standing
 # (Type 2/3) blocks keep their defaults.
-MONTHLY_CARRYOVER_BLOCKS = MONTHLY_BLOCKS | PERIOD_REVIEW_BLOCKS | {"proposals"}
+# Pending & Declined Proposals and Accounts Receivable now carry forward from the starting
+# report like other standing sections; managers trim them with the section's Clear buttons.
+STANDING_CARRY_IMPORT = frozenset({"proposals", "accounts_receivable", "accounts_receivable_notes"})
+MONTHLY_CARRYOVER_BLOCKS = (MONTHLY_BLOCKS | PERIOD_REVIEW_BLOCKS) - STANDING_CARRY_IMPORT
+# Pictures, drawings and priced content in those sections are still never carried and never
+# asked about (priced artwork must not enter): the old, wider "monthly" set applies to them.
+MONTHLY_PICTURE_BLOCKS = MONTHLY_BLOCKS | PERIOD_REVIEW_BLOCKS | {"proposals"}
 DECISIONS = ("Needs review", "Keep in report", "Save for reference", "Exclude from this draft")
 
 
