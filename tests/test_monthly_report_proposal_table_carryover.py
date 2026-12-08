@@ -119,7 +119,7 @@ def imported_proposals(tmp_path):
     # The September draft below carries the table as reviewed monthly work
     # (price column stripped), which is how proposal rows enter a report.
     mapped, _ = build_starting_import(path, inspection, plans.values())
-    assert not any(b.key == "proposals" for b in mapped.blocks)
+    assert not any("$" in str(c) for b in mapped.blocks if b.key == "proposals" for tb in b.extra_tables for r in tb.rows for c in r)  # carried, price column stripped
     from app.monthly_report_import import MappedImport
     from app.monthly_report_sections import table_without_prices
     item = next(i for i in inspection.items if i.kind == "table")
