@@ -569,17 +569,6 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
     follow_ups = seed_followups(draft)
     if fresh_proposals:
         follow_ups = tuple(item for item in follow_ups if item.category != "proposal" or not item.included)
-    if not fresh_proposals:
-        # Carried proposals move silently. Their decision confirmation is bound
-        # to the month, so re-bind it to the new month instead of asking again.
-        # Only a decision already confirmed this month is re-bound; an
-        # unconfirmed or re-import-changed row keeps its decision check.
-        from app.monthly_report_followups import confirmation
-        follow_ups = tuple(
-            replace(item, reviewed_fingerprint=confirmation(item, period))
-            if (item.category == "proposal" and item.included
-                and item.reviewed_fingerprint == confirmation(item, draft.period)) else item
-            for item in follow_ups)
     carried_keys = {"equipment_issues", "proposals"}
     from app.monthly_report_training import new_month_training
     from app.monthly_report_subcontractor_standing import rollover_subcontractor_block
