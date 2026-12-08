@@ -155,9 +155,7 @@ def _set_action(key, action):
 
 
 def _picture_help(*, cover_photo=False):
-    return ("PNG, JPEG, HEIC, HEIF or WebP, up to "
-            + byte_limit_label(image_byte_limit(cover_photo=cover_photo))
-            + ". Single image, at most 40 million pixels. Your current artwork stays until you use the replacement.")
+    return "PNG, JPEG, HEIC, HEIF or WebP. Your current artwork stays until you use the replacement."
 
 
 def _picture_error(exc):
