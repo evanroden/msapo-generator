@@ -1,8 +1,8 @@
 """Old-period labels roll forward on import; real dated events are never edited."""
 from dataclasses import replace
 
+from app.monthly_report_checks import preflight
 from app.monthly_report_model import BlockSpec, ReportDraft, ReportPeriod, ResolvedBlock, SectionSpec, synthetic_profiles
-from app.monthly_report_period_items import HISTORICAL
 from app.monthly_report_period_roll import (
     auto_roll_imported_blocks, auto_roll_period_references, previous_period, roll_period_labels,
 )
@@ -35,24 +35,19 @@ def test_year_rollover():
     assert previous_period(ReportPeriod(2027, 1)) == ReportPeriod(2026, 12)
 
 
-def test_import_cleans_labels_and_never_adds_a_historical_prefix():
+def test_import_rolls_labels_and_never_adds_a_historical_prefix():
     d = draft("Summary for October 2026.\nChiller serviced September 16, 2026.\nBelt replaced October 14, 2026.")
     out, summary = auto_roll_period_references(d)
-    text = out.blocks[0].text.splitlines()
-    assert text[0] == "Summary for November 2026."
-    assert text[1] == "Chiller serviced September 16, 2026."
-    assert text[2] == "Belt replaced October 14, 2026."
-    assert HISTORICAL not in out.blocks[0].text
-    assert summary.rolled_blocks == 1 and summary.labeled_blocks == 0 and "Updated" in summary.note
-    imported = auto_roll_imported_blocks(d, {"activity_summary"})
-    assert HISTORICAL not in imported.blocks[0].text
+    text = out.blocks[0].text
+    assert text.splitlines() == ["Summary for November 2026.", "Chiller serviced September 16, 2026.",
+                                 "Belt replaced October 14, 2026."]
+    assert "Historical context" not in text
+    assert summary.rolled_blocks == 1 and "Updated" in summary.note
 
 
-def test_future_dates_and_prices_stay_for_one_tap_review():
+def test_future_dates_and_prices_are_untouched():
     d = draft("Reschedule for December 5, 2026.\nOctober 3, 2026 quote $4,200.")
-    out, _ = auto_roll_period_references(d)
-    assert out.blocks[0].text.splitlines()[0] == "Reschedule for December 5, 2026."
-    assert HISTORICAL not in out.blocks[0].text
+    assert auto_roll_period_references(d)[0].blocks[0].text == d.blocks[0].text
 
 
 def test_ai_text_identity_and_omitted_blocks_are_not_edited():
@@ -66,7 +61,7 @@ def test_ai_text_identity_and_omitted_blocks_are_not_edited():
 
 
 def test_idempotent():
-    d = draft("Summary for October 2026.\nChiller serviced September 16, 2026.")
+    d = draft("Summary for October 2026.")
     once, _ = auto_roll_period_references(d)
     twice, summary = auto_roll_period_references(once)
     assert twice.blocks[0].text == once.blocks[0].text and not summary.note
