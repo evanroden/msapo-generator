@@ -1315,6 +1315,14 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
         st.info("The starting report does not clearly name its sites. Confirm them once so another site's contacts and work are not copied into this report.")
         from app.monthly_report_start_import import source_sites
         inferred_source = {site.key for site in source_sites(inspection, known_sites.values())}
+        target_keys = [site.key for site in candidate.facilities if site.key in known_sites]
+        if target_keys:
+            def _same_sites_as_report(keys=tuple(target_keys)):
+                for site_key in keys:
+                    st.session_state[field(p + "_source_site_" + site_key, True)] = True
+            st.button("These are the same sites as this report", key=p + "_source_same_sites",
+                      on_click=_same_sites_as_report,
+                      help="One tap selects this report's own sites. Change the boxes if the starting report covered other sites.")
         source_keys = [
             site.key for site in known_sites.values()
             if st.checkbox(site.title, key=field(p + "_source_site_" + site.key,
@@ -1661,6 +1669,9 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             if not plans[section.key].get("approved") or plans[section.key].get("questions"):
                 for message in seed[section.key]["questions"]:
                     st.caption(section.title + ": " + message)
+            # Quiet "done for you" notes: the choice is already made.
+            for note in plans[section.key].get("auto_notes", ()):
+                st.caption(section.title + ": " + note)
             _section_card(section, path, inspection, period, p, field, plans,
                           index == 0 or section.key == first_open,
                           cover_photo_ids=cover_photo_ids if section.key == "cover" else (),
@@ -1938,8 +1949,13 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                           on_click=st.session_state.__setitem__,
                           args=(prefix + "_comparison_retry", review_scope))
                 todo.append("Report page comparison is waiting for capacity. Your report and upload are unchanged.")
+                from app.monthly_report_busy_ui import auto_retry_when_free
+                auto_retry_when_free(prefix + "_comparison_retry", review_scope)
             else:
                 todo.append("Resolve the existing report conflict before continuing; your report and upload are unchanged.")
+        else:
+            from app.monthly_report_busy_ui import clear_auto_retry
+            clear_auto_retry(prefix + "_comparison_retry")
     for message in todo:
         st.info(message)
     if not todo:
@@ -1974,6 +1990,10 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     previous = _without_cover(previous)
                 draft = merge_starting_drafts(base, draft, previous, verified=verified,
                                               cover_choice_explicit=cover_explicit)
+                # Old month wording that came in with the starting report is
+                # fixed here instead of becoming a warning at export.
+                from app.monthly_report_period_roll import auto_roll_imported_blocks
+                draft = auto_roll_imported_blocks(draft, {b.key for b in source_draft.blocks})
                 # Existing reviewed logos belong to the selected sites/contract.
                 # A starting report must not replace them with older artwork.
                 assets = dict((*working_assets, *mapped.assets))

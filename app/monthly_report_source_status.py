@@ -197,10 +197,17 @@ def source_manager_status(draft, contents, *, unavailable=(), pending=False):
                 or source.scope_review and (reviewed_scope(source, draft.profile) is None
                                            or not included_scope_valid(draft, source))):
             return result("Check the source facility.")
-        if ((not selected and not reading.accepted) or len(selected) != len(set(selected))
+        exclusions = dict(source.client_page_exclusions)
+        # An unselected file whose every page carries a current leave-out
+        # decision (and no attached image) is fully decided, not awaiting
+        # a page selection; the per-page loop below verifies each decision.
+        all_left_out = bool(numbers) and all(
+            exclusions.get(number) == page_fingerprint(source, number)
+            and not owners.get((source.id, number)) for number in numbers)
+        if ((not selected and not reading.accepted and not all_left_out)
+                or len(selected) != len(set(selected))
                 or any(type(number) is not int or not 1 <= number <= len(source.page_texts) for number in selected)):
             return result("Review which pages belong in the report.")
-        exclusions = dict(source.client_page_exclusions)
         for number in numbers:
             if number in selected:
                 destination, reason = attached_page(source, number)

@@ -39,8 +39,9 @@ def test_two_divider_pictures_only_one_defaults(tmp_path):
     pictures, plan = divider_plan(tmp_path, 2)
     assert len(pictures) == 2
     onto_divider = [i for i in plan["selected"] if plan["destinations"].get(i) == "divider_activity"]
-    assert len(onto_divider) <= 1
-    assert not plan["approved"]
+    assert len(onto_divider) == 1
+    assert plan["approved"] and not plan["questions"]
+    assert plan["auto_notes"]
 
 
 def test_one_divider_picture_still_defaults(tmp_path):

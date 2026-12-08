@@ -273,11 +273,20 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
             if type(block.photos_per_page) is not int or not 1 <= block.photos_per_page <= 6:
                 checks.append(ReportCheck("photo_layout", "Choose between 1 and 6 photos per page.", True, block.key))
             from app.monthly_report_correction_targets import picture_target
-            from app.monthly_report_asset_review import pending_asset_indexes
+            from app.monthly_report_asset_review import deferred_picture_names, pending_asset_indexes
             pending_pictures = pending_asset_indexes(block, draft.sources)
             if pending_pictures:
-                count = len(pending_pictures)
-                checks.append(ReportCheck("client_pages", f"Check {count} new or changed picture{'s' if count != 1 else ''} in {block.key.replace('_', ' ')} for relevance and visible pricing before including them.", True, block.key,
+                deferred_names = deferred_picture_names(block, draft.sources)
+                ordinary = len(pending_pictures) - len(deferred_names)
+                parts = []
+                if ordinary:
+                    parts.append(f"Check {ordinary} new or changed picture{'s' if ordinary != 1 else ''} in {block.key.replace('_', ' ')} for relevance and visible pricing before including them.")
+                if deferred_names:
+                    shown = '; '.join(deferred_names[:3])
+                    if len(deferred_names) > 3:
+                        shown += f'; and {len(deferred_names) - 3} more'
+                    parts.append(f"{shown} left for correction; resolve in the Correction controls in the picture review — approve, replace, or remove — before generating.")
+                checks.append(ReportCheck("client_pages", ' '.join(parts), True, block.key,
                     tuple(picture_target(draft, block, n) for n in pending_pictures)))
             if block.asset_hashes:
                 from app.monthly_report_asset_review import asset_context

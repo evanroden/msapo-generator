@@ -1,5 +1,6 @@
 """Recoverable admission feedback without accepting an unverified source."""
 from functools import wraps
+from time import monotonic
 
 import streamlit as st
 
@@ -28,3 +29,33 @@ def recover_render_busy(function):
         except RenderBusy:
             show_busy_retry()
     return recover
+
+
+AUTO_RETRY_AFTER_SECONDS = 3.0
+AUTO_RETRY_LIMIT = 20
+
+
+@st.fragment(run_every=1)
+def auto_retry_when_free(retry_key, scope):
+    """Retry a capacity-limited review on its own, a bounded number of times.
+
+    The review keeps its choices; only the wait for a free work slot repeats.
+    After the limit the manual Retry button remains.
+    """
+    state = st.session_state
+    started = state.setdefault(retry_key + "_wait_since", monotonic())
+    tries = state.get(retry_key + "_wait_tries", 0)
+    if tries >= AUTO_RETRY_LIMIT:
+        st.caption("Still waiting for capacity. Use Retry when you are ready.")
+        return
+    if monotonic() - started < AUTO_RETRY_AFTER_SECONDS * (tries + 1):
+        st.caption("Waiting for capacity. This retries automatically.")
+        return
+    state[retry_key + "_wait_tries"] = tries + 1
+    state[retry_key] = scope
+    st.rerun()
+
+
+def clear_auto_retry(retry_key):
+    for suffix in ("_wait_since", "_wait_tries"):
+        st.session_state.pop(retry_key + suffix, None)

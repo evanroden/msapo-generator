@@ -73,6 +73,11 @@ def _queue(key, expected, tokens, active, fields, action="edit", target=None, *,
     if action == "edit" and cancelled and (expected, tokens, active) == (
             cancelled["expected"], cancelled["tokens"], cancelled["active"]):
         return  # A late blur echo must not resurrect a cancelled edit session.
+    scope = record.get("field_scope")
+    if scope and fields and not all(
+            fkey.startswith(key + "_" + active + "_" + scope + "_field_")
+            for fkey, *_ in fields):
+        return  # A retired editor session's widgets cannot act on this one.
     if action == "cancel":
         # Discard every change since this editor opened, including autosaves
         # already committed by the parent: the pending result is the exact
@@ -181,6 +186,11 @@ def _queue(key, expected, tokens, active, fields, action="edit", target=None, *,
     if action in {"open", "add"} and active is not None:
         record["edit_snapshot"] = {"rows": tuple(rows), "tokens": tuple(identities)}
         record.pop("cancelled", None)
+        # Fresh widget keys for this editor session, as contact editors do:
+        # a cancelled or closed session's text can linger in mirrored widget
+        # state under stable keys and would otherwise resurface on reopen
+        # instead of the draft row's current values.
+        record["field_scope"] = uuid4().hex
     elif action == "close":
         record.pop("edit_snapshot", None)
     elif action == "remove":
@@ -434,6 +444,8 @@ def _edit_table(columns, rows, types, key, noun, add_label, field, *, onsite=Fal
     tokens = record.setdefault("tokens", tuple(uuid4().hex for _ in rows))
     active = record.get("active")
     draft_token = record.get("draft_token")
+    if active:
+        record.setdefault("field_scope", uuid4().hex)
     st.session_state[key] = record
 
     queue = partial(_queue, preserve_empty=onsite, group=group)
@@ -461,7 +473,7 @@ def _edit_table(columns, rows, types, key, noun, add_label, field, *, onsite=Fal
         record["input_kinds"] = input_kinds
         st.session_state[key] = record
     kinds = input_kinds.get(active, ())
-    fields = tuple((key + "_" + active + "_field_" + str(index),
+    fields = tuple((key + "_" + active + "_" + record["field_scope"] + "_field_" + str(index),
                     active_values[index] if index < len(active_values) else "",
                     kinds[index],
                     _field_default(active_values[index] if index < len(active_values) else "",

@@ -282,10 +282,10 @@ def merge_blocks(existing: ResolvedBlock | None, incoming: ResolvedBlock) -> Res
         reviewed_captions = reviewed.asset_captions + ("",) * (len(reviewed.asset_hashes) - len(reviewed.asset_captions))
         if (reviewed.client_reviewed_fingerprint == reviewed.fingerprint
                 and not pending_asset_indexes(merged)
-                and replace(merged, client_asset_reviews=(), asset_provenance=(), asset_instances=())
+                and replace(merged, client_asset_reviews=(), client_asset_deferrals=(), asset_provenance=(), asset_instances=())
                 == replace(reviewed, source=merged.source, asset_captions=reviewed_captions,
                            reviewed_fingerprint="", client_reviewed_fingerprint="",
-                           client_asset_reviews=(), asset_provenance=(), asset_instances=())):
+                           client_asset_reviews=(), client_asset_deferrals=(), asset_provenance=(), asset_instances=())):
             merged = replace(merged, client_reviewed_fingerprint=merged.fingerprint)
             break
     return merged

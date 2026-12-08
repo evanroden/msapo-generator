@@ -36,7 +36,9 @@ def test_nonfinite_source_opens_as_literal_text_and_survives_close_reopen_and_co
     assert not app.exception and app.session_state["block"] == original
     button(app, "Edit proposal").click().run()
     assert field(app, "Hours").value == value
-    assert field(app, "Hours").proto.id == identity
+    # Fresh field keys per editor session; the reopened editor still exposes
+    # the exact source text in a text editor, never a numeric default.
+    identity = field(app, "Hours").proto.id
     field(app, "Hours").set_value("3.25").run()
     # It remains the same text editor while the previously unknown cell is open.
     assert field(app, "Hours").proto.id == identity
