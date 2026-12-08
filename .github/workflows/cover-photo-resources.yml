@@ -295,7 +295,7 @@ jobs:
         run: |
           docker inspect msapo-starting-85mib > test-artifacts/capped-starting/receipt/container.json 2>/dev/null || true
           docker logs msapo-starting-85mib > test-artifacts/capped-starting/receipt/service.log 2>&1 || true
-          cp test-artifacts/capped-starting/data/import-phases.jsonl test-artifacts/capped-starting/receipt/ 2>/dev/null || true
+          sudo cp test-artifacts/capped-starting/data/import-phases.jsonl test-artifacts/capped-starting/receipt/ 2>/dev/null || true
           sudo chown -R "$(id -u):$(id -g)" test-artifacts/capped-starting/receipt || true
       - uses: actions/upload-artifact@v4
         if: always()
