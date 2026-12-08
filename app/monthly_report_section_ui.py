@@ -1084,9 +1084,24 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                                               **starting_upload_options())
                     if optional_import:
                         _open_saved_original()
+    digest = None
+    if upload is not None:
+        from app.monthly_report_entry_upload import _SelectedUploadChanged, _upload_digest
+        try:
+            # The browser already holds the upload. Hash it in bounded chunks
+            # instead of asking Streamlit for another whole-file byte string.
+            digest = _upload_digest(upload)
+        except (ValueError, OSError) as exc:
+            if not entry_active:
+                from app.monthly_report_starting_errors import starting_docx_failure_notice
+                name = Path(str(getattr(upload, "name", "")).replace("\\", "/")).name or "selected report"
+                st.warning(f"Could not read {name}. {starting_docx_failure_notice(exc)}")
+                st.button("Retry report analysis", key=prefix + "_retry_analysis")
+            # A failed selection cannot expose the previous staged review as
+            # though it came from this upload. Its saved bytes stay untouched.
+            return True
     if (entry_active and upload is not None
-            and st.session_state.get("report_entry_failed_digest") ==
-            hashlib.sha256(upload.getvalue()).hexdigest()):
+            and st.session_state.get("report_entry_failed_digest") == digest):
         # The first uploader has already reported its vetted parser failure.
         # Do not read the same bad source again or allow an old staged review
         # to masquerade as the file currently selected.
@@ -1097,7 +1112,6 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
     # intact and presents one explicit Retry, not repeated heavy parsing.
     if upload is not None:
         st.session_state.pop(uploader_changed_key, None)
-        digest = hashlib.sha256(upload.getvalue()).hexdigest()
         staged = st.session_state.get(prefix + "_stage")
         loaded_hash = staged[2].sha256 if staged else ""
         committed_hash = st.session_state.get(prefix + "_committed_upload_digest", "")
@@ -1113,13 +1127,26 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             try:
                 with st.spinner("Stage 1 of 2 · Validating the Word file and reading sections…"):
                     incoming = _stage(upload)
+                    if incoming[2].sha256 != digest:
+                        changed_digest = incoming[2].sha256
+                        try:
+                            incoming[0].cleanup()
+                        except OSError:
+                            st.session_state[prefix + "_removed_cleanup_warning"] = True
+                        raise _SelectedUploadChanged(changed_digest)
             except (ValueError, OSError) as exc:
                 # Retain only a vetted reason; parser strings can contain
                 # private source fragments or paths. Neutral reruns preserve
                 # this diagnosis until an explicit retry or different source.
                 from app.monthly_report_starting_errors import starting_docx_failure_notice
+                if isinstance(exc, _SelectedUploadChanged):
+                    digest = exc.args[0]
+                    notice = ("The selected report changed while it was being read. Choose it again and retry; "
+                              "your previous review is unchanged.")
+                else:
+                    notice = starting_docx_failure_notice(exc)
                 st.session_state[prefix + "_failed_digest"] = digest
-                st.session_state[prefix + "_failed_notice"] = starting_docx_failure_notice(exc)
+                st.session_state[prefix + "_failed_notice"] = notice
             else:
                 previous = st.session_state.get(prefix + "_stage")
                 st.session_state[prefix + "_stage"] = incoming
