@@ -1,7 +1,6 @@
 """Old-period labels roll forward on import; real dated events are never edited."""
 from dataclasses import replace
 
-from app.monthly_report_checks import preflight
 from app.monthly_report_model import BlockSpec, ReportDraft, ReportPeriod, ResolvedBlock, SectionSpec, synthetic_profiles
 from app.monthly_report_period_items import HISTORICAL
 from app.monthly_report_period_roll import (
@@ -36,23 +35,24 @@ def test_year_rollover():
     assert previous_period(ReportPeriod(2027, 1)) == ReportPeriod(2026, 12)
 
 
-def test_import_cleans_labels_and_labels_older_history_but_keeps_events_visible():
+def test_import_cleans_labels_and_never_adds_a_historical_prefix():
     d = draft("Summary for October 2026.\nChiller serviced September 16, 2026.\nBelt replaced October 14, 2026.")
-    assert any(c.code == "period" for c in preflight(d))
     out, summary = auto_roll_period_references(d)
     text = out.blocks[0].text.splitlines()
     assert text[0] == "Summary for November 2026."
-    assert text[1] == HISTORICAL + "Chiller serviced September 16, 2026."
-    assert text[2] == HISTORICAL + "Belt replaced October 14, 2026."
-    assert not any(c.code == "period" for c in preflight(out))
-    assert summary.rolled_blocks == 1 and summary.labeled_blocks == 1 and "Updated" in summary.note
+    assert text[1] == "Chiller serviced September 16, 2026."
+    assert text[2] == "Belt replaced October 14, 2026."
+    assert HISTORICAL not in out.blocks[0].text
+    assert summary.rolled_blocks == 1 and summary.labeled_blocks == 0 and "Updated" in summary.note
+    imported = auto_roll_imported_blocks(d, {"activity_summary"})
+    assert HISTORICAL not in imported.blocks[0].text
 
 
 def test_future_dates_and_prices_stay_for_one_tap_review():
     d = draft("Reschedule for December 5, 2026.\nOctober 3, 2026 quote $4,200.")
     out, _ = auto_roll_period_references(d)
     assert out.blocks[0].text.splitlines()[0] == "Reschedule for December 5, 2026."
-    assert not out.blocks[0].text.splitlines()[1].startswith(HISTORICAL)
+    assert HISTORICAL not in out.blocks[0].text
 
 
 def test_ai_text_identity_and_omitted_blocks_are_not_edited():
