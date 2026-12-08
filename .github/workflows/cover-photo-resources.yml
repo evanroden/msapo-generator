@@ -289,6 +289,7 @@ jobs:
           test "$(docker inspect --format='{{.State.OOMKilled}}' msapo-starting-85mib)" = false
           docker exec msapo-starting-85mib cat /sys/fs/cgroup/memory.peak | tee test-artifacts/capped-starting/receipt/memory-peak-bytes.txt
           docker exec msapo-starting-85mib cat /sys/fs/cgroup/memory.events | tee test-artifacts/capped-starting/receipt/memory-events.txt
+          python scripts/qa_85_memory_budget.py test-artifacts/capped-starting/receipt/memory-peak-bytes.txt
       - name: Preserve synthetic diagnostics
         if: always()
         run: |

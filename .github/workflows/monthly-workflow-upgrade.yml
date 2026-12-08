@@ -82,9 +82,9 @@ jobs:
       matrix:
         include:
           - lane: contact
-            commit: c4a28fe7c00514ab0a6d72dbae040c0482229b3c
+            commit: 757c6ff0974a4dba79073b2c789345eacb2afc77
           - lane: upload
-            commit: 48886c93803f09bc3b010e9648face8ba4353ed7
+            commit: 664e91e273d80798ec8d273b93f442b856cf9a61
     env:
       FONTCONFIG_FILE: ${{ github.workspace }}/runtime/fonts.conf
       ANTHROPIC_API_KEY: test-key-not-used
