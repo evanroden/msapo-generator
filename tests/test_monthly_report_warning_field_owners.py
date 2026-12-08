@@ -71,20 +71,21 @@ def test_stale_revisions_or_different_owner_do_not_reuse_marker():
     assert len({_marker_target(first), _marker_target(newer), _marker_target(sibling)}) == 3
 
 
-def test_explicit_report_only_action_preserves_omission_and_does_not_auto_approve(monkeypatch):
+def test_pending_library_replacement_resolves_to_report_only_without_a_click(monkeypatch):
     block = ResolvedBlock("work_orders", "Omit", text="Retained original",
                           pending_library_save=True, rows=(("A", "B"),))
     spec = SimpleNamespace(allowed_sources=("Omit", "This month", "Replace once"))
-    no_click = _capture(monkeypatch, correction)
-    assert correction.render_inline_block_repairs(spec, block, "sample") == block
-    assert len(no_click["buttons"]) == 1
-    clicked = _capture(monkeypatch, correction, pressed=True)
+    seen = _capture(monkeypatch, correction)
     result = correction.render_inline_block_repairs(spec, block, "sample")
-    assert result.source == "Omit"
-    assert result.pending_library_save is False
+    assert not seen["buttons"]
+    assert result.source == "Omit" and result.pending_library_save is False
     assert result.text == block.text and result.rows == block.rows
     assert result.reviewed_fingerprint == block.reviewed_fingerprint
-    assert clicked["buttons"][0][1]["key"].endswith(block.fingerprint)
+    assert any("shared library was not changed" in c for c in seen["captions"])
+    live = replace(block, source="Replace and save to library")
+    spec2 = SimpleNamespace(allowed_sources=("Replace once", "Replace and save to library"))
+    resolved = correction.render_inline_block_repairs(spec2, live, "sample")
+    assert resolved.source == "Replace once" and not resolved.pending_library_save
 
 
 def test_source_choice_and_photo_density_require_explicit_click(monkeypatch):

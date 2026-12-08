@@ -218,7 +218,7 @@ def test_equal_text_is_not_acknowledgment_of_an_unrelated_block_revision():
     text = "A manual edit shared by both candidate versions."
     app = _interrupted_edit(text)
     newer = replace(app.session_state["canonical_block"], text=text,
-                    pending_library_save=True)
+                    photos_per_page=3)
     app.session_state["canonical_block"] = newer
     app.run()
     assert not app.exception

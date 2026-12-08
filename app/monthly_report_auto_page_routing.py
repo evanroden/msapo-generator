@@ -212,10 +212,12 @@ def route_pages(contents, profile=None, *, period=None, overrides=None, owned=No
                 continue
             if is_near_blank(text) and dict(source.client_page_reviews).get(
                     number) != page_fingerprint(source, number):
-                # Near-blank pages are surfaced for an explicit choice,
-                # never silently suggested or dropped (#1245).
-                result.append(PageRoute(*base, None, "review",
-                                        "Near-blank page — confirm this page carries real content before including it."))
+                # Zero-warning rule (8 Dec): a near-blank page is left out
+                # quietly, with a note, instead of asking. The original keeps
+                # it, and a page review for these exact contents still
+                # includes it deliberately (#1245).
+                result.append(PageRoute(*base, None, "excluded",
+                                        "Left out: almost no content on this page. Include it from the page list if it is needed."))
                 continue
             if ambiguous and override is None:
                 result.append(PageRoute(*base, None, "review", "Multiple section headings; choose a destination for this page."))

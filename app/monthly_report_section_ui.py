@@ -161,24 +161,13 @@ def _replacement_pictures(section, p, plan):
                     raw = read_picture_upload(upload, cover_photo=True)
                     replacements[slot] = normalize_cover_photo(raw, Path(upload.name).suffix)
                 else:
-                    from app.monthly_report_image_upload import (
-                        compression_choice, load_original, read_photo_upload_detailed,
-                        register_original_asset)
+                    from app.monthly_report_image_upload import read_photo_upload_detailed
+                    # Owner decision on #1243 (30 Nov): an oversized photo is
+                    # compressed silently and used; the original is kept
+                    # internally. No notice and no Use-original prompt.
                     outcome = read_photo_upload_detailed(upload)
                     line_art = section.key == "organization" or slot.endswith("logo")
-                    use_original = (not line_art) and compression_choice(
-                        p + f"_use_original_{slot}_{upload.name}_{upload.size}", outcome)
-                    if outcome.compressed and line_art:
-                        st.caption(outcome.line)
-                    if use_original:
-                        replacements[slot] = normalize_report_image(
-                            load_original(outcome.original_name) or outcome.data,
-                            Path(upload.name).suffix, use_original=True)
-                        register_original_asset(replacements[slot].data,
-                                                replacements[slot].extension,
-                                                outcome.original_name)
-                    else:
-                        replacements[slot] = normalize_report_image(outcome.data, Path(upload.name).suffix, line_art=line_art)
+                    replacements[slot] = normalize_report_image(outcome.data, Path(upload.name).suffix, line_art=line_art)
             except (ValueError, OSError) as exc:
                 if is_cover_photo:
                     from app.monthly_report_cover_ui import _picture_error
@@ -1321,6 +1310,14 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
         st.info("The starting report does not clearly name its sites. Confirm them once so another site's contacts and work are not copied into this report.")
         from app.monthly_report_start_import import source_sites
         inferred_source = {site.key for site in source_sites(inspection, known_sites.values())}
+        target_keys = [site.key for site in candidate.facilities if site.key in known_sites]
+        if target_keys:
+            def _same_sites_as_report(keys=tuple(target_keys)):
+                for site_key in keys:
+                    st.session_state[field(p + "_source_site_" + site_key, True)] = True
+            st.button("These are the same sites as this report", key=p + "_source_same_sites",
+                      on_click=_same_sites_as_report,
+                      help="One tap selects this report's own sites. Change the boxes if the starting report covered other sites.")
         source_keys = [
             site.key for site in known_sites.values()
             if st.checkbox(site.title, key=field(p + "_source_site_" + site.key,
@@ -1667,6 +1664,9 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             if not plans[section.key].get("approved") or plans[section.key].get("questions"):
                 for message in seed[section.key]["questions"]:
                     st.caption(section.title + ": " + message)
+            # Quiet "done for you" notes: the choice is already made.
+            for note in plans[section.key].get("auto_notes", ()):
+                st.caption(section.title + ": " + note)
             _section_card(section, path, inspection, period, p, field, plans,
                           index == 0 or section.key == first_open,
                           cover_photo_ids=cover_photo_ids if section.key == "cover" else (),
@@ -1985,6 +1985,10 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     previous = _without_cover(previous)
                 draft = merge_starting_drafts(base, draft, previous, verified=verified,
                                               cover_choice_explicit=cover_explicit)
+                # Old month wording that came in with the starting report is
+                # fixed here instead of becoming a warning at export.
+                from app.monthly_report_period_roll import auto_roll_imported_blocks
+                draft = auto_roll_imported_blocks(draft, {b.key for b in source_draft.blocks})
                 # Existing reviewed logos belong to the selected sites/contract.
                 # A starting report must not replace them with older artwork.
                 assets = dict((*working_assets, *mapped.assets))
