@@ -299,8 +299,12 @@ def test_proposal_card_states_remain_independent_of_an_omitted_art_block(source_
     # It must not be resurrected by a later import or month rollover.
     assert [(item.key, item.text, item.status, item.included) for item in current.follow_ups] == [
         (item.key, item.text, item.status, item.included) for item in items]
-    assert all(item.carried_from == SEPTEMBER.key and not item.reviewed_fingerprint for item in current.follow_ups)
-    assert any(value.blocking and value.code == "follow_up" for value in preflight(current))
+    assert all(item.carried_from == SEPTEMBER.key for item in current.follow_ups)
+    # Included carried proposals move silently; the left-out one stays marked
+    # for a fresh decision if it is ever re-included.
+    assert not any(value.blocking and value.code == "follow_up" for value in preflight(current))
+    assert [bool(item.reviewed_fingerprint) for item in current.follow_ups] == [
+        not item.included for item in current.follow_ups]
     current = replace(current, follow_ups=tuple(replace(item,
         reviewed_fingerprint=confirmation(item, OCTOBER)) for item in current.follow_ups))
     document, _ = word_output(current)
