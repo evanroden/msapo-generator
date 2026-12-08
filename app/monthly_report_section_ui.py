@@ -273,13 +273,16 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
         status_slot = st.empty()
         guide = section_help(section.key)
         st.write(guide.guidance)
+        st.caption("Next step: if this looks right, leave “" + guide.keep + "” selected and go to the next "
+                   "section. Choose “" + guide.edit + "” only to change something.")
         from app.monthly_report_content_kind import section_content_description
         content_description = section_content_description(section.items, section_key=section.key)
         if content_description:
             st.caption(content_description)
         if any(item.kind == "unsupported" and item.position > 0 for item in section.items):
-            st.caption("Layout review is required; extracted labels do not make a drawing editable. "
-                       "Check its original page or use the existing replacement controls.")
+            st.caption("Next step: extracted labels do not make this drawing editable. Keep its "
+                       "original page as a picture below, or upload a replacement picture of it. "
+                       "The section is ready once one of those is chosen.")
         actions = ["Keep and review", "Edit text or change pictures", "Leave this section out"]
         labels = dict(zip(actions, (guide.keep, guide.edit, "Start this section blank")))
         if section.key == "cover":
