@@ -48,7 +48,15 @@ def _publish_link(source, destination):
             temporary.unlink(missing_ok=True)
 
 
-def _store(path, incoming):
+def _discard_source_cache(stream, offset=0, length=0):
+    try:
+        if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
+            os.posix_fadvise(stream.fileno(), offset, length, os.POSIX_FADV_DONTNEED)
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
+def _store(path, incoming, *, discard_source_cache=False):
     from app.monthly_report_library import LibraryError, _locked
     target = object_path(path)
     if target is None:
@@ -70,8 +78,14 @@ def _store(path, incoming):
                     temporary = Path(output.name)
                     hasher = hashlib.sha256()
                     with incoming() as stream:
+                        if discard_source_cache:
+                            _discard_source_cache(stream)
+                        offset = 0
                         while chunk := stream.read(1024 * 1024):
                             hasher.update(chunk)
+                            if discard_source_cache:
+                                _discard_source_cache(stream, offset, len(chunk))
+                            offset += len(chunk)
                             output.write(chunk)
                     if hasher.hexdigest() != digest:
                         raise LibraryError("Shared report object does not match its content reference.")
@@ -111,7 +125,7 @@ def store_file(path, source):
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     if target is None or digest != target.name:
         raise LibraryError("Invalid shared monthly-report original reference.")
-    _store(path, lambda: source.open("rb"))
+    _store(path, lambda: source.open("rb"), discard_source_cache=source.stat().st_size >= 32 * 1024 * 1024)
 
 
 def consolidate_existing(*, max_files=100, max_bytes=256 * 1024 * 1024, seconds=10.0):

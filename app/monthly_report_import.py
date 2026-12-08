@@ -8,6 +8,7 @@ as context, and destinations remain suggestions until an operator confirms.
 from __future__ import annotations
 
 import hashlib
+import os
 import posixpath
 import re
 import tempfile
@@ -1375,6 +1376,13 @@ def _read_import_image(path, item, *, line_art=True, preview=False, preserve_tra
                             staged.write(chunk)
                     if count != info.file_size:
                         raise BadZipFile("The image member was truncated.")
+                    # Discarding clean cache is advisory; the source and its
+                    # existing validation are unchanged even if unsupported.
+                    try:
+                        if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
+                            os.posix_fadvise(archive.fp.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                    except (AttributeError, OSError, ValueError):
+                        pass
                     staged.seek(0)
                     raw = None
                 else:
@@ -1382,7 +1390,12 @@ def _read_import_image(path, item, *, line_art=True, preview=False, preserve_tra
         except (BadZipFile, KeyError, OSError, RuntimeError) as exc:
             raise ImportError("This report picture could not be read. Upload the original DOCX again and choose Analyze report. Saved versions were not changed.") from exc
         if raw is None:
-            return normalize_imported_report_image(staged, info.file_size, suffix, **options)
+            normalized = normalize_imported_report_image(staged, info.file_size, suffix, **options)
+            # Pillow has released its decoded raster; return freed allocator
+            # arenas before processing the next picture or saving the source.
+            from app.monthly_report_pdf_image_budget import release_transient_word_memory
+            release_transient_word_memory()
+            return normalized
         if suffix in {".emf", ".wmf"}:
             from app.monthly_report_metafiles import rasterize_metafile
             raw, suffix = rasterize_metafile(raw, suffix), ".png"
