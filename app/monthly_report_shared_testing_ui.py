@@ -25,7 +25,7 @@ from app.monthly_report_shared_fixtures import (
     SharedFixtureLibrary,
 )
 from app.monthly_report_start import report_key
-from app.monthly_report_upload_limits import byte_limit_label, uploader_limit_mib
+from app.monthly_report_upload_limits import MAX_SAVED_STARTING_REPORT_BYTES, byte_limit_label, uploader_limit_mib
 
 
 _PREFIX = "_shared_fixture_"
@@ -309,12 +309,16 @@ def _process_pending(library, browser_token, live_storage_root):
 
 
 def _render_upload():
+    from app.monthly_report_import import MAX_DOCX_BYTES
+
+    saved_limit = min(MAX_DOCX_BYTES, MAX_SAVED_STARTING_REPORT_BYTES)
     with st.expander("Upload an actual report"):
         st.caption("One immutable original, shared with anyone who reaches this area. Confirm the identities below; filenames are not evidence.")
         st.caption(
             f"This picker accepts native Word reports up to {byte_limit_label(MAX_SHARED_FIXTURE_BYTES)}; "
             f"the shared library has a {byte_limit_label(MAX_SHARED_LIBRARY_BYTES)} immutable-storage budget and "
-            "each isolated Starting Report copy retains the ordinary DOCX safety limits."
+            "each isolated Starting Report copy retains the ordinary DOCX safety limits; "
+            f"a saved Starting Report original is limited to {byte_limit_label(saved_limit)}."
         )
         with st.form(_PREFIX + "upload_form"):
             st.file_uploader("Original Word report", type=["docx"],
