@@ -161,24 +161,13 @@ def _replacement_pictures(section, p, plan):
                     raw = read_picture_upload(upload, cover_photo=True)
                     replacements[slot] = normalize_cover_photo(raw, Path(upload.name).suffix)
                 else:
-                    from app.monthly_report_image_upload import (
-                        compression_choice, load_original, read_photo_upload_detailed,
-                        register_original_asset)
+                    from app.monthly_report_image_upload import read_photo_upload_detailed
+                    # Owner decision on #1243 (30 Nov): an oversized photo is
+                    # compressed silently and used; the original is kept
+                    # internally. No notice and no Use-original prompt.
                     outcome = read_photo_upload_detailed(upload)
                     line_art = section.key == "organization" or slot.endswith("logo")
-                    use_original = (not line_art) and compression_choice(
-                        p + f"_use_original_{slot}_{upload.name}_{upload.size}", outcome)
-                    if outcome.compressed and line_art:
-                        st.caption(outcome.line)
-                    if use_original:
-                        replacements[slot] = normalize_report_image(
-                            load_original(outcome.original_name) or outcome.data,
-                            Path(upload.name).suffix, use_original=True)
-                        register_original_asset(replacements[slot].data,
-                                                replacements[slot].extension,
-                                                outcome.original_name)
-                    else:
-                        replacements[slot] = normalize_report_image(outcome.data, Path(upload.name).suffix, line_art=line_art)
+                    replacements[slot] = normalize_report_image(outcome.data, Path(upload.name).suffix, line_art=line_art)
             except (ValueError, OSError) as exc:
                 if is_cover_photo:
                     from app.monthly_report_cover_ui import _picture_error
