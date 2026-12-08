@@ -93,11 +93,8 @@ render_import(SimpleNamespace(profile=profile), lambda key, value: key)
     assert not app.exception
     uploader, = app.get("file_uploader")
     assert uploader.proto.max_upload_size_mb == 2
-    assert "7 MiB expanded DOCX" in uploader.proto.help
-    assert "3 MiB per embedded file" in uploader.proto.help
-    assert "1 MiB per XML part and 2 MiB total XML" in uploader.proto.help
-    assert "4 MiB budget" in uploader.proto.help
-    assert any("Up to 2 MiB per DOCX" in caption.value for caption in app.caption)
+    assert not uploader.proto.help
+    assert not any("per DOCX" in caption.value for caption in app.caption)
     first_id = uploader.id
     app.run()
     assert not app.exception and app.get("file_uploader")[0].id == first_id
@@ -117,7 +114,7 @@ render("synthetic-unused-root")
     assert not app.exception
     uploader, = app.get("file_uploader")
     assert uploader.proto.max_upload_size_mb == 5
-    assert any("5 MiB" in c.value and "storage, not report import (up to 2 MiB" in c.value
+    assert any("storage, not report import" in c.value and "MiB" not in c.value
                for c in app.caption)
     assert any("does not update the company master or any report" in c.value for c in app.caption)
 
