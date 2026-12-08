@@ -10,6 +10,10 @@ Apps. The ordered tasks that carry it out, one agent at a time, are in
 [AZURE_CUTOVER_PLAN.md](AZURE_CUTOVER_PLAN.md); this guide stays the reference
 they rely on.
 
+**8 Dec 2026:** [AZURE_REPOSITORY_TRANSITION.md](AZURE_REPOSITORY_TRANSITION.md)
+records the newer hosting review, the Azure Repos import and the remaining
+GitHub, pipeline and deployment-identity work.
+
 ## 1. Settings
 
 Copy these from the Render dashboard (msapo-generator → Environment). Values

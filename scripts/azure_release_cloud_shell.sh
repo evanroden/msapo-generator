@@ -32,8 +32,14 @@ RG=$(az containerapp list --query "[?name=='$APP'].resourceGroup | [0]" -o tsv)
 [ -n "$RG" ] || { echo "Stopped: no app named $APP in this subscription."; exit 1; }
 CURRENT=$(az containerapp show -n "$APP" -g "$RG" --query "properties.template.containers[0].image" -o tsv)
 ENVID=$(az containerapp show -n "$APP" -g "$RG" --query "properties.managedEnvironmentId" -o tsv)
-JOB=$(az containerapp job list -g "$RG" --query "[0].name" -o tsv)
-[ -n "$JOB" ] || { echo "Stopped: no backup job found in $RG."; exit 1; }
+JOB=${AZURE_BACKUP_JOB:-}
+if [ -z "$JOB" ]; then
+  JOB_NAMES=$(az containerapp job list -g "$RG" --query "[].name" -o tsv)
+  mapfile -t JOBS <<< "$JOB_NAMES"
+  [ "${#JOBS[@]}" -eq 1 ] && [ -n "${JOBS[0]}" ] || { echo "Stopped: set AZURE_BACKUP_JOB to the backup job's name."; exit 1; }
+  JOB=${JOBS[0]}
+fi
+az containerapp job show -n "$JOB" -g "$RG" --query name -o tsv >/dev/null
 
 echo "App:          $APP (group $RG)"
 echo "Running now:  $CURRENT"
@@ -42,21 +48,22 @@ echo "Backup job:   $JOB"
 read -r -p 'Type yes to snapshot the data share, build and deploy: ' OK
 [ "$OK" = "yes" ] || { echo "Stopped. Nothing changed."; exit 1; }
 
-# 1. Snapshot the app's data share first.
-az containerapp env storage list -n "${ENVID##*/}" -g "$RG" \
-  --query "[].properties.azureFile.[accountName,shareName]" -o tsv |
-while read -r ACCT SHARE; do
-  KEY=$(az storage account keys list -n "$ACCT" --query "[0].value" -o tsv)
-  az storage share snapshot --account-name "$ACCT" --account-key "$KEY" --name "$SHARE" -o table
-done
+# 1. Snapshot only the app's mounted Azure file shares. This handles NFS and
+# SMB through the management plane, without reading account keys. The helper
+# comes from current main even when releasing an older tested commit.
+WORK=$(mktemp -d)
+git clone -q "https://github.com/$REPO.git" "$WORK/src"
+SNAPSHOT_ARGS=(--resource-group "$RG" --app "$APP" --environment "${ENVID##*/}")
+if [ -n "${AZURE_DATA_RESOURCE_GROUP:-}" ]; then
+  SNAPSHOT_ARGS+=(--storage-resource-group "$AZURE_DATA_RESOURCE_GROUP")
+fi
+python3 "$WORK/src/scripts/azure_snapshot.py" "${SNAPSHOT_ARGS[@]}"
 
 # 2. Build that exact commit in the registry.
 REG=${CURRENT%%.azurecr.io*}
 IMGREPO=${CURRENT#*.azurecr.io/}; IMGREPO=${IMGREPO%%@*}; IMGREPO=${IMGREPO%%:*}
 ORIGIN=https://$(az containerapp show -n "$APP" -g "$RG" --query "properties.configuration.ingress.fqdn" -o tsv)
 SHORT=${COMMIT:0:12}
-WORK=$(mktemp -d)
-git clone -q "https://github.com/$REPO.git" "$WORK/src"
 git -C "$WORK/src" checkout -q "$COMMIT"
 az acr build -r "$REG" -t "$IMGREPO:$SHORT" --timeout 3600 \
   --build-arg APP_GIT_COMMIT="$COMMIT" --build-arg PUBLIC_SITE_ORIGIN="$ORIGIN" "$WORK/src"
