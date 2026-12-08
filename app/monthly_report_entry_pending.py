@@ -13,7 +13,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
+import uuid
 from pathlib import Path
 
 from app import monthly_report_library as library
@@ -22,6 +24,9 @@ from app.monthly_report_active_work import enabled
 _PENDING_FILE = "pending.json"
 _SOURCE_FILE = "source.docx"
 _VERSION = 1
+# Each stage owns its own subdirectory, so staging a replacement never
+# writes into (or is deleted with) the stage it replaces.
+_STAGED_SOURCE = re.compile(r"stage-[0-9a-f]{32}/source\.docx")
 
 
 def _directory(token: str) -> Path:
@@ -37,12 +42,22 @@ def pending_directory(token: str) -> Path | None:
 
 
 def stage_directory(token: str) -> Path | None:
-    """Directory a durable stage writes into; None keeps session-only staging."""
+    """A fresh directory one durable stage writes into and owns.
+
+    None keeps session-only staging. Retiring a stage removes only its own
+    directory, never a replacement staged under the same browser token.
+    """
     directory = pending_directory(token)
     if directory is None:
         return None
-    directory.mkdir(parents=True, exist_ok=True)
-    return directory
+    stage = directory / ("stage-" + uuid.uuid4().hex)
+    stage.mkdir(parents=True, exist_ok=False)
+    return stage
+
+
+def _valid_source(source) -> bool:
+    return source is None or source == _SOURCE_FILE or (
+        isinstance(source, str) and _STAGED_SOURCE.fullmatch(source) is not None)
 
 
 def _write_record(directory: Path, record: dict) -> None:
@@ -51,23 +66,28 @@ def _write_record(directory: Path, record: dict) -> None:
     os.replace(temporary, directory / _PENDING_FILE)
 
 
-def record_staged(token: str, *, digest: str, filename: str) -> None:
-    """Point at the staged original already written in the pending directory."""
+def record_staged(token: str, *, digest: str, filename: str, source: Path) -> None:
+    """Point at the staged original already written in its stage directory."""
     directory = pending_directory(token)
     if directory is None:
         return
+    relative = Path(source).relative_to(directory).as_posix()
+    if not _valid_source(relative) or relative == _SOURCE_FILE:
+        raise ValueError("The staged original is outside its stage directory.")
     _write_record(directory, {
         "version": _VERSION, "digest": digest, "filename": filename,
-        "source": _SOURCE_FILE, "notice": None,
+        "source": relative, "notice": None,
     })
 
 
 def record_rejected(token: str, *, digest: str, filename: str, notice: str) -> None:
     """Persist a named rejection so it survives the session that produced it."""
-    directory = stage_directory(token)
+    # A rejection leaves any earlier stage alone: this session may still be
+    # reviewing it, and it is retired with the picker or the whole record.
+    directory = pending_directory(token)
     if directory is None:
         return
-    (directory / _SOURCE_FILE).unlink(missing_ok=True)
+    directory.mkdir(parents=True, exist_ok=True)
     _write_record(directory, {
         "version": _VERSION, "digest": digest, "filename": filename,
         "source": None, "notice": notice,
@@ -86,7 +106,7 @@ def read_pending(token: str) -> dict | None:
     if (not isinstance(record, dict) or record.get("version") != _VERSION
             or not isinstance(record.get("digest"), str)
             or not isinstance(record.get("filename"), str)
-            or record.get("source") not in (_SOURCE_FILE, None)
+            or not _valid_source(record.get("source"))
             or not (record.get("notice") is None or isinstance(record.get("notice"), str))
             or (record.get("source") is None) != bool(record.get("notice"))):
         clear_pending(token)
@@ -96,12 +116,13 @@ def read_pending(token: str) -> dict | None:
 
 def pending_source(token: str, record: dict) -> Path | None:
     """The staged original path when the record names one and it still exists."""
-    if record.get("source") != _SOURCE_FILE:
+    source = record.get("source")
+    if source is None or not _valid_source(source):
         return None
     directory = pending_directory(token)
     if directory is None:
         return None
-    path = directory / _SOURCE_FILE
+    path = directory / source
     return path if path.is_file() else None
 
 

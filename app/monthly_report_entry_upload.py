@@ -12,6 +12,7 @@ so a session lost mid-review re-offers the review instead of discarding the
 upload silently.
 """
 import hashlib
+import shutil
 
 import streamlit as st
 
@@ -123,7 +124,10 @@ def _restore_pending(token):
                    "its staged copy is unavailable. Choose the Word report again. "
                    "Saved reports were not changed.")
         return False
-    st.session_state[ENTRY_STAGE] = (_DirectoryHandle(directory), path, inspection)
+    # The handle owns only this stage's directory (legacy records staged
+    # directly in the token directory keep that directory as their owner).
+    owner = path.parent if path.parent != directory else directory
+    st.session_state[ENTRY_STAGE] = (_DirectoryHandle(owner), path, inspection)
     st.session_state[ENTRY_FILENAME] = record["filename"]
     st.session_state[ENTRY_RECOVERED] = record["digest"]
     st.session_state.pop(ENTRY_COMMITTED, None)
@@ -202,11 +206,14 @@ def render_first_upload(field, contracts, browser_token=""):
         if failed != digest or retry:
             filename = getattr(upload, "name", "Uploaded Word report")
             try:
+                directory = None
                 with st.spinner("Reading the report and identifying its sites…"):
                     directory = pending.stage_directory(token)
                     staged = (_stage(upload, directory=directory) if directory is not None
                               else _stage(upload))
             except (ValueError, OSError) as exc:
+                if directory is not None:
+                    shutil.rmtree(directory, ignore_errors=True)
                 notice = starting_docx_failure_notice(exc)
                 st.session_state["report_entry_failed_digest"] = digest
                 st.session_state["report_entry_failed_notice"] = notice
@@ -222,7 +229,8 @@ def render_first_upload(field, contracts, browser_token=""):
                 st.session_state.pop("report_entry_failed_digest", None)
                 st.session_state.pop("report_entry_failed_notice", None)
                 if token:
-                    pending.record_staged(token, digest=digest, filename=filename)
+                    pending.record_staged(token, digest=digest, filename=filename,
+                                          source=staged[1])
                 _retire_stage(prior)
                 prior = staged
             # The staging outcome is committed; end this run here so the

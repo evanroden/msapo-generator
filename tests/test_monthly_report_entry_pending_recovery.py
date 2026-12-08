@@ -232,3 +232,49 @@ def test_valid_large_picture_preview_renders_and_invalid_bytes_are_named(monkeyp
     assert _review_surfaced(app)
     surfaced = [node.value for node in (*app.caption, *app.warning)]
     assert any("could not be displayed" in value for value in surfaced)
+
+
+def _variant_docx(tmp_path, name, padding):
+    source = report_file(tmp_path)
+    with zipfile.ZipFile(source) as archive:
+        parts = {member: archive.read(member) for member in archive.namelist()}
+    source.unlink()
+    target = tmp_path / name
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        for member, data in parts.items():
+            archive.writestr(member, data)
+        archive.writestr("customXml/padding.bin", padding)
+    raw = target.read_bytes()
+    target.unlink()
+    return raw
+
+
+def test_replacing_a_staged_upload_keeps_the_new_original_and_its_recovery(monkeypatch, tmp_path):
+    """Codex P1 on #1364: a replacement under the same browser token must not
+    be deleted when the prior stage is retired."""
+    first = _variant_docx(tmp_path, "first.docx", b"first")
+    second = _variant_docx(tmp_path, "second.docx", b"second")
+    assert first != second
+    supplied = {"upload": _uploaded(first, "first.docx")}
+    app = _app(monkeypatch, tmp_path, supplied)
+    assert _review_surfaced(app)
+    old_stage = app.session_state[entry.ENTRY_STAGE]
+    old_path = old_stage[1]
+
+    supplied["upload"] = _uploaded(second, "second.docx")
+    app.run()
+    assert not app.exception
+    assert _review_surfaced(app)
+    stage = app.session_state[entry.ENTRY_STAGE]
+    assert stage[1].is_file(), "The replacement's staged original must survive retiring the prior stage."
+    assert hashlib.sha256(stage[1].read_bytes()).hexdigest() == hashlib.sha256(second).hexdigest()
+    assert not old_path.exists(), "The prior stage is retired after the replacement is installed."
+    record = pending.read_pending(TOKEN)
+    assert record and record["digest"] == hashlib.sha256(second).hexdigest()
+    assert pending.pending_source(TOKEN, record) == stage[1]
+
+    # Session loss after a replacement re-offers the replacement's review.
+    supplied["upload"] = None
+    recovered = _app(monkeypatch, tmp_path, supplied)
+    assert _review_surfaced(recovered)
+    assert recovered.session_state[entry.ENTRY_STAGE][2].sha256 == hashlib.sha256(second).hexdigest()
