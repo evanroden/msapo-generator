@@ -1,8 +1,8 @@
 """Quiet, general auto-resolution of old-period wording after a starting-report import.
 
-Limited to directly typed (non-AI) narrative text. Roll period *labels* forward. A bare month name or month/year that names the
-   source report's own month ("October 2026", "Oct", "10/2026") becomes the new
-   report month. Anything with a day number is a real event and is never edited.
+Limited to incoming, directly typed (non-AI) text. Roll only whole-line
+report labels that match the month established by the source cover. A date
+inside a sentence, a status as-of date, or a measured result is not a label.
 Lines whose dates are all earlier than the report month are removed from the carried
 text (owner decision 8 Dec): no prefix, no warning, no prompt. The removal reuses the
 existing per-item "exclude" receipt, so a repeat import of the same file does not
@@ -25,53 +25,54 @@ SKIP_KEYS = frozenset({"report_identity", "footer", "footer_text", "contact_matr
 _NAMES = {calendar.month_name[i].casefold(): i for i in range(1, 13)}
 _NAMES.update({calendar.month_abbr[i].casefold(): i for i in range(1, 13)})
 _NAMES["sept"] = 9
-_MONTH = re.compile(
-    r"\b(" + "|".join(sorted(_NAMES, key=len, reverse=True)) + r")\b(\.?)(?!\s+\d{1,2}(?!\d))(?:(\s+)(\d{4})(?!\d))?",
-    re.IGNORECASE)
-_MONTH_YEAR = re.compile(r"(?<![\w/\\.-])(\d{1,2})/((?:19|20|21)\d{2})(?![\w/\\-]|\.\d)")
-_SINCE = re.compile(r"\bsince\s+$", re.IGNORECASE)
+_STRUCTURAL_LABEL = re.compile(
+    r"([ \t]*(?:(?:(?:monthly )?report|summary) for[ \t]+|"
+    r"(?:reporting period|reporting month):[ \t]*))"
+    r"(?:(?P<name>" + "|".join(sorted(_NAMES, key=len, reverse=True)) + r")\b"
+    r"(?P<dot>\.(?=[ \t]+\d{4}))?(?:(?P<space>[ \t]+)(?P<year>\d{4}))?"
+    r"|(?P<number>\d{1,2})/(?P<compact_year>(?:19|20|21)\d{2}))"
+    r"(?P<tail>\.?[ \t]*)", re.IGNORECASE)
 
 
-def previous_period(period: ReportPeriod) -> ReportPeriod:
-    return ReportPeriod(period.year - 1, 12) if period.month == 1 else ReportPeriod(period.year, period.month - 1)
-
-
-def roll_period_labels(text: str, source: ReportPeriod, target: ReportPeriod) -> str:
-    if source == target:
+def roll_period_labels(text: str, source: ReportPeriod | None, target: ReportPeriod) -> str:
+    if source is None or (source.year, source.month) >= (target.year, target.month):
         return text
 
-    def month(match):
-        word = match[1]
-        if word.casefold() in ("may", "march") and not match[4]:
-            return match[0]  # an ordinary word, not necessarily a month
-        if _SINCE.search(text[max(0, match.start() - 12):match.start()]):
-            return match[0]
-        if _NAMES[word.casefold()] != source.month or (match[4] and int(match[4]) != source.year):
-            return match[0]
-        full = len(word) > 4 or word.casefold() == calendar.month_name[source.month].casefold()
-        name = calendar.month_name[target.month] if full else calendar.month_abbr[target.month]
-        if word.isupper():
-            name = name.upper()
-        elif word.islower():
-            name = name.lower()
-        out = name + match[2]
-        return out + (match[3] + str(target.year) if match[4] else "")
+    def roll(line):
+        content = line.rstrip("\r\n")
+        match = _STRUCTURAL_LABEL.fullmatch(content)
+        if not match:
+            return line
+        word = match["name"]
+        if word:
+            if (_NAMES[word.casefold()] != source.month or
+                    (match["year"] and int(match["year"]) != source.year) or
+                    (not match["year"] and word.casefold() in {"may", "march"})):
+                return line
+            full = word.casefold() == calendar.month_name[source.month].casefold()
+            label = calendar.month_name[target.month] if full else calendar.month_abbr[target.month]
+            if word.isupper():
+                label = label.upper()
+            elif word.islower():
+                label = label.lower()
+            label += match["dot"] or ""
+            # A month-only heading must remain unambiguous across New Year.
+            if match["year"] or source.year != target.year:
+                label += (match["space"] or " ") + str(target.year)
+        else:
+            if (int(match["number"]), int(match["compact_year"])) != (source.month, source.year):
+                return line
+            label = f'{str(target.month).zfill(len(match["number"]))}/{target.year}'
+        return match[1] + label + match["tail"] + line[len(content):]
 
-    def compact(match):
-        if (int(match[1]), int(match[2])) != (source.month, source.year):
-            return match[0]
-        if _SINCE.search(text[max(0, match.start() - 12):match.start()]):
-            return match[0]
-        return (f"{target.month:02d}" if len(match[1]) == 2 else str(target.month)) + f"/{target.year}"
-
-    return _MONTH_YEAR.sub(compact, _MONTH.sub(month, text))
+    return "".join(map(roll, text.splitlines(keepends=True)))
 
 
 def _manual(block):
     return block.source != "Omit" and not block.ai_written and not block.ai_paragraphs
 
 
-def roll_block_labels(block, source: ReportPeriod, target: ReportPeriod):
+def roll_block_labels(block, source: ReportPeriod | None, target: ReportPeriod):
     if block.key in SKIP_KEYS or not _manual(block) or not block.text:
         return block
     text = roll_period_labels(block.text, source, target)
@@ -81,16 +82,22 @@ def roll_block_labels(block, source: ReportPeriod, target: ReportPeriod):
                                                  client_reviewed_fingerprint=""))
 
 
-def drop_earlier_dated_items(block, period: ReportPeriod, sources=()):
+def drop_earlier_dated_items(block, period: ReportPeriod, sources=(), *, retained=None):
     from app.monthly_report_period_items import pending_items, resolve_item
     if block.key in SKIP_KEYS:
         return block
+    retained_lines = set(retained.text.splitlines()) if retained is not None else set()
     for _ in range(len(block.text.splitlines()) + 1):
         item = next((i for i in pending_items(block, period, sources) if i.historical_allowed), None)
         if item is None:
             break
+        before = block.references
         block = resolve_item(block, period, item.index, "exclude",
                              expected_fingerprint=block.fingerprint, sources=sources)
+        if item.text in retained_lines:
+            # The incoming copy is stale, but the same line already belongs
+            # to the editor's report. No exclusion receipt may target it.
+            block = preserve_asset_reviews(block, replace(block, references=before))
     return block
 
 
@@ -107,7 +114,7 @@ class RollSummary:
 
 
 def auto_roll_period_references(draft: ReportDraft, source: ReportPeriod | None = None) -> tuple[ReportDraft, RollSummary]:
-    source = source or previous_period(draft.period)
+    """Normalize a draft made only of incoming contributions."""
     rolled = dropped = 0
     blocks = []
     for block in draft.blocks:
@@ -119,10 +126,15 @@ def auto_roll_period_references(draft: ReportDraft, source: ReportPeriod | None 
     return replace(draft, blocks=tuple(blocks)), RollSummary(rolled, dropped)
 
 
-def auto_roll_imported_blocks(draft: ReportDraft, keys, source: ReportPeriod | None = None) -> ReportDraft:
-    """Run the auto-roll only on blocks that came from the imported report."""
-    keys = frozenset(keys)
-    kept = tuple(b for b in draft.blocks if b.key in keys)
-    rolled, _ = auto_roll_period_references(replace(draft, blocks=kept), source)
-    done = {b.key: b for b in rolled.blocks}
-    return replace(draft, blocks=tuple(done.get(b.key, b) for b in draft.blocks))
+def merge_period_checked_import(existing, incoming, previous, *, source_period, verified, cover_choice_explicit):
+    """Project incoming narrative only; keep the immutable replay receipt raw."""
+    from app.monthly_report_start_replay import merge_starting_drafts
+
+    def project(block, retained=None):
+        return drop_earlier_dated_items(
+            roll_block_labels(block, source_period, incoming.period), incoming.period,
+            incoming.sources, retained=retained)
+
+    return merge_starting_drafts(
+        existing, incoming, previous, verified=verified, cover_choice_explicit=cover_choice_explicit,
+        project_contribution=project)

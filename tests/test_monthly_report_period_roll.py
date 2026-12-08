@@ -4,7 +4,7 @@ from dataclasses import replace
 from app.monthly_report_checks import preflight
 from app.monthly_report_model import BlockSpec, ReportDraft, ReportPeriod, ResolvedBlock, SectionSpec, synthetic_profiles
 from app.monthly_report_period_roll import (
-    auto_roll_imported_blocks, auto_roll_period_references, previous_period, roll_period_labels,
+    auto_roll_period_references, merge_period_checked_import, roll_period_labels,
 )
 
 OCT, NOV = ReportPeriod(2026, 10), ReportPeriod(2026, 11)
@@ -18,9 +18,9 @@ def draft(text, key="activity_summary", period=NOV):
 
 def test_labels_roll_forward():
     assert roll_period_labels("Report for October 2026.", OCT, NOV) == "Report for November 2026."
-    assert roll_period_labels("Oct 2026 summary", OCT, NOV) == "Nov 2026 summary"
-    assert roll_period_labels("Status as of 10/2026", OCT, NOV) == "Status as of 11/2026"
-    assert roll_period_labels("OCTOBER results", OCT, NOV) == "NOVEMBER results"
+    assert roll_period_labels("Reporting month: Oct 2026", OCT, NOV) == "Reporting month: Nov 2026"
+    assert roll_period_labels("Reporting period: 10/2026", OCT, NOV) == "Reporting period: 11/2026"
+    assert roll_period_labels("Report for OCTOBER", OCT, NOV) == "Report for NOVEMBER"
 
 
 def test_dated_events_other_months_and_since_are_untouched():
@@ -31,14 +31,15 @@ def test_dated_events_other_months_and_since_are_untouched():
 
 
 def test_year_rollover():
-    assert roll_period_labels("December 2026", ReportPeriod(2026, 12), ReportPeriod(2027, 1)) == "January 2027"
-    assert previous_period(ReportPeriod(2027, 1)) == ReportPeriod(2026, 12)
+    assert roll_period_labels("Report for December 2026", ReportPeriod(2026, 12),
+                              ReportPeriod(2027, 1)) == "Report for January 2027"
+    assert roll_period_labels("Report for Dec", ReportPeriod(2026, 12), ReportPeriod(2027, 1)) == "Report for Jan 2027"
 
 
 def test_import_rolls_labels_and_drops_earlier_dated_lines_with_no_prefix():
     d = draft("Summary for October 2026.\nChiller serviced September 16, 2026.\nBelt replaced October 14, 2026.\n"
               "Filter swap planned November 20, 2026.")
-    out, summary = auto_roll_period_references(d)
+    out, summary = auto_roll_period_references(d, OCT)
     assert out.blocks[0].text.splitlines() == ["Summary for November 2026.", "Filter swap planned November 20, 2026."]
     assert "Historical context" not in out.blocks[0].text
     assert not any(c.code == "period" for c in preflight(out))
@@ -56,13 +57,13 @@ def test_a_repeat_import_does_not_restore_dropped_lines():
 
 def test_a_line_mixing_earlier_and_current_dates_is_left_for_review():
     d = draft("Serviced September 16 and again November 2, 2026.")
-    out, summary = auto_roll_period_references(d)
+    out, summary = auto_roll_period_references(d, OCT)
     assert out.blocks[0].text == d.blocks[0].text and not summary.note
 
 
 def test_future_dates_prices_and_invalid_dates_still_need_review():
     d = draft("Reschedule for December 5, 2026.\nOctober 3, 2026 quote $4,200.\nSeen 9/31/2026.")
-    out, summary = auto_roll_period_references(d)
+    out, summary = auto_roll_period_references(d, OCT)
     assert out.blocks[0].text == d.blocks[0].text and not summary.note
     assert any(c.code == "period" for c in preflight(out))
 
@@ -79,15 +80,120 @@ def test_ai_text_identity_and_omitted_blocks_are_not_edited():
 
 def test_idempotent():
     d = draft("Summary for October 2026.")
-    once, _ = auto_roll_period_references(d)
+    once, _ = auto_roll_period_references(d, OCT)
     twice, summary = auto_roll_period_references(once)
     assert twice.blocks[0].text == once.blocks[0].text and not summary.note
 
 
-def test_only_imported_blocks_are_touched():
-    d = draft("Summary for October 2026.")
-    other = ResolvedBlock("other_notes", "This month", text="October 2026 note by hand")
-    d = replace(d, blocks=(*d.blocks, other))
-    out = auto_roll_imported_blocks(d, {"activity_summary"})
-    assert out.blocks[0].text == "Summary for November 2026."
-    assert out.blocks[1].text == "October 2026 note by hand"
+def merge(current, incoming, previous=None, source=OCT):
+    return merge_period_checked_import(current, incoming, previous, source_period=source,
+                                       verified=True, cover_choice_explicit=False)
+
+
+def test_only_new_imported_text_is_touched_even_in_same_key():
+    saved = "Summary for October 2026.\nOperator verified new site notes in November 2026."
+    incoming = draft("Report for October 2026.\nOn 14 October 2026 the pump was serviced.")
+    current = draft(saved)
+    out = merge(current, incoming)
+    assert out.blocks[0].text == saved + "\n\nReport for November 2026.\n"
+    assert merge(out, incoming, incoming) == out
+    assert any(c.code == "period" for c in preflight(out))
+
+
+def test_receipt_will_not_exclude_matching_existing_edit():
+    from app.monthly_report_period_items import apply_exclusions
+    saved = "On 14 October 2026 the pump was serviced."
+    current = draft(saved)
+    out = merge(current, draft(saved + "\nNew confirmed wording."))
+    assert out.blocks[0].text == saved + "\n\nNew confirmed wording."
+    assert apply_exclusions(out.blocks[0], NOV).text == out.blocks[0].text
+
+
+def test_changed_source_uses_projected_previous_for_replay_without_altering_raw_receipt():
+    import pytest
+    incoming = draft("Report for October 2026.\nOld note.")
+    accepted = merge(None, incoming)
+    revised = draft("Report for October 2026.\nNew note.")
+    assert merge(accepted, revised, incoming).blocks[0].text == "Report for November 2026.\nNew note."
+    edit = draft("Report for November 2026.\nOperator correction.")
+    with pytest.raises(ValueError, match="differs"):
+        merge(edit, revised, incoming)
+    assert incoming.blocks[0].text == "Report for October 2026.\nOld note."
+
+
+def test_narrative_dates_and_measured_totals_are_never_relabeled():
+    originals = (
+        "On 14 October 2026 the pump was serviced.",
+        "The October 2026 utility total was 100 MWh.",
+        "October 2026 results: 100 MWh.",
+        "Status as of 10/2026",
+        "10/2026",
+        "October 2026",
+        "On 34 October 2026 a unit was serviced.",
+    )
+    for wording in originals:
+        assert roll_period_labels(wording, OCT, NOV) == wording
+    out, _ = auto_roll_period_references(draft("\n".join(originals)), OCT)
+    assert "14 November" not in out.blocks[0].text
+    assert "100 MWh" not in out.blocks[0].text
+    assert "34 October 2026" in out.blocks[0].text
+
+
+def test_unknown_source_month_never_rolls_matching_previous_month():
+    assert roll_period_labels("Report for October 2026.", None, NOV) == "Report for October 2026."
+
+
+def test_bare_current_month_cover_does_not_relabel_prior_month():
+    assert roll_period_labels("Report for October 2026.", NOV, NOV) == "Report for October 2026."
+
+
+def test_cover_proven_nonadjacent_source_rolls_only_its_structural_label():
+    SEP = ReportPeriod(2026, 9)
+    text = "Report for September 2026.\nReport for October 2026.\nOn 20 September 2026, 10 units failed."
+    assert roll_period_labels(text, SEP, NOV) == text.replace("Report for September", "Report for November", 1)
+
+
+def test_starting_upload_saves_only_current_facts_and_retains_the_original(monkeypatch, tmp_path):
+    from io import BytesIO
+    from docx import Document
+    from app import monthly_report_library as library
+    from app.monthly_report_preview import section_preview_docx
+    from tests.test_monthly_report_start_import import start_app, save_start
+
+    profile = synthetic_profiles()[0]
+    doc = Document()
+    doc.add_heading(profile.facilities[0].title, 0)
+    doc.add_paragraph("Monthly Report · July 2026")
+    doc.add_heading("1 Organizational Chart", 1)
+    table = doc.add_table(rows=2, cols=2)
+    for row, values in zip(table.rows, (("Role", "Name"), ("Site lead", "Synthetic Contact"))):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    doc.add_heading("9 Priority Capital Renewal List", 1)
+    for text in (
+        "Report for July 2026.",
+        "On 14 July 2026 the pump was serviced.",
+        "The July 2026 utility total was 100 MWh.",
+        "Retain the planning scope.",
+    ):
+        doc.add_paragraph(text)
+    path = tmp_path / "dated-source.docx"
+    doc.save(path)
+    original = path.read_bytes()
+    app = start_app(monkeypatch, tmp_path, path)
+    period_review = next((box for box in app.checkbox if box.label.startswith("This work belongs in")), None)
+    if period_review is not None:
+        period_review.check().run()
+    button = next(b for b in app.button if b.label == "Continue to this month’s updates")
+    assert not button.disabled, ([m.value for m in (*app.info, *app.warning, *app.error)],
+                                 [b.label for b in app.checkbox])
+    saved = save_start(app)
+    notes = next(block.text for block in saved.blocks if block.key == "capital_renewal")
+    assert "Report for September 2026." in notes
+    assert "Retain the planning scope." in notes
+    assert "pump was serviced" not in notes and "100 MWh" not in notes
+    preview = Document(BytesIO(section_preview_docx(saved, "capital")))
+    rendered = "\n".join(p.text for p in preview.paragraphs)
+    assert "Report for September 2026." in rendered and "Retain the planning scope." in rendered
+    assert "pump was serviced" not in rendered and "100 MWh" not in rendered
+    assert library.imported_original(profile.contract, profile.key).read_bytes() == original

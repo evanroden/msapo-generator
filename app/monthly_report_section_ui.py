@@ -23,6 +23,7 @@ from app.monthly_report_import_ui import _stage
 from app.monthly_report_model import (
     Facility,
     ReportProfile,
+    ReportPeriod,
     default_sections,
     ReportSource,
     known_sections,
@@ -1968,7 +1969,6 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             with st.spinner("Saving your report and its reusable design…"):
                 mapped, profile, draft, previous, verified, consumed_logo_slots, current, base = _prepare_merge()
                 source_draft = draft
-                from app.monthly_report_start_replay import merge_starting_drafts
                 if decisions:
                     base = apply_replacements(base, draft, previous, decisions, **_conflict_context(current))
                 # Keep-saved default (owner decision 2 Dec): with no explicit
@@ -1988,12 +1988,11 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                                                 if d is not None else None)
                     draft = _without_cover(draft)
                     previous = _without_cover(previous)
-                draft = merge_starting_drafts(base, draft, previous, verified=verified,
-                                              cover_choice_explicit=cover_explicit)
-                # Old month wording that came in with the starting report is
-                # fixed here instead of becoming a warning at export.
-                from app.monthly_report_period_roll import auto_roll_imported_blocks
-                draft = auto_roll_imported_blocks(draft, {b.key for b in source_draft.blocks})
+                from app.monthly_report_period_roll import merge_period_checked_import
+                source_period = ReportPeriod(*analysis.source_period) if analysis.source_period else None
+                draft = merge_period_checked_import(
+                    base, draft, previous, source_period=source_period, verified=verified,
+                    cover_choice_explicit=cover_explicit)
                 # Existing reviewed logos belong to the selected sites/contract.
                 # A starting report must not replace them with older artwork.
                 assets = dict((*working_assets, *mapped.assets))

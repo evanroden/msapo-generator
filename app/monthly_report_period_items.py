@@ -80,6 +80,11 @@ def historical_allowed(text, period):
         if (year, month) >= (period.year, period.month):
             return False
         day = re.search(r"\s+(\d{1,2})(?!\d)", named[0])
+        if not day:
+            # Day-first report prose also needs date validation, not an
+            # automatic exclusion of a malformed date as historical work.
+            day = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)?[ \t]+$",
+                            text[:named.start()], re.I)
         if day:
             try:
                 date(year, month, int(day[1]))

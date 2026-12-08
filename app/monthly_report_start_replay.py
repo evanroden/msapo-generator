@@ -169,7 +169,7 @@ def _guard_carried_capital_tables(existing: ReportDraft, incoming: ReportDraft) 
 
 def merge_starting_drafts(existing: ReportDraft | None, incoming: ReportDraft,
                           previous: ReportDraft | None = None, *, verified: bool = True,
-                          cover_choice_explicit: bool = False) -> ReportDraft:
+                          cover_choice_explicit: bool = False, project_contribution=None) -> ReportDraft:
     """Three-way, report-scoped replay; unrelated sources use the normal merge.
 
     ``previous`` is the last acknowledged contribution from these exact bytes
@@ -178,8 +178,18 @@ def merge_starting_drafts(existing: ReportDraft | None, incoming: ReportDraft,
     Concurrent changes in both the report and its source review need a named
     correction, never an automatic overwrite or resurrection.
     """
+    def project_all(draft, present=()):
+        if project_contribution is None:
+            return draft
+        by_key = {block.key: block for block in present if block.source != "Omit"}
+        return replace(draft, blocks=tuple(project_contribution(block, by_key.get(block.key))
+                                           for block in draft.blocks))
+
+    def project(block):
+        return project_contribution(block) if block is not None and project_contribution else block
+
     if existing is None:
-        return merge_drafts(existing, incoming)
+        return merge_drafts(existing, project_all(incoming))
     identity = lambda d: (d.profile.contract, d.profile.key, d.period)
     if identity(existing) != identity(incoming) or previous is not None and identity(previous) != identity(incoming):
         raise ValueError("Starting report replay belongs to different sites or a different month.")
@@ -206,7 +216,7 @@ def merge_starting_drafts(existing: ReportDraft | None, incoming: ReportDraft,
             incoming = replace(incoming, blocks=tuple(block for block in incoming.blocks if block.key != "cover_photo"))
     if previous is None:
         _guard_carried_capital_tables(existing, incoming)
-        return merge_drafts(existing, incoming)
+        return merge_drafts(existing, project_all(incoming, existing.blocks))
 
     prior = {b.key: b for b in previous.blocks}
     current = {b.key: b for b in existing.blocks}
@@ -295,12 +305,12 @@ def merge_starting_drafts(existing: ReportDraft | None, incoming: ReportDraft,
         # unchanged; the guided editor would copy a replacement block over it.
         address_compatible = (block.key != "footer_text" or existing.address_line in (
             previous.address_line, "" if block.source == "Omit" else block.text))
-        if (_content(present) == _content(block)
+        if (_content(present) == _content(project(block))
                 and (current_specs.get(block.key) == incoming_specs.get(block.key)
                      or same_replacement_page_spec(current_specs.get(block.key), incoming_specs.get(block.key)))
                 and address_compatible):
             continue
-        unchanged_report = (_content(present) == _content(old)
+        unchanged_report = (_content(present) == _content(project(old))
                             and current_specs.get(block.key) == previous_specs.get(block.key)
                             and address_compatible)
         if not verified or not unchanged_report:
@@ -312,7 +322,7 @@ def merge_starting_drafts(existing: ReportDraft | None, incoming: ReportDraft,
             )
         # An explicit changed source-review choice can replace only its own
         # unchanged contribution, never a block with intervening report edits.
-        replacements[block.key] = block
+        replacements[block.key] = project(block)
 
     revised = replace(existing, blocks=tuple(replacements.get(b.key, reselected_tables.get(b.key, b))
                                              for b in existing.blocks),
@@ -324,4 +334,4 @@ def merge_starting_drafts(existing: ReportDraft | None, incoming: ReportDraft,
     keys = {b.key for b in additions}
     delta = replace(incoming, blocks=tuple(additions), sections=tuple(
         replace(s, blocks=tuple(b for b in s.blocks if b.key in keys)) for s in incoming.sections))
-    return merge_drafts(revised, delta)
+    return merge_drafts(revised, project_all(delta, revised.blocks))
