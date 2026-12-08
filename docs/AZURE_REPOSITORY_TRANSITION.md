@@ -9,7 +9,7 @@ before any release. `AZURE_CUTOVER_PLAN.md` retains the earlier cutover history.
 
 - The application runs as an Azure Container App. It uses a private Azure
   Container Registry image by digest, single-revision mode, one minimum and
-  maximum replica, port 8501, and a read-write Azure Files NFS mount. The app
+  maximum replica, port 8501, 1 CPU and 2 GiB memory, and a read-write Azure Files NFS mount. The app
   keeps SQLite and report data on that share; do not scale out or deliberately
   overlap writers without first changing and validating the storage design.
 - A scheduled Container Apps job backs up to separate storage. On the review
@@ -18,6 +18,11 @@ before any release. `AZURE_CUTOVER_PLAN.md` retains the earlier cutover history.
 - The app uses an existing managed identity to pull its image. Its configured
   AI integration uses Azure Foundry. Preserve the app's identity, sign-in,
   mounts, configuration and secret references when updating an image.
+- The review found HTTPS redirect, liveness and readiness probes, and an
+  enabled tenant-restricted Microsoft sign-in that redirects unauthenticated
+  visitors. The configuration checker and offline in-container host check each
+  returned zero failures and warnings; the offline check did not exercise an
+  actual AI request or validate an end-to-end user workflow.
 - GitHub remains public at the time of this review. A private Azure DevOps
   project has an imported repository, including branches and history. Its
   `main` was set as the default and matched GitHub's main at import. **Import
