@@ -151,6 +151,8 @@ def _annual_work_order_month_cells(key, table):
 
 
 def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck, ...]:
+    from app.monthly_report_text_cleanup import clean_draft
+    draft, _ = clean_draft(draft)  # template leftovers and bad characters never warn
     checks = []
     from app.monthly_report_receivable_intake import check_review_binding
     receivable_problem = check_review_binding(draft)
