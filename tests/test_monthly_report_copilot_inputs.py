@@ -170,3 +170,35 @@ def test_both_prompt_paths_minimize_custom_and_extra_tables_without_mutating_the
                    "EXTRA-PERSON-CANARY", "STATUS-CANARY"):
         assert canary not in prompt and canary not in content[0]["text"]
     assert asdict(draft) == before
+
+
+def test_copilot_prompt_separates_report_sites_from_contract_thermal_lookup():
+    from app.monthly_report_model import Facility, ReportPeriod
+
+    thermal_only = Facility("synthetic-other", "Synthetic Other Thermal Site")
+    prompt = copilot_prompt(PROFILE, ReportPeriod(2028, 2),
+                            contract_facilities=(*PROFILE.facilities, thermal_only))
+    monthly, standing = prompt.split("9. STANDING THERMAL SERVICES (REFERENCE ONLY)", 1)
+    assert "2028-02-01 to 2028-02-29" in monthly
+    assert "Outlook" in monthly and "calendar" in monthly and "SharePoint" in monthly
+    assert "not proof that work happened" in monthly
+    assert PROFILE.facilities[0].title in monthly
+    assert thermal_only.title not in monthly
+    assert PROFILE.facilities[0].title in standing
+    assert standing.count(thermal_only.title) == 1 and "2028-02-29" in standing
+    assert "Do not include cost totals" in standing
+
+
+def test_copilot_thermal_appendix_stays_out_of_monthly_facts():
+    answer = (
+        "8. UPCOMING / FOLLOW-UPS\n"
+        "09/25 Confirm pump repair scope [email: plan]\n"
+        "## 9. Standing Thermal Services (Reference Only)\n"
+        "08/11 Other Site | boiler | 800 kW [SharePoint: equipment register]\n"
+        "| Other Site | chilled water | 100 tons | [SharePoint: service schedule] |"
+    )
+    source, unmatched, priced = copilot_source(answer, PROFILE, PERIOD)
+    assert priced == 0
+    assert len(source.facts) == 1 and source.facts[0].kind == "follow_up"
+    assert (4, "08/11 Other Site | boiler | 800 kW [SharePoint: equipment register]") in unmatched
+    assert any("100 tons" in row for _, row in unmatched)
