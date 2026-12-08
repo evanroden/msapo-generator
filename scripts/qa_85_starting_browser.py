@@ -6,6 +6,7 @@ import os
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
 import re
+import time
 
 parser = argparse.ArgumentParser(description="Synthetic isolated 85 MiB Starting Report browser check")
 parser.add_argument("--source", type=Path, required=True)
@@ -20,6 +21,13 @@ if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or "monthly_qa=isol
 if not 84 * 1024 * 1024 < source.stat().st_size < 86 * 1024 * 1024:
     raise ValueError("Expected an invented 85 MiB source report.")
 out.mkdir(parents=True, exist_ok=True)
+
+def mark(phase):
+    record = {'time': time.time(), 'phase': phase}
+    with (out / 'browser-phases.jsonl').open('a', encoding='utf-8') as stream:
+        stream.write(json.dumps(record) + '\n')
+    print(f"BROWSER PHASE {phase} {record['time']:.6f}", flush=True)
+
 with sync_playwright() as pw:
     launch_options = {'headless': True, 'args': ['--no-sandbox']}
     if os.environ.get('CHROMIUM_BIN'):
@@ -37,10 +45,10 @@ with sync_playwright() as pw:
             south.locator('xpath=ancestor::label[1]').click()
         page.wait_for_function("""() => document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'""", timeout=90000)
         page.wait_for_timeout(800)
-        print('READY TO ATTACH', flush=True)
+        mark('ready_to_attach')
         upload = page.get_by_test_id('stFileUploader').filter(has_text='Starting report').last.locator('input[type=file]')
         upload.set_input_files(str(source), timeout=180000)
-        print('ATTACHED', flush=True)
+        mark('attached')
         name = page.get_by_role('textbox', name='Your name', exact=True)
         name.wait_for(timeout=90000)
         name.fill('Synthetic reviewer')
@@ -55,16 +63,17 @@ with sync_playwright() as pw:
             page.wait_for_timeout(500)
         proceed = page.get_by_role('button', name='Continue to this month’s updates', exact=True)
         proceed.wait_for(timeout=90000)
-        print('READY TO SAVE', proceed.is_enabled(), flush=True)
+        mark('ready_to_continue')
         page.wait_for_function("""() => document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'""", timeout=90000)
         body = page.locator('body').inner_text()
         assert 'Recognized source sites: Demo North' in body
         assert 'Source month: 2026-08' in body
         assert 'Target month: September 2026' in body
+        mark('continuing')
         proceed.click(timeout=90000)
         page.get_by_role('textbox', name='Prepared by', exact=True).wait_for(timeout=90000)
         page.wait_for_function("""() => document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'""", timeout=90000)
-        print('EDITOR REACHED', flush=True)
+        mark('editor_reached')
         activity = page.get_by_role('textbox', name='Activity summary', exact=True)
         expect(activity).to_have_count(1, timeout=90000)
         activity.fill('Synthetic next-month activity is retained after reopening.')
@@ -92,12 +101,12 @@ with sync_playwright() as pw:
         else:
             raise AssertionError('The shared snapshot did not persist the typed Activity edit.')
         page.wait_for_function("""() => document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'""", timeout=90000)
-        print('SHARED VERSION SAVED', flush=True)
+        mark('shared_version_saved')
         page.reload()
         page.get_by_role('textbox', name='Prepared by', exact=True).wait_for(timeout=90000)
         page.wait_for_function("""() => document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'""", timeout=90000)
         expect(page.get_by_role('textbox', name='Activity summary', exact=True)).to_have_value('Synthetic next-month activity is retained after reopening.', timeout=90000)
-        print('REOPENED AND EDITS RETAINED', flush=True)
+        mark('reopened')
         def file_sha(path):
             digest = hashlib.sha256()
             with path.open('rb') as stream:
@@ -115,7 +124,7 @@ with sync_playwright() as pw:
             'editor': 'reached', 'save': 'passed', 'reopen': 'passed',
             'manual_activity': 'retained',
         }, indent=2) + '\n')
-        print('SOURCE BYTE MATCH', flush=True)
+        mark('source_byte_match')
     finally:
         try:
             (out/'body.txt').write_text(page.locator('body').inner_text(timeout=5000))
