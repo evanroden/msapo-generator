@@ -1340,6 +1340,15 @@ def read_import_image(path: Path, item: ImportItem, *, line_art: bool = True, pr
     return _read_import_image(path, item, **options)
 
 
+def _advise_release_archive_cache(archive):
+    """Allow clean source cache to be reclaimed without changing the file."""
+    try:
+        if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
+            os.posix_fadvise(archive.fp.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 def _read_import_image(path, item, *, line_art=True, preview=False, preserve_transparency=None,
                        source_view=None, _operation=None):
     if source_view is not None:
@@ -1368,6 +1377,7 @@ def _read_import_image(path, item, *, line_art=True, preview=False, preserve_tra
                     # Validate the entire member (including its CRC) before
                     # Pillow sees an immutable temporary copy. Only one image
                     # is staged at once; no whole-image buffer is retained.
+                    _advise_release_archive_cache(archive)
                     staged = resources.enter_context(tempfile.TemporaryFile(mode="w+b"))
                     count = 0
                     with archive.open(info) as member:
@@ -1376,13 +1386,7 @@ def _read_import_image(path, item, *, line_art=True, preview=False, preserve_tra
                             staged.write(chunk)
                     if count != info.file_size:
                         raise BadZipFile("The image member was truncated.")
-                    # Discarding clean cache is advisory; the source and its
-                    # existing validation are unchanged even if unsupported.
-                    try:
-                        if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
-                            os.posix_fadvise(archive.fp.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-                    except (AttributeError, OSError, ValueError):
-                        pass
+                    _advise_release_archive_cache(archive)
                     staged.seek(0)
                     raw = None
                 else:
