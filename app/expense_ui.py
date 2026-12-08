@@ -421,7 +421,7 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
         if catalog_error:
             st.error("The Expense job catalog could not be loaded. Ask your administrator to correct it.")
         elif not expense_jobs(account, division):
-            st.info("Select the division to see its approved job numbers." if divisions and not division
+            st.caption("Select the division to see its approved job numbers." if divisions and not division
                     else "No job numbers are mapped to this contract. Ask your administrator to confirm its Expense coding.")
         # Must run after the account selectbox (it needs the chosen account) and
         # before any detail widget below is instantiated, for the same
@@ -590,11 +590,10 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
                                     disabled=True, key=home_bu_display_key,
                                     help="The current RRH workflow uses this established code.")
                 else:
-                    employee_home_bu = field_with_help(
-                        st.text_input, "Employee Home Business Unit *",
-                        key=home_bu_key, max_chars=12,
-                        help="Enter your employee JDE business unit, not the job or division this expense charges.",
+                    employee_home_bu = st.text_input(
+                        "Employee Home Business Unit *", key=home_bu_key, max_chars=12,
                     ).strip()
+                    st.caption("Enter your employee JDE business unit, not the job or division this expense charges.")
                     if employee_home_bu and not HOME_BU.fullmatch(employee_home_bu):
                         st.warning("Use the JDE business unit code, without spaces or punctuation.")
             with detail_columns[1]:
@@ -1755,9 +1754,9 @@ def _render_job_allocation_fields(
         )
     approved_job = labels.get(selected)
     if approved_job and approved_job.travel_code:
+        st.caption("Use this only if the line is eligible for this job’s travel coding.")
         st.button("Use approved travel coding",
                   key=prefix + "_use_travel",
-                  help="Use this only if the line is eligible for this job’s travel coding.",
                   on_click=_set_travel_coding,
                   args=(prefix, approved_job.travel_type, approved_job.travel_code))
     with coding_columns[1]:

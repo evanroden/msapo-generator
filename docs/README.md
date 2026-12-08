@@ -8,6 +8,8 @@ maintained: manually, pinned by tests/test_docs_index.py
 
 # Documentation index
 
+[Expense coding by contract and division](EXPENSE_CODING_CATALOG.md) — private JDE candidate extraction, approved job catalog configuration, and rollout safeguards.
+
 [PO and Expense shared-runtime guardrails](PO_EXPENSE_SHARED_RUNTIME_GUARDRAILS_2026-11-17.md) — synthetic cross-workflow handoff, independent session state, original-quote integrity, and disabled API-row-writer assertions; no live acceptance claim. Refs #270/#941.
 
 [Optional A19 compute scale-up decision](A19_COMPUTE_SCALEUP_DECISION.md) — read-only Render 1 CPU/2 GiB observations, opt-in cgroup-bounded assembly work, no shared conversion parallelism, listed plan prices, safety and benchmark gates; no hosting change approved. Refs #491/#941.
