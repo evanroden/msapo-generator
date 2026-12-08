@@ -91,8 +91,6 @@ def _store(path, incoming, *, discard_source_cache=False):
                         raise LibraryError("Shared report object does not match its content reference.")
                     output.flush()
                     os.fsync(output.fileno())
-                    if discard_source_cache:
-                        _discard_source_cache(output)
                 os.chmod(temporary, 0o444)
                 os.replace(temporary, target)
                 _sync(target.parent)
