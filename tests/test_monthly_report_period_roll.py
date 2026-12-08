@@ -35,19 +35,28 @@ def test_year_rollover():
     assert previous_period(ReportPeriod(2027, 1)) == ReportPeriod(2026, 12)
 
 
-def test_import_rolls_labels_and_never_adds_a_historical_prefix():
+def test_import_rolls_labels_keeps_earlier_events_silently_and_never_prefixes():
     d = draft("Summary for October 2026.\nChiller serviced September 16, 2026.\nBelt replaced October 14, 2026.")
+    assert any(c.code == "period" for c in preflight(d))
     out, summary = auto_roll_period_references(d)
-    text = out.blocks[0].text
-    assert text.splitlines() == ["Summary for November 2026.", "Chiller serviced September 16, 2026.",
-                                 "Belt replaced October 14, 2026."]
-    assert "Historical context" not in text
-    assert summary.rolled_blocks == 1 and "Updated" in summary.note
+    assert out.blocks[0].text.splitlines() == ["Summary for November 2026.", "Chiller serviced September 16, 2026.",
+                                               "Belt replaced October 14, 2026."]
+    assert "Historical context" not in out.blocks[0].text
+    assert not any(c.code == "period" for c in preflight(out))
+    assert summary.rolled_blocks == 1 and summary.kept_blocks == 1 and "Updated" in summary.note
 
 
-def test_future_dates_and_prices_are_untouched():
-    d = draft("Reschedule for December 5, 2026.\nOctober 3, 2026 quote $4,200.")
-    assert auto_roll_period_references(d)[0].blocks[0].text == d.blocks[0].text
+def test_editing_a_kept_line_brings_the_check_back():
+    out, _ = auto_roll_period_references(draft("Chiller serviced September 16, 2026."))
+    edited = replace(out.blocks[0], text="Chiller serviced September 17, 2026.")
+    assert any(c.code == "period" for c in preflight(replace(out, blocks=(edited,))))
+
+
+def test_future_dates_prices_and_invalid_dates_still_need_review():
+    d = draft("Reschedule for December 5, 2026.\nOctober 3, 2026 quote $4,200.\nSeen 9/31/2026.")
+    out, summary = auto_roll_period_references(d)
+    assert out.blocks[0].text == d.blocks[0].text and not summary.note
+    assert any(c.code == "period" for c in preflight(out))
 
 
 def test_ai_text_identity_and_omitted_blocks_are_not_edited():
