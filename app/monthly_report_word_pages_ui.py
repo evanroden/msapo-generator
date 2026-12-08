@@ -9,6 +9,7 @@ from app.monthly_report_content_policy import page_status
 from app.monthly_report_docx import ReportImage, normalize_report_image
 from app.monthly_report_sections import readable_label
 from app.monthly_report_word_pages import preserve_word_pages
+from app.monthly_report_visual_preservation import organization_page_slot
 from app.monthly_report_picture_accessibility import review_image
 
 
@@ -59,7 +60,7 @@ def chart_page_review(section, path, period, prefix, field, old, plan, blocking)
                     if not keep or forbidden:
                         continue
                     slot = st.radio("Use this page as", slots, format_func=readable_label, horizontal=True,
-                                        key=field(page_key + "_slot", choices.get(page.number, "org_chart")))
+                                        key=field(page_key + "_slot", choices.get(page.number, organization_page_slot(page.text))))
                     if stale_period_mentions(page.text, period.year, period.month):
                         st.warning("This page mentions another month. Check that it is still current before keeping it.")
                     checked = st.checkbox(f"Page {page.number} matches the original and is current, complete and price-free",

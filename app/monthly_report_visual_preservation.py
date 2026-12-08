@@ -32,6 +32,30 @@ VISUAL_SLOTS = {
 }
 
 
+def organization_page_slot(text):
+    """The organization slot a rendered Word page's own text names (#1260).
+
+    Outage procedure flowcharts often arrive as drawing canvases titled
+    "Outage (Shut-Down) Plan" or "Critical Events Protocol". Explicit
+    business-hours or after-hours wording wins; an organizational chart page
+    keeps the chart slot even under an "Organization and Outage Procedures"
+    heading. Anything else stays the chart, as before. This is only the
+    default; the page review still shows and confirms it.
+    """
+    compact = "".join(ch for ch in str(text).casefold() if "a" <= ch <= "z")
+    if "afterhours" in compact:
+        return "after_hours_workflow"
+    if "businesshours" in compact:
+        return "business_hours_workflow"
+    if "organizationalchart" in compact or "orgchart" in compact:
+        return "org_chart"
+    if "criticalevent" in compact:
+        return "after_hours_workflow"
+    if "shutdown" in compact or "outage" in compact:
+        return "business_hours_workflow"
+    return "org_chart"
+
+
 class DiagramPreservationError(ValueError):
     """A diagram needs a specific recovery; never silently skip it."""
 
@@ -108,7 +132,8 @@ def preserve_section_diagrams(path, inspection, section):
         # can require a specific image review; this is not a price clearance.
         visual_review_required = kind == "review"
         digest = sha256(page.data).hexdigest()
-        slot = VISUAL_SLOTS[section.key]
+        slot = (organization_page_slot(page.text) if section.key == "organization"
+                else VISUAL_SLOTS[section.key])
         assets.append((slot, ReportImage(page.data, "png", page.width, page.height)))
         records.append({
             "page": page.number, "slot": slot, "sections": word_sections,
