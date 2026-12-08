@@ -1102,6 +1102,15 @@ def client_table_draft(draft):
 
 def _render_section_editor_body(draft, section, blocks, specs, state, prefix, assets, field,
                                 *, capture_baselines, prepared):
+    from app.monthly_rerun_timing import timed
+    with timed("section:" + section.key):
+        return _render_section_editor_body_timed(
+            draft, section, blocks, specs, state, prefix, assets, field,
+            capture_baselines=capture_baselines, prepared=prepared)
+
+
+def _render_section_editor_body_timed(draft, section, blocks, specs, state, prefix, assets, field,
+                                      *, capture_baselines, prepared):
     """Render one included section's guidance, editor and preview columns."""
     from app.monthly_report_section_preview_ui import render_section_preview
     from app.workspace_layout import workspace_columns
@@ -1543,6 +1552,12 @@ def _finish_review_section(prefix):
 
 @recover_render_busy
 def render_guided_workflow(browser_token, browser_timezone, field, move):
+    from app.monthly_rerun_timing import timed
+    with timed("total_run"):
+        return _render_guided_workflow(browser_token, browser_timezone, field, move)
+
+
+def _render_guided_workflow(browser_token, browser_timezone, field, move):
     from app.monthly_report_step_spine import monthly_step_spine, monthly_step_states
     # Stable first-screen slot: later updates never move the native editors.
     step_spine = st.empty()
