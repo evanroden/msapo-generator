@@ -1671,7 +1671,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     prefix = "report_guided_" + _signature((contract, selected, period.key))
     assets = st.session_state.setdefault(prefix + "_assets", {})
     snapshot = library.load_snapshot(contract, selected, period)
-    from app.monthly_report_start import read_starting_state, refresh_profile_identity
+    from app.monthly_report_start import refresh_profile_identity, rollover_prior_draft
     from app.monthly_report_read_wait import read_with_capacity_wait
     draft_key = prefix + "_draft"
     resume = st.session_state.get("report_resume_import") == (contract, selected, period.key)
@@ -1687,7 +1687,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         # original/source-view proof; cancellation cannot publish stale work.
         try:
             return read_with_capacity_wait(
-                lambda: read_starting_state(contract, selected, period),
+                lambda: rollover_prior_draft(contract, selected, period, browser_token),
                 read_checkpoint.empty,
                 lambda: read_status.info("Waiting for report capacity… Your edits are kept."),
             )
@@ -1698,13 +1698,14 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         # Fresh entry/resume rechecks the original and candidate snapshots.
         # Do NOT cache the source proof: each independent reader invocation
         # retains its own before/after immutable-source verification.
-        imported, prior, prior_draft = read_checked_start()
+        imported, prior, prior_draft, prior_assets = read_checked_start()
         # A warm editor needs only this label, not another imported DOCX
         # digest or a retained multi-megabyte previous-month draft.
         st.session_state[prefix + "_prior_display_period"] = (
             prior_draft.period.label if prior_draft else "")
     else:
         imported = prior = prior_draft = None
+        prior_assets = {}
     if completed_setup == selected:
         # The editor replaces the setup review but keeps its scroll offset.
         # Start this deliberate entry at monthly work, once.
@@ -1776,6 +1777,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             except WorkOrderRolloverError as exc:
                 st.error(f"The previous work-order grid needs review before starting this month: {exc} Your saved reports are unchanged.")
                 return
+            assets.update(prior_assets)
             preserve_saved_defaults = True
         else:
             draft = _initial_draft(state, period, prepared, assets=assets)
@@ -1788,10 +1790,16 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         draft = replace(draft, profile=pin(draft.profile,
             latest_master=not bool(snapshot) and not recovered_work,
             preserve_legacy=bool(snapshot) or recovered_work))
+        # Capacity adoption is standing-content resolution, not a saved
+        # default: an included capacity block with no values of its own
+        # shows the contract's reusable rows on every seeding path
+        # (reopen, rollover, site-set change), while pinned copies,
+        # manual values and explicit omissions stay exactly as saved.
+        from app.monthly_report_capacity import resolve_capacity
+        draft = resolve_capacity(draft)
         if not preserve_saved_defaults:
-            from app.monthly_report_capacity import resolve_capacity
             from app.monthly_report_workflow_standards import apply_defaults as apply_workflow_defaults
-            draft = apply_workflow_defaults(resolve_capacity(draft), assets)
+            draft = apply_workflow_defaults(draft, assets)
             from app.monthly_report_capital_master import apply_capital_defaults
             draft = apply_capital_defaults(draft)
             from app.monthly_report_org_chart_defaults import apply_defaults as apply_chart_defaults
@@ -2169,7 +2177,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         # A deliberate publication, unlike a keystroke, must recheck the
         # starting original and read the latest prior-month carryover. Never
         # substitute a warm session label for verified source or saved issues.
-        _, latest_prior, _ = read_checked_start()
+        _, latest_prior, _, _ = read_checked_start()
         ancestor = snapshot or latest_prior
         return (ancestor.open_issues if ancestor else (),
                 ancestor.pending_proposals if ancestor else ())
