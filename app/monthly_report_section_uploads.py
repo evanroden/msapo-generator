@@ -190,7 +190,8 @@ def automatic_water_upload(profile, period, content, blocks):
     return AutomaticWaterUpload(replace(content, source=updated), tuple(permitted), tuple(exceptions))
 
 
-MAX_PREPARED_IMAGE_BYTES = 60 * 1024 * 1024
+from app.monthly_report_size_limits import MAX_PREPARED_IMAGES_BYTES, MAX_PREPARED_IMAGES_MB
+MAX_PREPARED_IMAGE_BYTES = MAX_PREPARED_IMAGES_BYTES
 
 
 @dataclass(frozen=True)
@@ -339,6 +340,6 @@ def prepare_section_pages(profile, contents, destination, blocks, assets=None, *
             for reference in block.asset_hashes:
                 data = assets[reference] if reference in assets else library.read_asset(profile.contract, profile.key, reference)
                 total_bytes += len(data)
-                if total_bytes > 60 * 1024 * 1024:
-                    raise ValueError("Prepared images exceed 60 MB for this report. Remove pages before adding more.")
+                if total_bytes > MAX_PREPARED_IMAGES_BYTES:
+                    raise ValueError(f"Prepared images exceed {MAX_PREPARED_IMAGES_MB} MB for this report. Remove pages before adding more.")
     return result
