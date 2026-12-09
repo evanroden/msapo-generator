@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import streamlit as st
+from app.monthly_report_picture_uploader import picture_uploader
 
 from app import monthly_report_library as library
 from app.monthly_report_asset_review import preserve_asset_reviews
@@ -102,8 +103,8 @@ def render_cover_photograph(blocks, prefix, assets, asset_loader, *, scope, repo
             except (ValueError, OSError, KeyError):
                 st.warning("The current photograph could not be displayed. Choose a replacement or leave it out.")
         upload_key = prefix + "_cover_photograph_upload_" + identity
-        upload = st.file_uploader(
-            "New photograph for this report", type=["png", "jpg", "jpeg", "heic", "heif", "webp"],
+        upload = picture_uploader(
+            "New photograph for this report",
             max_upload_size=cover_uploader_limit_mb(),
             key=upload_key,
             help=_picture_help(cover_photo=True),
@@ -168,8 +169,8 @@ def _picture_error(exc):
 
 def _upload_picture(block, title, prefix, assets):
     noun = title if title.startswith("ENFRA") else title.lower()
-    upload = st.file_uploader(
-        "New " + noun, type=["png", "jpg", "jpeg", "heic", "heif", "webp"],
+    upload = picture_uploader(
+        "New " + noun,
         key=prefix + "_upload_" + block.key,
         max_upload_size=(cover_uploader_limit_mb() if block.key == "cover_photo" else
                          uploader_limit_mib(image_upload_limit())),

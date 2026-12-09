@@ -6,6 +6,7 @@ import re
 from uuid import uuid4
 
 import streamlit as st
+from app.monthly_report_picture_uploader import picture_uploader
 
 from app import monthly_report_library as library
 from app import monthly_report_active_work as active_work
@@ -1003,7 +1004,7 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
     if spec.type in ("rich_text", "stock_text", "table", "work_order_grid"):
         if spec.key in ("training_summary", "equipment_issues"):
             with nullcontext() if inline_photo_intake else st.expander("Add a supporting photo (optional)"):
-                photo = st.file_uploader("Photo to add to this section", type=["png", "jpg", "jpeg", "heic", "heif", "webp"], key=key + "_add_photo")
+                photo = picture_uploader("Photo to add to this section", key=key + "_add_photo")
                 if photo and st.button("Add this photo", key=key + "_add_photo_save"):
                     from pathlib import Path
                     try:
@@ -1028,9 +1029,9 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
             with st.expander("Replace this section’s attached pages" if replacing_pages else "Add report pages"):
                 if replacing_pages:
                     st.caption(f"Replaces {len(block.asset_hashes)} attached {'page' if len(block.asset_hashes) == 1 else 'pages'} in {readable_label(spec.key)} with one image. Other sections and saved originals stay unchanged.")
-                upload = st.file_uploader(("Replacement image for " if replacing_pages else "Image page for ") + readable_label(spec.key), type=["png", "jpg", "jpeg", "heic", "heif", "webp"], key=key + "_image")
+                upload = picture_uploader(("Replacement image for " if replacing_pages else "Image page for ") + readable_label(spec.key), key=key + "_image")
         else:
-            upload = st.file_uploader("Upload a new " + readable_label(spec.key).lower(), type=["png", "jpg", "jpeg", "heic", "heif", "webp"], key=key + "_image")
+            upload = picture_uploader("Upload a new " + readable_label(spec.key).lower(), key=key + "_image")
         adding_page = spec.type == "pdf_pages" and not block.asset_hashes
         if upload and st.button("Add page to this report" if adding_page else "Use this replacement in this report", key=key + "_replace"):
             from pathlib import Path
