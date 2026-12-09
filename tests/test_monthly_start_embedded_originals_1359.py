@@ -7,6 +7,7 @@ from zipfile import ZipFile
 from lxml import etree
 import pytest
 from openpyxl import Workbook
+from PIL import Image
 
 from app import monthly_report_library as library
 from app import monthly_report_sources as sources
@@ -16,12 +17,14 @@ from app.monthly_report_start_import import analyze_starting_report
 from app.monthly_report_model import ReportPeriod
 from app.monthly_report_source_recovery import restore_sources
 from app.monthly_report_saved_source_reuse import starting_recovery_messages
+from tests.conftest import requires_libreoffice
 from tests.test_monthly_report_start_import import PERIOD, report_file, save_start, start_app
 
 _REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _PKG = "http://schemas.openxmlformats.org/package/2006/relationships"
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _O = "urn:schemas-microsoft-com:office:office"
+_V = "urn:schemas-microsoft-com:vml"
 
 
 def workbook_bytes(value):
@@ -33,7 +36,7 @@ def workbook_bytes(value):
     return stream.getvalue()
 
 
-def attach_objects(path, entries):
+def attach_objects(path, entries, *, preview=False, preview_owner=True, independent_picture=False):
     """Passive raw package relationship and body OLE marker, not CFB."""
     with ZipFile(path) as original:
         parts = {name: original.read(name) for name in original.namelist()}
@@ -52,8 +55,35 @@ def attach_objects(path, entries):
         body.find("{" + _W + "}body").insert(-1, paragraph)
         run = etree.SubElement(paragraph, "{" + _W + "}r")
         obj = etree.SubElement(run, "{" + _W + "}object")
-        etree.SubElement(obj, "{" + _O + "}OLEObject",
-                         {"{" + _REL + "}id": identity, "Type": "Link" if external else "Embed"})
+        marker = etree.SubElement(obj, "{" + _O + "}OLEObject",
+                                  {"{" + _REL + "}id": identity, "Type": "Link" if external else "Embed"})
+        if preview:
+            preview_id = "rIdSyntheticPreview" + str(index)
+            preview_name = "embedded-preview-" + str(index) + ".png"
+            shape_id = "_x0000_i" + str(1024 + index)
+            marker.set("ShapeID", shape_id if preview_owner else "_missing")
+            shape = etree.Element("{" + _V + "}shape", id=shape_id, type="#_x0000_t75")
+            obj.insert(0, shape)
+            if index == 1:
+                definition = etree.Element("{" + _V + "}shapetype",
+                                           {"id": "_x0000_t75", "{" + _O + "}spt": "75"})
+                etree.SubElement(definition, "{" + _V + "}stroke", joinstyle="miter")
+                obj.insert(0, definition)
+            etree.SubElement(shape, "{" + _V + "}imagedata", {"{" + _REL + "}id": preview_id})
+            etree.SubElement(relations, "{" + _PKG + "}Relationship", Id=preview_id,
+                             Type=_REL + "/image", Target="media/" + preview_name)
+            image = BytesIO()
+            Image.new("RGB", (220, 120), "orange").save(image, "PNG")
+            member = "word/media/" + preview_name
+            parts[member] = image.getvalue()
+            etree.SubElement(content_types, "{" + ct + "}Override",
+                             PartName="/" + member, ContentType="image/png")
+            if independent_picture:
+                separate = etree.Element("{" + _W + "}p")
+                body.find("{" + _W + "}body").insert(-1, separate)
+                pict = etree.SubElement(etree.SubElement(separate, "{" + _W + "}r"), "{" + _W + "}pict")
+                picture = etree.SubElement(pict, "{" + _V + "}shape")
+                etree.SubElement(picture, "{" + _V + "}imagedata", {"{" + _REL + "}id": preview_id})
         if raw is not None and not external:
             member = "word/embeddings/" + name
             parts[member] = raw
@@ -67,12 +97,14 @@ def attach_objects(path, entries):
             archive.writestr(name, raw)
 
 
-def test_ordinary_starting_save_recovers_workbook_as_normal_source(monkeypatch, tmp_path):
+@pytest.mark.parametrize("preview", (False, True))
+def test_ordinary_starting_save_recovers_workbook_as_normal_source(monkeypatch, tmp_path, preview):
     path = report_file(tmp_path, activity=("Do not publish this reference sentence.",))
     raw = workbook_bytes(34)
-    attach_objects(path, (("misleading.bin", raw, False),))
+    attach_objects(path, (("misleading.bin", raw, False),), preview=preview)
     inspection = inspect_docx(path)
     item, = (item for item in inspection.items if item.kind == "source_attachment")
+    assert not any("embedded-preview-" in pic.image_part for pic in inspection.items)
     with pytest.raises(ImportError, match="source-file review"):
         map_items(path, inspection, (ImportMapping(item.id, "activity_summary"),))
     app = start_app(monkeypatch, tmp_path, path)
@@ -190,3 +222,69 @@ def test_only_standalone_supported_package_avoids_the_artwork_gate(tmp_path):
     items = inspect_docx(path).items
     assert not any(item.kind == "source_attachment" for item in items)
     assert sum(item.kind == "unsupported" and item.position > 0 for item in items) == 3
+
+
+@pytest.mark.parametrize("matches", (False, True))
+def test_preview_exemption_is_occurrence_scoped(tmp_path, matches):
+    path = report_file(tmp_path)
+    attach_objects(path, (("book.xlsx", workbook_bytes(7), False),),
+                   preview=True, preview_owner=matches, independent_picture=True)
+    items = inspect_docx(path).items
+    assert sum(item.kind == "source_attachment" for item in items) == int(matches)
+    pictures = [item for item in items if item.kind == "image" and "embedded-preview-" in item.image_part]
+    # An independently placed image survives even if it uses the same package bytes.
+    assert len(pictures) == (1 if matches else 2)
+    if not matches:
+        assert any(item.kind == "unsupported" and item.position > 0 for item in items)
+
+
+@pytest.mark.parametrize("pdf_required", (False, pytest.param(True, marks=requires_libreoffice)),
+                         ids=("word", "word-and-pdf"))
+def test_reference_with_attachment_uses_verified_export_template(monkeypatch, tmp_path, pdf_required):
+    from app import monthly_report_designs as designs
+    from app.monthly_report_docx import generate_report
+    from app.monthly_report_model import ResolvedBlock
+    from tests.test_monthly_report_designs import master_reference
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    designs.install_master(master_reference(tmp_path), actor="Synthetic Editor", expected_revision=0)
+    reference = report_file(tmp_path, activity=("Never publish this reference sentence.",))
+    raw = workbook_bytes(18)
+    attach_objects(reference, (("monthly-evidence.xlsx", raw, False),), preview=True)
+    original = reference.read_bytes()
+    app = start_app(monkeypatch, tmp_path, reference)
+    next(b for b in app.button if b.label == "Use ENFRA template and keep this review").click().run()
+    assert not app.exception and not app.error
+    saved = save_start(app)
+    assert designs.is_master(saved.profile)
+    assert reference.read_bytes() == original
+    stored = library._profile_path(saved.profile.contract, saved.profile.key) / "imports" / (saved.profile.imported_from + ".docx")
+    assert stored.read_bytes() == original
+    reopened = library.load_imported_draft(saved.profile.contract, saved.profile.key)
+    source, = reopened.sources
+    assert sources.source_bytes(reopened.profile, source) == raw
+
+    # Supply independent current facts; this intentionally tests output content
+    # and artifact isolation, not full-report layout or workbook extraction.
+    activity = next(section for section in reopened.sections if section.key == "activity")
+    spec = next(block for block in activity.blocks if block.key == "activity_summary")
+    draft = replace(reopened, sections=(replace(activity, blocks=(spec,)),),
+                    blocks=(ResolvedBlock(spec.key, "This month", text="Independent monthly service completed."),))
+    if not pdf_required:
+        monkeypatch.setattr("app.monthly_report_docx._convert_report_pdf", lambda draft, data: (None, ""))
+    output = generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
+    assert output.docx
+    with ZipFile(BytesIO(output.docx)) as package:
+        assert not any(name.startswith("word/embeddings/") or "embedded-preview-" in name
+                       for name in package.namelist())
+        body = package.read("word/document.xml")
+        assert b"Independent monthly service completed." in body
+        assert b"Never publish this reference sentence." not in body
+    if pdf_required:
+        assert output.pdf, output.pdf_error
+        import pymupdf
+        with pymupdf.open(stream=output.pdf, filetype="pdf") as pdf:
+            rendered = "\n".join(page.get_text() for page in pdf)
+            assert "Independent monthly service completed." in rendered
+            assert "Never publish this reference sentence." not in rendered
+            assert not any(page.get_images() for page in pdf)

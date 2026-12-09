@@ -743,6 +743,7 @@ def inspect_docx(path: Path) -> DocxInspection:
     content_slot = ""
     note_owners = {}
     checked_attachments = {}
+    attachment_preview_parts = set()
     word_section, section, text_total, cell_total = 1, "", 0, 0
     primary_item_count = 0
     toc_section = 0
@@ -1122,6 +1123,19 @@ def inspect_docx(path: Path) -> DocxInspection:
                                     if part == "word/document.xml" and not section and len(titles) < 12:
                                         titles.extend(line for line in ordinary_text.splitlines()
                                                       if 3 < len(line) < 180 and line not in titles)
+                            attachment_id = ""
+                            if part == "word/document.xml" and element.find(".//" + W + "object") is not None:
+                                from app.monthly_report_embedded_sources import standalone_attachment
+                                attachment_id = standalone_attachment(
+                                    archive, element, relations, checked_attachments, attachment_preview_parts)
+                                if attachment_id:
+                                    add("source_attachment", part, position, relationship_id=attachment_id,
+                                        note="Standalone attached file, not report artwork. Reviewed through source intake.")
+                                    # The preview inside the object is not independently placed artwork.
+                                    element.clear()
+                                    parent.remove(element)
+                                    stack.pop()
+                                    continue
                             image_nodes = [e for e in element.iter() if e.tag in (A + "blip", V + "imagedata")]
                             outside_images = [picture for picture in image_nodes if picture not in frame_image_nodes]
                             image_occurrences = {}
@@ -1235,18 +1249,10 @@ def inspect_docx(path: Path) -> DocxInspection:
                             if element.find(".//" + W + "altChunk") is not None or element.tag == W + "altChunk":
                                 add("unsupported", part, position, note="Embedded document content was not executed. Review it in the original.")
                             if element.find(".//" + W + "object") is not None or element.tag == W + "object":
-                                attachment_id = ""
-                                if part == "word/document.xml":
-                                    from app.monthly_report_embedded_sources import standalone_attachment
-                                    attachment_id = standalone_attachment(archive, element, relations, checked_attachments)
-                                if attachment_id:
-                                    add("source_attachment", part, position, relationship_id=attachment_id,
-                                        note="Standalone attached file, not report artwork. Reviewed through source intake.")
-                                else:
-                                    add("unsupported", part, position, text=drawing_text,
-                                        note="Embedded or unsupported Word object was not interpreted or executed. "
-                                             "Review the exact source region in the original; supply an explicit safe replacement.",
-                                        drawing_labels=drawing_labels)
+                                add("unsupported", part, position, text=drawing_text,
+                                    note="Embedded or unsupported Word object was not interpreted or executed. "
+                                         "Review the exact source region in the original; supply an explicit safe replacement.",
+                                    drawing_labels=drawing_labels)
                             if part == "word/document.xml":
                                 if cover_open and not page_break:
                                     for item in items[first_item:]:
@@ -1267,7 +1273,8 @@ def inspect_docx(path: Path) -> DocxInspection:
                         stack.pop()
             referenced = {i.image_part for i in items if i.image_part}
             for name in sorted(names):
-                if name.startswith("word/media/") and name not in referenced and name not in revision_removed_images:
+                if (name.startswith("word/media/") and name not in referenced
+                        and name not in revision_removed_images and name not in attachment_preview_parts):
                     add("image" if supported_image(name) else "unsupported", name, 0, image_part=name,
                         note="Unplaced package asset; confirm whether it belongs in this report.")
             if risky:

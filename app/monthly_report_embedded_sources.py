@@ -23,6 +23,9 @@ _OBJECT_TAGS = {
     "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}objectEmbed",
     "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}objectLink",
 }
+_VML = "{urn:schemas-microsoft-com:vml}"
+_OLE = "{urn:schemas-microsoft-com:office:office}"
+_RID = "{" + _REL + "}id"
 _BODY = "word/document.xml"
 _MANUAL = "Upload the original separately in Manage source files; the reference report is unchanged."
 
@@ -57,7 +60,41 @@ def _suffix(raw):
     return ""
 
 
-def standalone_attachment(archive, element, relations, checked):
+def _preview_part(archive, nodes, marker, relations):
+    """Accept only the internal picture explicitly owned by this marker."""
+    if not 1 <= len(nodes) <= 2 or nodes[-1].tag != _VML + "shape":
+        return ""
+    shape = nodes[-1]
+    if len(nodes) == 2:
+        # Word may define the standard picture shape inline in its first object.
+        # The definition is not another drawing and cannot refer to any data.
+        definition = nodes[0]
+        allowed = {_VML + local for local in ("shapetype", "stroke", "formulas", "f", "path")}
+        allowed.add(_OLE + "lock")
+        if (definition.tag != _VML + "shapetype"
+                or definition.get("id") != "_x0000_t75"
+                or definition.get(_OLE + "spt") != "75"
+                or shape.get("type") != "#_x0000_t75"
+                or any(node.tag not in allowed
+                       or any(name.startswith("{" + _REL + "}") for name in node.attrib)
+                       or (node.text or "").strip() or (node.tail or "").strip()
+                       for node in definition.iter())):
+            return ""
+    if not marker.get("ShapeID") or marker.get("ShapeID") != shape.get("id"):
+        return ""
+    if len(shape) != 1 or shape[0].tag != _VML + "imagedata" or len(shape[0]):
+        return ""
+    image = shape[0]
+    if set(image.attrib) - {_RID, _OLE + "title"}:
+        return ""
+    member, kind = relations.get(image.get(_RID, ""), ("", ""))
+    if (kind == _REL + "/image" and member.startswith("word/media/")
+            and member in archive.NameToInfo):
+        return member
+    return ""
+
+
+def standalone_attachment(archive, element, relations, checked, preview_parts):
     """Identify a source-only package paragraph, not a drawing or an OLE wrapper.
 
     Use the same bounded format check as recovery. Reject any extra run/body
@@ -65,7 +102,7 @@ def standalone_attachment(archive, element, relations, checked):
     """
     from app.monthly_report_import import W
 
-    if element.tag != W + "p":
+    if element.tag != W + "p" or element.find(".//" + W + "sectPr") is not None:
         return ""
     runs = [node for node in element if node.tag != W + "pPr"]
     if len(runs) != 1 or runs[0].tag != W + "r":
@@ -74,14 +111,23 @@ def standalone_attachment(archive, element, relations, checked):
     if len(objects) != 1 or objects[0].tag != W + "object":
         return ""
     entries = list(objects[0])
-    if (len(entries) != 1 or entries[0].tag != "{urn:schemas-microsoft-com:office:office}OLEObject"
-            or entries[0].get("Type", "").casefold() != "embed" or len(entries[0])):
+    markers = [node for node in entries if node.tag == _OLE + "OLEObject"]
+    if len(markers) != 1 or len(markers[0]) or markers[0].get("Type", "").casefold() != "embed":
         return ""
-    identity = entries[0].get("{" + _REL + "}id", "")
+    marker = markers[0]
+    preview = ""
+    if len(entries) != 1:
+        preview = _preview_part(archive, [node for node in entries if node is not marker],
+                                marker, relations)
+        if not preview:
+            return ""
+    identity = marker.get(_RID, "")
     member, kind = relations.get(identity, ("", ""))
     if kind != _REL + "/package" or not member.startswith("word/embeddings/"):
         return ""
     if member in checked:
+        if checked[member] and preview:
+            preview_parts.add(preview)
         return identity if checked[member] else ""
     if len(checked) >= sources.MAX_SOURCES:
         return ""
@@ -93,6 +139,8 @@ def standalone_attachment(archive, element, relations, checked):
         with archive.open(info) as stream:
             raw = stream.read(sources.MAX_FILE_BYTES + 1)
         checked[member] = len(raw) == info.file_size and bool(_suffix(raw))
+        if checked[member] and preview:
+            preview_parts.add(preview)
         return identity if checked[member] else ""
     except (KeyError, ValueError, OSError, BadZipFile, RuntimeError, XMLSyntaxError, zlib.error):
         return ""
