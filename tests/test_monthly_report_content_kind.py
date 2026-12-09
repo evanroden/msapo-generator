@@ -56,6 +56,7 @@ _section_card(ImportSection('capital', 'Equipment plans', (item,)), Path('synthe
 ''', default_timeout=20).run()
     assert not app.exception
     assert any(c.value == "Imported content: 1 native table" for c in app.caption)
+    assert any(c.value.startswith("Next step: if this looks right") for c in app.caption)
     app.radio[0].set_value("Edit text or change pictures").run()
     assert not app.exception
     table = app.session_state['plans']['capital']['tables']['table']

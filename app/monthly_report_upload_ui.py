@@ -464,6 +464,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
         generation_key = prefix + "_source_upload_generation"
         generation = st.session_state.get(generation_key, 0)
         upload_key = prefix + "_source_upload" + (f"_{generation}" if generation else "")
+        st.caption("Next step: choose this month's files, then press Read monthly files.")
         upload = st.file_uploader("Monthly source files", type=sorted(s.lstrip(".") for s in sources.SUPPORTED),
                                  accept_multiple_files=True, key=upload_key, **evidence_upload_options())
         if st.button("Read monthly files", disabled=not upload, key=prefix + "_read_sources"):
