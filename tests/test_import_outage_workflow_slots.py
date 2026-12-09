@@ -2,6 +2,7 @@
 
 from io import BytesIO
 
+import pytest
 from PIL import Image, ImageDraw
 from docx import Document
 from docx.shared import Inches
@@ -43,7 +44,18 @@ def test_plain_organization_chart_is_unchanged(tmp_path):
     assert slots(tmp_path, [""]) == ["org_chart"]
 
 
-def test_starting_review_keeps_day_and_after_hours_destinations_consistent(tmp_path):
+@pytest.mark.parametrize("labels,expected", [
+    (("Outage (Shut-Down) Plan", "Critical Events Protocol"),
+     ("business_hours_workflow", "after_hours_workflow")),
+    (("Critical Events Protocol", "Outage (Shut-Down) Plan"),
+     ("after_hours_workflow", "business_hours_workflow")),
+    (("After-hours outage procedure", "Business hours critical events protocol"),
+     ("after_hours_workflow", "business_hours_workflow")),
+    (("Daytime outage plan",), ("business_hours_workflow",)),
+])
+@pytest.mark.parametrize("same_paragraph", [False, True])
+def test_starting_review_keeps_day_and_after_hours_destinations_consistent(
+        tmp_path, labels, expected, same_paragraph):
     from app.monthly_report_model import ReportPeriod, synthetic_profiles
     from app.monthly_report_start_import import analyze_starting_report, automatic_section_plans
 
@@ -51,9 +63,14 @@ def test_starting_review_keeps_day_and_after_hours_destinations_consistent(tmp_p
     doc = Document()
     doc.add_paragraph(profile.facilities[0].title + " — November 2026")
     doc.add_heading("Organizational Chart", 1)
-    for n, title in enumerate(("Outage (Shut-Down) Plan", "Critical Events Protocol")):
-        doc.add_paragraph(title)
-        doc.add_picture(BytesIO(chart(40 + 60 * n)), width=Inches(6))
+    # Deliberately use equal bytes: slot identity belongs to the occurrence.
+    raw = chart(40)
+    for title in labels:
+        caption = doc.add_paragraph(title)
+        if same_paragraph:
+            caption.add_run().add_picture(BytesIO(raw), width=Inches(6))
+        else:
+            doc.add_picture(BytesIO(raw), width=Inches(6))
     path = tmp_path / "workflows.docx"
     doc.save(path)
     inspection = inspect_docx(path)
@@ -61,7 +78,65 @@ def test_starting_review_keeps_day_and_after_hours_destinations_consistent(tmp_p
                                        confirmed_sites=profile.facilities)
     assert analysis.site_relation == "same"
     images = [i for i in inspection.items if i.kind == "image"]
-    assert len(images) == 2
+    assert len(images) == len(expected)
+    assert len({image.id for image in images}) == len(expected)
+    assert tuple(image.suggested_slot for image in images) == expected
     planned = automatic_section_plans(inspection, analysis)["organization"]["destinations"]
-    assert [planned.get(image.id) for image in images] == [
-        "business_hours_workflow", "after_hours_workflow"]
+    assert tuple(planned.get(image.id) for image in images) == expected
+
+
+@pytest.mark.parametrize("caption", [
+    "Business hours and after-hours outage procedure",
+    "Outage (Shut-Down) Plan and Critical Events Protocol",
+])
+def test_ambiguous_label_stays_unassigned_in_both_routes(tmp_path, caption):
+    from app.monthly_report_model import ReportPeriod, synthetic_profiles
+    from app.monthly_report_start_import import analyze_starting_report, automatic_section_plans
+
+    profile = synthetic_profiles()[0]
+    doc = Document()
+    doc.add_paragraph(profile.facilities[0].title + " — November 2026")
+    doc.add_heading("Organizational Chart", 1)
+    doc.add_paragraph(caption)
+    doc.add_picture(BytesIO(chart(40)), width=Inches(6))
+    path = tmp_path / "ambiguous.docx"
+    doc.save(path)
+    inspection = inspect_docx(path)
+    image, = (i for i in inspection.items if i.kind == "image")
+    assert image.suggested_slot == ""
+    analysis = analyze_starting_report(inspection, profile, ReportPeriod(2026, 12),
+                                       confirmed_sites=profile.facilities)
+    plan = automatic_section_plans(inspection, analysis)["organization"]
+    assert image.id not in plan["selected"]
+    assert image.id not in plan["destinations"]
+    assert not plan["approved"]
+    assert any("Choose which outage procedure" in question for question in plan["questions"])
+
+
+def test_separate_workflow_captions_do_not_displace_chart_or_contacts(tmp_path):
+    from app.monthly_report_model import ReportPeriod, synthetic_profiles
+    from app.monthly_report_start_import import analyze_starting_report, automatic_section_plans
+
+    profile = synthetic_profiles()[0]
+    doc = Document()
+    doc.add_paragraph(profile.facilities[0].title + " — November 2026")
+    doc.add_heading("Organizational Chart", 1)
+    raw = chart(40)
+    doc.add_picture(BytesIO(raw), width=Inches(6))
+    doc.add_paragraph("Facility contact matrix").add_run().add_picture(BytesIO(raw), width=Inches(6))
+    for title in ("Critical Events Protocol", "Outage (Shut-Down) Plan"):
+        doc.add_paragraph(title)
+        doc.add_picture(BytesIO(raw), width=Inches(6))
+    path = tmp_path / "four-slots.docx"
+    doc.save(path)
+    before = path.read_bytes()
+    inspection = inspect_docx(path)
+    images = [i for i in inspection.items if i.kind == "image"]
+    expected = ("org_chart", "contact_matrix", "after_hours_workflow", "business_hours_workflow")
+    assert tuple(image.suggested_slot for image in images) == expected
+    analysis = analyze_starting_report(inspection, profile, ReportPeriod(2026, 12),
+                                       confirmed_sites=profile.facilities)
+    plan = automatic_section_plans(inspection, analysis)["organization"]
+    assert tuple(plan["destinations"].get(image.id) for image in images) == expected
+    assert all(image.id in plan["selected"] for image in images)
+    assert path.read_bytes() == before
