@@ -7,6 +7,7 @@ from test_monthly_report_ui import monthly
 from test_monthly_report_upload_ui import button, current_draft, select
 from test_monthly_report_sources import pdf_bytes
 from test_monthly_report_utility_uploads import utility_pdf
+from source_manager_open_helper import open_manager
 
 
 def uploads(monkeypatch, files):
@@ -79,7 +80,7 @@ def test_switching_sources_captures_old_caption_and_keeps_each_form_identity(mon
     assert next(item for item in app.date_input if first.id in item.key).value == date(2026, 9, 27)
     assert next(item for item in app.text_input if item.label == "Page caption").value == "Delivered with file selection"
     button(app, "Done with source files").click().run()
-    button(app, "Manage source files").click().run()
+    open_manager(app)
     assert next(item for item in app.date_input if first.id in item.key).id == ids[0]
     assert next(item for item in app.date_input if first.id in item.key).value == date(2026, 9, 27)
     next(control for control in app.button if control.label == "Use these source details" and first.id in control.key).click().run()
@@ -116,7 +117,7 @@ st.session_state["current"] = replace(draft, blocks=tuple(blocks.values()))
         (SectionSpec("scorecards", "3", "Scorecards", ()),), (), sources=(content.source,))
     app.session_state["custom_evidence"] = (content,)
     app.run()
-    button(app, "Manage source files").click().run()
+    open_manager(app)
     assert not app.exception
     assert sum(item.label == "Source date" for item in app.date_input) == 1
     next(item for item in app.date_input if item.label == "Source date").set_value(date(2026, 9, 20))
