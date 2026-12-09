@@ -486,7 +486,31 @@ export default function(component) {
         }
         // Diagnostic DOM attributes contain only layout, never report content.
     }
-    function schedule() {if (!disposed && frame === null) frame = requestAnimationFrame(measure);}
+    // While Streamlit streams a rerun, DOM changes arrive for seconds. Measuring
+    // the whole workspace on every frame of that stream blocks the browser; one
+    // measurement per interval is enough, and the final one runs as soon as the
+    // script stops. No timers: skipped
+    // frames simply wait for the next animation frame.
+    const STREAM_MEASURE_INTERVAL = 600;
+    let lastMeasure = -Infinity;
+    const now = () => globalThis.performance?.now?.() ?? 0;
+    const scriptRunning = () => {
+        try {return document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state') === 'running';}
+        catch (_) {return false;}
+    };
+    function tick() {
+        frame = null;
+        if (disposed) return;
+        if (scriptRunning()) {
+            if (now() - lastMeasure < STREAM_MEASURE_INTERVAL) {
+                frame = requestAnimationFrame(tick);
+                return;
+            }
+        }
+        lastMeasure = now();
+        measure();
+    }
+    function schedule() {if (!disposed && frame === null) frame = requestAnimationFrame(tick);}
     const resize = new ResizeObserver(schedule);
     resize.observe(app); resize.observe(scrollport);
     if (nav) resize.observe(nav);
