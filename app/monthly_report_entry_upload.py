@@ -313,6 +313,7 @@ def render_first_upload(field, contracts, browser_token=""):
             selection = pending.begin_selection(token)
         except OSError:
             st.warning(PUBLISH_FAILED)
+            st.button("Retry report analysis", key="report_entry_retry")
             st.stop()
         st.session_state[ENTRY_SELECTION] = selection
         selection_started = True

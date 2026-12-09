@@ -243,6 +243,29 @@ def test_selection_lock_failure_refuses_analysis_without_changing_prior(monkeypa
     assert pending.read_pending(TOKEN) is None
 
 
+def test_selection_lock_failure_offers_retry_without_reselecting_file(monkeypatch, tmp_path):
+    raw = _docx("Synthetic selected report after a temporary lock failure.")
+    upload = BoundedUpload(raw, reject_full_read=False)
+    real_begin = pending.begin_selection
+    state = {"fail": True}
+
+    def temporary_failure(token):
+        if state["fail"]:
+            raise OSError("Synthetic temporary lock failure")
+        return real_begin(token)
+
+    monkeypatch.setattr(pending, "begin_selection", temporary_failure)
+    app = _app(monkeypatch, tmp_path, {"upload": upload})
+    assert not app.exception
+    retry = next(button for button in app.button if button.label == "Retry report analysis")
+    state["fail"] = False
+    retry.click().run()
+    assert not app.exception
+    assert app.session_state["synthetic_stage_digest"] == sha256(raw).hexdigest()
+    record = pending.read_pending(TOKEN)
+    assert record and pending.pending_source(TOKEN, record).read_bytes() == raw
+
+
 def test_newer_pending_selection_survives_old_rejection_and_cancellation(monkeypatch, tmp_path):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
     older = pending.begin_selection(TOKEN)
