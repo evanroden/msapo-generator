@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -29,6 +30,7 @@ _VERSION = 1
 # Each stage owns its own subdirectory, so staging a replacement never
 # writes into (or is deleted with) the stage it replaces.
 _STAGED_SOURCE = re.compile(r"stage-[0-9a-f]{32}/source\.docx")
+_RECORD_LOCKS = threading.local()
 
 
 def _directory(token: str) -> Path:
@@ -69,15 +71,41 @@ def _record_lock(directory: Path):
     Two tabs of one browser share the record, so a retirement that read an
     older record must not delete a replacement published in between.
     """
-    import fcntl
-
+    # A read can run inside a retirement or adoption already holding this
+    # exact record lock. Reuse it only in that thread; other threads and
+    # processes must still acquire the platform lock on the same file.
+    held = getattr(_RECORD_LOCKS, "held", None)
+    if held is None:
+        held = _RECORD_LOCKS.held = set()
+    # A fork inherits thread-local values but not authority to bypass the
+    # parent's lock, so the process identity is part of the reentrancy key.
+    identity = (os.getpid(), os.path.abspath(directory))
+    if identity in held:
+        yield
+        return
     directory.mkdir(parents=True, exist_ok=True)
     with open(directory / ".record.lock", "a+b") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            if not handle.read(1):
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        held.add(identity)
         try:
             yield
         finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            held.remove(identity)
+            if os.name == "nt":
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def _write_record(directory: Path, record: dict) -> None:
@@ -129,8 +157,19 @@ def record_rejected(token: str, *, digest: str, filename: str, notice: str) -> s
 def read_pending(token: str) -> dict | None:
     """The validated pending record, or None; malformed records are cleared."""
     directory = pending_directory(token)
-    if directory is None:
+    if directory is None or not directory.is_dir():
         return None
+    try:
+        with _record_lock(directory):
+            return _read_pending_locked(directory)
+    except OSError:
+        # Match an unreadable record's existing behavior and never clean it up
+        # unless the cross-process lock can be acquired.
+        return None
+
+
+def _read_pending_locked(directory: Path) -> dict | None:
+    """Read and, if necessary, retire a malformed record under its lock."""
     try:
         raw = (directory / _PENDING_FILE).read_text(encoding="utf-8")
         record = json.loads(raw)
