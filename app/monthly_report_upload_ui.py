@@ -12,7 +12,7 @@ from app import monthly_report_sources as sources
 from app.monthly_report_cmms import CMMSMapping, map_cmms, month_window
 from app.monthly_report_model import ReportPeriod, ReportProfile
 from app.monthly_report_content_policy import page_status, page_fingerprint, page_allowed, contains_price
-from app.monthly_report_upload_guidance import evidence_limits_summary, evidence_upload_options
+from app.monthly_report_upload_guidance import evidence_upload_options
 
 
 # The default destination control value: each page by its own heading, else
@@ -446,7 +446,6 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     st.caption("PDF, Word, Excel, photos and email files. Uploaded emails are read, not sent.")
     with st.expander("File formats and limits"):
         st.caption("Supported: PDF, DOCX, XLSX, CSV, EML, MSG, TXT, and image files including HEIC.")
-        st.caption(evidence_limits_summary())
     key = prefix + "_evidence"
     decision_key = key + "_page_decision"
     # Only this render's submitted native action can review an attached page.
@@ -460,7 +459,6 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     if show_intake:
         # The native chooser has a single maximum; the real per-type limits
         # are enforced before parsing and stated directly beside the chooser.
-        st.caption(evidence_limits_summary())
         generation_key = prefix + "_source_upload_generation"
         generation = st.session_state.get(generation_key, 0)
         upload_key = prefix + "_source_upload" + (f"_{generation}" if generation else "")

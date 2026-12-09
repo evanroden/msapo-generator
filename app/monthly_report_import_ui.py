@@ -63,13 +63,10 @@ def render_import(state: library.LibraryState, field, browser_timezone: str = ""
     stage_key = prefix + "_stage"
     with st.expander("Import an existing DOCX"):
         st.write("Extract content, review each destination, then save confirmed mappings to this profile or a prior report. Facility membership stays explicit in the profile settings.")
-        st.caption(f"Up to {byte_limit_label(MAX_DOCX_BYTES)} per DOCX. External links and embedded objects are never opened. Native Word drawings may need an exported PNG/JPEG. Unmapped content remains in this review until you discard it or the session ends.")
+        st.caption(f"External links and embedded objects are never opened. Native Word drawings may need an exported PNG/JPEG. Unmapped content remains in this review until you discard it or the session ends.")
         upload = st.file_uploader(
             "Existing monthly report DOCX", type=["docx"],
             max_upload_size=uploader_limit_mib(MAX_DOCX_BYTES), key=prefix + "_upload",
-            help=docx_parser_help(expanded=MAX_EXPANDED_BYTES, member=MAX_MEMBER_BYTES,
-                                  xml_part=MAX_XML_BYTES, xml_total=MAX_XML_TOTAL,
-                                  images=MAX_NORMALIZED_BYTES),
         )
         if st.button("Read DOCX for mapping", key=prefix + "_read", disabled=upload is None):
             try:
