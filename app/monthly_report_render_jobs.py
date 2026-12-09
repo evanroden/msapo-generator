@@ -58,12 +58,8 @@ def conversion_slot(*, wait_seconds=10):
         raise RenderBusy(str(exc)) from exc
 
 
-def _reclaim_preview_heap():
-    """Release no-longer-live glibc arenas before a capped preview conversion.
-
-    Only a memory reclamation hint; the real cgroup headroom guard remains
-    authoritative and must still reject a conversion under pressure.
-    """
+def _trim_unused_heap():
+    """Best-effort release of free allocator pages on supported POSIX hosts."""
     if os.name != "posix":
         return
     try:
@@ -74,6 +70,15 @@ def _reclaim_preview_heap():
     trim.argtypes = [ctypes.c_size_t]
     trim.restype = ctypes.c_int
     trim(0)
+
+
+def _reclaim_preview_heap():
+    """Release no-longer-live glibc arenas before a capped preview conversion.
+
+    Only a memory reclamation hint; the real cgroup headroom guard remains
+    authoritative and must still reject a conversion under pressure.
+    """
+    _trim_unused_heap()
 
 
 def _refuse_oversized_raster_headers(path):
@@ -125,6 +130,13 @@ def release_pdf_store():
     try:
         import pymupdf
         pymupdf.TOOLS.store_shrink(100)
+    except Exception:
+        pass
+    # Emptying the native cache can leave its now-free pages resident in
+    # glibc's fragmented arenas. Release those pages as a separate hint; a
+    # missing allocator API must never make an otherwise completed import fail.
+    try:
+        _trim_unused_heap()
     except Exception:
         pass
 
