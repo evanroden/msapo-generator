@@ -50,6 +50,8 @@ def test_before_create_and_current_revision_only_actual_after_create(monkeypatch
         return ReportPackage(b'PK-SYNTHETIC', b'%PDF-SYNTHETIC',
                              'synthetic.docx', 'synthetic.pdf', draft.fingerprint)
     monkeypatch.setattr(guided, 'generate_report', fake)
+    from synthetic_warning_helper import always_warn
+    always_warn(monkeypatch)
     app = monthly(monkeypatch, tmp_path)
     assert not app.exception
     assert calls == []
@@ -60,10 +62,9 @@ def test_before_create_and_current_revision_only_actual_after_create(monkeypatch
     assert calls == []
     # Standing library text is not a new monthly entry. Enter a real update
     # and acknowledge existing nonblocking warnings before creation.
-    # An impossible date raises the stale-period warning and is never dropped
-    # automatically (earlier valid dates are), so the acknowledgement exists.
+    # A synthetic nonblocking warning makes the acknowledgement checkbox exist.
     next(w for w in app.text_area if w.label == 'Activity summary').set_value(
-        'Synthetic activity update noted on 9/31/2026.').run()
+        'Synthetic first activity update.').run()
     assert calls == []
     review = next(w for w in app.checkbox if w.label == 'I checked these specific warnings')
     review.check().run()
