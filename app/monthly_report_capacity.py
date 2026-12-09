@@ -1126,12 +1126,35 @@ def _legacy_capacity_block(profile, state):
     return ResolvedBlock("thermal_capacity", "Library", extra_tables=tuple(selected), references=tuple(refs))
 
 
+def _has_capacity_content(block):
+    """True when the block holds any value a report could print.
+
+    An editor slot materialized as blank rows is not content: a capacity
+    block whose rows and tables are entirely blank never received values,
+    so it must still adopt the contract's reusable rows instead of
+    presenting the empty editor schema as if it were the capacity schema.
+    """
+    return bool(block.text.strip() or block.asset_hashes or block.org_nodes or any(
+        cell is not None and str(cell).strip()
+        for rows in (block.rows, *(table.rows for table in block.extra_tables))
+        for row in rows for cell in row))
+
+
+def _has_capacity_refs(block):
+    """True when the block is pinned to a shared capacity revision."""
+    return any(reference.startswith("capacity:")
+               for reference in (*block.references,
+                                 *(table.reference for table in block.extra_tables)))
+
+
 def resolve_capacity(draft: ReportDraft) -> ReportDraft:
     """Fill an empty first-use report only; snapshots and manual edits stay pinned."""
     current = next((b for b in draft.blocks if b.key == "thermal_capacity"), None)
     if current and current.source == "Omit":
         return draft
-    if current and (current.text.strip() or current.rows or any(t.rows for t in current.extra_tables) or current.asset_hashes or current.org_nodes):
+    if current and (_has_capacity_content(current) or _has_capacity_refs(current)):
+        # A pinned copy the operator cleared keeps its pin; resurrecting
+        # shared values over a deliberate clear would rewrite their report.
         return draft
     shared = capacity_block(draft.profile)
     if shared is None:
@@ -1146,7 +1169,7 @@ def can_refresh_capacity(profile, block):
     """An explicit shared save can refresh an unedited shared copy, not manual work."""
     if block.source == "Omit":
         return False
-    if not (block.text.strip() or block.rows or any(t.rows for t in block.extra_tables) or block.asset_hashes or block.org_nodes):
+    if not _has_capacity_content(block) and not _has_capacity_refs(block):
         return True
     revisions = {int(match[1]) for reference in block.references
                  if (match := re.match(r"^capacity:(\d+):", reference))}
@@ -1166,6 +1189,30 @@ def can_refresh_capacity(profile, block):
     return any(original is not None and all(getattr(original, key) == getattr(block, key)
                for key in ("text", "rows", "extra_tables", "asset_hashes", "org_nodes", "references"))
                for original in originals)
+
+
+def rollover_capacity_block(profile, block):
+    """Seed a new month's capacity from the reusable contract rows.
+
+    A shared-derived copy (extra tables pinned to a capacity revision)
+    refreshes to the current approved rows: reusable values carry into
+    every month, while report-only grid edits stay in the month that made
+    them. The include state is section selection, so an excluded block
+    stays excluded with the reusable values retained for re-enabling.
+    Manual rows and imported reference tables are the report's own saved
+    copy and carry unchanged; a missing store never loses saved values.
+    """
+    if not any(table.reference.startswith("capacity:") for table in block.extra_tables):
+        return block
+    fresh = capacity_block(profile)
+    if fresh is None:
+        return block
+    if block.text.strip():
+        fresh = replace(fresh, text=block.text)
+    if block.source == "Omit":
+        fresh = replace(fresh, source="Omit", pending_library_save=False,
+                        reviewed_fingerprint="", client_reviewed_fingerprint="")
+    return fresh
 
 
 def report_only_block(profile, state):
