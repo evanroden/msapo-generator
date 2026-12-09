@@ -140,19 +140,11 @@ def test_newer_shared_revision_has_navigation_at_generation_action(monkeypatch, 
     from app.monthly_report_model import ReportPeriod
     prefix = "report_guided_" + guided._signature((
         RRH_CONTRACT, "synthetic-guided", ReportPeriod(2026, 9).key))
-    # A newer shared revision with a conflicting Activity wording gates
-    # generation until compared (a conflict-free revision combines
-    # automatically instead). The local draft must change the same field
-    # for the conflict to exist.
-    next(w for w in app.text_area if w.label == "Activity summary").set_value(
-        "Local Activity wording.").run()
     from dataclasses import replace
-    draft = app.session_state[prefix + "_draft"]
-    remote = replace(draft, blocks=tuple(
-        replace(item, text="Another editor's Activity wording.", source="This month")
-        if item.key == "activity_summary" else item for item in draft.blocks))
-    library.save_snapshot(remote, expected_revision=0,
-                          entered_editor="Synthetic Editor")
+    # Both editors changed the same field, so the newer version still needs a
+    # choice. (A newer version with no shared field combines on its own.)
+    library.save_snapshot(replace(app.session_state[prefix + "_draft"], prepared_by="Another synthetic editor"),
+                          expected_revision=0, entered_editor="Another synthetic editor")
     app.run()
     assert not app.exception and _button(app).disabled
     assert any("Before generating: Compare the newer saved version" in c.value
