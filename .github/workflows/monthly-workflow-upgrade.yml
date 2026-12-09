@@ -135,3 +135,63 @@ jobs:
           path: test-artifacts/ci-02f-validation/
           retention-days: 7
           if-no-files-found: warn
+
+  contact-main-suggestion-preview:
+    name: Selected contact integration with measured test cgroup
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    container:
+      image: ubuntu:24.04
+      options: --memory=6g --memory-swap=6g --cpus=2
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      FONTCONFIG_FILE: ${{ github.workspace }}/runtime/fonts.conf
+      ANTHROPIC_API_KEY: test-key-not-used
+      SMARTSHEET_API_MODE: disabled
+      INDEPENDENT_OUTPUT: ${{ github.workspace }}/test-artifacts/independent-synthetic
+    steps:
+      - name: Check actual test-container budget and install checkout tools
+        run: |
+          set -euo pipefail
+          test "$(cat /sys/fs/cgroup/memory.max)" = 6442450944
+          cat /sys/fs/cgroup/memory.current
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates python3.12 python3.12-venv
+      - uses: actions/checkout@v4
+        with:
+          ref: 4d6e2ec81fa615f0b6e28a9d1b259165c457dbc1
+          fetch-depth: 0
+      - name: Install verified renderer, fonts and locked test dependencies
+        run: |
+          set -euo pipefail
+          python3.12 scripts/ci_ubuntu_mirror_priority.py
+          apt-get update
+          apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc fontconfig fonts-dejavu-core fonts-dejavu-extra fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fonts-texgyre fonts-opensymbol fonts-urw-base35
+          python3.12 -m venv /tmp/msapo-test-venv
+          /tmp/msapo-test-venv/bin/python -m pip install -r requirements-dev.lock
+          /tmp/msapo-test-venv/bin/python -m pip check
+          /tmp/msapo-test-venv/bin/python runtime/check_renderer.py
+      - name: Run smoke and selected integration tests
+        run: |
+          set -euo pipefail
+          export PATH="/tmp/msapo-test-venv/bin:$PATH"
+          test "$(git rev-parse HEAD)" = 4d6e2ec81fa615f0b6e28a9d1b259165c457dbc1
+          git update-ref refs/remotes/origin/main c6afb0ba407a2d2aa9887e6a679b6c5d7bda1d98
+          python -c "from app import monthly_report_render_jobs as j; state, available = j._memory_status(); print('ACTUAL_CGROUP', state, available); assert state == 'finite' and available > 0"
+          mkdir -p test-artifacts/contact-site-integration
+          python -m pytest -q tests/test_ci_failure_annotations.py tests/test_docs_index.py
+          python scripts/ci_select_tests.py --event pull_request --base origin/main --head HEAD --out /tmp/sel.txt
+          test -s /tmp/sel.txt
+          cp /tmp/sel.txt test-artifacts/contact-site-integration/selected.txt
+          python -m pytest -q $(cat /tmp/sel.txt) 2>&1 | tee test-artifacts/contact-site-integration/pytest.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contact-site-finite-cgroup-selection
+          path: test-artifacts/contact-site-integration/
+          retention-days: 7
+          if-no-files-found: warn
