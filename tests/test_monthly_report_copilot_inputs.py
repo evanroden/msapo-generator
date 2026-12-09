@@ -302,3 +302,26 @@ def test_conversational_thermal_heading_stops_open_followup_section():
     assert len(source.facts) == 1
     assert any("800 kW" in text for _, text in unmatched)
     assert all("800 kW" not in text for text in source.page_texts)
+
+
+def test_prompt_searches_late_documentation_without_redating_actual_work():
+    period = ReportPeriod(2026, 11)
+    text = copilot_prompt(PROFILE, period)
+    monthly, _ = text.split("9. STANDING THERMAL SERVICES (REFERENCE ONLY)", 1)
+    assert "one week at a time" in monthly
+    assert "2026-10-25 through 2026-12-07" in monthly
+    assert "another facility on the same contract" in monthly
+    assert "service/event date first" in monthly
+    assert "document or message date in the source citation" in monthly
+
+
+def test_citation_only_and_date_only_notes_stay_visible_but_are_not_facts():
+    citation_only = "[email: service evidence, 09/03]"
+    date_only = "09/03 [email: service evidence, 09/03]"
+    notes = ("1. WORK COMPLETED\n" + citation_only + "\n" + date_only +
+             "\n09/04 Inspected the pump [report, 09/08]")
+    source, unmatched, excluded = copilot_source(notes, PROFILE, PERIOD)
+    assert unmatched == ((2, citation_only), (3, date_only))
+    assert [fact.text for fact in source.facts] == ["09/04 Inspected the pump"]
+    assert source.page_texts == ("09/04 Inspected the pump [report, 09/08]",)
+    assert excluded == 0

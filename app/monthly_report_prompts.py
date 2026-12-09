@@ -1,6 +1,7 @@
 """Versioned prompts and conservative parsing for optional monthly drafting."""
 
 from dataclasses import dataclass
+from datetime import timedelta
 import re
 
 
@@ -14,9 +15,17 @@ only Outlook email (including relevant attachments), calendar, SharePoint files
 and relevant Teams messages I am permitted to access. Limit monthly facts to
 the selected report facilities and this contract; exclude other contracts even
 when names, vendors or equipment tags overlap. Do not use public web sources.
-Search the service/event dates, not just file upload dates. Look for relevant
-work missing from the reference report, if provided. Search these facility names,
-these vendors: {VENDOR_LIST}, and these equipment tags: {TAG_LIST}.
+Search each selected facility separately, one week at a time within the report
+period. Do not assign work to a site based only on a shared vendor, a similar
+name, or a mention of another facility on the same contract. Look for relevant
+work missing from the reference report, if provided. Also review communications
+and supporting documents dated {EVIDENCE_START} through {EVIDENCE_END} for
+planning or late evidence of in-month events. That is a search window, not a
+different reporting period. Keep the service/event date first and the separate
+document or message date in the source citation; later documentation can
+support in-month work, but an actual event outside the month is not completed
+work for this report. Put future plans in section 8.
+Search these vendors: {VENDOR_LIST}, and these equipment tags: {TAG_LIST}.
 
 Return plain text in exactly these sections, one item per line, each starting
 with the date (MM/DD) and ending with the source in brackets, like
@@ -207,6 +216,8 @@ def copilot_prompt(profile, period, vendors=(), tags=(), *, contract_facilities=
         CONTRACT_FACILITIES=describe(facilities.values()),
         CATALOG_NOTICE=notice,
         CONTRACT=profile.contract, START_DATE=period.start.isoformat(), END_DATE=period.end.isoformat(),
+        EVIDENCE_START=(period.start - timedelta(days=7)).isoformat(),
+        EVIDENCE_END=(period.end + timedelta(days=7)).isoformat(),
         VENDOR_LIST=", ".join(vendors) or "none specified",
         TAG_LIST=", ".join(tags) or "none specified",
     )
@@ -246,9 +257,12 @@ def parse_copilot(text):
             continue
         clean = re.sub(r"^\d+[.)]\s+", "", clean)
         match = re.search(r"\[([^\]]+)\]\s*$", clean)
-        if section and (re.match(r"\d{1,2}/\d{1,2}\b", clean) or match):
-            lines.append(CopilotLine(section, clean[:match.start()].strip() if match else clean,
-                                     match[1] if match else "Source not supplied", number))
+        claim = clean[:match.start()].strip() if match else clean
+        date_only = re.fullmatch(
+            r"(?:\d{1,2}/\d{1,2}(?:/\d{2,4})?|\d{4}-\d{2}-\d{2})[\s:–—-]*", claim
+        )
+        if section and claim and not date_only and (re.match(r"\d{1,2}/\d{1,2}\b", clean) or match):
+            lines.append(CopilotLine(section, claim, match[1] if match else "Source not supplied", number))
         else:
             unmatched.append((number, raw))
     return tuple(lines), tuple(unmatched)
