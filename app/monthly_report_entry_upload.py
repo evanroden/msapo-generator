@@ -12,14 +12,17 @@ so a session lost mid-review re-offers the review instead of discarding the
 upload silently.
 """
 import hashlib
+from pathlib import Path
 import shutil
 
 import streamlit as st
 
 from app import monthly_report_entry_pending as pending
 from app import monthly_report_library as library
+from app.monthly_report_import import MAX_DOCX_BYTES
 from app.monthly_report_import_ui import _stage, _DirectoryHandle
 from app.monthly_report_upload_guidance import starting_upload_options
+from app.monthly_report_upload_limits import docx_size_error
 from app.monthly_report_start_import import source_sites, mentioned_periods
 from app.monthly_report_start_ui import site_choices
 from app.monthly_report_starting_errors import starting_docx_failure_notice
@@ -40,6 +43,38 @@ _UNRECOVERABLE = ("Your earlier starting-report upload could not be recovered; "
 FAILED_ATTEMPT = "report_entry_failed_attempt"
 ENTRY_RECOVERED = "report_entry_recovered_digest"
 ENTRY_CHANGED = "report_entry_uploader_user_changed"
+_DIGEST_CHUNK_BYTES = 1024 * 1024
+
+
+class _SelectedUploadChanged(ValueError):
+    """The staged inspection no longer represents the selected bytes."""
+
+    def __init__(self, actual_digest):
+        super().__init__("The selected report changed while it was being read.")
+        self.actual_digest = actual_digest
+
+
+def _upload_digest(upload):
+    """Identify the selected upload without another full-size memory copy."""
+    if isinstance(getattr(upload, "size", None), int) and upload.size > MAX_DOCX_BYTES:
+        raise ValueError(docx_size_error(MAX_DOCX_BYTES))
+    digest = hashlib.sha256()
+    total = 0
+    try:
+        upload.seek(0)
+        while chunk := upload.read(_DIGEST_CHUNK_BYTES):
+            if not isinstance(chunk, bytes):
+                raise ValueError("The uploaded report could not be read.")
+            total += len(chunk)
+            if total > MAX_DOCX_BYTES:
+                raise ValueError(docx_size_error(MAX_DOCX_BYTES))
+            digest.update(chunk)
+        return digest.hexdigest()
+    finally:
+        try:
+            upload.seek(0)
+        except (OSError, ValueError):
+            pass
 
 
 def _mark_uploader_changed():
@@ -255,7 +290,16 @@ def render_first_upload(field, contracts, browser_token=""):
         st.caption("File read. Detected sites and sections will be checked against the selected report before import.")
         return None, prior, contracts
     st.session_state.pop(ENTRY_CHANGED, None)
-    digest = hashlib.sha256(upload.getvalue()).hexdigest()
+    try:
+        digest = _upload_digest(upload)
+    except (ValueError, OSError) as exc:
+        filename = Path(str(getattr(upload, "name", "")).replace("\\", "/")).name or "Uploaded Word report"
+        st.warning(f"Could not read the selected report. {starting_docx_failure_notice(exc)}")
+        st.text(f"File: {filename}")
+        st.caption("Your earlier review and saved work are unchanged. Choose the report again to retry.")
+        # Do not let downstream setup treat an earlier stage as this unreadable
+        # selection or start its own read of bytes whose identity is unknown.
+        st.stop()
     if digest == st.session_state.get(ENTRY_COMMITTED):
         return upload, None, ()
     if prior is None or prior[2].sha256 != digest:
@@ -270,17 +314,24 @@ def render_first_upload(field, contracts, browser_token=""):
                     directory = pending.stage_directory(token)
                     staged = (_stage(upload, directory=directory) if directory is not None
                               else _stage(upload))
+                    if staged[2].sha256 != digest:
+                        changed_digest = staged[2].sha256
+                        staged[0].cleanup()
+                        raise _SelectedUploadChanged(changed_digest)
             except (ValueError, OSError) as exc:
                 if directory is not None:
                     shutil.rmtree(directory, ignore_errors=True)
-                notice = starting_docx_failure_notice(exc)
-                st.session_state["report_entry_failed_digest"] = digest
+                failed_digest = exc.actual_digest if isinstance(exc, _SelectedUploadChanged) else digest
+                notice = ("The selected report changed while it was being read. Choose it again and retry; "
+                          "your previous review is unchanged."
+                          if isinstance(exc, _SelectedUploadChanged) else starting_docx_failure_notice(exc))
+                st.session_state["report_entry_failed_digest"] = failed_digest
                 st.session_state["report_entry_failed_notice"] = notice
                 st.session_state[ENTRY_FILENAME] = filename
                 attempt = None
                 if token:
                     try:
-                        attempt = pending.record_rejected(token, digest=digest,
+                        attempt = pending.record_rejected(token, digest=failed_digest,
                                                           filename=filename, notice=notice)
                     except OSError:
                         pass  # the named rejection still shows in this session

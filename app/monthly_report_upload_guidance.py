@@ -10,7 +10,10 @@ def _docx_help():
 
 
 def starting_upload_options():
+    from app.monthly_report_upload_copy import install_bounded_upload_copy
     from app import monthly_report_import as docx
+
+    install_bounded_upload_copy()
     return {
         "max_upload_size": uploader_limit_mib(docx.MAX_DOCX_BYTES),
     }
