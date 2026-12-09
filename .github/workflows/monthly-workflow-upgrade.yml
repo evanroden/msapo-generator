@@ -97,8 +97,8 @@ jobs:
             commit: 95b5d8cc2041107afb1418b3985c1125f17d8441
             base: 9cc1568505ea6f102637e96e9005616f237f8017
           - lane: combined-intake-safety
-            commit: c58364cc8b9798fa8bee366dd2b66adbae566e4f
-            base: 9cc1568505ea6f102637e96e9005616f237f8017
+            commit: 437d1ccfdd52171aad83839a6fab445315258554
+            base: c1a16b55ed6c3b4c1568b79a6ab28893c00397fe
     env:
       FONTCONFIG_FILE: ${{ github.workspace }}/runtime/fonts.conf
       ANTHROPIC_API_KEY: test-key-not-used
@@ -172,11 +172,12 @@ jobs:
           apt-get install -y --no-install-recommends git ca-certificates python3.12 python3.12-venv
       - uses: actions/checkout@v4
         with:
-          ref: d471b5d0a0b95dda2e616ccdf30d8651904dd3e0
+          ref: 3c760ab76fae9f0dff377ee99781a69113930e00
           fetch-depth: 0
       - name: Install verified renderer, fonts and locked test dependencies
         run: |
           set -euo pipefail
+          export FONTCONFIG_FILE="$GITHUB_WORKSPACE/runtime/fonts.conf"
           apt-get update
           apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc fontconfig fonts-dejavu-core fonts-dejavu-extra fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fonts-texgyre fonts-opensymbol fonts-urw-base35
           python3.12 -m venv /tmp/msapo-test-venv
@@ -187,9 +188,11 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="/tmp/msapo-test-venv/bin:$PATH"
+          export FONTCONFIG_FILE="$GITHUB_WORKSPACE/runtime/fonts.conf"
+          export INDEPENDENT_OUTPUT="$GITHUB_WORKSPACE/test-artifacts/independent-synthetic"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
-          test "$(git rev-parse HEAD)" = d471b5d0a0b95dda2e616ccdf30d8651904dd3e0
-          git update-ref refs/remotes/origin/main 9cc1568505ea6f102637e96e9005616f237f8017
+          test "$(git rev-parse HEAD)" = 3c760ab76fae9f0dff377ee99781a69113930e00
+          git update-ref refs/remotes/origin/main c1a16b55ed6c3b4c1568b79a6ab28893c00397fe
           python -c "from app import monthly_report_render_jobs as j; state, available = j._memory_status(); print('ACTUAL_CGROUP', state, available); assert state == 'finite' and available > 0"
           mkdir -p test-artifacts/contact-site-integration
           python -m pytest -q tests/test_ci_failure_annotations.py tests/test_docs_index.py
