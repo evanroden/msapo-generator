@@ -192,7 +192,7 @@ def test_gallery_choose_after_no_photo_reverses_only_that_unsaved_intention(monk
     source, _, _ = cover_source(tmp_path)
     app = start_app(monkeypatch, tmp_path, source)
     next(button for button in app.button if button.label == "No cover photograph").click().run()
-    next(button for button in app.button if button.label == "Choose picture 1").click().run()
+    next(button for button in app.button if button.label == "Use picture 1 as the cover photo").click().run()
     plans = next(value for key, value in app.session_state.filtered_state.items() if key.endswith("_section_plans"))
     assert not plans["cover"]["cover_photo_omitted"]
     mapped, _ = build_starting_import(source, inspect_docx(source), plans.values())
