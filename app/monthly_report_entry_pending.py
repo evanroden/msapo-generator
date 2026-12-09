@@ -105,18 +105,24 @@ def record_staged(token: str, *, digest: str, filename: str, source: Path) -> No
         })
 
 
-def record_rejected(token: str, *, digest: str, filename: str, notice: str) -> None:
-    """Persist a named rejection so it survives the session that produced it."""
+def record_rejected(token: str, *, digest: str, filename: str, notice: str) -> str | None:
+    """Persist a named rejection so it survives the session that produced it.
+
+    Returns the rejection's attempt id: equal bytes rejected in two tabs are
+    still two records, and only the attempt's own session may retire it.
+    """
     # A rejection leaves any earlier stage alone: this session may still be
     # reviewing it, and it is retired with the picker or the whole record.
     directory = pending_directory(token)
     if directory is None:
-        return
+        return None
+    attempt = uuid.uuid4().hex
     with _record_lock(directory):
         _write_record(directory, {
             "version": _VERSION, "digest": digest, "filename": filename,
-            "source": None, "notice": notice,
+            "source": None, "notice": notice, "attempt": attempt,
         })
+    return attempt
 
 
 def read_pending(token: str) -> dict | None:
@@ -134,6 +140,7 @@ def read_pending(token: str) -> dict | None:
             or not isinstance(record.get("filename"), str)
             or not _valid_source(record.get("source"))
             or not (record.get("notice") is None or isinstance(record.get("notice"), str))
+            or not (record.get("attempt") is None or isinstance(record.get("attempt"), str))
             or (record.get("source") is None) != bool(record.get("notice"))):
         # Drop only this malformed record; stage directories other tabs
         # still own are left alone. A record replaced since this read stays.
@@ -164,25 +171,38 @@ def pending_exists(token: str) -> bool:
     return directory is not None and (directory / _PENDING_FILE).is_file()
 
 
-def retire_record(token: str, digest: str | None, *, stage: bool = False) -> None:
-    """Drop the record only while it still names ``digest``.
+def retire_record(token: str, digest: str | None, *, source=None,
+                  attempt: str | None = None, stage: bool = False) -> None:
+    """Drop the record only while it is still exactly this one.
 
-    Two tabs of one browser share the record and the token directory, so
-    retiring one tab's upload never removes another tab's newer record or
-    its independently owned stage directory. With ``stage``, the retired
-    record's own staged original goes too (used when it is unrecoverable).
+    Two tabs of one browser share the record and the token directory, and
+    may stage equal bytes, so a digest alone is not ownership. A staged
+    record is owned by its stage-relative source (each stage directory is
+    unique); a rejection by its attempt id. Retiring one tab's upload never
+    removes another tab's record or its independently owned stage. With
+    ``stage``, the retired record's own staged original goes too (used when
+    it is unrecoverable).
     """
     directory = pending_directory(token)
     if directory is None or not digest:
         return
+    if source is not None:
+        source = Path(source)
+        if source.is_absolute():
+            try:
+                source = source.relative_to(directory)
+            except ValueError:
+                return  # a session-only stage never had a durable record
+        source = source.as_posix()
     if not (directory / _PENDING_FILE).is_file():
         return
     with _record_lock(directory):
         record = read_pending(token)
-        if record is None or record["digest"] != digest:
+        if (record is None or record["digest"] != digest
+                or record.get("source") != source
+                or record.get("attempt") != attempt):
             return
         (directory / _PENDING_FILE).unlink(missing_ok=True)
-        source = record.get("source")
         if stage and source:
             owned = directory / source
             if source == _SOURCE_FILE:
@@ -191,10 +211,10 @@ def retire_record(token: str, digest: str | None, *, stage: bool = False) -> Non
                 shutil.rmtree(owned.parent, ignore_errors=True)
 
 
-def retire_committed(token: str, digest: str) -> None:
+def retire_committed(token: str, digest: str, source) -> None:
     """Drop the record once its staged source has been imported.
 
-    Only a record for this exact digest is removed; a newer stage or
-    rejection written by another tab stays.
+    Only the record for this exact stage is removed; a newer stage or
+    rejection written by another tab, even of equal bytes, stays.
     """
-    retire_record(token, digest)
+    retire_record(token, digest, source=source)

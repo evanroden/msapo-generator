@@ -31,6 +31,10 @@ ENTRY_EPOCH = "report_entry_upload_epoch"
 ENTRY_UPLOAD_KEY = "report_entry_upload"
 ENTRY_FILENAME = "report_entry_filename"
 ENTRY_TOKEN = "report_entry_browser_token"
+PUBLISH_FAILED = ("This browser could not keep a recovery copy of the report, so it was "
+                  "not loaded. Saved reports were not changed. Retry the analysis.")
+# The durable rejection this session recorded or recovered.
+FAILED_ATTEMPT = "report_entry_failed_attempt"
 ENTRY_RECOVERED = "report_entry_recovered_digest"
 ENTRY_CHANGED = "report_entry_uploader_user_changed"
 
@@ -76,10 +80,11 @@ def remove_entry_upload():
     stage, its temporary bytes and the picker itself. Saved reports are never
     touched."""
     prior = st.session_state.pop(ENTRY_STAGE, None)
-    digests = _owned_digests(prior)
+    digests = _owned_records(prior)
     st.session_state[ENTRY_EPOCH] = st.session_state.get(ENTRY_EPOCH, 0) + 1
     for key in (ENTRY_COMMITTED, ENTRY_FILENAME, ENTRY_RECOVERED, ENTRY_CHANGED,
-                "report_entry_failed_digest", "report_entry_failed_notice"):
+                "report_entry_failed_digest", "report_entry_failed_notice",
+                FAILED_ATTEMPT):
         st.session_state.pop(key, None)
     _retire_stage(prior)
     # A stage-less pending record (a persisted rejection) has no handle to
@@ -88,25 +93,29 @@ def remove_entry_upload():
     _retire_records(st.session_state.get(ENTRY_TOKEN, ""), digests)
 
 
-def _owned_digests(stage):
-    """The digests this session's upload may have recorded durably."""
-    digests = {st.session_state.get("report_entry_failed_digest")}
+def _owned_records(stage):
+    """The exact durable records this session's upload may have published:
+    its stage (by digest and stage path) and its rejection (by attempt)."""
+    records = []
+    failed = st.session_state.get("report_entry_failed_digest")
+    if failed:
+        records.append((failed, None, st.session_state.get(FAILED_ATTEMPT)))
     if stage is not None:
-        digests.add(stage[2].sha256)
-    return digests - {None}
+        records.append((stage[2].sha256, stage[1], None))
+    return records
 
 
-def _retire_records(token, digests):
+def _retire_records(token, records):
     if token:
-        for digest in digests:
-            pending.retire_record(token, digest)
+        for digest, source, attempt in records:
+            pending.retire_record(token, digest, source=source, attempt=attempt)
 
 
-def retire_committed_pending(digest):
+def retire_committed_pending(digest, source):
     """Drop the durable record after its staged source was imported."""
     token = st.session_state.get(ENTRY_TOKEN, "")
     if token:
-        pending.retire_committed(token, digest)
+        pending.retire_committed(token, digest, source)
 
 
 def _file_digest(path):
@@ -130,6 +139,7 @@ def _restore_pending(token):
     if record["notice"]:
         st.session_state["report_entry_failed_digest"] = record["digest"]
         st.session_state["report_entry_failed_notice"] = record["notice"]
+        st.session_state[FAILED_ATTEMPT] = record.get("attempt")
         st.session_state[ENTRY_FILENAME] = record["filename"]
         return False
     path = pending.pending_source(token, record)
@@ -140,7 +150,8 @@ def _restore_pending(token):
         from app.monthly_report_import import inspect_docx
         inspection = inspect_docx(path)
     except (ValueError, OSError):
-        pending.retire_record(token, record["digest"], stage=True)
+        pending.retire_record(token, record["digest"], source=record["source"],
+                              attempt=record.get("attempt"), stage=True)
         st.warning("Your earlier starting-report upload could not be recovered; "
                    "its staged copy is unavailable. Choose the Word report again. "
                    "Saved reports were not changed.")
@@ -154,6 +165,7 @@ def _restore_pending(token):
     st.session_state.pop(ENTRY_COMMITTED, None)
     st.session_state.pop("report_entry_failed_digest", None)
     st.session_state.pop("report_entry_failed_notice", None)
+    st.session_state.pop(FAILED_ATTEMPT, None)
     return True
 
 
@@ -178,7 +190,7 @@ def render_first_upload(field, contracts, browser_token=""):
         if user_cleared:
             # Removing the picker's file is a deliberate selection boundary:
             # retire its unsaved review and durable record with it.
-            digests = _owned_digests(prior)
+            digests = _owned_records(prior)
             _retire_stage(prior)
             _retire_records(token, digests)
             st.session_state.pop(ENTRY_COMMITTED, None)
@@ -187,6 +199,7 @@ def render_first_upload(field, contracts, browser_token=""):
             st.session_state.pop(ENTRY_RECOVERED, None)
             st.session_state.pop("report_entry_failed_digest", None)
             st.session_state.pop("report_entry_failed_notice", None)
+            st.session_state.pop(FAILED_ATTEMPT, None)
             return None, None, ()
         if prior is None and token:
             _restore_pending(token)
@@ -208,11 +221,12 @@ def render_first_upload(field, contracts, browser_token=""):
                     # never re-offered with deleted bytes; another tab's
                     # newer record and stage stay.
                     dismissed = st.session_state.pop(ENTRY_STAGE, None)
-                    digests = _owned_digests(dismissed)
+                    digests = _owned_records(dismissed)
                     _retire_stage(dismissed)
                     st.session_state.pop(ENTRY_RECOVERED, None)
                     st.session_state.pop("report_entry_failed_digest", None)
                     st.session_state.pop("report_entry_failed_notice", None)
+                    st.session_state.pop(FAILED_ATTEMPT, None)
                     st.session_state.pop(ENTRY_FILENAME, None)
                     _retire_records(token, digests)
                     st.rerun()
@@ -251,19 +265,36 @@ def render_first_upload(field, contracts, browser_token=""):
                 st.session_state["report_entry_failed_digest"] = digest
                 st.session_state["report_entry_failed_notice"] = notice
                 st.session_state[ENTRY_FILENAME] = filename
+                attempt = None
                 if token:
-                    pending.record_rejected(token, digest=digest,
-                                            filename=filename, notice=notice)
+                    try:
+                        attempt = pending.record_rejected(token, digest=digest,
+                                                          filename=filename, notice=notice)
+                    except OSError:
+                        pass  # the named rejection still shows in this session
+                st.session_state[FAILED_ATTEMPT] = attempt
             else:
+                # Publish the durable record before this session adopts the
+                # stage, so a failed publication leaves the earlier stage and
+                # its record intact and names a retryable refusal.
+                try:
+                    if token:
+                        pending.record_staged(token, digest=digest, filename=filename,
+                                              source=staged[1])
+                except (OSError, ValueError):
+                    staged[0].cleanup()
+                    st.session_state["report_entry_failed_digest"] = digest
+                    st.session_state["report_entry_failed_notice"] = PUBLISH_FAILED
+                    st.session_state[FAILED_ATTEMPT] = None
+                    st.session_state[ENTRY_FILENAME] = filename
+                    st.rerun()
                 st.session_state[ENTRY_STAGE] = staged
                 st.session_state[ENTRY_FILENAME] = filename
                 st.session_state.pop(ENTRY_COMMITTED, None)
                 st.session_state.pop(ENTRY_RECOVERED, None)
                 st.session_state.pop("report_entry_failed_digest", None)
                 st.session_state.pop("report_entry_failed_notice", None)
-                if token:
-                    pending.record_staged(token, digest=digest, filename=filename,
-                                          source=staged[1])
+                st.session_state.pop(FAILED_ATTEMPT, None)
                 _retire_stage(prior)
                 prior = staged
             # The staging outcome is committed; end this run here so the
@@ -279,6 +310,7 @@ def render_first_upload(field, contracts, browser_token=""):
     else:
         rejected = st.session_state.pop("report_entry_failed_digest", None)
         st.session_state.pop("report_entry_failed_notice", None)
+        st.session_state.pop(FAILED_ATTEMPT, None)
         if rejected and token:
             # Choosing the retained report again replaces the durable
             # rejection too, so a fresh session recovers this review, not
@@ -287,7 +319,7 @@ def render_first_upload(field, contracts, browser_token=""):
             st.session_state[ENTRY_FILENAME] = filename
             try:
                 pending.record_staged(token, digest=digest, filename=filename, source=prior[1])
-            except ValueError:
+            except (OSError, ValueError):
                 pass  # A session-only stage has no durable record to point at.
     if prior is None or prior[2].sha256 != digest:
         return upload, None, ()

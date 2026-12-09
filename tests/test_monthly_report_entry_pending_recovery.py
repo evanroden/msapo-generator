@@ -411,7 +411,7 @@ def test_retirement_never_deletes_a_record_published_after_its_read(monkeypatch,
         return record
 
     monkeypatch.setattr(pending, "read_pending", racing_read)
-    pending.retire_committed(TOKEN, "a" * 64)
+    pending.retire_committed(TOKEN, "a" * 64, source)
     published[0].join(timeout=5)
     monkeypatch.setattr(pending, "read_pending", original_read)
     record = pending.read_pending(TOKEN)
@@ -458,3 +458,74 @@ def test_clearing_one_tabs_upload_keeps_another_tabs_newer_stage(monkeypatch, tm
         entry.remove_entry_upload()
     assert not stage_a.exists()
     assert stage_b.read_bytes() == second
+
+
+def test_equal_bytes_staged_in_two_tabs_are_owned_by_their_stage(monkeypatch, tmp_path):
+    """MSAPO 02 retest on #1364: a digest alone is not ownership. Tab A and
+    tab B stage identical bytes; retiring A, even as unrecoverable, leaves
+    B's record and B's original."""
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(pending, "enabled", lambda token: True)
+    digest = "c" * 64
+    sources = []
+    for name in ("a.docx", "b.docx"):
+        stage = pending.stage_directory(TOKEN)
+        (stage / "source.docx").write_bytes(b"same bytes")
+        sources.append(stage / "source.docx")
+    pending.record_staged(TOKEN, digest=digest, filename="a.docx", source=sources[0])
+    pending.record_staged(TOKEN, digest=digest, filename="b.docx", source=sources[1])
+
+    pending.retire_record(TOKEN, digest, source=sources[0])
+    pending.retire_record(TOKEN, digest, source=sources[0], stage=True)
+    pending.retire_committed(TOKEN, digest, sources[0])
+    record = pending.read_pending(TOKEN)
+    assert record["filename"] == "b.docx"
+    assert pending.pending_source(TOKEN, record) == sources[1]
+    assert sources[1].read_bytes() == b"same bytes"
+
+    pending.retire_record(TOKEN, digest, source=sources[1], stage=True)
+    assert pending.read_pending(TOKEN) is None
+    assert not sources[1].parent.exists()
+
+
+def test_equal_bytes_rejected_in_two_tabs_are_owned_by_their_attempt(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(pending, "enabled", lambda token: True)
+    digest = "d" * 64
+    first = pending.record_rejected(TOKEN, digest=digest, filename="x.docx", notice="Synthetic.")
+    second = pending.record_rejected(TOKEN, digest=digest, filename="x.docx", notice="Synthetic.")
+    assert first and second and first != second
+    pending.retire_record(TOKEN, digest, attempt=first)
+    assert pending.read_pending(TOKEN)["attempt"] == second
+    pending.retire_record(TOKEN, digest, attempt=second)
+    assert pending.read_pending(TOKEN) is None
+
+
+def test_failed_publication_keeps_the_earlier_review_and_names_a_retry(monkeypatch, tmp_path):
+    """MSAPO 02 retest on #1364: a publication failure after staging B never
+    leaves this session on B while the durable record still names A."""
+    first = _variant_docx(tmp_path, "first.docx", b"first")
+    second = _variant_docx(tmp_path, "second.docx", b"second")
+    supplied = {"upload": _uploaded(first, "first.docx")}
+    app = _app(monkeypatch, tmp_path, supplied)
+    assert _review_surfaced(app)
+    stage_a = app.session_state[entry.ENTRY_STAGE][1]
+    stages_before = set(stage_a.parent.parent.glob("stage-*"))
+
+    def failing_replace(*args, **kwargs):
+        raise OSError("synthetic publication failure")
+
+    monkeypatch.setattr(pending.os, "replace", failing_replace)
+    supplied["upload"] = _uploaded(second, "second.docx")
+    app.run()
+    assert not app.exception
+    assert any(entry.PUBLISH_FAILED == node.value for node in app.warning)
+    assert any(b.label == "Retry report analysis" for b in app.button)
+    assert app.session_state[entry.ENTRY_STAGE][1] == stage_a
+    assert stage_a.read_bytes() == first
+    record = pending.read_pending(TOKEN)
+    assert record["digest"] == hashlib.sha256(first).hexdigest()
+    assert pending.pending_source(TOKEN, record) == stage_a
+    # B's stage was retired, and no temporary record files were left.
+    assert set(stage_a.parent.parent.glob("stage-*")) == stages_before
+    assert not list(stage_a.parent.parent.glob("*.tmp"))
