@@ -450,15 +450,37 @@ def run(browser_type,name):
         expect(first.locator('.report-preview-position')).to_have_text('2 / 2')
         description=first.get_by_label('Description / business purpose *',exact=True).first
         description.fill('Unblurred synthetic expense correction')
-        description.evaluate('(node)=>node.setSelectionRange(4,9)')
-        current=description.evaluate('(node)=>({value:node.value,start:node.selectionStart,end:node.selectionEnd})')
+        description.evaluate('node=>{node.setSelectionRange(4,9);window.__qaExpenseDescriptionNode=node;}')
+        def description_state():
+            return description.evaluate("""node=>({value:node.value,start:node.selectionStart,end:node.selectionEnd,
+                same_node:node===window.__qaExpenseDescriptionNode,connected:node.isConnected,
+                focused:document.activeElement===node})""")
+        current=description_state()
+        check(name+' focused native expense description baseline',
+              current['same_node'] and current['focused'],current)
+        run_receipt=page.get_by_text(re.compile(r'^Synthetic full app runs:'))
+        generation_receipt=page.get_by_text(re.compile(r'^Synthetic expense generation count: \d+$'))
+        resize_runs=run_receipt.inner_text()
+        resize_generation=generation_receipt.inner_text()
+        check(name+' resize starts before expense package generation',
+              resize_generation=='Synthetic expense generation count: 0',resize_generation)
         page.screenshot(path=str(OUT/f'{name}-expense-book.png'))
         inject(page,[{'x':0,'y':0,'width':1440,'height':420},{'x':0,'y':440,'width':1440,'height':560}]);mode(page,'tabletop')
-        check(name+' unblurred expense text and selection preserved',current==description.evaluate('(node)=>({value:node.value,start:node.selectionStart,end:node.selectionEnd})'))
-        check(name+' expense focus preserved',description.evaluate('(node)=>document.activeElement===node'))
+        after=description_state()
+        check(name+' tabletop retains exact native expense editor and unblurred selection',
+              current==after,{'before':current,'after':after})
         expect(first.locator('.report-preview-position')).to_have_text('2 / 2')
         tabletop_reference(page,first,'Receipt 1',name)
         loaded_page(first,1)
+        expect(page.get_by_test_id('stApp')).to_have_attribute('data-test-script-state','notRunning')
+        after=description_state()
+        check(name+' same expense editor survives settled tabletop reference',
+              current==after,{'before':current,'after':after})
+        after_runs,after_generation=run_receipt.inner_text(),generation_receipt.inner_text()
+        check(name+' expense layout transition avoids full reruns and package generation',
+              after_runs==resize_runs and after_generation==resize_generation,
+              {'full_runs_before':resize_runs,'full_runs_after':after_runs,
+               'generation_before':resize_generation,'generation_after':after_generation})
         page.screenshot(path=str(OUT/f'{name}-expense-tabletop.png'))
         pane=first.locator('.report-preview').bounding_box()
         clip=first.locator('.epc-workspace-reference').bounding_box()
