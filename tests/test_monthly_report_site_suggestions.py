@@ -34,3 +34,9 @@ def test_two_sites_and_none():
     assert set(keys(source("a.pdf", "River Road Health and Unity Specialty Hospital"))) == {
         "river-road-health", "unity-specialty-hospital"}
     assert keys(source("invoice.pdf", "nothing here")) == []
+
+
+def test_conflicting_site_labels_suggest_nothing():
+    conflicted = source("River Road Health.pdf", "Site: River Road Health\nInspected pump.\n\nSite: Foreign South\nInspected pump.")
+    assert keys(conflicted) == []
+    assert keys(source("a.pdf", "Site: River Road Health\nInspected pump.")) == ["river-road-health"]
