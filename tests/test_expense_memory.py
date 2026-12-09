@@ -413,3 +413,32 @@ else:
         run(host, "read", code)
     run("render-isolated", "read", "01/02")
     run("azure-isolated", "read", "03/04")
+
+
+def test_legacy_profile_survives_additive_coding_table_and_old_draft_keys_are_not_reused(monkeypatch, tmp_path):
+    import hashlib
+    from app import memory
+    from app.expense_coding import CATALOG_ENV
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv(CATALOG_ENV, raising=False)
+    device, account, name = "personal-browser", "Rochester Regional Health", "Synthetic Employee"
+    profile = _profile(name)
+    assert record_expense_profile(device_token=device, account=account, values=profile)
+    # Model a deployed pre-feature database, not a reset or a replacement.
+    with sqlite3.connect(tmp_path / "epc_memory.db") as conn:
+        conn.execute("DROP TABLE device_expense_coding")
+    key = (device, account, "", name, profile["employee_number"], 1)
+    assert memory.remembered_expense_coding(*key) == ()
+    assert remembered_expense_profile(device, account)["employee_number"] == profile["employee_number"]
+    old_fields = (memory._account_key(account), "", memory._requester_key(name),
+                  profile["employee_number"], "1")
+    old_scope = hashlib.sha256(repr(old_fields).encode("utf-8")).hexdigest()
+    old_coding = ("00420001", "00-A", "01/02")
+    with sqlite3.connect(tmp_path / "epc_memory.db") as conn:
+        conn.execute("INSERT INTO device_expense_coding VALUES (?,?,?,?,?)",
+                     (memory._device_hash(device), old_scope, *old_coding))
+    assert memory.remembered_expense_coding(*key) == ()
+    reviewed = ("00420002", "00-B", "03/04")
+    assert memory.record_expense_coding(*key, reviewed)
+    assert memory.remembered_expense_coding(*key) == reviewed
+    assert remembered_expense_profile(device, account)["employee_number"] == profile["employee_number"]

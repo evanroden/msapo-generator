@@ -70,7 +70,9 @@ def _parse(raw):
                 raise ValueError
             identities.add(key)
             entries = record["jobs"]
-            if not isinstance(entries, list) or not 1 <= len(entries) <= 200:
+            # An empty approved scope is an explicit deny, e.g. after its
+            # last job is deactivated. It must not disable unrelated scopes.
+            if not isinstance(entries, list) or len(entries) > 200:
                 raise ValueError
             seen = set()
             jobs = []
@@ -79,7 +81,7 @@ def _parse(raw):
                         or set(entry) - {"id", "label", "travel_type", "travel_code"}):
                     raise ValueError
                 identifier = _label(entry["id"])
-                if (not JOB_ID.fullmatch(identifier) or identifier in seen
+                if (identifier != entry["id"] or not JOB_ID.fullmatch(identifier) or identifier in seen
                         or identifier in JOB_NUMBER_OPTIONS):
                     # A configured ID cannot be a legacy display option: the
                     # export would otherwise have two interpretations.
@@ -119,7 +121,7 @@ def expense_jobs(account, division=""):
     scoped = scope_for(account, division)
     if scoped:
         return tuple(job.identifier for job in scoped.jobs)
-    if division or any(s.account == account for s in scopes):
+    if not isinstance(account, str) or division or any(s.account.casefold() == account.casefold() for s in scopes):
         return ()
     # An exact legacy label or explicit legacy alias is the only fallback.
     # PO's prefix / first-word matcher is deliberately NOT used by Expense.

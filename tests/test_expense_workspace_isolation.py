@@ -218,14 +218,15 @@ def test_expense_generation_is_explicit_and_remembers_only_in_temporary_storage(
 
 def test_division_switch_preserves_receipt_but_isolates_job_fields(isolated_expenses, monkeypatch):
     import json
-    monkeypatch.setenv("EPC_EXPENSE_CODING_JSON", json.dumps([
+    scopes = [
         {"account": ACCOUNT, "division": "Facilities", "jobs": [
             {"id": "00420001", "label": "Demo East", "travel_type": "01DEMO", "travel_code": "0042"}
         ]},
         {"account": ACCOUNT, "division": "Development", "jobs": [
             {"id": "00420002", "label": "Demo West"}
         ]},
-    ]))
+    ]
+    monkeypatch.setenv("EPC_EXPENSE_CODING_JSON", json.dumps(scopes))
     receipt_id, raw = _receipt("blue")
     app = _session(isolated_expenses, "Scoped", [(receipt_id, "synthetic.png", raw)])
     token = receipt_id[:12]
@@ -241,15 +242,37 @@ def test_division_switch_preserves_receipt_but_isolates_job_fields(isolated_expe
     assert _field(app, first_prefix + "_cost_code").value == "0042"
     _field(app, first_prefix + "_cost_code").set_value("0009").run()
     _field(app, f"expense_description_{token}").set_value("Keep my receipt edit").run()
-    assert _field(app, f"expense_employee_home_bu_code_{ACCOUNT_TOKEN}").value == ""
+    home_key = f"expense_employee_home_bu_code_{ACCOUNT_TOKEN}"
+    assert _field(app, home_key).value == ""
+    _field(app, home_key).set_value("00-7").run()
+    _field(app, f"expense_amount_{token}").set_value("31.50").run()
     choose().select("Development").run()
     assert not app.exception
     assert next(w for w in app.selectbox if w.key == second_prefix + "_job_number").value == "00420002"
     assert _field(app, second_prefix + "_cost_code").value == ""
     assert _field(app, f"expense_description_{token}").value == "Keep my receipt edit"
+    assert _field(app, home_key).value == "00-7"
+    assert _field(app, f"expense_amount_{token}").value == "31.50"
     choose().select("Facilities").run()
     assert not app.exception
     assert _field(app, first_prefix + "_cost_code").value == "0009"
+    assert _field(app, home_key).value == "00-7"
+
+    # Retiring the last job leaves the scope visible, but must never allow the
+    # old job/cost pair (or an unrelated PO job) to ride on the edited receipt.
+    scopes[0]["jobs"] = []
+    monkeypatch.setenv("EPC_EXPENSE_CODING_JSON", json.dumps(scopes))
+    app.run()
+    assert not app.exception
+    assert choose().value == "Facilities"
+    assert next(w for w in app.selectbox if w.key == first_prefix + "_job_number").value == expense_ui._JOB_PLACEHOLDER
+    assert _field(app, first_prefix + "_cost_code").value == ""
+    assert _field(app, f"expense_description_{token}").value == "Keep my receipt edit"
+    assert _field(app, f"expense_amount_{token}").value == "31.50"
+    assert next(w for w in app.button if w.key == "generate_expense_package").disabled
+    choose().select("Development").run()
+    assert not app.exception
+    assert next(w for w in app.selectbox if w.key == second_prefix + "_job_number").value == "00420002"
 
 
 def test_opt_in_coding_survives_a_fresh_expense_session(isolated_expenses, monkeypatch):

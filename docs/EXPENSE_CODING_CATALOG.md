@@ -66,7 +66,9 @@ leading zeros and internal punctuation; approval pairs are optional, offered
 only for the exact job, and never applied automatically. The global PO dropdown
 and approximate PO account matching are not Expense fallbacks. Existing exact
 legacy job labels and explicit legacy aliases remain; ambiguous legacy accounts
-require an approved catalog mapping rather than a guessed assignment.
+require an approved catalog mapping rather than a guessed assignment. An
+explicit scope with `"jobs": []` is a disabled scope: it never falls back to
+legacy choices and does not disable other configured scopes.
 The job-only export guard still prevents Work Order and Other/Overhead coding.
 
 ## Returning employees

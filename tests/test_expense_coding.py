@@ -103,3 +103,17 @@ def test_project_only_candidate_dotted_job_and_schema_drift(tmp_path):
     active.save(one)
     with pytest.raises(ValueError, match="Unexpected lookup workbook header"):
         extract(one, two)
+
+
+def test_deactivated_scope_is_a_deny_not_a_global_catalog_failure(monkeypatch):
+    import json
+    monkeypatch.setenv(CATALOG_ENV, json.dumps([
+        {"account": "Rochester Regional Health", "division": "Demo disabled", "jobs": []},
+        {"account": "Demo Branch", "division": "Demo active",
+         "jobs": [{"id": "00-42.01", "label": "Synthetic"}]},
+    ]))
+    assert not catalog()[1]
+    assert expense_jobs("Rochester Regional Health", "Demo disabled") == ()
+    assert expense_jobs("Rochester Regional Health") == ()
+    assert expense_jobs("ROCHESTER REGIONAL HEALTH") == ()
+    assert expense_jobs("Demo Branch", "Demo active") == ("00-42.01",)
