@@ -160,7 +160,7 @@ def begin(scope: str, workflow: str) -> Controls | None:
 
 
 def end(control: Controls | None) -> None:
-    """Queue the latest delivered draft after its workflow has rendered."""
+    """Commit opt-in before showing active recovery; queue subsequent edits."""
     if control is None or control.clearing or not (control.active or control.request_save):
         return
     if control.queue is not None and control.queue.status().error is not None:
@@ -176,16 +176,26 @@ def end(control: Controls | None) -> None:
             preserve_expense_draft_state()
         metadata, files = capture(st.session_state)
         fingerprint = _fingerprint(metadata)
+        if not control.active:
+            # The first click is the opt-in boundary. Do not report an active
+            # working copy or expose Clear All until the first head is published.
+            # No background worker is needed to reopen immediately afterwards.
+            record = store.save(control.scope, control.workflow, metadata, files,
+                                expected_revision=control.head.revision)
+            control.head = store.SavedHead(record.revision, True)
+            control.queue = SaveQueue(control.scope, control.workflow, record.revision)
+            control.fingerprint = fingerprint
+            control.active = True
+            control.request_save = False
+            st.rerun()
         if fingerprint != control.fingerprint:
-            if control.queue is None:
-                control.queue = SaveQueue(control.scope, control.workflow, control.head.revision)
+            assert control.queue is not None
             control.queue.submit(metadata, files)
             control.fingerprint = fingerprint
-        was_active = control.active
-        control.active = True
         control.request_save = False
-        if not was_active:
-            st.rerun()
+    except store.SaveConflict:
+        control.request_save = False
+        st.error("Another copy changed this saved work. Your current edits are not saved; keep this page open to compare them.")
     except (LibraryError, OSError):
         control.request_save = False
         st.error("The latest work is not saved yet. Keep this page open and try Save again.")

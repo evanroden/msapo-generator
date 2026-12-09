@@ -1,8 +1,9 @@
 # Unfinished-work recovery
 
 Purchase and Expense have an experimental Save control gated on the verified
-Azure SSO scope and `EPC_AZURE_SSO_MEMORY=1`. After Save, delivered editor
-changes are coalesced and written in a bounded background queue. A later
+Azure SSO scope and `EPC_AZURE_SSO_MEMORY=1`. The explicit first Save
+commits the working copy before activating recovery. Subsequent delivered
+editor changes are coalesced and written in a bounded background queue. A later
 session offers Resume before building the editor. Clear All requires
 confirmation and clears only this account's unfinished copy for that workflow.
 The Monthly workflow continues to use its existing report-and-period journal;

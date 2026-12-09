@@ -72,11 +72,12 @@ def test_purchase_save_continues_reopens_and_clear_preserves_other_user(tmp_path
     assert next(w for w in fresh.text_input if w.label == "Your name (Requester / Asset Manager) *").value == "Updated Requester"
     assert fresh.session_state["uploaded_file_bytes"] == app.session_state["uploaded_file_bytes"]
     next(b for b in fresh.button if b.label == "Clear All").click().run()
-    next(b for b in fresh.button if b.label == "Confirm Clear All").click().run()
     fresh_control = fresh.session_state["_workspace_save_control_purchase"]
+    next(b for b in fresh.button if b.label == "Confirm Clear All").click().run()
     assert settle(fresh_control).cleared
     fresh.run()
     assert not store.load(SCOPE, "purchase").active
+    assert not any(b.label == "Clear All" for b in fresh.button)
     assert store.load(other, "purchase").metadata == {"other": True}
     assert not fresh.exception
 
@@ -113,3 +114,49 @@ def test_controls_do_not_appear_without_verified_sso(tmp_path, monkeypatch):
     monkeypatch.setenv("EPC_AZURE_SSO_MEMORY", "0")
     app = AppTest.from_file(ENTRY, default_timeout=30).run()
     assert not any(b.label in {"Save", "Clear All", "Resume saved work"} for b in app.button)
+
+
+def test_first_purchase_save_survives_immediate_new_session_without_background_worker(tmp_path, monkeypatch):
+    from app.workspace_save_controls import SaveQueue
+
+    setup(monkeypatch, tmp_path)
+    app = app_for().run()
+    assert not any(b.label == "Clear All" for b in app.button)
+    next(b for b in app.button if b.label == "Load synthetic quote").click().run()
+    next(w for w in app.text_input if w.label == "Your name (Requester / Asset Manager) *").set_value("First Save Requester").run()
+    assert not store.inspect_head(SCOPE, "purchase").active
+
+    def no_worker(*args):
+        raise OSError("No background worker available")
+
+    monkeypatch.setattr(SaveQueue, "submit", no_worker)
+    next(b for b in app.button if b.label == "Save").click().run()
+    assert not app.exception
+    assert store.inspect_head(SCOPE, "purchase").active
+    fresh = app_for().run()
+    next(b for b in fresh.button if b.label == "Resume saved work").click().run()
+    assert not fresh.exception
+    assert next(w for w in fresh.text_input if w.label == "Your name (Requester / Asset Manager) *").value == "First Save Requester"
+
+
+def test_failed_first_save_keeps_edits_without_activating_recovery(tmp_path, monkeypatch):
+    setup(monkeypatch, tmp_path)
+    app = app_for().run()
+    next(b for b in app.button if b.label == "Load synthetic quote").click().run()
+    next(w for w in app.text_input if w.label == "Your name (Requester / Asset Manager) *").set_value("Preserve Requester").run()
+
+    def refused(*args, **kwargs):
+        raise OSError("Storage unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "save", refused)
+        next(b for b in app.button if b.label == "Save").click().run()
+        assert not app.exception
+        assert any("not saved" in e.value for e in app.error)
+        assert not store.inspect_head(SCOPE, "purchase").active
+        assert not any(b.label == "Clear All" for b in app.button)
+        assert next(w for w in app.text_input if w.label == "Your name (Requester / Asset Manager) *").value == "Preserve Requester"
+
+    next(b for b in app.button if b.label == "Save").click().run()
+    assert not app.exception
+    assert store.inspect_head(SCOPE, "purchase").active
