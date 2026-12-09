@@ -66,3 +66,54 @@ jobs:
           for counter in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.current; do if test -f "$counter"; then printf '%s ' "$counter"; cat "$counter"; fi; done
           python runtime/check_renderer.py
           python -m pytest -q -s --tb=short -p qa_pdf_guard_observation tests/test_monthly_report_a17_complete_export.py::test_complete_twelve_section_application_export_audit tests/test_monthly_report_imperfect_pages_export.py::test_step6_selected_pages_all_reach_output tests/test_monthly_section_assembly_joined.py::test_scorecards_mbcx_and_water_keep_nine_occurrences_once_after_reopen
+
+  synthetic-contact-main-integration:
+    name: Selected contact recovery tests against current main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      FONTCONFIG_FILE: ${{ github.workspace }}/runtime/fonts.conf
+      ANTHROPIC_API_KEY: test-key-not-used
+      SMARTSHEET_API_MODE: disabled
+      INDEPENDENT_OUTPUT: ${{ github.workspace }}/test-artifacts/independent-synthetic
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 823ce3b92d7f6fa08cec58fcc929390119744312
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - name: Install the renderer and locked dependencies
+        run: |
+          sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc fontconfig fonts-dejavu-core fonts-dejavu-extra fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fonts-texgyre fonts-opensymbol fonts-urw-base35
+          python -m pip install -r requirements-dev.lock
+          python -m pip check
+          python runtime/check_renderer.py
+      - name: Run synthetic smoke and selected tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 823ce3b92d7f6fa08cec58fcc929390119744312
+          git update-ref refs/remotes/origin/main 8f2dabc9c80e9df915a679edb4c13240ff9827cc
+          mkdir -p test-artifacts/contact-main-integration
+          python -c "from app import monthly_report_render_jobs as j; print('ACTUAL_CGROUP', j._memory_status())"
+          python -m pytest -q tests/test_ci_failure_annotations.py tests/test_docs_index.py
+          python scripts/ci_select_tests.py --event pull_request --base origin/main --head HEAD --out /tmp/sel.txt
+          test -s /tmp/sel.txt
+          cp /tmp/sel.txt test-artifacts/contact-main-integration/selected.txt
+          python -m pytest -q $(cat /tmp/sel.txt) 2>&1 | tee test-artifacts/contact-main-integration/pytest.log
+      - name: Retain synthetic selection and test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: contact-main-integration
+          path: |
+            test-artifacts/contact-main-integration/
+            test-artifacts/independent-synthetic/
+          retention-days: 7
+          if-no-files-found: warn
