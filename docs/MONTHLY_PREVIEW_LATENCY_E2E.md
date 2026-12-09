@@ -443,3 +443,40 @@ slow conversion; a background-worker queue helps only if bounded queue
 delay/concurrency is the measured bottleneck. No billing, replica, deployment,
 production-write, or Azure cutover configuration changes are authorized by
 this evidence.
+
+
+## Dec 8 interaction evidence extension — Refs #1358, #305
+
+Keep #491's completed historical benchmark and existing A88 comparator unchanged.
+The native browser journey adds, for each existing three fresh contexts per
+engine and cap, a separate interaction phase AFTER the original A88 upload,
+edit and gallery clocks finish. With the large source held, switch to the
+small PDF through the real gallery selector and time until its next preview
+control is actionable. Then measure two consecutive single Next-to-focused
+Activity actions per input method (pointer and keyboard). Setup navigation
+is outside the clock; no forced click or retry is used in these additional
+measurements. The existing decoded-image, durable Activity digest,
+generation identity and original-byte checks remain required. The added
+phase starts with an already-loaded report and is NOT a fresh server or
+cold/warm comparison. The legacy journey retains its original action order;
+passive event counters and boundary snapshots add some measurement overhead.
+Use the same instrumentation on both builds for a software improvement ratio.
+
+The receipt records browser version, HTTP request and WebSocket frame counts
+(no payloads), synthetic fixture full-run and preview-fragment-run deltas
+(null if unavailable), focus metadata and click-to-idle separately. Upload
+selection to the visible review selector is recorded separately from decoded
+thumbnail time; it is not an independently verified durable upload receipt.
+Process/cgroup peak and queue/admission evidence remain in the existing
+isolated resource receipts. Optional guided-run timing does not inspect
+or pickle session state, publish arbitrary keys, or measure process-global
+memory in the browser. Interrupted runs emit no completed timing receipt.
+
+Pending exact-head CI: no new measured speedup is claimed. Before a product
+optimization, compare the same image/limits/fixtures and browser versions on
+the pinned baseline and the integrated candidate; repeat both input methods
+in paired fresh/warm conditions and two independent sessions. Add the real
+staged Starting Report, receipt-to-review, clicks during running state,
+durable reload verification and hosted same-workload checks; those are not
+provided by this extension. No live data, tier, worker, workflow policy or
+deployment changes are authorized by this measurement.

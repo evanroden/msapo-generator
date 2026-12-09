@@ -76,3 +76,44 @@ def correct_source_details(source, profile, chosen_date, chosen_facility, *, cho
     updated = replace(source, service_date=chosen_date.isoformat() if chosen_date else "",
                       facility=facility, scope_review="")
     return correct_scope(updated, profile, (chosen_facility,)) if chosen_facility in sites else updated
+
+
+def _words(value):
+    import re
+    return " ".join(re.findall(r"[a-z0-9]+", (value or "").casefold()))
+
+
+def suggest_sites(source, facilities):
+    """Sites a source's file name or text names, as a pre-ticked suggestion.
+
+    Matches whole saved names, keys and aliases ignoring case and punctuation,
+    plus the initials of a multi-word site name (USH for Unity Specialty
+    Hospital): in the file name in any case, in the text only in capitals.
+    A suggestion is never saved; the person still confirms it.
+    """
+    import re
+    known = {_words(n) for f in facilities for n in (f.title, f.key, *f.aliases)} - {""}
+    labeled = re.finditer(r"(?im)^[ \t]*(?:site|facility|location|property|campus|hospital)[ \t]*[:=][ \t]*([^\r\n]{1,160})",
+                          "\n".join(source.page_texts))
+    # A labeled site this report does not have means conflicting evidence:
+    # suggest nothing and keep the site decision required.
+    if any(_words(match[1]) not in known for match in labeled):
+        return ()
+    name_words = " " + _words(source.filename.rsplit(".", 1)[0]) + " "
+    text = "\n".join(source.page_texts)[:30_000]
+    text_words = " " + _words(text) + " "
+    hits = []
+    for site in facilities:
+        terms = {_words(n) for n in (site.title, site.key, *site.aliases)} - {""}
+        found = [t for t in terms if " " + t + " " in name_words or " " + t + " " in text_words]
+        words = [w for w in re.findall(r"[A-Za-z0-9]+", site.title) if w[0].isalpha()]
+        initials = "".join(w[0] for w in words).upper() if len(words) >= 3 else ""
+        if initials and (" " + initials.casefold() + " " in name_words
+                         or re.search(r"(?<![A-Za-z0-9])" + initials + r"(?![A-Za-z0-9])", text)):
+            found.append(initials.casefold())
+        hits.extend((site, t) for t in found)
+    # A short alias inside another matched site's longer name does not count.
+    return tuple({site.key: site for site, term in hits
+                  if not any(other.key != site.key and term != longer
+                             and " " + term + " " in " " + longer + " "
+                             for other, longer in hits)}.values())
