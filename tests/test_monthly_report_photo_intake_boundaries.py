@@ -35,11 +35,68 @@ def test_photo_uses_lower_configured_library_cap_and_keeps_original(monkeypatch,
     monkeypatch.setattr(library, "MAX_ASSET_BYTES", 10_000)
     raw = _noise_png((80, 80))
     assert 10_000 < len(raw) < 50_000
-    outcome = photos.read_photo_upload_detailed(Upload(raw))
+    outcome = photos.read_photo_upload_detailed(Upload(raw), allow_lower_cap_shrink=True)
     assert len(outcome.data) <= library.MAX_ASSET_BYTES
     assert outcome.compressed and photos.load_original(outcome.original_name) == raw
     with Image.open(BytesIO(outcome.data)) as picture:
         picture.verify()
+
+
+def test_unknown_role_does_not_gain_lossy_shrink_at_lower_library_cap(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(photos, "image_byte_limit", lambda: 50_000)
+    monkeypatch.setattr(library, "MAX_ASSET_BYTES", 10_000)
+    raw = _noise_png((80, 80))
+    assert 10_000 < len(raw) < 50_000
+    with pytest.raises(ValueError, match="synthetic-opaque-diagram.png.*10,000 bytes"):
+        photos.read_photo_upload_detailed(Upload(raw, name="synthetic-opaque-diagram.png"))
+    assert not list(tmp_path.rglob("*.orig"))
+
+
+def test_unknown_role_retains_existing_shrink_only_if_it_fits(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(photos, "image_byte_limit", lambda: 12_000)
+    monkeypatch.setattr(library, "MAX_ASSET_BYTES", 10_000)
+    raw = _noise_png((80, 80))
+    previous = photos.shrink_image(raw, 12_000)
+    assert previous is not None and len(previous) <= 10_000 < 12_000 < len(raw)
+    outcome = photos.read_photo_upload_detailed(Upload(raw, name="synthetic-existing-photo.png"))
+    assert outcome.data == previous and photos.load_original(outcome.original_name) == raw
+
+
+def test_unknown_role_refuses_when_existing_shrink_misses_library_cap(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(photos, "image_byte_limit", lambda: 12_000)
+    monkeypatch.setattr(library, "MAX_ASSET_BYTES", 1_000)
+    raw = _noise_png((80, 80))
+    previous = photos.shrink_image(raw, 12_000)
+    assert previous is not None and 1_000 < len(previous) <= 12_000 < len(raw)
+    with pytest.raises(ValueError, match="synthetic-opaque-diagram.png.*1,000 bytes"):
+        photos.read_photo_upload_detailed(Upload(raw, name="synthetic-opaque-diagram.png"))
+    assert not list(tmp_path.rglob("*.orig"))
+
+
+def test_progress_photo_uses_lower_library_cap_silently(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(photos, "image_byte_limit", lambda: 50_000)
+    monkeypatch.setattr(library, "MAX_ASSET_BYTES", 10_000)
+    raw = _noise_png((80, 80))
+    upload = Upload(raw, name="synthetic-progress.png")
+    real_uploader = visual_ui.st.file_uploader
+
+    def uploader(label, *args, **kwargs):
+        if label == "Progress photos":
+            return [upload]
+        return real_uploader(label, *args, **kwargs)
+
+    monkeypatch.setattr(visual_ui.st, "file_uploader", uploader)
+    app = AppTest.from_string(SCRIPT, default_timeout=60).run()
+    next(button for button in app.button if button.label == "Add these photos").click().run()
+    assert not app.exception and not app.error
+    assert len(app.session_state.photos_draft.blocks[0].asset_hashes) == 3
+    assert not any("compress" in caption.value.lower() for caption in app.caption)
+    originals = list(tmp_path.rglob("*.orig"))
+    assert len(originals) == 1 and originals[0].read_bytes() == raw
 
 
 @pytest.mark.parametrize("advertised", [30_000, 70_000])

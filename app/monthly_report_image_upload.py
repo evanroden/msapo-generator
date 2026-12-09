@@ -239,15 +239,28 @@ def _bounded_photo_bytes(upload, filename: str, *, unadvertised_cap: int) -> byt
     return raw
 
 
-def read_photo_upload_detailed(upload) -> PhotoUploadOutcome:
-    """read_photo_upload with the compression outcome for display (#1243)."""
+def read_photo_upload_detailed(upload, *, allow_lower_cap_shrink: bool = False) -> PhotoUploadOutcome:
+    """Read with a compression outcome; only known photos opt into extra shrinking.
+
+    This helper also receives logos and diagrams. A separately configured
+    lower library cap must not introduce a new lossy conversion for them.
+    """
     from app import monthly_report_library as library
     photo_limit = image_byte_limit()
     limit = min(photo_limit, library.MAX_ASSET_BYTES)
     filename = _photo_name(upload)
     original = _bounded_photo_bytes(upload, filename, unadvertised_cap=photo_limit)
     if len(original) > limit:
-        shrunk = shrink_image(original, limit)
+        if limit < photo_limit and not allow_lower_cap_shrink:
+            # Keep only the exact shrink the old photo cap already required.
+            # If that result misses the lower library cap, do not introduce a
+            # second or stronger lossy conversion for an unknown image role.
+            shrunk = shrink_image(original, photo_limit) if len(original) > photo_limit else None
+            if shrunk is None or len(shrunk) > limit:
+                raise PhotoUploadError(f"Photo {filename}: the image exceeds the {byte_limit_label(limit)} "
+                                       "storage limit. Export a smaller copy; your current artwork is unchanged.")
+        else:
+            shrunk = shrink_image(original, limit)
         if shrunk is None:
             raise PhotoUploadError(f"Photo {filename}: the image exceeds the {byte_limit_label(limit)} "
                              "storage limit and could not be reduced safely. "

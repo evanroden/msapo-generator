@@ -817,7 +817,7 @@ def edit_photos(draft, block, prefix, assets, field, *, show_preview=True):
                     from app.monthly_report_image_upload import read_photo_upload_detailed
                     # Owner decision on #1243 (30 Nov): compress silently and
                     # use the copy; the original is kept internally.
-                    outcome = read_photo_upload_detailed(upload)
+                    outcome = read_photo_upload_detailed(upload, allow_lower_cap_shrink=True)
                     normalized = normalize_report_image(outcome.data, Path(upload.name).suffix)
                     reference = library.asset_reference(normalized.data, normalized.extension)
                     if not has_human_asset(block, reference):
