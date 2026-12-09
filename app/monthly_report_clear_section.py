@@ -68,7 +68,29 @@ def _prior(text, period, *, carried_from=""):
     return False
 
 
-def _clear_block(block, period, mode):
+def _clear_prior_wording(block, period, sources):
+    from app.monthly_report_ai import ai_references, evidence_fingerprint
+    from app.monthly_report_ai_ui import _linked_manual_text
+
+    manual = _linked_manual_text(block) if block.ai_paragraphs else block.text
+    kept = "".join(line for line in manual.splitlines(keepends=True) if not _prior(line, period))
+    paragraphs = tuple(p for p in block.ai_paragraphs if not _prior(p.text, period))
+    if kept == manual and paragraphs == block.ai_paragraphs:
+        return block
+    # The native editor renders these records as one bullet per paragraph.
+    # Keep a mixed-date paragraph and its exact fact bindings as a unit.
+    rendered = "\n".join("- " + p.text for p in paragraphs)
+    text = "\n".join(part for part in (kept, rendered) if part)
+    updated = replace(block, text=text, ai_paragraphs=paragraphs)
+    if block.ai_paragraphs and not paragraphs:
+        return replace(updated, ai_written=False, ai_evidence_fingerprint="")
+    if paragraphs != block.ai_paragraphs and block.ai_evidence_fingerprint:
+        if block.ai_evidence_fingerprint == evidence_fingerprint(sources, ai_references(block)):
+            updated = replace(updated, ai_evidence_fingerprint=evidence_fingerprint(sources, ai_references(updated)))
+    return updated
+
+
+def _clear_block(block, period, mode, sources):
     if block.source == "Omit":
         return block
     # The status table and its receipt are inseparable. Omit the complete
@@ -100,11 +122,10 @@ def _clear_block(block, period, mode):
 
     rows = keep(block.rows)
     tables = tuple(replace(table, rows=keep(table.rows)) for table in block.extra_tables)
-    # Preserve the exact bytes of every retained line, including CRLF.
-    text = "".join(line for line in block.text.splitlines(keepends=True) if not _prior(line, period))
-    if (rows, tables, text) == (block.rows, block.extra_tables, block.text):
+    wording = _clear_prior_wording(block, period, sources)
+    if (rows, tables, wording) == (block.rows, block.extra_tables, block):
         return block
-    return replace(block, rows=rows, extra_tables=tables, text=text,
+    return replace(wording, rows=rows, extra_tables=tables,
                    reviewed_fingerprint="", client_reviewed_fingerprint="")
 
 
@@ -114,7 +135,7 @@ def clear_section(draft, blocks, section, mode):
     blocks = dict(blocks)
     for key in CLEARABLE[section]:
         if key in blocks:
-            blocks[key] = _clear_block(blocks[key], draft.period, mode)
+            blocks[key] = _clear_block(blocks[key], draft.period, mode, draft.sources)
     if section == "proposals":
         follow_ups = tuple(
             replace(item, included=False, reviewed_fingerprint="")

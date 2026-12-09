@@ -162,3 +162,39 @@ def test_mounted_ar_grid_clear_undo_repeated_saves_and_price_gate(monkeypatch, t
     app.run()
     assert not any(b.label == "Undo clear" for b in app.button)
     assert blocks(app.session_state["report"])[note.key].text == "Edited after clear"
+
+
+def test_clear_linked_paragraphs_persists_in_native_editor_and_undo_restores_provenance(monkeypatch, tmp_path):
+    from app import monthly_report_ai as ai
+    from app.monthly_report_model import ReportDraft, ReportSource, default_sections, synthetic_profiles
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile = synthetic_profiles()[0]
+    section = next(s for s in default_sections() if s.key == "proposals")
+    original = "The inspection occurred in September 2026."
+    retained = "The next visit is due in November 2026."
+    source = ReportSource("synthetic-linked", "synthetic.txt", "4" * 64, ".txt",
+                          page_texts=(original, retained))
+    facts = ai.normalize_facts({"facts": [
+        {"page": i, "kind": "action", "text": line, "quote": line}
+        for i, line in enumerate(source.page_texts, 1)]}, source, (1, 2), profile, OCT)
+    source = replace(source, facts=facts)
+    block = ai.normalize_draft({"paragraphs": [{"text": line, "fact_ids": [fact.id]}
+                               for line, fact in zip(source.page_texts, facts)]}, "proposals", facts, (source,))
+    block = replace(block, text="User note.\n" + block.text)
+    report = ReportDraft(profile, OCT, "Synthetic Reviewer", (section,), (block,), sources=(source,))
+    app = AppTest.from_string(EDITOR, default_timeout=30)
+    from app.monthly_report_sources import SourceContent
+    app.session_state["scoped_evidence"] = (SourceContent(source),)
+    app.session_state["report"] = report
+    app.run()
+    before = app.session_state["report"].blocks[0]
+    assert not app.exception and len(before.ai_paragraphs) == 2
+    next(b for b in app.button if b.label == "Clear prior months").click().run()
+    app.run()
+    assert not app.exception
+    cleared = app.session_state["report"]
+    assert cleared.sources == report.sources
+    assert cleared.blocks[0].text == "User note.\n- " + retained
+    assert cleared.blocks[0].ai_paragraphs == before.ai_paragraphs[1:]
+    next(b for b in app.button if b.label == "Undo clear").click().run()
+    assert not app.exception and app.session_state["report"].blocks[0] == before
