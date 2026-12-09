@@ -213,7 +213,7 @@ def test_public_storage_guided_upload_shows_notice_and_keeps_safe_rows(monkeypat
     # this October report uses October-dated rows.
     bad = (*BAD[:3], "2026-10-12", BAD[4])
     good = (*GOOD[:3], "2026-10-13", GOOD[4])
-    safe_line = SAFE_LINE.replace("2026-09-13", "2026-10-13")
+    safe_line = SAFE_LINE.replace("2026-11-13", "2026-10-13")
     manual = "Operator retained an observation."
     editor(app).set_value(manual).run()
     raw = csv_bytes((bad, good))
