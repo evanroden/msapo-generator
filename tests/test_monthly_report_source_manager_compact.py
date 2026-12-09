@@ -6,6 +6,7 @@ from app import monthly_report_library as library, monthly_report_ai as ai, mont
 from app import monthly_report_sources as sources
 from test_monthly_report_upload_ui import app_with_library, upload, button, current_draft, select
 from test_monthly_report_utility_uploads import utility_pdf
+from source_manager_open_helper import open_manager
 
 
 def resolved_app(monkeypatch,tmp_path):
@@ -26,14 +27,12 @@ def resolved_app(monkeypatch,tmp_path):
 
 def test_successful_add_collapses_exact_resolved_file_without_another_review_ritual(monkeypatch,tmp_path):
     app=resolved_app(monkeypatch,tmp_path)
-    assert sum(b.label=='Manage source files' for b in app.button)==1
+    # The source workspace stays open after a successful add; Done collapses it.
+    assert sum(b.label=='Done with source files' for b in app.button)==1
     assert sum(c.value=='1 source file' for c in app.caption)==1
     assert not any(e.label=='Included files and pictures' for e in app.expander)
-    assert not any(b.label in ('Change','Review source files','Done with source files') for b in app.button)
-    # Closed controls stay mounted to preserve unsubmitted native form input;
-    # the one keyed panel owns visibility and does no hidden source raster work.
-    assert any('_source_manager_panel{display:none' in item.value for item in app.markdown)
-    assert button(app,'Include page').disabled
+    assert any('_source_manager_panel{display:block' in item.value for item in app.markdown)
+    assert button(app,'Include page')
     assert not next(block for block in current_draft(app).blocks if block.key=='activity_summary').references
     assert len(next(b for b in current_draft(app).blocks if b.key=='utility_analysis').asset_hashes)==1
 
@@ -45,7 +44,7 @@ def test_change_reaches_original_controls_and_done_changes_no_source_draft_or_st
     original=library.load_profile(before.profile.contract,before.profile.key)
     raw=sources.source_bytes(before.profile,source)
     monkeypatch.setattr(ai,'reserve_call',lambda *a: (_ for _ in ()).throw(AssertionError('Display cannot reserve paid reading')))
-    button(app,'Manage source files').click().run()
+    open_manager(app)
     assert not app.exception
     assert any(e.label=='Choose pages for the client report' for e in app.expander)
     assert any(b.label=='Remove source from this draft' for b in app.button)
@@ -74,9 +73,8 @@ def test_report_only_removed_page_stays_actionable_without_automatic_reinclusion
     assert not app.exception
     assert not any(e.label=='Included files and pictures' for e in app.expander)
     assert any('need details' in item.value for item in app.caption)
-    assert button(app,'Manage source files')
     assert not next(b for b in current_draft(app).blocks if b.key=='utility_analysis').asset_hashes
-    button(app,'Manage source files').click().run()
+    open_manager(app)
     assert any(e.label=='Choose pages for the client report' for e in app.expander)
     assert not next(b for b in current_draft(app).blocks if b.key=='utility_analysis').asset_hashes
 
@@ -102,7 +100,7 @@ def test_change_does_not_materialize_absent_source_caption_or_replace_inherited_
     assert not app.exception
     before=current_draft(app)
     assert not before.sources[0].captions
-    button(app,'Manage source files').click().run()
+    open_manager(app)
     assert not app.exception
     assert current_draft(app)==before
     assert not current_draft(app).sources[0].captions
@@ -114,7 +112,7 @@ def test_done_consumes_delivered_caption_before_retiring_its_native_control(monk
     app=resolved_app(monkeypatch,tmp_path)
     before=current_draft(app)
     old=next(b for b in before.blocks if b.key=='utility_analysis')
-    button(app,'Manage source files').click().run()
+    open_manager(app)
     next(w for w in app.text_input if w.label=='Page caption').set_value('New caption delivered with Done')
     button(app,'Done with source files').click().run()
     assert not app.exception
@@ -132,7 +130,7 @@ def test_done_consumes_delivered_caption_before_retiring_its_native_control(monk
 def test_mixed_sources_keep_one_actionable_card_and_reach_the_unresolved_file(monkeypatch,tmp_path):
     app=resolved_app(monkeypatch,tmp_path)
     before=current_draft(app)
-    button(app,'Manage source files').click().run()
+    open_manager(app)
     native_uploader=upload_ui.st.file_uploader
     upload(monkeypatch,'synthetic-reference.txt',b'An undecided fictional source note.')
     app.run();app.run()  # Upload performs the free native read.
@@ -145,7 +143,7 @@ def test_mixed_sources_keep_one_actionable_card_and_reach_the_unresolved_file(mo
     assert sum(c.value=='2 source files' for c in app.caption)==1
     assert next(b for b in current_draft(app).blocks if b.key=='utility_analysis')==(
         next(b for b in before.blocks if b.key=='utility_analysis'))
-    button(app,'Manage source files').click().run()
+    open_manager(app)
     assert not app.exception
     picker=select(app,'File to review')
     unknown=next(s for s in current_draft(app).sources if s.filename=='synthetic-reference.txt')
@@ -195,7 +193,7 @@ def test_failed_add_keeps_original_manager_error_and_current_report(monkeypatch,
     from app import monthly_report_setup as setup
     app=resolved_app(monkeypatch,tmp_path)
     before=current_draft(app)
-    button(app,'Manage source files').click().run()
+    open_manager(app)
     def reject(*args,**kwargs):
         raise ValueError('Synthetic current table conflict; nothing was replaced.')
     monkeypatch.setattr(setup,'merge_report_block',reject)
@@ -211,11 +209,11 @@ def test_failed_add_keeps_original_manager_error_and_current_report(monkeypatch,
 def test_one_source_manager_entry_reopens_ready_pages_in_one_action(monkeypatch,tmp_path):
     app=resolved_app(monkeypatch,tmp_path)
     before=current_draft(app)
-    assert sum(b.label=='Manage source files' for b in app.button)==1
+    assert sum(b.label=='Done with source files' for b in app.button)==1
     assert not any(b.label in ('Change','Review source files') for b in app.button)
     assert not any(e.label=='Included files and pictures' for e in app.expander)
     assert sum(c.value=='1 source file' for c in app.caption)==1
-    button(app,'Manage source files').click().run()
+    open_manager(app)
     assert not app.exception
     assert any(e.label=='Choose pages for the client report' for e in app.expander)
     assert button(app,'Done with source files')
@@ -242,7 +240,7 @@ def test_eight_optional_files_remain_available_without_eight_generic_review_remi
     assert sum(c.value=='8 source files' for c in app.caption)==1
     assert not any("Review this file's use" in c.value for c in app.caption)
     assert sum(b.label=='Manage source files' for b in app.button)==1
-    button(app,'Manage source files').click().run()
+    open_manager(app)
     assert len(select(app,'File to review').options)==8
     assert current_draft(app)==before
     for source in before.sources:
@@ -253,7 +251,7 @@ def test_specific_problem_opens_its_file_beside_optional_references(monkeypatch,
     from datetime import date
     app=resolved_app(monkeypatch,tmp_path)
     utility=current_draft(app).sources[0]
-    button(app,'Manage source files').click().run()
+    open_manager(app)
     native_uploader=upload_ui.st.file_uploader
     upload(monkeypatch,'synthetic-reference.txt',b'Optional synthetic reference note.')
     app.run();app.run()  # Upload performs the free native read.
@@ -309,14 +307,14 @@ def test_first_file_intake_is_open_but_explicit_done_survives_reruns(monkeypatch
     assert not app.exception
     assert any('_source_manager_panel{display:none' in item.value for item in app.markdown)
     assert current_draft(app) == before
-    button(app, 'Manage source files').click().run()
+    open_manager(app)
     assert any('_source_manager_panel{display:block' in item.value for item in app.markdown)
     assert current_draft(app) == before
 
 
 def test_replaced_unresolved_source_does_not_close_current_file(monkeypatch, tmp_path):
     app = resolved_app(monkeypatch, tmp_path)
-    button(app, 'Manage source files').click().run()
+    open_manager(app)
     status_key = next(key for key in app.session_state.filtered_state
                       if key.endswith('_source_manager_resolution'))
     # Prior render concerned a different, unresolved source. Removing/replacing
@@ -337,28 +335,28 @@ def test_explicit_native_reopen_wins_over_simultaneous_resolution(monkeypatch, t
     # A stale rendered summary can receive an explicit open at the same time
     # its source becomes resolved. The user's action must win over auto-close.
     app.session_state[status_key] = {source.id: False}
-    button(app, 'Manage source files').click().run()
+    open_manager(app)
     assert not app.exception
     assert any('_source_manager_panel{display:block' in item.value for item in app.markdown)
     app.run()
     assert any('_source_manager_panel{display:block' in item.value for item in app.markdown)
     assert not any(key.endswith('_open_request') for key in app.session_state.filtered_state)
-    # The one-shot precedence must not disable normal later quiet completion.
+    # Completing a source never closes the workspace; only Done does.
     app.session_state[status_key] = {source.id: False}
     app.run()
-    assert any('_source_manager_panel{display:none' in item.value for item in app.markdown)
+    assert any('_source_manager_panel{display:block' in item.value for item in app.markdown)
 
 
 def test_remove_unused_source_preserves_included_original_and_manual_activity(monkeypatch, tmp_path):
     """One native manager removes only the unused draft reference, not its original."""
     app = resolved_app(monkeypatch, tmp_path)
-    opener = button(app, "Manage source files")
-    prefix = opener.key.removesuffix("_source_manager_False")
+    opener = button(app, "Done with source files")
+    prefix = opener.key.removesuffix("_source_manager_True")
     draft_key = prefix + "_draft"
     assert app.session_state[draft_key] == current_draft(app)
     manual = "Independent synthetic Activity wording must survive."
     next(w for w in app.text_area if w.label == "Activity summary").set_value(manual).run()
-    button(app, "Manage source files").click().run()
+    open_manager(app)
     native_uploader = upload_ui.st.file_uploader
     unused_raw = b"Reference copy only."
     upload(monkeypatch, "synthetic-unused-reference.txt", unused_raw)
@@ -418,7 +416,7 @@ def test_remove_unused_source_preserves_included_original_and_manual_activity(mo
     done = next((b for b in app.button if b.label == "Done with source files"), None)
     if done is not None:
         done.click().run()
-    button(app, "Manage source files").click().run()
+    open_manager(app)
     assert not app.exception
     assert select(app, "File to review").value == included.id
     assert len(select(app, "File to review").options) == 1
