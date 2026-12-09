@@ -126,3 +126,8 @@ with sync_playwright() as p:
     finally:
         (out/'body.txt').write_text(page.locator('body').inner_text(timeout=5000))
         browser.close()
+        # A Streamlit session can still be releasing buffers after its browser
+        # disconnects. Keep sampling that cleanup instead of ending exactly
+        # when the last page assertion succeeds.
+        mark('primary_browser_closed')
+        time.sleep(2)

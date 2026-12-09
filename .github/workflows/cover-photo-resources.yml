@@ -417,12 +417,12 @@ jobs:
             --source test-artifacts/capped-primary/fixtures/source.docx \
             --data-root test-artifacts/capped-primary/data \
             --output test-artifacts/capped-primary/receipt --url http://127.0.0.1:18525/
-          touch test-artifacts/capped-primary/receipt/stop-sampling
-          wait "$sampler_pid"
-          trap - EXIT
           test "$(docker inspect --format='{{.State.OOMKilled}}' msapo-primary-85mib)" = false
           docker exec msapo-primary-85mib cat /sys/fs/cgroup/memory.peak | tee test-artifacts/capped-primary/receipt/memory-peak-bytes.txt
           docker exec msapo-primary-85mib cat /sys/fs/cgroup/memory.events | tee test-artifacts/capped-primary/receipt/memory-events.txt
+          touch test-artifacts/capped-primary/receipt/stop-sampling
+          wait "$sampler_pid"
+          trap - EXIT
           python scripts/qa_85_memory_budget.py test-artifacts/capped-primary/receipt/memory-peak-bytes.txt
       - name: Preserve only synthetic diagnostics
         if: always()
