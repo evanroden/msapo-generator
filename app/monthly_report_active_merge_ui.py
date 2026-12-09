@@ -89,7 +89,8 @@ def render_merge_choice(draft, newer, token, prefix, assets, profile, identity):
         except (library.LibraryError, OSError):
             st.error("The resolved edits could not be saved. Both original copies remain available for retry.")
         else:
-            _use_newer(prefix, replace(kept, assets=tuple(combined_assets.items())))
+            _use_newer(prefix, replace(kept, assets=tuple(combined_assets.items())),
+                       preserve_recovery=True)
             # The merged save is this session's own commit.
             st.session_state[prefix + "_own_save_revision"] = kept.revision
             st.rerun()

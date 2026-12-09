@@ -197,3 +197,75 @@ def test_unreadable_journal_keeps_saved_report_usable(monkeypatch, tmp_path):
     assert any("could not be restored" in w.value for w in tab_b.warning)
     # The workflow rendered (saved report usable), not aborted.
     assert _activity(tab_b) is not None
+
+def test_parked_edit_survives_automatic_shared_merge(monkeypatch, tmp_path):
+    """Codex P1 on #1424: an automatic shared merge must not wipe a
+    parked interrupted edit; it reconciles against the merged draft."""
+    from app import monthly_report_library as library
+    from dataclasses import replace as _replace
+    _visit(monkeypatch)
+    tab_a = monthly(monkeypatch, tmp_path)
+    _activity(tab_a).set_value("FIRST-3 wording.").run()
+    assert _journal()[1] == "FIRST-3 wording."
+
+    # Tab 2 parks SECOND-3 (lost callback against the moved journal).
+    tab_b = _open(monkeypatch, tmp_path)
+    _deliver_without_receipt(tab_b, "SECOND-3 wording.")
+    _assert_parked(tab_b, "SECOND-3 wording.")
+
+    # Another editor publishes an independently changed shared field
+    # (training), so the canonical drafts combine automatically. The
+    # parked edit is not in tab 2's draft and must survive adoption.
+    journal, _ = _journal()
+    remote = _replace(journal.draft, blocks=tuple(
+        _replace(item, text="Newer training note.", source="This month")
+        if item.key == "training_summary" else item
+        for item in journal.draft.blocks))
+    library.save_snapshot(remote, expected_revision=0,
+                          entered_editor="Synthetic remote")
+    tab_b.run()
+    assert not tab_b.exception
+    _assert_parked(tab_b, "SECOND-3 wording.")
+    assert _activity(tab_b).value == "FIRST-3 wording."
+
+
+def test_first_mount_blank_hydration_parks_nothing(monkeypatch, tmp_path):
+    """Codex P2 on #1424: merely opening a saved report whose editor
+    hydrates blank must not produce an interrupted-edit warning. The
+    redraw after a blank first mount sees seeded_before already set to
+    the saved wording; the hydration classification must survive it."""
+    _visit(monkeypatch)
+    tab_a = monthly(monkeypatch, tmp_path)
+    _activity(tab_a).set_value("FIRST-3 wording.").run()
+    journal, _ = _journal()
+    block = next(b for b in journal.draft.blocks if b.key == "activity_summary")
+
+    tab_b = _tab(monkeypatch, tmp_path)
+    prefix = "report_guided_" + _signature((RRH_CONTRACT, PROFILE_KEY, PERIOD.key))
+    epoch = "ad09e57e57012403"
+    tab_b.session_state[prefix + "_rich_text_epoch"] = epoch
+    scope = _signature((prefix, epoch, ""))
+    editor_key = prefix + "_edit_activity_summary_text_" + _signature(scope)
+    marker = editor_key + "_explicitly_edited"
+    # State on the redraw after a blank first mount: the widget is still
+    # blank, seeded_before already holds the saved wording, and the
+    # hydration classification was recorded for this exact block.
+    tab_b.session_state[editor_key] = ""
+    tab_b.session_state[marker + "_seeded_text"] = block.text
+    tab_b.session_state[marker + "_hydration_blank"] = block.fingerprint
+    tab_b.run()
+    choose_report(tab_b, "Demonstration North Facility")
+    assert not tab_b.exception
+    assert not any("earlier edit was interrupted" in w.value for w in tab_b.warning)
+    assert _activity(tab_b).value == "FIRST-3 wording."
+
+    # Without the hydration classification the same blank is a delivered
+    # clear whose callback was lost, and it must still park.
+    tab_c = _tab(monkeypatch, tmp_path)
+    tab_c.session_state[prefix + "_rich_text_epoch"] = epoch
+    tab_c.session_state[editor_key] = ""
+    tab_c.session_state[marker + "_seeded_text"] = block.text
+    tab_c.run()
+    choose_report(tab_c, "Demonstration North Facility")
+    assert not tab_c.exception
+    _assert_parked(tab_c, "")

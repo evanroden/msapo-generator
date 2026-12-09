@@ -946,7 +946,14 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
             parked = st.session_state.get(changed_marker + "_recovery")
             explained = displayed == consumed_text or displayed == seeded_before or (
                 isinstance(parked, dict) and parked.get("text") == displayed)
-            if (not explained
+            # A blank first mount was classified as a hydration artifact
+            # and redrawn; that classification survives the redraw so the
+            # still-blank widget is not re-read as a delivered clear. The
+            # marker is consumed below once the widget shows canonical
+            # wording, so a later genuine lost-callback clear still parks.
+            hydration_blank = (displayed == "" and st.session_state.get(
+                changed_marker + "_hydration_blank") == block.fingerprint)
+            if (not explained and not hydration_blank
                     and (displayed != "" or (isinstance(seeded_before, str) and seeded_before != ""))
                     and not st.session_state.get(prefix + "_discard_input_suppress")):
                 st.session_state[changed_marker + "_recovery"] = {
@@ -981,6 +988,10 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
         # remember it so a later programmatic change to canonical wording
         # reads as the widget lagging, not as lost operator input.
         st.session_state[seeded_key] = block.text
+        if displayed == block.text:
+            # Canonical wording reached the widget: any first-mount
+            # hydration classification is spent.
+            st.session_state.pop(changed_marker + "_hydration_blank", None)
         editor_anchor = "report-editor-" + spec.key
         if draft is not None:
             from html import escape
@@ -1031,6 +1042,10 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
                     "result": _edited_rich_text(block, applied).fingerprint,
                     "scope": scope,
                 }
+            elif applied == "":
+                # Hydration artifact: remember the classification across
+                # the redraw so the blank is not re-read as a clear.
+                st.session_state[changed_marker + "_hydration_blank"] = block.fingerprint
             st.rerun()
         if spec.key == "activity_summary":
             st.button(

@@ -66,7 +66,7 @@ def _retire_replaced_save(prefix, token, draft, request):
         st.session_state.pop(key, None)
 
 
-def _use_newer(prefix, newer):
+def _use_newer(prefix, newer, preserve_recovery=False):
     # A deliberate whole-copy choice replaces this report's widgets together.
     # Keeping old widget deltas would immediately overwrite the chosen copy.
     # Retire the CURRENT finished-PDF owner before removing the old report's
@@ -78,6 +78,16 @@ def _use_newer(prefix, newer):
         discard_current_session_pdf_preview(prefix, _rich_text_scope(prefix))
     from app.monthly_report_review_preview_ui import discard_review_preview
     discard_review_preview(prefix)
+    # Parked interrupted edits are not widget deltas: they are operator
+    # input awaiting an explicit choice, and a merge adoption must not
+    # silently retire them (Codex P1 on #1424). A deliberate whole-copy
+    # choice still discards them with the rest of this page's edits.
+    preserved = {}
+    if preserve_recovery:
+        for key, value in list(st.session_state.items()):
+            if key.startswith(prefix) and key.endswith("_explicitly_edited_recovery") \
+                    and isinstance(value, dict) and isinstance(value.get("text"), str):
+                preserved[key] = value
     for key in list(st.session_state):
         if key.startswith(prefix):
             del st.session_state[key]
@@ -107,6 +117,27 @@ def _use_newer(prefix, newer):
     st.session_state[prefix + "_active_base_revision"] = newer.revision
     st.session_state[prefix + "_active_base_generation"] = newer.generation
     st.session_state[prefix + "_directory_defaults_attempted"] = True
+    if preserved:
+        # Reconcile each parked edit against the adopted draft: rebind it
+        # to the adopted editor identity and baseline so the recovery
+        # choice renders beside its editor; drop it only when the adopted
+        # wording already equals the parked text (nothing left to choose).
+        from app.monthly_report_guided import (
+            _edited_rich_text, _rich_text_editor_key, _rich_text_scope)
+        scope = _rich_text_scope(prefix)
+        by_editor = {_rich_text_editor_key(prefix, block): block
+                     for block in newer.draft.blocks}
+        for key, receipt in preserved.items():
+            editor_key = key[:-len("_explicitly_edited_recovery")]
+            block = by_editor.get(editor_key)
+            if block is None or receipt["text"] == block.text:
+                continue
+            st.session_state[key] = {
+                **receipt,
+                "baseline": block.fingerprint,
+                "result": _edited_rich_text(block, receipt["text"]).fingerprint,
+                "scope": scope,
+            }
 
 
 def _active_identity(copy):
