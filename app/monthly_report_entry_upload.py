@@ -35,6 +35,7 @@ ENTRY_UPLOAD_KEY = "report_entry_upload"
 ENTRY_FILENAME = "report_entry_filename"
 ENTRY_TOKEN = "report_entry_browser_token"
 ENTRY_SELECTION = "report_entry_selection"
+ENTRY_RELEASED = "report_entry_released_digest"
 PUBLISH_FAILED = ("This browser could not keep a recovery copy of the report, so it was "
                   "not loaded. Saved reports were not changed. Retry the analysis.")
 _SUPERSEDED = ("A newer report was selected in another tab. This earlier analysis was not "
@@ -47,6 +48,7 @@ FAILED_ATTEMPT = "report_entry_failed_attempt"
 ENTRY_RECOVERED = "report_entry_recovered_digest"
 ENTRY_CHANGED = "report_entry_uploader_user_changed"
 _DIGEST_CHUNK_BYTES = 1024 * 1024
+_RELEASE_MIN_BYTES = 16 * 1024 * 1024
 
 
 class _SelectedUploadChanged(ValueError):
@@ -124,7 +126,7 @@ def remove_entry_upload():
     prior = st.session_state.pop(ENTRY_STAGE, None)
     digests = _owned_records(prior)
     st.session_state[ENTRY_EPOCH] = st.session_state.get(ENTRY_EPOCH, 0) + 1
-    for key in (ENTRY_COMMITTED, ENTRY_FILENAME, ENTRY_RECOVERED, ENTRY_CHANGED,
+    for key in (ENTRY_COMMITTED, ENTRY_FILENAME, ENTRY_RECOVERED, ENTRY_CHANGED, ENTRY_RELEASED,
                 "report_entry_failed_digest", "report_entry_failed_notice",
                 FAILED_ATTEMPT):
         st.session_state.pop(key, None)
@@ -256,6 +258,7 @@ def render_first_upload(field, contracts, browser_token=""):
             st.session_state.pop(ENTRY_STAGE, None)
             st.session_state.pop(ENTRY_FILENAME, None)
             st.session_state.pop(ENTRY_RECOVERED, None)
+            st.session_state.pop(ENTRY_RELEASED, None)
             st.session_state.pop("report_entry_failed_digest", None)
             st.session_state.pop("report_entry_failed_notice", None)
             st.session_state.pop(FAILED_ATTEMPT, None)
@@ -284,6 +287,7 @@ def render_first_upload(field, contracts, browser_token=""):
                     digests = _owned_records(dismissed)
                     _retire_stage(dismissed)
                     st.session_state.pop(ENTRY_RECOVERED, None)
+                    st.session_state.pop(ENTRY_RELEASED, None)
                     st.session_state.pop("report_entry_failed_digest", None)
                     st.session_state.pop("report_entry_failed_notice", None)
                     st.session_state.pop(FAILED_ATTEMPT, None)
@@ -295,6 +299,17 @@ def render_first_upload(field, contracts, browser_token=""):
         if st.session_state.get(ENTRY_RECOVERED) == prior[2].sha256:
             st.caption("Recovered your unfinished starting-report review from this browser. "
                        "Nothing was saved yet; finish the review below or remove the file.")
+        if st.session_state.get(ENTRY_RELEASED) == prior[2].sha256:
+            filename = Path(str(st.session_state.get(ENTRY_FILENAME, "")).replace("\\", "/")).name
+            st.caption("Your uploaded report is ready to review. Choose another report above to replace it.")
+            st.text(f"File: {filename or 'Uploaded Word report'}")
+            if st.button("Remove this report", key="report_entry_remove_released"):
+                try:
+                    remove_entry_upload()
+                except OSError:
+                    st.warning("This report could not be fully removed from the pending review. Retry or reload the page.")
+                    st.stop()
+                st.rerun()
         contracts = inferred_contracts(prior[2], contracts)
         periods = mentioned_periods("\n".join(prior[2].title_candidates))
         source_period = (next(iter(periods)) if len(periods) == 1 else None)
@@ -302,6 +317,10 @@ def render_first_upload(field, contracts, browser_token=""):
             st.caption(f"Detected source month: {source_period[0]}-{source_period[1]:02d}. Choose the month you are preparing below.")
         st.caption("File read. Detected sites and sections will be checked against the selected report before import.")
         return None, prior, contracts
+    captured_upload = None
+    if isinstance(getattr(upload, "size", None), int) and upload.size >= _RELEASE_MIN_BYTES:
+        from app.monthly_report_upload_release import capture_uploaded_record
+        captured_upload = capture_uploaded_record(upload)
     user_changed = bool(st.session_state.pop(ENTRY_CHANGED, False))
     selection = st.session_state.get(ENTRY_SELECTION)
     selection_started = False
@@ -373,6 +392,7 @@ def render_first_upload(field, contracts, browser_token=""):
                 # Publish the durable record before this session adopts the
                 # stage, so a failed publication leaves the earlier stage and
                 # its record intact and names a retryable refusal.
+                published = None
                 try:
                     if token:
                         published = pending.record_staged(token, digest=digest, filename=filename,
@@ -393,12 +413,18 @@ def render_first_upload(field, contracts, browser_token=""):
                     st.rerun()
                 st.session_state[ENTRY_STAGE] = staged
                 st.session_state[ENTRY_FILENAME] = filename
+                st.session_state.pop(ENTRY_RELEASED, None)
                 st.session_state.pop(ENTRY_COMMITTED, None)
                 st.session_state.pop(ENTRY_RECOVERED, None)
                 st.session_state.pop("report_entry_failed_digest", None)
                 st.session_state.pop("report_entry_failed_notice", None)
                 st.session_state.pop(FAILED_ATTEMPT, None)
                 _retire_stage(prior)
+                if published is True and captured_upload is not None:
+                    from app.monthly_report_upload_release import release_captured_record
+                    if release_captured_record(captured_upload, digest):
+                        st.session_state[ENTRY_RELEASED] = digest
+                        st.session_state[ENTRY_EPOCH] = st.session_state.get(ENTRY_EPOCH, 0) + 1
                 prior = staged
             # The staging outcome is committed; end this run here so the
             # review (or the named rejection) renders in a fresh run that
