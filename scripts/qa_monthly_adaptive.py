@@ -934,6 +934,9 @@ def exercise(browser_type, name):
         check(name, "empty section avoids fabricated screenful padding", empty["pair"]["height"] < 1600, empty)
         # Match the same mounted editor at narrow phone, tablet and desktop
         # widths. No alternate mobile report/state or synthetic DOM activation.
+        # Layout-only changes must not rerun the app or touch the report
+        # (#305): no full run means no assembly, model call or saved write.
+        resize_runtime = page.evaluate(CLIENT_SNAPSHOT)["server"]
         for width in (360, 768):
             page.set_viewport_size({"width": width, "height": 844})
             page.wait_for_function("""() => ['wide', 'book', 'compact'].includes(
@@ -954,6 +957,11 @@ def exercise(browser_type, name):
         scroll_pair(page, ACTIVITY, inset=80)
         expect(page.locator(".epc-section-progress")).to_be_in_viewport()
         check(name, "compact still has one current Activity editor", field.count() == 1 and field.input_value() == committed)
+        after_resize = page.evaluate(CLIENT_SNAPSHOT)["server"]
+        check(name, "phone, tablet and compact resizes avoid full reruns and report changes",
+              after_resize["full_runs"] == resize_runtime["full_runs"]
+              and after_resize["draft_hashes"] == resize_runtime["draft_hashes"],
+              {"before": resize_runtime, "after": after_resize})
         check(name, "compact contains whole-page horizontal overflow", page.evaluate("document.documentElement.scrollWidth<=document.documentElement.clientWidth+2"))
         exercise_sequential_review(page, name, field, "compact")
         navigation_runs = page.evaluate(CLIENT_SNAPSHOT)['server']['full_runs']

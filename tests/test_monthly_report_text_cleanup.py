@@ -54,3 +54,56 @@ def test_generated_document_never_carries_the_leftovers():
     document = Document(BytesIO(assemble_docx(d, acknowledged_fingerprint=d.fingerprint)))
     text = "\n".join(p.text for p in document.paragraphs)
     assert "Pumps inspected today." in text and "Insert image" not in text and "\x01" not in text
+
+
+def test_template_cleanup_keeps_mixed_lines_and_user_identifiers():
+    lines = (
+        "Example: AHU-TEST-04 was inspected.\n"
+        "Author: Name field is verified by the technician.\n"
+        "Insert image of pump seal after repair.\n"
+        "Month Year column was checked.\n"
+        "Technician confirmed X Hours was the meter label.\n"
+        "Team Pics folder ID TEST-002 was verified.\n"
+        "Café — 漢字 😀\n"
+    )
+    original = "Insert image here\n" + lines + "Month Year summary"
+    d = draft(original)
+    cleaned, summary = clean_draft(d)
+    assert cleaned.blocks[0].text == lines
+    assert d.blocks[0].text == original
+    assert summary.blocks == 1
+    assert clean_draft(cleaned)[0] is cleaned
+    # The existing explicit correction route still sees ambiguous wording.
+    assert "placeholder" in codes(d)
+
+
+def test_template_like_prefix_cannot_erase_a_financial_decision():
+    d = draft("Example: vendor invoice total $8,765.43")
+    assert clean_draft(d)[0] is d
+    assert "pricing" in codes(d)
+
+
+def test_cleanup_preserves_separators_in_table_cells_and_captions():
+    from app.monthly_report_model import ReportTable
+    raw = "AHU-01\x0bAHU-02\x1cCafé — 漢字 😀\x07"
+    expected = "AHU-01\nAHU-02\nCafé — 漢字 😀"
+    d = draft("Equipment checked.", rows=((raw,),), asset_captions=(raw,),
+              extra_tables=(ReportTable(columns=("Equipment",), rows=((raw,),)),))
+    out, summary = clean_draft(d)
+    assert out.blocks[0].rows == ((expected,),)
+    assert out.blocks[0].asset_captions == (expected,)
+    assert out.blocks[0].extra_tables[0].rows == ((expected,),)
+    assert d.blocks[0].rows == ((raw,),)
+    assert d.blocks[0].asset_captions == (raw,)
+    assert d.blocks[0].extra_tables[0].rows == ((raw,),)
+    assert summary.blocks == 1
+    assert clean_characters(expected) == expected
+    # Exercise the actual Word XML boundary used by table/caption writers.
+    word = Document()
+    word.add_table(rows=1, cols=1).cell(0, 0).text = out.blocks[0].rows[0][0]
+    word.add_paragraph(out.blocks[0].asset_captions[0])
+    payload = BytesIO()
+    word.save(payload)
+    reread = Document(BytesIO(payload.getvalue()))
+    assert reread.tables[0].cell(0, 0).text == expected
+    assert reread.paragraphs[0].text == expected

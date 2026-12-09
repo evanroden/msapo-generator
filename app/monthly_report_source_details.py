@@ -92,6 +92,13 @@ def suggest_sites(source, facilities):
     A suggestion is never saved; the person still confirms it.
     """
     import re
+    known = {_words(n) for f in facilities for n in (f.title, f.key, *f.aliases)} - {""}
+    labeled = re.finditer(r"(?im)^[ \t]*(?:site|facility|location|property|campus|hospital)[ \t]*[:=][ \t]*([^\r\n]{1,160})",
+                          "\n".join(source.page_texts))
+    # A labeled site this report does not have means conflicting evidence:
+    # suggest nothing and keep the site decision required.
+    if any(_words(match[1]) not in known for match in labeled):
+        return ()
     name_words = " " + _words(source.filename.rsplit(".", 1)[0]) + " "
     text = "\n".join(source.page_texts)[:30_000]
     text_words = " " + _words(text) + " "

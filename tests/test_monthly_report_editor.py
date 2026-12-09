@@ -10,6 +10,7 @@ from app import monthly_report_editor as editor, monthly_report_library as libra
 from app.contracts import RRH_CONTRACT
 from app.monthly_report_docx import ReportPackage, assemble_docx
 from app.monthly_report_model import ReportPeriod, default_sections, synthetic_profiles
+from period_control_helper import set_period, period_value
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,7 +112,7 @@ def test_shared_org_chart_needs_confirmation_and_next_template_uses_it(monkeypat
     assert state.block("org_chart").asset_hashes
     review_pages(app)
     assert not generate_button(app).disabled
-    app.selectbox("report_month_number").set_value(10).run()
+    set_period(app, month=10).run()
     assert not app.exception
     assert org_source(app).value == "Library"
     review_pages(app)
@@ -136,7 +137,7 @@ def test_last_month_keeps_section_and_block_order_and_one_off_assets(monkeypatch
     saved = library.load_snapshot(profile.contract, profile.key, ReportPeriod(2026, 9))
     assert saved.draft.sections[0].key == "activity"
     assert saved.draft.sections[1].blocks[0].key == "business_hours_workflow"
-    app.selectbox("report_month_number").set_value(10).run()
+    set_period(app, month=10).run()
     assert org_source(app).value == "Last month"
     review_pages(app)
     assert not generate_button(app).disabled
