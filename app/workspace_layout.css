@@ -28,7 +28,10 @@
    adapter publishes the measured clearance as --epc-nav-clearance; the
    fallback covers the window before its first measure. */
 [data-testid="stMain"]:has(.epc-workspace) {scroll-padding-top:var(--epc-nav-clearance,7.5rem);}
-[data-testid="stMainBlockContainer"]:has(.epc-workspace) #report-review {padding-bottom:var(--epc-nav-clearance,7.5rem);}
+/* Trailing room at the very end of the page (not on the Review subheader,
+   whose bottom padding would only open a gap under the heading): the last
+   Review lines must be able to scroll above the pager. */
+[data-testid="stMainBlockContainer"]:has(.epc-workspace) {padding-bottom:var(--epc-nav-clearance,7.5rem);}
 .epc-section-selector:focus-visible {outline:3px solid #557f7f;outline-offset:2px;}
 .epc-workspace[data-epc-review-open="true"] .st-key-monthly_report_navigation {min-height:var(--epc-nav-space,0px);box-sizing:border-box;}
 .epc-workspace[data-epc-review-open="true"] .epc-section-navigation {position:fixed;top:var(--epc-nav-top);left:var(--epc-nav-left);width:min(var(--epc-nav-width),25rem);box-sizing:border-box;z-index:15;pointer-events:auto;}

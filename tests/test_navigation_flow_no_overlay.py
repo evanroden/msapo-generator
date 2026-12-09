@@ -56,9 +56,13 @@ def test_sections_and_review_clear_the_sticky_pager():
                    for r in declarations(CSS,'report-section-'))
     review=declarations(CSS,'#report-review')
     assert not any('scroll-margin-top' in r for r in review)
+    # No padding on the subheader itself: that would open a gap under the
+    # heading instead of trailing room after the Review content.
+    assert not any('padding-bottom' in r for r in review)
     # End-of-page scroll room: the last Review lines must be able to scroll
     # above the fixed pager instead of ending underneath it.
-    assert any('padding-bottom:var(--epc-nav-clearance' in r for r in review)
+    page=declarations(CSS,'[data-testid="stMainBlockContainer"]:has(.epc-workspace)')
+    assert any('padding-bottom:var(--epc-nav-clearance' in r for r in page)
 
 
 def test_compact_preview_clearance_is_not_applied_twice():
