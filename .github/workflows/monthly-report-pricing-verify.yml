@@ -15,6 +15,39 @@ permissions:
   contents: read
 
 jobs:
+  cgroup-counter-observation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Observe the runner's cgroup memory counters
+        run: |
+          cat /proc/self/cgroup
+          findmnt -rn -t cgroup,cgroup2 -o TARGET,FSROOT,FSTYPE,OPTIONS || true
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path('/sys/fs/cgroup')
+          entries = Path('/proc/self/cgroup').read_text().splitlines()
+          for entry in entries:
+              hierarchy, controllers, membership = entry.split(':', 2)
+              if hierarchy != '0' or controllers:
+                  continue
+              parts = Path(membership).parts
+              if '..' in parts:
+                  raise RuntimeError('Unexpected cgroup membership path')
+              leaf = root.joinpath(*[part for part in parts if part != '/'])
+              for folder in (leaf, *leaf.parents):
+                  if folder != root and root not in folder.parents:
+                      break
+                  print('CGROUP_FOLDER', folder, flush=True)
+                  for name in ('memory.max', 'memory.current', 'memory.high', 'cgroup.controllers'):
+                      try:
+                          value = (folder / name).read_text().strip()
+                      except OSError as exc:
+                          value = type(exc).__name__
+                      print(name, value, flush=True)
+          PY
+
   baseline:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
