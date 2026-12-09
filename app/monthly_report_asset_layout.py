@@ -89,14 +89,32 @@ def photo_preview_references(draft):
     return photos - documents
 
 
-def document_caption_problems(block, sources):
-    """Bound new standalone captions to three 10pt lines in a 5in safe width."""
+CAPTION_PT, CAPTION_FLOOR_PT = 10.0, 8.0
+
+
+def _caption_lines(text, size_pt):
+    """Wrapped line count at a font size, in the existing 10pt = 28px scale."""
     from app.monthly_report_visuals import wrapped, font, _measure
-    draw, face = _measure(), font(28)  # 10pt at the existing 200dpi layout scale.
+    draw, face = _measure(), font(round(28 * size_pt / CAPTION_PT))
+    return sum(max(1, len(wrapped(line, face, 1000, draw))) for line in text.split('\n'))
+
+
+def document_caption_size(text):
+    """Largest size from 10pt down to the 8pt floor that fits three lines in
+    the 5in safe width, or None when even the floor does not fit."""
+    size = CAPTION_PT
+    while size >= CAPTION_FLOOR_PT:
+        if _caption_lines(text, size) <= 3:
+            return size
+        size -= 0.5
+    return None
+
+
+def document_caption_problems(block, sources):
+    """Captions that still need three lines even at the smallest allowed size."""
     return tuple(index for index in document_page_indexes(block, sources)
                  if index < len(block.asset_captions)
-                 and sum(max(1, len(wrapped(line, face, 1000, draw)))
-                         for line in block.asset_captions[index].split('\n')) > 3)
+                 and document_caption_size(block.asset_captions[index]) is None)
 
 
 def style_document_caption(paragraph):
@@ -110,8 +128,10 @@ def style_document_caption(paragraph):
     paragraph.paragraph_format.keep_with_next = False
     paragraph.paragraph_format.keep_together = True
     paragraph.paragraph_format.page_break_before = False
+    # A long caption shrinks within the floor to stay inside the picture width.
+    size = document_caption_size(paragraph.text) or CAPTION_FLOOR_PT
     for run in paragraph.runs:
         run.font.name = 'DejaVu Sans'
-        run.font.size = Pt(10)
+        run.font.size = Pt(size)
         run.font.bold = False
         run.font.italic = False

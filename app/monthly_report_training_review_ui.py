@@ -191,8 +191,7 @@ def render_training_import(draft, blocks, prefix):
                 st.text(f"Unmatched source row {number}: {reason} · " + " | ".join(cells))
             if review.rows:
                 st.dataframe([{"Source row": row.origin.row_number, **dict(zip(review.normalized_columns, row.values)),
-                    "Completion evidence": row.status, "Review needed": "; ".join(row.issues), "Omitted": row.excluded,
-                    "Historical": row.key in value["history"]} for row in review.rows], hide_index=True)
+                    "Completion evidence": row.status, "Review needed": "; ".join(row.issues), "Omitted": row.excluded} for row in review.rows], hide_index=True)
                 chosen = st.selectbox("Training row to review", range(len(review.rows)),
                     format_func=lambda n: f"Source row {review.rows[n].origin.row_number} · {review.rows[n].values[0] or 'Unknown topic/person'}",
                     key=local + "_selected_row")
@@ -208,10 +207,6 @@ def render_training_import(draft, blocks, prefix):
                     omitted = local + "_omit_" + row.key + "_" + review.revision[:12]
                     st.checkbox("Omit this Training source row", value=row.excluded, key=omitted)
                     pairs.append(("excluded", omitted))
-                    if review.kind == "events":
-                        history = local + "_history_" + row.key + "_" + review.revision[:12]
-                        st.checkbox("Include this older dated session as historical", value=row.key in value["history"], key=history)
-                        pairs.append(("historical", history))
                     st.form_submit_button("Save Training row review", on_click=_queue,
                         args=(action_key, {**base, "action": "row", "row": row.key, "columns": fields}, pairs))
             if review.source.native_word and not review.native_layout_confirmed:

@@ -156,9 +156,7 @@ def test_capacity_native_picker_matches_supported_formats_and_upload_ceiling(pro
     from app.monthly_report_import import MAX_DOCX_BYTES
     assert picker.proto.max_upload_size_mb == MAX_DOCX_BYTES // (1024 * 1024)
     assert {item.casefold() for item in picker.proto.type} == capacity.SUPPORTED
-    assert f"DOCX: up to {MAX_DOCX_BYTES // (1024 * 1024)} MiB" in picker.proto.help
-    from app.monthly_report_sources import MAX_FILE_BYTES
-    assert f"Other supported files: up to {MAX_FILE_BYTES // (1024 * 1024)} MiB" in picker.proto.help
+    assert not picker.proto.help
     assert app.session_state["test_block"] == block
     assert capacity.load_capacity(profile.contract) == before
 

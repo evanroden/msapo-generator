@@ -74,11 +74,15 @@ def test_guidance_is_used_conditionally_in_the_actual_workflow():
     # refactor extracted it from the workflow loop); the guidance call and
     # its conditional caption live there, and the workflow must render
     # every section body through that helper.
-    body = inspect.getsource(monthly_report_guided._render_section_editor_body)
+    wrapper = inspect.getsource(monthly_report_guided._render_section_editor_body)
+    assert "return _render_section_editor_body_timed(" in wrapper
+    body = inspect.getsource(monthly_report_guided._render_section_editor_body_timed)
     assert "guidance = editor_section_guidance(section.key)" in body
     assert "if guidance:\n        st.caption(guidance)" in body
     assert "st.caption(section_help(section.key).guidance)" not in body
-    source = inspect.getsource(monthly_report_guided.render_guided_workflow)
+    wrapper = inspect.getsource(monthly_report_guided.render_guided_workflow)
+    assert "return _render_guided_workflow(" in wrapper
+    source = inspect.getsource(monthly_report_guided._render_guided_workflow)
     assert "_render_section_editor_body(" in source
     assert "st.caption(section_help(section.key).guidance)" not in source
     assert "help=editor_section_heading_help(section.key)" in source

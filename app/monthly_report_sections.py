@@ -261,7 +261,7 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                     raise ValueError("The No cover photograph choice belongs to another source or selection. Review this cover again; nothing was changed.")
                 grouped["cover_photo"] = ResolvedBlock(
                     "cover_photo", "Omit", references=tuple(f"docx:{inspection.sha256}:{identity}" for identity in candidates))
-        from app.monthly_report_visual_preservation import VISUAL_SLOTS
+        from app.monthly_report_visual_preservation import VISUAL_SLOTS, organization_page_slot
         monthly_visual = VISUAL_SLOTS.get(plan["key"]) in MONTHLY_CARRYOVER_BLOCKS
         if monthly_visual and (plan.get("page_layout") or plan.get("auto_native_diagrams")):
             monthly_dropped = True
@@ -279,6 +279,10 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
             auto = bool(plan.get("auto_native_diagrams"))
             allowed = ({VISUAL_SLOTS[plan["key"]]} if auto and plan["key"] in VISUAL_SLOTS
                        else {"org_chart", "business_hours_workflow", "after_hours_workflow", "contact_matrix"})
+            if auto and plan["key"] == "organization":
+                # An automatic organization page goes only where its own text
+                # routes it: the chart or an outage procedure (#1260).
+                allowed = {"org_chart", "business_hours_workflow", "after_hours_workflow"}
             if (not preserved or len(preserved) != len(records)
                     or (auto and (not plan.get("automatic") or plan.get("page_layout")
                                   or plan["key"] not in VISUAL_SLOTS))
@@ -294,6 +298,8 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                     and tuple(record.get("sections", ())) == tuple(plan.get("captured_word_sections", ()))
                     and all(number > 0 for number in record.get("sections", ()))
                 )
+                if auto and plan["key"] == "organization" and slot != organization_page_slot(text):
+                    raise ValueError("A diagram page was not safely preserved. Review it again in its original report section.")
                 if (slot not in allowed or record.get("slot") != slot or record.get("sha256") != digest
                         or not (record.get("reviewed") or source_proved)
                         or record.get("blank") or placeholder_matches(text)
