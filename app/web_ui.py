@@ -1903,12 +1903,21 @@ def main() -> None:
             del st.query_params["monthly_qa"]
         if "monthly_admin" in st.query_params:
             del st.query_params["monthly_admin"]
+    save_controls = None
+    if workflow_mode in (PURCHASE_WORKFLOW, EXPENSE_WORKFLOW):
+        from app.workspace_save_controls import begin
+        save_controls = begin(browser_token, "purchase" if workflow_mode == PURCHASE_WORKFLOW else "expense")
+        if save_controls is not None and save_controls.blocked:
+            _render_footer(workflow_mode)
+            return
     if workflow_mode == MONTHLY_REPORT_WORKFLOW:
         render_monthly_report_workflow(browser_token, browser_timezone)
         _render_footer(workflow_mode)
         return
     if workflow_mode == EXPENSE_WORKFLOW:
         render_expense_workflow(browser_token, browser_timezone)
+        from app.workspace_save_controls import end
+        end(save_controls)
         _render_footer(workflow_mode)
         return
 
@@ -1919,6 +1928,8 @@ def main() -> None:
     with workspace("purchase", identity):
         with ExitStack() as presentation:
             _render_purchase_workflow(browser_token, identity, presentation)
+    from app.workspace_save_controls import end
+    end(save_controls)
 
 
 def _render_purchase_quote_reference(identity, *, key, quote_text, quote_source,

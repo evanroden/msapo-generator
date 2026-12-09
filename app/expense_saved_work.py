@@ -91,8 +91,8 @@ def _decode_analysis(value):
 def capture(state: Mapping) -> tuple[dict, dict[str, bytes]]:
     """Capture mirrored edits, unchanged receipts, and completed analysis.
 
-    Refuse pending or unrecorded reads: they cannot be represented as a saved
-    outcome and must not silently trigger another paid analysis on reopen.
+    Pending or unrecorded reads are saved as incomplete, so the original and
+    current edits remain recoverable without another paid call on reopen.
     """
     snapshot = state.get("expense_draft_snapshot", {})
     uploads = state.get("expense_receipt_files", [])
@@ -114,12 +114,7 @@ def capture(state: Mapping) -> tuple[dict, dict[str, bytes]]:
         key = "receipt-" + digest
         if key in attachments:
             raise LibraryError("Duplicate receipt originals need review before saving.")
-        if digest in jobs:
-            raise LibraryError("Wait for receipt reading to finish before saving.")
         analysis = state.get("expense_receipt_analysis_" + digest)
-        error = state.get("expense_receipt_error_" + digest)
-        if analysis is None and not error:
-            raise LibraryError("Receipt reading has not finished; keep this page open and retry.")
         attachments[key] = raw
         receipts.append({"id": digest, "name": name, "mime": mime,
                          "analysis": _encode_analysis(analysis) if analysis is not None else None,

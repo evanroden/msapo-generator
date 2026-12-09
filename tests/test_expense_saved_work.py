@@ -41,14 +41,16 @@ def test_roundtrip_reopens_edits_analysis_and_original_without_another_read(tmp_
     assert "expense_analysis_jobs" not in reopened
 
 
-def test_unread_and_pending_receipts_refuse_save():
+def test_unread_and_pending_receipts_reopen_without_automatic_reader():
     state = sample()
     del state["expense_receipt_analysis_" + DIGEST]
-    with pytest.raises(LibraryError, match="not finished"):
-        codec.capture(state)
+    metadata, files = codec.capture(state)
+    restored = codec.restore(metadata, files)
+    assert restored["expense_receipt_files"][0][1] == RAW
+    assert restored["expense_receipt_error_" + DIGEST]
     state["expense_analysis_jobs"] = {DIGEST: object()}
-    with pytest.raises(LibraryError, match="finish"):
-        codec.capture(state)
+    metadata, files = codec.capture(state)
+    assert codec.restore(metadata, files)["expense_receipt_error_" + DIGEST]
 
 
 def test_failed_reader_is_preserved_without_private_error_or_retry():

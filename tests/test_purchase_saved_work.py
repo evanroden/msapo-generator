@@ -64,6 +64,24 @@ def test_tampered_attachment_or_injected_field_fails_closed():
         codec.restore(metadata, files)
 
 
+def test_unanalysed_inputs_and_original_reopen_without_automatic_reading():
+    raw = b"unread synthetic quote"
+    state = {"po_draft": {"token": "", "values": {"quote_input_mode": UPLOAD_MODE}},
+             "po_upload_available": True, "uploaded_file_bytes": raw,
+             "uploaded_file_name": "quote.pdf", "extracted_text": ""}
+    metadata, files = codec.capture(state)
+    restored = codec.restore(metadata, files)
+    assert restored["uploaded_file_bytes"] == raw
+    assert restored["extraction_error_hash"] == hashlib.sha256(raw).hexdigest()
+    assert "analysis" not in restored
+    state = {"po_draft": {"token": "", "values": {"quote_input_mode": PASTE_MODE,
+                                                     "pasted_quote_text": "  Draft quote  "}}}
+    metadata, files = codec.capture(state)
+    restored = codec.restore(metadata, files)
+    assert restored["po_draft"]["values"]["pasted_quote_text"] == "  Draft quote  "
+    assert restored["analysis_error_signature"] == hashlib.sha256(b"Draft quote").hexdigest()
+
+
 def test_real_purchase_editor_reopens_without_another_analysis(tmp_path, monkeypatch):
     from streamlit.testing.v1 import AppTest
     from app import web_ui

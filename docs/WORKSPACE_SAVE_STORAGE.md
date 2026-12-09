@@ -1,27 +1,31 @@
-# Unfinished-work storage boundary
+# Unfinished-work recovery
 
-The storage layer in `app/workspace_saved_work.py` is a building block for
-Purchase and Expense recovery. It does not add a Save button, automatically
-save session state, or authenticate users. It accepts only an already verified
-32-hex identity scope and stores each workflow separately beneath the existing
-durable data root. Monthly continues to use its own report-and-period journal.
+Purchase and Expense have an experimental Save control gated on the verified
+Azure SSO scope and `EPC_AZURE_SSO_MEMORY=1`. After Save, delivered editor
+changes are coalesced and written in a bounded background queue. A later
+session offers Resume before building the editor. Clear All requires
+confirmation and clears only this account's unfinished copy for that workflow.
+The Monthly workflow continues to use its existing report-and-period journal;
+it does not yet have these corner controls.
 
-The caller supplies an explicitly versioned JSON-compatible payload and named
-original byte strings. The separate Purchase and Expense codecs can capture
-their current mirrored fields, original files, and completed analysis, and
-validate a whole saved packet before returning session state. They refuse
-unfinished analysis instead of silently repeating an external reader call.
-Payloads and files are bounded; originals are stored by
-SHA-256 and verified on read. A lock and expected revision prevent stale tabs
-from overwriting newer work. A failed write cannot replace the previous head.
-Clear writes a new tombstone, so an older tab cannot resurrect the cleared
-copy. It intentionally leaves old content-addressed objects in place; there is
-no object cleanup or automatic retention policy in this change.
+The codecs save explicitly selected editable fields, source bytes, and
+completed analysis. An unfinished quote or receipt can be reopened with its
+original bytes; it requires an explicit retry instead of silently repeating an
+external reader call. Restore validates the complete packet before updating
+session state. The stored payload and file sizes are bounded; oversized work
+is refused and the UI reports a failure, preserving the prior head. Original
+files are content-addressed and verified on read.
 
-Before a user-facing button can promise recovery, verify that each codec covers
-every user-editable field, original file, analysis and pending operation; wire
-safe restoration before widgets initialize and add a conflict/failure path.
-Test actual upload, edit, Save, continued
-edits, restart, Clear, stale tabs and exact original bytes. Do not use pickle
-or blindly persist all session state. A saving-enabled UI must use a verified
-SSO scope, not a shared browser cookie, and must not hide write errors.
+A lock and expected revision prevent stale tabs from replacing a newer copy.
+Clear writes a tombstone, preventing an older tab from resurrecting it. Old
+content-addressed objects remain: cleanup and retention are not implemented.
+The queue preserves the synthetic-test storage namespace and lease on worker
+threads. The interface shows errors, not successful-save progress; a change
+must reach the server and finish writing before it is durable.
+
+This is not ready for production activation. Verify the SSO identity boundary
+and real Easy Auth headers, all editable fields and uploads, restart and
+multi-tab conflicts, pending operations, and the UI in a hosted browser. Also
+review storage limits, retention, contract authorization, and the separate
+Monthly controls before promising complete recovery. Do not use pickle or
+blindly persist session state.

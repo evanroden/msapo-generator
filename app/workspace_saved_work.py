@@ -43,6 +43,12 @@ class SavedWork:
         return self.metadata is not None
 
 
+@dataclass(frozen=True)
+class SavedHead:
+    revision: int
+    active: bool
+
+
 def _folder(scope: str, workflow: str) -> Path:
     if not isinstance(scope, str) or not _SCOPE.fullmatch(scope):
         raise library.LibraryError("A verified working-copy identity is required.")
@@ -143,6 +149,18 @@ def load(scope: str, workflow: str) -> SavedWork:
         metadata, files = _manifest(head)
         return SavedWork(head["revision"], metadata,
                          {name: _read_file(folder, spec) for name, spec in files.items()})
+
+
+def inspect_head(scope: str, workflow: str) -> SavedHead:
+    """Read only bounded metadata; do not load original files on first paint."""
+    folder = _folder(scope, workflow)
+    if not folder.exists():
+        return SavedHead(0, False)
+    with library._locked(folder):
+        head = _head(folder)
+        if head["kind"] == "active":
+            _manifest(head)
+        return SavedHead(head["revision"], head["kind"] == "active")
 
 
 def save(scope: str, workflow: str, metadata: dict, attachments: dict[str, bytes], *,

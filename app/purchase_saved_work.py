@@ -52,11 +52,82 @@ def _values(value, token):
     return dict(value)
 
 
+def _capture_input(state):
+    """Retain an unanalysed quote without scheduling a reader on reopen."""
+    draft = state.get("po_draft")
+    if not isinstance(draft, dict) or draft.get("token") != "":
+        raise LibraryError("The current quote inputs are not ready to save.")
+    values = draft.get("values")
+    if not isinstance(values, dict) or set(values) - {"quote_input_mode", "pasted_quote_text"}:
+        raise LibraryError("The current quote inputs are not ready to save.")
+    mode = values.get("quote_input_mode", UPLOAD_MODE)
+    pasted = values.get("pasted_quote_text", "")
+    if mode not in {UPLOAD_MODE, PASTE_MODE} or not isinstance(pasted, str):
+        raise LibraryError("The current quote inputs are invalid.")
+    values = {"quote_input_mode": mode, "pasted_quote_text": pasted}
+    file_info, attachments = None, {}
+    if state.get("po_upload_available"):
+        raw, name = state.get("uploaded_file_bytes"), state.get("uploaded_file_name")
+        if not isinstance(raw, bytes) or not isinstance(name, str) or not name or len(name) > 255:
+            raise LibraryError("The quote original cannot be saved safely.")
+        digest = hashlib.sha256(raw).hexdigest()
+        extracted = state.get("extracted_text", "")
+        if not isinstance(extracted, str):
+            raise LibraryError("The quote input is invalid.")
+        if state.get("extract_hash") != digest:
+            extracted = ""  # It is not established as belonging to these bytes.
+        file_info = {"name": name, "hash": digest, "extracted_text": extracted}
+        attachments["quote-original"] = raw
+    return {"kind": "purchase-input-v1", "values": values, "file": file_info}, attachments
+
+
+def _restore_input(metadata, attachments):
+    if set(metadata) != {"kind", "values", "file"} or not isinstance(metadata["values"], dict):
+        raise LibraryError("The saved quote input is invalid.")
+    values = metadata["values"]
+    if (set(values) != {"quote_input_mode", "pasted_quote_text"}
+            or values["quote_input_mode"] not in {UPLOAD_MODE, PASTE_MODE}
+            or not isinstance(values["pasted_quote_text"], str)):
+        raise LibraryError("The saved quote input is invalid.")
+    result = {"po_draft": {"token": "", "values": dict(values)}}
+    info = metadata["file"]
+    if info is None:
+        if attachments:
+            raise LibraryError("The saved quote originals do not match.")
+    else:
+        if (not isinstance(info, dict) or set(info) != {"name", "hash", "extracted_text"}
+                or not isinstance(info["name"], str) or not info["name"] or len(info["name"]) > 255
+                or not isinstance(info["extracted_text"], str) or set(attachments) != {"quote-original"}
+                or not isinstance(attachments["quote-original"], bytes)):
+            raise LibraryError("The saved quote original is invalid.")
+        raw = attachments["quote-original"]
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != info["hash"]:
+            raise LibraryError("The saved quote original failed its integrity check.")
+        result.update({"uploaded_file_bytes": raw, "uploaded_file_name": info["name"],
+                       "extracted_text": info["extracted_text"], "po_upload_available": True})
+        if info["extracted_text"]:
+            result["extract_hash"] = digest
+        else:
+            result["extraction_error_hash"] = digest
+            result["extraction_error_message"] = ""
+    # The UI offers its ordinary retry instead of automatically calling a
+    # reader for a source whose earlier analysis had not completed.
+    text = (values["pasted_quote_text"].strip() if values["quote_input_mode"] == PASTE_MODE
+            else info["extracted_text"].strip() if info else "")
+    if text:
+        result["analysis_error_signature"] = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()
+        result["analysis_error_message"] = ""
+    return result
+
+
 def capture(state: Mapping) -> tuple[dict, dict[str, bytes]]:
     """Capture an analyzed quote and the operator's mirrored corrections."""
     quote = state.get("quote_text")
     source = state.get("quote_source")
     analysis = state.get("analysis")
+    if analysis is None:
+        return _capture_input(state)
     if not isinstance(quote, str) or not quote or source not in {"upload", "paste", "synthetic"}:
         raise LibraryError("The active quote is not ready to save.")
     digest = hashlib.sha256(quote.encode("utf-8", "ignore")).hexdigest()
@@ -103,6 +174,10 @@ def capture(state: Mapping) -> tuple[dict, dict[str, bytes]]:
 
 def restore(metadata: dict, attachments: dict[str, bytes]) -> dict:
     """Validate everything before returning any state for a new session."""
+    if not isinstance(attachments, dict):
+        raise LibraryError("The saved quote originals are invalid.")
+    if isinstance(metadata, dict) and metadata.get("kind") == "purchase-input-v1":
+        return _restore_input(metadata, attachments)
     keys = {"kind", "quote", "source", "token", "analysis", "values", "routing", "file"}
     if not isinstance(metadata, dict) or set(metadata) != keys or metadata["kind"] != "purchase-work-v1":
         raise LibraryError("The saved purchase working copy is invalid.")
