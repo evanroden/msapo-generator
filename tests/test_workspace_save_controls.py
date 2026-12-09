@@ -72,8 +72,10 @@ def test_purchase_save_continues_reopens_and_clear_preserves_other_user(tmp_path
     assert next(w for w in fresh.text_input if w.label == "Your name (Requester / Asset Manager) *").value == "Updated Requester"
     assert fresh.session_state["uploaded_file_bytes"] == app.session_state["uploaded_file_bytes"]
     next(b for b in fresh.button if b.label == "Clear All").click().run()
-    next(b for b in fresh.button if b.label == "Confirm Clear All").click().run()
+    # The clear may finish and reset session state during the confirming run.
+    # Retain the in-flight control, not a newly initialized inactive control.
     fresh_control = fresh.session_state["_workspace_save_control_purchase"]
+    next(b for b in fresh.button if b.label == "Confirm Clear All").click().run()
     assert settle(fresh_control).cleared
     fresh.run()
     assert not store.load(SCOPE, "purchase").active
