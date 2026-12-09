@@ -89,11 +89,9 @@ def historical_allowed(text, period):
 
 
 def is_historical(block, text, period, sources=()):
-    if not _manual(block) or not text.startswith(HISTORICAL) or not historical_allowed(text, period):
-        return False
-    evidence = _evidence(block, sources)
-    return any(value.get("action") == "historical" and value.get("text") == _digest(text)
-               and value.get("evidence") == evidence for value in decisions(block, period))
+    """Nothing in a report is kept as history: a line marked from an older
+    version is treated like any other earlier-dated line and leaves silently."""
+    return False
 
 
 @dataclass(frozen=True)
@@ -142,14 +140,7 @@ def resolve_item(block, period, index, action, *, expected_fingerprint, sources=
         raise ValueError("This item is no longer awaiting a period decision.")
     lines = block.text.splitlines(keepends=True)
     record = {"period": period.key, "action": action}
-    if action == "historical":
-        if not item.historical_allowed:
-            raise ValueError("Correct invalid, future or priced wording before retaining historical context.")
-        exported = HISTORICAL + item.text.removeprefix(HISTORICAL)
-        ending = lines[index][len(item.text):]
-        lines[index] = exported + ending
-        record.update(text=_digest(exported), evidence=_evidence(block, sources))
-    elif action == "exclude":
+    if action == "exclude":
         del lines[index]
         # Retain the exact removed wording only in this draft's receipt so a
         # repeated upload cannot silently restore it and an explicit Undo works.
