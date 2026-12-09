@@ -144,6 +144,15 @@ def _template_heading_patterns():
 
 _TEMPLATE_HEADINGS = _template_heading_patterns()
 
+# Match only a complete standing-evidence heading, including common Copilot
+# variants of the scope annotation. Dated/cited prose under a monthly section
+# must not switch the parser out of that section.
+_STANDING_THERMAL_HEADING = re.compile(
+    r"(?:STANDING |CONTRACT[- ]WIDE )THERMAL SERVICES"
+    r"(?:\s*(?:\((?:ALL (?:CONTRACT )?(?:SITES|FACILITIES)|REFERENCE ONLY)\)"
+    r"|[-–—:]\s*(?:ALL (?:CONTRACT )?(?:SITES|FACILITIES)|REFERENCE ONLY))){0,2}"
+)
+
 
 def _copilot_heading(clean):
     # Normalize only the heading candidate. Content beginning with a heading
@@ -224,7 +233,7 @@ def parse_copilot(text):
         heading = _heading_text(clean)
         # The appendix is last by contract. Once seen, every subsequent line
         # stays in review, even if Copilot inserts a monthly-looking heading.
-        if re.fullmatch(r"STANDING THERMAL SERVICES(?:\s*\(REFERENCE ONLY\)|\s*[-–—:]\s*REFERENCE ONLY)?", heading):
+        if _STANDING_THERMAL_HEADING.fullmatch(heading):
             standing_appendix = True
         if standing_appendix:
             unmatched.append((number, raw))

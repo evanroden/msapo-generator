@@ -71,7 +71,7 @@ def test_one_include_updates_attached_caption_and_review_then_persists(monkeypat
     assert page(current).asset_captions == (caption,), "The attached report page must agree after this one Include action."
     assert page(current).asset_hashes == page(before).asset_hashes
     assert not pending_asset_indexes(page(current), current.sources)
-    button(app, "Done with source files").click().run()
+    done_with_sources(app)
     fresh, saved = save_and_reload(monkeypatch, app, 1)
     assert dict(saved.draft.sources[0].captions)[1] == caption
     assert sources.source_bytes(saved.draft.profile, saved.draft.sources[0]) == raw
@@ -111,7 +111,7 @@ def test_independent_report_caption_has_explicit_choice_review_and_reload(monkey
     button(app, "Include page").click().run()
     assert not app.exception
     assert not pending_asset_indexes(page(current_draft(app)), current_draft(app).sources)
-    button(app, "Done with source files").click().run()
+    done_with_sources(app)
     fresh, saved = save_and_reload(monkeypatch, app, 2)
     assert page(saved.draft).asset_captions == (expected,)
     button(fresh, "Manage source files").click().run()
@@ -131,7 +131,7 @@ def test_exclude_attached_page_commits_delivered_caption_and_readd_after_reload(
     assert not page(current).asset_hashes, "Exclude page must remove exactly its attached occurrence."
     assert dict(current.sources[0].captions)[1] == "Caption retained while excluded"
     assert not current.sources[0].selected_pages
-    button(app, "Done with source files").click().run()
+    done_with_sources(app)
     fresh, saved = save_and_reload(monkeypatch, app, 1)
     assert sources.source_bytes(saved.draft.profile, saved.draft.sources[0]) == raw
     button(fresh, "Manage source files").click().run()
@@ -142,3 +142,13 @@ def test_exclude_attached_page_commits_delivered_caption_and_readd_after_reload(
     assert page(readded).asset_hashes == page(before).asset_hashes
     assert page(readded).asset_captions == ("Caption retained while excluded",)
     assert not pending_asset_indexes(page(readded), readded.sources)
+
+
+def done_with_sources(app):
+    """Close the source manager. It closes itself once every page is resolved
+    (no extra Done tap), so a missing Done is fine when Manage is offered."""
+    done = [w for w in app.button if w.label == "Done with source files"]
+    if done:
+        done[0].click().run()
+    else:
+        assert any(w.label == "Manage source files" for w in app.button), "source manager is neither open nor closed"

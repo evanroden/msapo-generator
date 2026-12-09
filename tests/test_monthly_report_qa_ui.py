@@ -8,6 +8,8 @@ from app import monthly_report_guided as guided, monthly_report_library as libra
 from app import monthly_report_testing as qa
 from app import monthly_report_qa_fixture as fixture
 
+from period_control_helper import set_period, period_value
+
 ACTOR_COOKIE = "a" * 32
 SOURCE = """from pathlib import Path
 import streamlit as st
@@ -172,8 +174,8 @@ def test_browser_reconnect_returns_to_same_qa_period_and_recovers_activity(monke
     # ordinary app rerun. The real recovery journal still owns the latest edit.
     reopened = visit(monkeypatch, tmp_path)
     assert not reopened.exception
-    assert reopened.selectbox("report_month_number").value == fixture.PERIOD.month
-    assert reopened.selectbox("report_year").value == fixture.PERIOD.year
+    assert period_value(reopened)[1] == fixture.PERIOD.month
+    assert period_value(reopened)[0] == fixture.PERIOD.year
     assert next(w for w in reopened.text_area if w.label == "Activity summary").value == expected
     assert next(w for w in reopened.text_input if w.label == "Prepared by").value == fixture.ACTOR
     assert any("Recovered your unfinished changes" in s.value for s in reopened.success)
@@ -185,7 +187,7 @@ def test_browser_reconnect_returns_to_changed_qa_period_and_recovers_activity(mo
     next(b for b in first.button if b.label == "Load known-value report").click().run()
     # Work October instead of the fixture's September, keeping both sites so
     # the saved two-site profile stays the editor's report.
-    first.selectbox("report_month_number").set_value(10).run()
+    set_period(first, month=10).run()
     assert not first.exception
     expected = "Synthetic reviewed October pump work, edited before refresh."
     next(w for w in first.text_area if w.label == "Activity summary").set_value(expected).run()
@@ -195,8 +197,8 @@ def test_browser_reconnect_returns_to_changed_qa_period_and_recovers_activity(mo
     # recovery journal still owns the latest edit, under the October period.
     reopened = visit(monkeypatch, tmp_path)
     assert not reopened.exception
-    assert reopened.selectbox("report_month_number").value == 10
-    assert reopened.selectbox("report_year").value == 2026
+    assert period_value(reopened)[1] == 10
+    assert period_value(reopened)[0] == 2026
     assert next(w for w in reopened.text_area if w.label == "Activity summary").value == expected
     assert any("Recovered your unfinished changes" in s.value for s in reopened.success)
     assert not reopened.error

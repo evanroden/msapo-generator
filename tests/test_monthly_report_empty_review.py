@@ -100,7 +100,7 @@ def test_pending_empty_confirmation_expires_when_monthly_content_changes(monkeyp
 
 def test_required_preflight_blocker_still_prevents_empty_override(monkeypatch, tmp_path):
     app = _prepared(monthly(monkeypatch, tmp_path))
-    next(w for w in app.text_area if w.label == "Activity summary").set_value("Insert image here").run()
+    next(w for w in app.text_area if w.label == "Activity summary").set_value("Vendor should include photos").run()
     assert not app.exception
     assert _generate(app).disabled
     assert not any(w.label == "Create anyway" for w in app.button)

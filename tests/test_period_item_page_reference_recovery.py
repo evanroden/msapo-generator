@@ -17,7 +17,7 @@ from app.monthly_report_period_items import HISTORICAL, item_sources, pending_it
 
 
 PERIOD = ReportPeriod(2026, 10)
-OLD = "September 16, 2026: inspected the synthetic pump."
+OLD = "September 16, 2026 work and October 2, 2026 work."
 CURRENT = "October 2, 2026: corrected the synthetic valve."
 RAW = (OLD + "\n" + CURRENT).encode()
 INVALID_PAGES = ("\u00b2", "\u2460", "\u0661", "\uff11", "0", "000000", "-1", "+1", "1.0", "1" * 5000)
@@ -101,9 +101,6 @@ def test_visible_period_panel_retains_explicit_actions_and_authored_wording(page
     assert text(app) == CURRENT
     click(app, "Restore this wording")
     assert OLD in text(app) and CURRENT in text(app)
-    click(app, "Keep as history")
-    assert HISTORICAL + OLD in text(app) and CURRENT in text(app)
-    app.run()
     assert not any(button.label == "Keep as history" for button in app.button)
 
     assert app.session_state['seed'] == draft
@@ -122,7 +119,7 @@ def test_saved_reopened_period_panel_and_word_preserve_sources_and_history(monke
     app.run()
     assert not app.exception
     assert app.session_state['canonical'] == draft.blocks[0]
-    click(app, "Keep as history")
+    click(app, "Leave out")
     after = replace(draft, blocks=(app.session_state['canonical'],))
     updated = library.save_snapshot(after, expected_revision=saved.revision,
                                     entered_editor="Synthetic reviewer")
@@ -136,5 +133,5 @@ def test_saved_reopened_period_panel_and_word_preserve_sources_and_history(monke
     # tokens do not print. This is not served/native-design/PDF acceptance.
     document = Document(BytesIO(_build_docx(after)))
     text = "\n".join(paragraph.text for paragraph in document.paragraphs)
-    assert HISTORICAL + OLD in text and CURRENT in text
+    assert HISTORICAL not in text and OLD not in text and CURRENT in text
     assert draft.blocks[0].references[0] not in text

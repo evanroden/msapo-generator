@@ -97,7 +97,7 @@ def test_staged_synthetic_files_are_reachable_in_current_report(monkeypatch, tmp
     assert not app.exception
     # Move to a different month than the fixture's September so the current
     # report no longer shares the fixture editor identity.
-    next(w for w in app.selectbox if w.label == "Reporting month").set_value(10).run()
+    next(w for w in app.selectbox if w.label == "Reporting month").set_value((2026, 10)).run()
     assert not app.exception
     next(b for b in app.button if b.label == "Load checked-in synthetic documents").click().run()
     assert not app.exception

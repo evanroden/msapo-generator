@@ -8,6 +8,7 @@ from app import monthly_report_library as library
 from app.monthly_report_model import ReportPeriod, ReportTable, ResolvedBlock, synthetic_profiles
 from app.monthly_report_start import design_seed, save_design_start, membership_key, matching_profiles, report_key, latest_snapshot
 from test_monthly_report_ui import monthly, step
+from period_control_helper import set_period, period_value
 
 
 def test_standing_confirmation_tracks_branding_changes_not_review_flags():
@@ -182,7 +183,7 @@ def test_from_scratch_regional_report_generates_and_next_month_keeps_design(monk
     choose_report(next_app)
     for site in profile.facilities:
         next(w for w in next_app.checkbox if w.label == site.title).check().run()
-    next_app.selectbox("report_month_number").set_value(10).run()
+    set_period(next_app, month=10).run()
     next(w for w in next_app.text_input if w.label == "Prepared by").set_value("Synthetic Returning Editor").run()
     assert next(w for w in next_app.text_input if w.label == "Name for this group (optional)").value == "Synthetic Lakes Region"
     assert next(w for w in next_app.checkbox if w.label == "This is a regional report").value

@@ -201,6 +201,7 @@ Not tied to one change; expected to stay true.
 | [`LINK_PREVIEW_METADATA_2026-08-11.md`](LINK_PREVIEW_METADATA_2026-08-11.md) | Page title, favicon, Open Graph/Twitter card, the build-time patch, and the production verification contract. |
 | [`AZURE_CUTOVER_PLAN.md`](AZURE_CUTOVER_PLAN.md) | The working plan for finishing the move on Azure Container Apps: decisions, rules for agents, placeholders, tasks M1 to M12 and C1. |
 | [`AZURE_MIGRATION.md`](AZURE_MIGRATION.md) | Moving off Render: every setting and build argument, the one-instance rule, SQLite on a network share, the checked data move (`scripts/migrate_data.py`), and what people and QA notice. |
+| [`AZURE_REPOSITORY_TRANSITION.md`](AZURE_REPOSITORY_TRANSITION.md) | The hosting architecture and boundaries observed on 8 December 2026, editing on GitHub with Azure DevOps deployment, the pipeline and access checklist, and the manual release (with the mounted-share snapshot) until automation is ready. Tracks #1357. |
 
 ## 5. Historical — read for reasoning, not for current behaviour
 

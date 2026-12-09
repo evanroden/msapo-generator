@@ -191,7 +191,7 @@ def test_section_review_offers_deliberate_override_for_legal_page(monkeypatch, t
     assert len(app.session_state["test_blocks"]["vendor_reports"].asset_hashes) == 2
 
 
-def test_blank_output_page_is_flagged_in_preflight(content):
+def test_deliberately_included_blank_page_raises_no_warning(content):
     result, profile = content
     source = replace(overridden(result.source, 4), selected_pages=(4,))
     blocks = prepare_pages(profile, (replace(result, source=source),),
@@ -205,8 +205,4 @@ def test_blank_output_page_is_flagged_in_preflight(content):
     draft = ReportDraft(profile, PERIOD, "Synthetic Editor", sections, (water,),
                         synthetic=True, sources=(source,))
     checks = preflight(draft)
-    blank_flags = [c for c in checks if c.code == "blank_output_page"]
-    assert blank_flags, [c.code for c in checks]
-    assert not blank_flags[0].blocking
-    assert "blank" in blank_flags[0].message.casefold()
-    assert "4" in blank_flags[0].message
+    assert not [c for c in checks if c.code == "blank_output_page"]

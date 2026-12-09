@@ -5,7 +5,7 @@ import hashlib
 
 from app import monthly_report_library as library
 from app.monthly_report_model import BandedWorkOrderTable, ReportDraft, ReportPeriod, ReportTable, ResolvedBlock, profile_sections, layout_blocks
-from app.monthly_report_setup import new_month_draft
+from app.monthly_report_setup import start_report_month
 
 
 def membership_key(facilities):
@@ -217,5 +217,5 @@ def save_design_start(draft, assets, *, actor, confirmed):
 def returning_draft(state, period, actor):
     prior = latest_snapshot(state.profile.contract, state.profile.key, period)
     if prior:
-        return replace(new_month_draft(prior.draft, period, profile=state.profile, fresh_proposals=True), prepared_by=actor), prior
+        return replace(start_report_month(prior.draft, period, profile=state.profile), prepared_by=actor), prior
     return None, None

@@ -193,7 +193,8 @@ def include_reviewed_batch(profile,content,numbers,blocks,assets=None,*,replace_
                 total+=len(raw)
     for block in additions.values():
         total+=sum(len(library.read_asset(profile.contract,profile.key,ref)) for ref in block.asset_hashes)
-    if total>60*1024*1024:raise ValueError('Reviewed pages exceed the report image budget. Existing pictures were kept.')
+    from app.monthly_report_size_limits import MAX_PREPARED_IMAGES_BYTES
+    if total>MAX_PREPARED_IMAGES_BYTES:raise ValueError('Reviewed pages exceed the report image budget. Existing pictures were kept.')
     return revised,additions,replacements
 
 

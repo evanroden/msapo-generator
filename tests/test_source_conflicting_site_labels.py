@@ -24,8 +24,8 @@ PROFILE = ReportProfile("Synthetic Site Contract", "north", "Synthetic North",
 PERIOD = ReportPeriod(2026, 9)
 
 
-def source_bytes(labels, suffix, *, extra=""):
-    text = "Service report\nVendor: Synthetic Mechanical\nService date: 2026-09-04\n"
+def source_bytes(labels, suffix, *, extra="", service_date="2026-09-04"):
+    text = f"Service report\nVendor: Synthetic Mechanical\nService date: {service_date}\n"
     text += "\n\n".join(f"{heading}: {value}\nInspected pump P-{n}." for n, (heading, value) in enumerate(labels))
     text += "\n" + extra
     if suffix == ".txt":
@@ -245,7 +245,8 @@ def test_public_storage_guided_upload_requires_source_site_decision(monkeypatch,
     import streamlit as st
     from tests.test_monthly_report_activity_intake_commit import setup_app, activity, draft
     app, profile = setup_app(monkeypatch, tmp_path)
-    raw = source_bytes((("Site", profile.facilities[0].title), ("Site", "Foreign South")), ".txt")
+    # In-month date: earlier-dated lines are dropped silently, which would hide the site decision.
+    raw = source_bytes((("Site", profile.facilities[0].title), ("Site", "Foreign South")), ".txt", service_date="2026-11-04")
     original = st.file_uploader
     def uploaded(label, *args, **kwargs):
         native = original(label, *args, **kwargs)

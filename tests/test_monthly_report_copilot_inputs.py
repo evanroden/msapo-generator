@@ -255,6 +255,9 @@ def test_saved_copilot_path_uses_only_selected_contract_catalog(monkeypatch):
     "9. Standing Thermal Services (Reference Only)",
     "**9) Standing thermal services — reference only**",
     "9. STANDING THERMAL SERVICES",
+    "9. Standing thermal services (all contract sites)",
+    "### 9. Contract-wide thermal services: all sites",
+    "**Standing thermal services — all contract facilities (reference only)**",
 ])
 def test_thermal_appendix_cannot_restart_monthly_fact_routing(heading):
     notes = ("1. WORK COMPLETED\n09/03 Inspected pump [email: service]\n"
@@ -279,3 +282,23 @@ def test_clipboard_component_payload_and_accessible_feedback(monkeypatch):
     assert html.count("</script>") == 1
     assert 'role="status"' in html and 'aria-live="polite"' in html
     assert "Open View prompt text below to copy manually" in html
+
+
+def test_monthly_thermal_sentence_cannot_switch_off_monthly_evidence():
+    notes = ("8. UPCOMING / FOLLOW-UPS\n"
+             "09/06 Standing thermal services at a selected site will be reviewed [email: follow-up]\n"
+             "09/08 Check pump again [email: work]")
+    source, unmatched, _ = copilot_source(notes, PROFILE, PERIOD)
+    assert len(source.facts) == 2
+    assert not unmatched
+
+
+def test_conversational_thermal_heading_stops_open_followup_section():
+    notes = ("8. UPCOMING / FOLLOW-UPS\n"
+             "09/08 Check pump again [email: work]\n"
+             "9. Standing thermal services (all contract sites)\n"
+             "Other Site | boiler | 800 kW [file: capacity]")
+    source, unmatched, _ = copilot_source(notes, PROFILE, PERIOD)
+    assert len(source.facts) == 1
+    assert any("800 kW" in text for _, text in unmatched)
+    assert all("800 kW" not in text for text in source.page_texts)

@@ -6,6 +6,7 @@ from dataclasses import asdict
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import tempfile
 
 import streamlit as st
@@ -29,15 +30,38 @@ def _mark_column_customization(key):
     st.session_state[key] = True
 
 
-def _stage(upload, *, on_progress=None):
+class _DirectoryHandle:
+    """Stage handle for a caller-owned directory (durable entry staging).
+
+    Mirrors the TemporaryDirectory surface the review code uses: ``name``
+    for the directory path and ``cleanup()`` retiring the staged bytes.
+    """
+
+    def __init__(self, directory: Path):
+        self.name = str(directory)
+
+    def cleanup(self):
+        shutil.rmtree(self.name, ignore_errors=True)
+
+
+def _stage(upload, *, on_progress=None, directory=None):
     # A session-owned TemporaryDirectory is cleaned when discarded. It never
     # becomes a library asset, and live UploadedFile objects are not mirrored.
+    # A caller-owned directory (the durable first-use stage) keeps the same
+    # write/inspect contract; its handle retires the directory on cleanup.
     if upload.size > MAX_DOCX_BYTES:
         raise ValueError(docx_size_error(MAX_DOCX_BYTES))
-    root = library._root() / "imports"
-    root.mkdir(parents=True, exist_ok=True)
-    temporary = tempfile.TemporaryDirectory(prefix="review-", dir=root)
-    path = Path(temporary.name) / "source.docx"
+    if directory is None:
+        root = library._root() / "imports"
+        root.mkdir(parents=True, exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(prefix="review-", dir=root)
+        handle = temporary
+        stage_dir = Path(temporary.name)
+    else:
+        stage_dir = Path(directory)
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        handle = _DirectoryHandle(stage_dir)
+    path = stage_dir / "source.docx"
     try:
         upload.seek(0)
         size = 0
@@ -49,9 +73,9 @@ def _stage(upload, *, on_progress=None):
                 output.write(chunk)
                 if on_progress is not None:
                     on_progress(size)
-        return temporary, path, inspect_docx(path)
+        return handle, path, inspect_docx(path)
     except Exception:
-        temporary.cleanup()
+        handle.cleanup()
         raise
     finally:
         upload.seek(0)
@@ -63,13 +87,10 @@ def render_import(state: library.LibraryState, field, browser_timezone: str = ""
     stage_key = prefix + "_stage"
     with st.expander("Import an existing DOCX"):
         st.write("Extract content, review each destination, then save confirmed mappings to this profile or a prior report. Facility membership stays explicit in the profile settings.")
-        st.caption(f"Up to {byte_limit_label(MAX_DOCX_BYTES)} per DOCX. External links and embedded objects are never opened. Native Word drawings may need an exported PNG/JPEG. Unmapped content remains in this review until you discard it or the session ends.")
+        st.caption(f"External links and embedded objects are never opened. Native Word drawings may need an exported PNG/JPEG. Unmapped content remains in this review until you discard it or the session ends.")
         upload = st.file_uploader(
             "Existing monthly report DOCX", type=["docx"],
             max_upload_size=uploader_limit_mib(MAX_DOCX_BYTES), key=prefix + "_upload",
-            help=docx_parser_help(expanded=MAX_EXPANDED_BYTES, member=MAX_MEMBER_BYTES,
-                                  xml_part=MAX_XML_BYTES, xml_total=MAX_XML_TOTAL,
-                                  images=MAX_NORMALIZED_BYTES),
         )
         if st.button("Read DOCX for mapping", key=prefix + "_read", disabled=upload is None):
             try:
@@ -80,7 +101,8 @@ def render_import(state: library.LibraryState, field, browser_timezone: str = ""
                     progress_bar = st.progress(0.0)
 
                     def on_progress(size):
-                        progress_label.caption(f"Staging DOCX: {size:,} bytes read")
+                        from app.monthly_report_streamed_upload import upload_progress_text
+                        progress_label.caption(upload_progress_text("DOCX", size, upload.size))
                         progress_bar.progress(min(1.0, size / max(1, upload.size)))
 
                     staged = _stage(upload, on_progress=on_progress)
