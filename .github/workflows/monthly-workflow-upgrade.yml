@@ -168,7 +168,6 @@ jobs:
       - name: Install verified renderer, fonts and locked test dependencies
         run: |
           set -euo pipefail
-          python3.12 scripts/ci_ubuntu_mirror_priority.py
           apt-get update
           apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc fontconfig fonts-dejavu-core fonts-dejavu-extra fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fonts-texgyre fonts-opensymbol fonts-urw-base35
           python3.12 -m venv /tmp/msapo-test-venv
