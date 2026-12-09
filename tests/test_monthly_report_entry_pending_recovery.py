@@ -14,6 +14,8 @@ import hashlib
 import os
 import zipfile
 
+import pytest
+
 from streamlit.testing.v1 import AppTest
 
 from app import monthly_report_entry_pending as pending
@@ -634,3 +636,93 @@ def test_recovered_over_budget_upload_becomes_the_named_rejection(monkeypatch, t
     assert record is not None and record["notice"]
     assert "limit" in record["notice"]
     assert any(record["notice"] in warning.value for warning in app.warning)
+
+
+def _independent_stage(raw, name):
+    stage = pending.stage_directory(TOKEN)
+    path = stage / "source.docx"
+    path.write_bytes(raw)
+    pending.record_staged(TOKEN, digest=hashlib.sha256(raw).hexdigest(),
+                          filename=name, source=path)
+    return path
+
+
+def _rejecting_start(monkeypatch, tmp_path, recover, replacement):
+    from app import monthly_report_import as importer
+    raw = report_file(tmp_path).read_bytes()
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    if recover:
+        _independent_stage(raw, "older.docx")
+    seen = []
+
+    def inspect(path):
+        if not seen:
+            seen.append(path)
+            if replacement:
+                # Same bytes in a separately owned stage are still a newer upload.
+                seen.append(_independent_stage(raw, "newer.docx"))
+        raise ValueError("Synthetic older report cannot be read.")
+
+    monkeypatch.setattr(importer, "inspect_docx", inspect)
+    return {"upload": None if recover else _uploaded(raw, "older.docx")}, seen, raw
+
+
+@pytest.mark.parametrize("recover", [False, True], ids=["first-picker", "recovered"])
+def test_stale_inspection_rejection_leaves_newer_stage(monkeypatch, tmp_path, recover):
+    supplied, seen, raw = _rejecting_start(monkeypatch, tmp_path, recover, replacement=True)
+    app = _app(monkeypatch, tmp_path, supplied)
+    assert not app.session_state["entry_stage_present"]
+    old, newer = seen
+    record = pending.read_pending(TOKEN)
+    assert record["filename"] == "newer.docx"
+    assert pending.pending_source(TOKEN, record) == newer
+    assert newer.read_bytes() == raw
+    assert not old.exists()
+    assert app.session_state[entry.ENTRY_FILENAME] == "older.docx"
+    notice = app.session_state["report_entry_failed_notice"]
+    assert notice and any(w.value == notice for w in app.warning)
+    monkeypatch.undo()
+    supplied["upload"] = None
+    recovered = _app(monkeypatch, tmp_path, supplied)
+    assert _review_surfaced(recovered)
+    assert recovered.session_state[entry.ENTRY_FILENAME] == "newer.docx"
+
+
+@pytest.mark.parametrize("recover", [False, True], ids=["first-picker", "recovered"])
+def test_failed_rejection_publication_keeps_owned_stage_bytes(monkeypatch, tmp_path, recover):
+    supplied, seen, raw = _rejecting_start(monkeypatch, tmp_path, recover, replacement=False)
+    write = pending._write_record
+
+    def fail_rejection(directory, record):
+        if record.get("notice"):
+            [original] = seen
+            assert original.is_file(), "Durable pointer would be broken before publication"
+            raise OSError("synthetic publication interruption")
+        return write(directory, record)
+
+    monkeypatch.setattr(pending, "_write_record", fail_rejection)
+    app = _app(monkeypatch, tmp_path, supplied)
+    assert not app.session_state["entry_stage_present"]
+    record = pending.read_pending(TOKEN)
+    [original] = seen
+    assert pending.pending_source(TOKEN, record) == original
+    assert original.read_bytes() == raw
+
+
+def test_prestage_rejection_preserves_newer_tab(monkeypatch, tmp_path):
+    raw = report_file(tmp_path).read_bytes()
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    newer = []
+
+    def reject_before_publication(upload, **kwargs):
+        newer.append(_independent_stage(raw, "newer.docx"))
+        raise ValueError("Synthetic stage refused before publication.")
+
+    monkeypatch.setattr(entry, "_stage", reject_before_publication)
+    app = _app(monkeypatch, tmp_path, {"upload": _uploaded(raw, "older.docx")})
+    assert not app.session_state["entry_stage_present"]
+    [replacement] = newer
+    record = pending.read_pending(TOKEN)
+    assert record["filename"] == "newer.docx"
+    assert pending.pending_source(TOKEN, record) == replacement
+    assert replacement.read_bytes() == raw

@@ -170,15 +170,16 @@ def _restore_pending(token):
         # (for example it expands past the size limit): the named rejection
         # becomes the durable record, exactly as a live rejection would, so
         # it survives reloads instead of vanishing with the lost session.
-        if copy is not None:
-            shutil.rmtree(copy.parent, ignore_errors=True)
         notice = starting_docx_failure_notice(exc)
         attempt = None
-        try:
-            attempt = pending.record_rejected(token, digest=record["digest"],
-                                              filename=record["filename"], notice=notice)
-        except OSError:
-            pass  # the named rejection still shows in this session
+        if copy is not None:
+            try:
+                attempt = pending.record_rejected(token, digest=record["digest"],
+                                                  filename=record["filename"], notice=notice, source=copy)
+            except OSError:
+                pass  # keep bytes for the durable pointer; show this rejection locally
+            else:
+                shutil.rmtree(copy.parent, ignore_errors=True)
         st.session_state["report_entry_failed_digest"] = record["digest"]
         st.session_state["report_entry_failed_notice"] = notice
         st.session_state[FAILED_ATTEMPT] = attempt
@@ -284,8 +285,9 @@ def render_first_upload(field, contracts, browser_token=""):
             key="report_entry_retry")
         if failed != digest or retry:
             filename = getattr(upload, "name", "Uploaded Word report")
+            directory, published = None, None
+            before = pending.read_pending(token) if token else None
             try:
-                directory = None
                 with st.spinner("Reading the report and identifying its sites…"):
                     directory = pending.stage_directory(token)
                     if directory is not None:
@@ -307,17 +309,12 @@ def render_first_upload(field, contracts, browser_token=""):
                             st.session_state[FAILED_ATTEMPT] = None
                             st.session_state[ENTRY_FILENAME] = filename
                             st.rerun()
-                        try:
-                            from app.monthly_report_import import inspect_docx
-                            staged = (handle, path, inspect_docx(path))
-                        except (ValueError, OSError):
-                            handle.cleanup()
-                            raise
+                        published = path
+                        from app.monthly_report_import import inspect_docx
+                        staged = (handle, path, inspect_docx(path))
                     else:
                         staged = _stage(upload)
             except (ValueError, OSError) as exc:
-                if directory is not None:
-                    shutil.rmtree(directory, ignore_errors=True)
                 notice = starting_docx_failure_notice(exc)
                 st.session_state["report_entry_failed_digest"] = digest
                 st.session_state["report_entry_failed_notice"] = notice
@@ -326,9 +323,13 @@ def render_first_upload(field, contracts, browser_token=""):
                 if token:
                     try:
                         attempt = pending.record_rejected(token, digest=digest,
-                                                          filename=filename, notice=notice)
+                                                          filename=filename, notice=notice,
+                                                          source=published, expected=before)
                     except OSError:
-                        pass  # the named rejection still shows in this session
+                        pass  # preserve a published stage so another session can retry
+                    else:
+                        if directory is not None:
+                            shutil.rmtree(directory, ignore_errors=True)
                 st.session_state[FAILED_ATTEMPT] = attempt
             else:
                 st.session_state[ENTRY_STAGE] = staged
