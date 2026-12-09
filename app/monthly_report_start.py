@@ -116,10 +116,14 @@ def rollover_prior_draft(contract, key, period, browser_token=None):
         candidates.add(prior_draft.period)
     if imported is not None:
         candidates.add(imported.period)
-    best = None
-    for candidate in sorted(candidates, key=lambda item: item.key):
+    # Search newest first; loading a journal validates and opens its picture
+    # bytes. No earlier journal can beat the first eligible winner, or a
+    # newer shared draft that we already have.
+    for candidate in sorted(candidates, key=lambda item: item.key, reverse=True):
         if candidate.key >= period.key:
             continue
+        if prior_draft is not None and candidate.key < prior_draft.period.key:
+            break
         try:
             active = active_work.load(browser_token, contract, key, candidate)
         except (library.LibraryError, OSError):
@@ -133,14 +137,8 @@ def rollover_prior_draft(contract, key, period, browser_token=None):
             head = library.imported_snapshot_revision(contract, key)
         else:
             head = 0
-        if active.base_snapshot_revision != head:
-            continue
-        if best is None or candidate.key > best.draft.period.key:
-            best = active
-    if best is not None and (prior_draft is None
-                             or best.draft.period.key >= prior_draft.period.key):
-        prior_draft = best.draft
-        assets = dict(best.assets)
+        if active.base_snapshot_revision == head:
+            return imported, prior, active.draft, dict(active.assets)
     return imported, prior, prior_draft, assets
 
 

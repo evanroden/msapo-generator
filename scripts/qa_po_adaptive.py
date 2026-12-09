@@ -191,22 +191,44 @@ def exercise_page(page, name, errors):
     check(name + " source pins within long review", abs(wide["pairs"][0]["preview"]["top"] - wide["pairs"][0]["top"]) <= 3, wide["pairs"][0])
     scope.click()
     scope.fill("Synthetic typing without blur; preserve this through book and tabletop.")
-    scope.evaluate("node=>node.setSelectionRange(10,16)")
-    before = scope.evaluate("node=>({text:node.value,start:node.selectionStart,end:node.selectionEnd})")
+    scope.evaluate("node=>{node.setSelectionRange(10,16);window.__qaPOScopeNode=node;}")
+    def scope_state():
+        return scope.evaluate("""node=>({text:node.value,start:node.selectionStart,end:node.selectionEnd,
+            same_node:node===window.__qaPOScopeNode,connected:node.isConnected,
+            focused:document.activeElement===node})""")
+    before = scope_state()
+    check(name + " focused native scope baseline", before["same_node"] and before["focused"], before)
+    generation = page.get_by_text(re.compile(r"^Synthetic generation count: \d+$"))
+    resize_runs = full_app_runs(page)
+    resize_generation = generation.inner_text()
+    check(name + " resize starts before package generation",
+          resize_generation == "Synthetic generation count: 0", resize_generation)
     inject(page, [{"x":0,"y":0,"width":650,"height":900},{"x":690,"y":0,"width":750,"height":900}])
     settle(page, "book")
     book = capture(page, name, "book")
     check(name + " asymmetric book clearance", book["pairs"][0]["preview"]["left"] >= 693, book["pairs"][0])
+    book_state = scope_state()
+    check(name + " book retains exact native scope node and unblurred selection",
+          book_state == before, {"before": before, "after": book_state})
     inject(page, [{"x":0,"y":0,"width":1440,"height":380},{"x":0,"y":410,"width":1440,"height":490}])
     settle(page, "tabletop")
     table = capture(page, name, "tabletop-review")
     active = [pair for pair in table["pairs"] if pair["active"] == "true"]
     check(name + " one upper matching source", len(active) == 1 and active[0]["id"] == "purchase_review" and active[0]["preview"]["bottom"] <= 383, active)
     check(name + " lower work surface", table["root"]["top"] >= 413 and table["root"]["bottom"] <= 903, table["root"])
-    after = scope.evaluate("node=>({text:node.value,start:node.selectionStart,end:node.selectionEnd})")
-    check(name + " exact unblurred value and selection retained", before == after, after)
-    check(name + " focus retained", scope.evaluate("node=>node===document.activeElement"))
+    after = scope_state()
+    check(name + " tabletop retains exact native scope node and unblurred selection",
+          before == after, {"before": before, "after": after})
     inject(page, None); settle(page, "wide")
+    unfolded = scope_state()
+    check(name + " unfolded scope retains exact native editor state",
+          unfolded == before, {"before": before, "after": unfolded})
+    expect(page.get_by_test_id("stApp")).to_have_attribute("data-test-script-state", "notRunning")
+    after_runs, after_generation = full_app_runs(page), generation.inner_text()
+    check(name + " scope layout transitions avoid full reruns and package generation",
+          after_runs == resize_runs and after_generation == resize_generation,
+          {"full_runs_before": resize_runs, "full_runs_after": after_runs,
+           "generation_before": resize_generation, "generation_after": after_generation})
     # Long, explicitly reviewed synthetic scope produces a real multipage
     # MSAPO with the repository template, not a fabricated preview document.
     reviewed_scope = "Synthetic reviewed PO scope for adaptive acceptance." + "\n" + "\n".join(

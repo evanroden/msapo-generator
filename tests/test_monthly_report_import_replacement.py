@@ -304,8 +304,7 @@ def test_previous_confirmed_mappings_remain_saveable_after_bad_replacement(revie
     click(app, "Read DOCX for mapping")
     assert old[1].read_bytes() == original
     element(app, "radio", "Save confirmed content as").set_value(target).run()
-    element(app, "selectbox", "Original report month").set_value(9).run()
-    element(app, "selectbox", "Original report year").set_value(2026).run()
+    element(app, "selectbox", "Original report month").set_value((2026, 9)).run()
     if target == "Prior report snapshot":
         element(app, "text_input", "Original prepared by").set_value("Synthetic Preparer").run()
     assert element(app, "text_input", "Import editor name").value == "Synthetic Reviewer"

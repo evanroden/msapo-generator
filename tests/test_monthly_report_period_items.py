@@ -31,7 +31,7 @@ def sample(text=OLD, key="activity_summary"):
     return ReportDraft(synthetic_profiles()[0], OCTOBER, "Synthetic reviewer", (section,), (block,), sources=(source,))
 
 
-def resolve(draft, index=0, action="historical"):
+def resolve(draft, index=0, action="exclude"):
     block = draft.blocks[0]
     return replace(draft, blocks=(resolve_item(block, draft.period, index, action,
                     expected_fingerprint=block.fingerprint, sources=draft.sources),))
@@ -50,31 +50,17 @@ def test_one_item_is_labeled_in_actual_docx_and_other_dates_remain_reviewable():
     updated = resolve(draft)
     assert updated.sources == draft.sources
     assert updated.blocks[0].fingerprint != draft.blocks[0].fingerprint
-    assert updated.blocks[0].text == HISTORICAL + OLD + "\n" + SECOND + "\n" + CURRENT
+    # Nothing is kept as history: the chosen earlier item leaves the report.
+    assert updated.blocks[0].text == SECOND + "\n" + CURRENT
+    assert HISTORICAL not in updated.blocks[0].text
     checks = [check for check in preflight(updated) if check.code == "period"]
     assert len(checks) == 1 and "September 20, 2026" in checks[0].message
     assert "September 16, 2026" not in checks[0].message
     document = Document(BytesIO(assemble_docx(updated, acknowledged_fingerprint=updated.fingerprint)))
     text = "\n".join(p.text for p in document.paragraphs)
-    assert HISTORICAL + OLD in text
+    assert HISTORICAL not in text and OLD not in text
     assert SECOND in text and CURRENT in text
-    assert text.count(OLD) == 1
-    assert draft.blocks[0].text.startswith(OLD)  # Historical input remains unchanged.
-
-
-def test_historical_receipt_is_exact_wording_target_and_current_source_bound():
-    updated = resolve(sample())
-    block = updated.blocks[0]
-    assert not pending_items(block, OCTOBER, updated.sources)
-    changed = replace(block, text=block.text.replace("pump", "generator"))
-    assert pending_items(changed, OCTOBER, updated.sources)
-    assert pending_items(block, ReportPeriod(2026, 11), updated.sources)
-    altered_source = replace(updated.sources[0], service_date="2026-09-17")
-    assert pending_items(block, OCTOBER, (altered_source,))
-    assert not is_historical(replace(block, references=()), block.text, OCTOBER)
-    assert pending_items(replace(block, references=("period-item:v1:invalid!",)), OCTOBER)
-    with pytest.raises(ValueError, match="wording changed"):
-        resolve_item(changed, OCTOBER, 0, "historical", expected_fingerprint=block.fingerprint, sources=updated.sources)
+    assert draft.blocks[0].text.startswith(OLD)  # The input draft is unchanged.
 
 
 @pytest.mark.parametrize("text", [
@@ -86,11 +72,12 @@ def test_historical_receipt_is_exact_wording_target_and_current_source_bound():
     "September 16, 2026 work and October 2, 2026 work.",
     "Completed synthetic work September 99, 2026.",
 ])
-def test_historical_action_cannot_relabel_future_invalid_or_priced_facts(text):
+def test_future_invalid_or_priced_facts_are_never_dropped_automatically(text):
     draft = sample(text)
     assert not historical_allowed(text, OCTOBER)
-    with pytest.raises(ValueError, match="invalid, future or priced"):
-        resolve(draft)
+    from app.monthly_report_period_roll import drop_earlier_dated_items
+    # Wording that needs a person never leaves on its own.
+    assert drop_earlier_dated_items(draft.blocks[0], OCTOBER, draft.sources) == draft.blocks[0]
     if "$" in text:
         assert any(c.code == "pricing" and c.blocking for c in preflight(draft))
 
@@ -98,14 +85,13 @@ def test_historical_action_cannot_relabel_future_invalid_or_priced_facts(text):
 def test_other_representations_and_hard_carried_gate_remain_independent():
     draft = resolve(sample())
     # An identical cell or caption is not the acknowledged narrative item.
-    block = replace(draft.blocks[0], rows=((draft.blocks[0].text,),), asset_captions=(draft.blocks[0].text,))
+    block = replace(draft.blocks[0], rows=((OLD,),), asset_captions=(OLD,))
     assert any(c.code == "period" for c in preflight(replace(draft, blocks=(block,))))
     ai_block = replace(block, ai_written=True)
     assert not pending_items(ai_block, OCTOBER, draft.sources)
     assert any(c.code == "period" for c in preflight(replace(draft, blocks=(ai_block,))))
     carried = sample(key="utility_analysis")
     carried = replace(carried, blocks=(replace(carried.blocks[0], references=(*carried.blocks[0].references, "report-period:2026-09")),))
-    carried = resolve(carried)
     assert any(c.code == "carried_period" and c.blocking for c in preflight(carried))
 
 
@@ -160,44 +146,44 @@ st.session_state["block"] = render_period_items(st.session_state["block"],Report
 '''
 
 
-def test_inline_controls_name_item_source_and_apply_only_clicked_choice():
-    draft = sample(OLD + "\n" + SECOND)
-    app = AppTest.from_string(APP)
-    app.session_state["block"] = draft.blocks[0]
-    app.session_state["sources"] = draft.sources
-    app.run()
-    assert not app.exception and app.session_state["block"] == draft.blocks[0]
-    assert any("Synthetic vendor report.txt · page/item 1" in c.value for c in app.caption)
-    assert any("#report-block-activity_summary" in m.value for m in app.markdown)
-    next(button for button in app.button if button.label == "Keep as history").click().run()
-    app.run()
-    assert not app.exception
-    assert app.session_state["block"].text == HISTORICAL + OLD + "\n" + SECOND
-    next(button for button in app.button if button.label == "Leave out").click().run()
-    app.run()
-    assert app.session_state["block"].text.strip() == HISTORICAL + OLD
-    next(button for button in app.button if button.label == "Restore this wording").click().run()
-    app.run()
-    assert SECOND in app.session_state["block"].text
+MIXED = "September 16, 2026 work and October 2, 2026 work."
+MIXED_TWO = "September 18, 2026 work. Planned follow-up November 1, 2026."
 
 
-def test_short_period_card_copy_explains_report_only_actions_once():
-    draft = sample(OLD + "\n" + SECOND)
-    block = replace(draft.blocks[0], references=())
+def _run(block, sources):
     app = AppTest.from_string(APP)
     app.session_state["block"] = block
-    app.session_state["sources"] = draft.sources
+    app.session_state["sources"] = sources
     app.run()
-    assert not app.exception and app.session_state["block"] == block
+    app.run()  # a first run may only clean earlier-dated lines; the card shows on the next
+    assert not app.exception
+    return app
+
+
+def test_earlier_dated_items_leave_on_their_own_and_mixed_items_keep_one_action():
+    draft = sample(OLD + "\n" + SECOND + "\n" + MIXED)
+    app = _run(draft.blocks[0], draft.sources)
+    block = app.session_state["block"]
+    # Earlier-dated lines leave without a prompt or a history marker.
+    assert OLD not in block.text and SECOND not in block.text and HISTORICAL not in block.text
+    assert block.text.strip() == MIXED
+    assert [button.label for button in app.button if button.label != "Restore this wording"] == ["Leave out"]
+    assert not any("history" in caption.value.lower() for caption in app.caption)
+    next(button for button in app.button if button.label == "Leave out").click().run()
+    app.run()
+    assert MIXED not in app.session_state["block"].text
+
+
+def test_period_card_copy_explains_the_one_report_only_action_once():
+    block = replace(sample(MIXED + "\n" + MIXED_TWO).blocks[0], references=())
+    app = _run(block, ())
+    assert app.session_state["block"] == block
     captions = [caption.value for caption in app.caption]
-    explanation = ('Keep as history adds “Historical context:” to this wording. '
-                   'Leave out removes it from this report only; originals stay unchanged.')
-    assert captions.count(explanation) == 1
+    assert captions.count("Leave out removes it from this report only; originals stay unchanged.") == 1
     assert captions.count("No exact source passage linked.") == 2
     assert sum(markdown.value == "[Edit text](#report-block-activity_summary)"
                for markdown in app.markdown) == 2
-    assert [button.label for button in app.button] == ["Keep as history", "Leave out"] * 2
-    assert app.session_state["sources"] == draft.sources
+    assert [button.label for button in app.button] == ["Leave out"] * 2
 
 
 @pytest.mark.parametrize("text", [
@@ -206,14 +192,9 @@ def test_short_period_card_copy_explains_report_only_actions_once():
     "Completed synthetic work September 99, 2026.",
     "September 16, 2026: synthetic replacement cost $240.",
 ])
-def test_short_history_label_keeps_unsafe_history_action_disabled(text):
+def test_unsafe_wording_stays_with_one_leave_out_action_and_no_history_choice(text):
     draft = sample(text)
-    app = AppTest.from_string(APP)
-    app.session_state["block"] = draft.blocks[0]
-    app.session_state["sources"] = draft.sources
-    app.run()
-    assert not app.exception
-    history = next(button for button in app.button if button.label == "Keep as history")
-    assert history.disabled
+    app = _run(draft.blocks[0], draft.sources)
+    assert not any(button.label == "Keep as history" for button in app.button)
     assert not next(button for button in app.button if button.label == "Leave out").disabled
     assert app.session_state["block"] == draft.blocks[0]

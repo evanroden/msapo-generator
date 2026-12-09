@@ -55,17 +55,12 @@ def test_visible_review_corrects_unknown_hours_and_keeps_original_then_reopens()
     assert second.session_state['draft'] == reopened
 
 
-def test_visible_historical_selection_is_explicit_and_does_not_relabel_date():
+def test_older_dated_session_offers_no_history_choice_and_stays_out_of_current_report():
     app = open_app(report(b"Topic,Date,Method,Participants,Hours,Status\nOld drill,2026-08-12,Virtual,Alice,,Completed\n"))
     click(app, "Review this Training table")
     click(app, "Include reviewed Training rows")
+    assert not any("historical" in c.label.lower() for c in app.checkbox)
     assert not app.session_state['draft'].blocks[0].extra_tables
-    widget(app, "checkbox", "Include this older dated session as historical").check()
-    click(app, "Save Training row review")
-    click(app, "Include reviewed Training rows")
-    table, = app.session_state['draft'].blocks[0].extra_tables
-    assert table.columns[0] == "Historical training"
-    assert table.rows[0][1] == "2026-08-12"
 
 
 def test_unknown_requirements_year_can_be_confirmed_without_reentering_cells():

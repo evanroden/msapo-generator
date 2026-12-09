@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import streamlit as st
+from app.monthly_report_picture_uploader import picture_uploader
 
 from app.image_open import open_image
 from app import monthly_report_library as library
@@ -35,6 +36,8 @@ from app.monthly_report_sections import (
 )
 from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS, design_profile, item_findings
 
+
+_CALM = "\x00calm:"  # marks a progress line shown quietly instead of as a notice
 
 def _cover_action_key(prefix):
     """Retire only the cover radio when an explicit template action replaces it."""
@@ -150,11 +153,9 @@ def _replacement_pictures(section, p, plan):
     pending_use = st.session_state.pop(use_key, "") if section.key == "cover" else ""
     for slot, label in labels.items():
         is_cover_photo = slot == "cover_photo"
-        upload = st.file_uploader(label, type=["png", "jpg", "jpeg", "heic", "heif", "webp"],
+        upload = picture_uploader(label,
                                   key=p + "_replacement_" + slot,
-                                  max_upload_size=uploader_limit_mib(image_upload_limit(cover_photo=is_cover_photo)),
-                                  help=f"Up to {byte_limit_label(image_byte_limit(cover_photo=True))} and 40 million pixels; large photos may need resizing when the service is busy."
-                                       if is_cover_photo else None)
+                                  max_upload_size=uploader_limit_mib(image_upload_limit(cover_photo=is_cover_photo)))
         if upload:
             try:
                 if is_cover_photo:
@@ -262,13 +263,16 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
         status_slot = st.empty()
         guide = section_help(section.key)
         st.write(guide.guidance)
+        st.caption("Next step: if this looks right, leave “" + guide.keep + "” selected and go to the next "
+                   "section. Choose “" + guide.edit + "” only to change something.")
         from app.monthly_report_content_kind import section_content_description
         content_description = section_content_description(section.items, section_key=section.key)
         if content_description:
             st.caption(content_description)
         if any(item.kind == "unsupported" and item.position > 0 for item in section.items):
-            st.caption("Layout review is required; extracted labels do not make a drawing editable. "
-                       "Check its original page or use the existing replacement controls.")
+            st.caption("Next step: extracted labels do not make this drawing editable. Keep its "
+                       "original page as a picture below, or upload a replacement picture of it. "
+                       "The section is ready once one of those is chosen.")
         actions = ["Keep and review", "Edit text or change pictures", "Leave this section out"]
         labels = dict(zip(actions, (guide.keep, guide.edit, "Start this section blank")))
         if section.key == "cover":
@@ -1047,6 +1051,12 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             # Consume its *same* validated bytes; never show a duplicate picker.
             if entry_stage is not None:
                 st.session_state[prefix + "_stage"] = entry_stage
+                # The loaded-file card names the pending source; the entry
+                # picker recorded it when the file was staged or recovered.
+                entry_filename = (getattr(entry_upload, "name", None)
+                                  or st.session_state.get("report_entry_filename"))
+                if entry_filename:
+                    st.session_state[prefix + "_uploaded_filename"] = entry_filename
             upload = entry_upload
             loaded_card_slot = st.empty()
             if state:
@@ -1607,9 +1617,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 from app.monthly_report_visual_preservation import VISUAL_SLOTS
                 slot = VISUAL_SLOTS.get(section.key)
                 if slot:
-                    upload = st.file_uploader(
+                    upload = picture_uploader(
                         "Clear replacement diagram for " + section.title,
-                        type=["png", "jpg", "jpeg", "heic", "heif", "webp"],
                         key=p + "_diagram_replacement_" + section.key,
                         max_upload_size=30,
                     )
@@ -1931,13 +1940,16 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
         except (ValueError, OSError, RenderBusy) as exc:
             decisions.clear()
             st.session_state[incarnation_key] = uuid4().hex
-            st.error(str(exc))
+            if isinstance(exc, RenderBusy):
+                st.caption("Preparing the page comparison. Your report and upload are unchanged.")
+            else:
+                st.error(str(exc))
             if isinstance(exc, RenderBusy):
                 st.button("Retry report page comparison",
                           key=p + "_retry_page_comparison_" + review_scope,
                           on_click=st.session_state.__setitem__,
                           args=(prefix + "_comparison_retry", review_scope))
-                todo.append("Report page comparison is waiting for capacity. Your report and upload are unchanged.")
+                todo.append(_CALM + "Report page comparison is waiting for capacity. Your report and upload are unchanged.")
                 from app.monthly_report_busy_ui import auto_retry_when_free
                 auto_retry_when_free(prefix + "_comparison_retry", review_scope)
             else:
@@ -1946,7 +1958,10 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             from app.monthly_report_busy_ui import clear_auto_retry
             clear_auto_retry(prefix + "_comparison_retry")
     for message in todo:
-        st.info(message)
+        if message.startswith(_CALM):
+            st.caption(message[len(_CALM):])
+        else:
+            st.info(message)
     if not todo:
         st.success("Your sites and sections are ready. Continue to add this month’s files and finish the report.")
     st.caption("Saving remembers this design and its site information for next month. Saved content is shared in this public internal-testing app. Your entered name records the change; it is not a login.")
@@ -2167,6 +2182,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     if st.session_state.get("report_entry_stage") is staged:
                         st.session_state.pop("report_entry_stage", None)
                         st.session_state["report_entry_committed_digest"] = inspection.sha256
+                        from app.monthly_report_entry_upload import retire_committed_pending
+                        retire_committed_pending(inspection.sha256, staged[1])
                         # This one temporary original can have been reviewed
                         # against more than one proposed site selection. Never
                         # leave a second review pointing to cleaned-up bytes.

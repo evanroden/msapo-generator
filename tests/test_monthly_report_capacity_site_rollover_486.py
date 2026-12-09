@@ -312,3 +312,57 @@ def test_skipped_month_journal_still_seeds_rollover(profile):
     seeded = new_month_draft(prior, november, profile=both, fresh_proposals=True)
     block = next(b for b in seeded.blocks if b.key == "thermal_capacity")
     assert block.source == "Omit"
+
+
+def test_newest_eligible_journal_avoids_reading_old_picture_bytes(profile, monkeypatch):
+    from app import monthly_report_active_work as work
+    from app.monthly_report_start import rollover_prior_draft
+    state = saved(profile)
+    both = both_sites(profile)
+    original = draft(both, capacity.capacity_block(both, state))
+    for month in (7, 8, 9):
+        raw = (b"synthetic history " + str(month).encode()) * 90_000
+        ref = library.asset_reference(raw, "png")
+        work.save(TOKEN, replace(original, period=ReportPeriod(2026, month)),
+                  expected_revision=0, base_snapshot_revision=0, assets={ref: raw})
+    hashed = []
+    asset_reference = library.asset_reference
+
+    def count_bytes(raw, suffix):
+        hashed.append(len(raw))
+        return asset_reference(raw, suffix)
+
+    monkeypatch.setattr(library, "asset_reference", count_bytes)
+    _, _, prior, assets = rollover_prior_draft(both.contract, both.key, OCT, TOKEN)
+    assert prior.period == SEP and len(assets) == 1
+    assert hashed == [len(next(iter(assets.values())))]
+
+
+def test_invalid_newest_journal_still_uses_previous_eligible_month(profile):
+    from app import monthly_report_active_work as work
+    from app.monthly_report_start import rollover_prior_draft
+
+    both = both_sites(profile)
+    existing = draft(both, capacity.capacity_block(both, saved(profile)))
+    august = replace(existing, period=ReportPeriod(2026, 8))
+    work.save(TOKEN, august, expected_revision=0, base_snapshot_revision=0)
+    bad = b"synthetic photo bytes"
+    name = library.asset_reference(bad, "png")
+    work.save(TOKEN, existing, expected_revision=0, base_snapshot_revision=0, assets={name: bad})
+    (work._directory(TOKEN, both.contract, both.key, SEP) / "assets" / name).unlink()
+    _, _, prior, assets = rollover_prior_draft(both.contract, both.key, OCT, TOKEN)
+    assert prior == august and assets == {}
+
+
+def test_superseded_journal_cannot_win_over_its_shared_month(profile):
+    from app import monthly_report_active_work as work
+    from app.monthly_report_start import rollover_prior_draft
+
+    both = both_sites(profile)
+    shared = draft(both, capacity.capacity_block(both, saved(profile)))
+    browser = replace(shared, blocks=tuple(capacity_inclusion(b, False) for b in shared.blocks))
+    work.save(TOKEN, browser, expected_revision=0, base_snapshot_revision=0)
+    library.save_snapshot(shared, expected_revision=0)
+    _, _, prior, _ = rollover_prior_draft(both.contract, both.key, OCT, TOKEN)
+    assert prior is not None and prior.period == SEP
+    assert next(b for b in prior.blocks if b.key == "thermal_capacity").source != "Omit"

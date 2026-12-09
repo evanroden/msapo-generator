@@ -5,7 +5,7 @@ the report's table is the standing record (Tier 3). No stand-alone form or
 passive rerun can promote its contents. A saved roster is published for
 exactly this report's sites and copied only by an explicit report-scoped
 action. Rosters saved contract-wide before the per-report rule stay usable,
-labeled as legacy.
+labeled as legacy, until the selected site set publishes its own roster.
 """
 from __future__ import annotations
 
@@ -85,7 +85,7 @@ def render_subcontractor_roster(draft, spec, block, prefix, field):
                                   format_func=label, key=chosen_key)
             entry = choices[chosen]
             if not entry.sites:
-                st.caption("This roster was saved for the entire contract before the per-report rule. It stays usable; saving this report's rows binds a roster to these sites.")
+                st.caption("This roster was saved for the entire contract before the per-report rule. It stays usable until these sites publish their own roster; saving this report's rows binds a roster to these sites.")
             if st.checkbox("Review saved roster rows", key=key + "_show_" + chosen):
                 for table in entry.tables:
                     st.dataframe(_preview_rows(table), hide_index=True)

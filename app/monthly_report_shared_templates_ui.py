@@ -40,7 +40,7 @@ def save_pending(live_storage_root, upload_key):
 
 def render(live_storage_root):
     with st.expander("Shared report templates for agents"):
-        st.caption(f"Store unchanged Word templates up to {byte_limit_label(MAX_TEMPLATE_BYTES)} for agents. This is storage, not report import (up to {byte_limit_label(MAX_DOCX_BYTES)}, with separate parsing limits). Saving does not update the company master or any report.")
+        st.caption(f"Store unchanged Word templates for agents. This is storage, not report import. Saving does not update the company master or any report.")
         if st.session_state.pop(_PREFIX + "saved", False):
             st.success("Report template saved. Other agents can download the unchanged original here.")
         generation = st.session_state.get(_PREFIX + "generation", 0)
