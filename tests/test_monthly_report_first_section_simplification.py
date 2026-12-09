@@ -118,7 +118,9 @@ st.session_state["approved"]=plans["proposals"]["approved"]
 def test_no_redundant_cover_panel_and_cover_preview_stays_with_import():
     import inspect
     from pathlib import Path
-    source = inspect.getsource(guided.render_guided_workflow)
+    wrapper = inspect.getsource(guided.render_guided_workflow)
+    assert "return _render_guided_workflow(" in wrapper
+    source = inspect.getsource(guided._render_guided_workflow)
     assert "render_cover(" not in source
     assert "monthly_cover_preview_sticky" in source
     assert "render_pending_cover_selection" in source

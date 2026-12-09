@@ -29,6 +29,8 @@ from scripts import qa_monthly_live as live
 from scripts import blank_start
 from scripts import click_retry
 from scripts import image_decode
+from scripts.monthly_sequential_navigation import navigate_sections, section_order, settled_section
+from scripts.workspace_browser_observations import CLIENT_INIT, CLIENT_SNAPSHOT
 from scripts.qa_large_source_pdf import _large_source_pdf
 
 URL = "http://127.0.0.1:8534"
@@ -86,12 +88,77 @@ def _open_preview(page, issue, label):
     return click_retry.click_until_shown(click, shown, report=lambda line: print(line, flush=True))
 
 
-def _choose_option(page, combobox, value):
-    """Select a gallery combobox option through its real control."""
+def _snapshot(page, traffic):
+    observed = page.evaluate(CLIENT_SNAPSHOT)
+    server = observed["server"] or {}
+    return {**traffic, "full_runs": server.get("full_runs"),
+            "preview_fragment_runs": server.get("preview_fragment_runs"),
+            "focus": observed["focus"]}
+
+
+def _change_counts(before, after):
+    keys = ("http_requests", "ws_sent", "ws_received", "full_runs",
+            "preview_fragment_runs")
+    return {key: (after[key] - before[key]
+                  if before[key] is not None and after[key] is not None else None)
+            for key in keys}
+
+
+def _section_action(page, field, traffic, *, keyboard):
+    """Time one real Next gesture, not the setup navigation or preview decode."""
+    target = "monthly_activity"
+    ids = [entry["id"] for entry in section_order(page)]
+    index = ids.index(target)
+    assert index > 0
+    navigate_sections(page, ids[index - 1])
+    assert settled_section(page) == ids[index - 1]
+    _idle(page)
+    original = field.input_value()
+    control = page.locator(".epc-section-next")
+    expect(control).to_be_enabled()
+    expect(control).to_be_in_viewport(ratio=1)
+    if keyboard:
+        control.focus()
+        expect(control).to_be_focused()
+    before = _snapshot(page, traffic)
+    started = time.perf_counter()
+    if keyboard:
+        control.press("Enter")
+    else:
+        control.click()
+    expect(page.locator(".epc-section-progress")).to_have_attribute("data-section", target)
+    # A visible heading is not an actionable editor. A native pointer click
+    # must reach the original field and focus it, without force or retry.
+    field.click()
+    expect(field).to_be_focused()
+    usable = time.perf_counter() - started
+    assert field.input_value() == original
+    _idle(page)
+    after = _snapshot(page, traffic)
+    return {"input": "keyboard" if keyboard else "pointer",
+            "click_to_usable_editor_seconds": round(usable, 4),
+            "click_to_idle_seconds": round(time.perf_counter() - started, 4),
+            "counts": _change_counts(before, after), "focus_before": before["focus"],
+            "focus_after": after["focus"], "value_retained": True}
+
+
+def _choose_option(page, combobox, value, next_control, traffic):
+    """Time real option selection until the next requested control is actionable."""
     _idle(page)
     combobox.click()
-    page.get_by_role("option", name=value, exact=True).click()
+    option = page.get_by_role("option", name=value, exact=True)
+    expect(option).to_be_visible()
+    before = _snapshot(page, traffic)
+    started = time.perf_counter()
+    option.click()
+    next_control.click(trial=True, timeout=90000)
+    usable = time.perf_counter() - started
     _idle(page)
+    after = _snapshot(page, traffic)
+    return {"option_to_usable_control_seconds": round(usable, 4),
+            "option_to_idle_seconds": round(time.perf_counter() - started, 4),
+            "counts": _change_counts(before, after), "focus_before": before["focus"],
+            "focus_after": after["focus"]}
 
 
 def _exercise(browser_type, engine):
@@ -110,7 +177,19 @@ def _exercise(browser_type, engine):
                           or (urlparse(route.request.url).hostname == "127.0.0.1"
                               and urlparse(route.request.url).port == 8534)
                           else (external.append(route.request.url), route.abort()))
+            context.add_init_script(CLIENT_INIT)
             page = context.new_page()
+            traffic = {"http_requests": 0, "ws_sent": 0, "ws_received": 0}
+
+            def count(key):
+                traffic[key] += 1
+
+            def observe_socket(socket):
+                socket.on("framesent", lambda _: count("ws_sent"))
+                socket.on("framereceived", lambda _: count("ws_received"))
+
+            page.on("request", lambda _: count("http_requests"))
+            page.on("websocket", observe_socket)
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.on("requestfailed", lambda request: diagnostics["failed_requests"].append(
                 f"{request.method} {urlparse(request.url).path} {request.failure}"))
@@ -141,6 +220,7 @@ def _exercise(browser_type, engine):
                 assert before_layout[2] is True and before_layout[3] is False
                 before_generation = before_layout[0]
                 first_seconds = time.perf_counter() - start
+                cold_navigation = _section_action(page, field, traffic, keyboard=False)
 
                 # Browser upload-to-useful-thumbnail includes the native
                 # clicks needed to reveal the requested evidence page. The
@@ -162,6 +242,7 @@ def _exercise(browser_type, engine):
                 if manager.count():
                     manager.click()
                 uploader = page.get_by_test_id("stFileUploader").filter(has_text="Add source files")
+                before_upload = _snapshot(page, traffic)
                 upload_started = time.perf_counter()
                 upload_started_ns = time.monotonic_ns()
                 uploader.locator('input[type="file"]').set_input_files([
@@ -169,6 +250,9 @@ def _exercise(browser_type, engine):
                     {"name": "synthetic-preview-control.pdf", "mimeType": "application/pdf", "buffer": beta},
                     {"name": "synthetic-preview-large.pdf", "mimeType": "application/pdf", "buffer": large}])
                 expect(page.get_by_role("combobox", name="File to review", exact=True)).to_be_visible(timeout=90000)
+                review_selector_seconds = time.perf_counter() - upload_started
+                _idle(page)
+                upload_counts = _change_counts(before_upload, _snapshot(page, traffic))
                 page.get_by_role("button", name="Done with source files", exact=True).click()
                 issue = page.locator(gallery.ISSUES)
                 qa.scroll_pair(page, gallery.ISSUES)
@@ -192,6 +276,7 @@ def _exercise(browser_type, engine):
                 # the durable save to the current decoded preview, with the
                 # large file already ingested in the session (see above).
                 # Reported as measurements only — no latency target.
+                before_edit = _snapshot(page, traffic)
                 edit_started = time.perf_counter()
                 field.fill(revised)
                 field.press("Tab")
@@ -225,6 +310,9 @@ def _exercise(browser_type, engine):
                 # the large-file gallery section below, and measuring there
                 # would fold that gallery work into this edit's time.
                 edit_commit_seconds = time.perf_counter() - update_started
+                _idle(page)
+                edit_counts = _change_counts(before_edit, _snapshot(page, traffic))
+                warm_navigation = _section_action(page, field, traffic, keyboard=True)
 
                 # Larger-file evidence latency: first page and a late page
                 # of the 48-page photographic PDF, decoded in the gallery.
@@ -233,10 +321,12 @@ def _exercise(browser_type, engine):
                 # the range holding page 40) through its real controls.
                 qa.scroll_pair(page, gallery.ISSUES)
                 gallery.open_gallery(issue)
-                _choose_option(
+                file_dropdown = _choose_option(
                     page,
                     issue.get_by_role("combobox", name="Source file to inspect", exact=True),
-                    "synthetic-preview-large.pdf")
+                    "synthetic-preview-large.pdf",
+                    issue.get_by_role("button", name="Preview synthetic-preview-large.pdf · page 1", exact=True),
+                    traffic)
                 large_first_clicks = _open_preview(
                     page, issue, "synthetic-preview-large.pdf · page 1")
                 large_first = _decoded(issue.get_by_test_id("stImage").filter(
@@ -267,7 +357,10 @@ def _exercise(browser_type, engine):
                     page.wait_for_timeout(300)
                 page.keyboard.press("Escape")
                 assert target_range, f"No page range covers page 40: {range_labels!r}"
-                _choose_option(page, ranges, target_range)
+                range_dropdown = _choose_option(
+                    page, ranges, target_range,
+                    issue.get_by_role("button", name="Preview synthetic-preview-large.pdf · page 40", exact=True),
+                    traffic)
                 large_late_clicks = _open_preview(
                     page, issue, "synthetic-preview-large.pdf · page 40")
                 large_late = _decoded(issue.get_by_test_id("stImage").filter(
@@ -280,6 +373,13 @@ def _exercise(browser_type, engine):
                                  "blank_start_reloads": blank_start_reloads,
                                  "blank_starts": diagnostics["blank_starts"],
                                  "source_kind": "pdf",
+                                 "browser_version": browser.version,
+                                 "interactions": {"first_loaded_navigation": cold_navigation,
+                                                  "after_edit_and_upload_navigation": warm_navigation,
+                                                  "file_dropdown": file_dropdown, "range_dropdown": range_dropdown,
+                                                  "upload_selection_to_review_selector_seconds": round(review_selector_seconds, 4),
+                                                  "upload_to_review_selector_counts": upload_counts,
+                                                  "edit_to_current_counts": edit_counts},
                                  "browser_stage_receipt": {
                                      "clock": "monotonic_ns",
                                      "first_decoded_browser_image": {
@@ -333,6 +433,7 @@ def main():
                 "backend_resources": "CI-host runner; not the 512MiB/0.5CPU Docker resource job",
                 "upload_metric_boundary": "file-picker selection through gallery navigation and first decoded thumbnail; does NOT isolate transfer bytes",
                 "large_file_boundary": "48-page photographic PDF in the same upload batch; page-1 and page-40 decoded thumbnails timed from batch selection; edit input latency timed with the large file already ingested in the session (ingestion is synchronous, so no large-file page work runs concurrently with the edit)",
+                "interaction_metric_boundary": "single native Next to focused Activity editor; option selection to actionable next preview button; upload to review selector is not a separate durable receipt; HTTP/WS frame counts and synthetic fixture run deltas are separate",
                 "latency_target": "none — measurements only (owner decision 2026-11-28: benchmark-only, no invented SLA)",
                 "section_metric_boundary": "button press through decoded first image, including Streamlit rerun",
                 "browser_device": "headless desktop engine; not actual mobile Safari or Render",

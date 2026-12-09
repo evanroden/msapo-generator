@@ -443,3 +443,37 @@ slow conversion; a background-worker queue helps only if bounded queue
 delay/concurrency is the measured bottleneck. No billing, replica, deployment,
 production-write, or Azure cutover configuration changes are authorized by
 this evidence.
+
+
+## Dec 8 interaction evidence extension — Refs #1358, #305
+
+Keep #491's completed historical benchmark and existing A88 comparator unchanged.
+The native browser journey adds, for each existing three fresh contexts per
+engine and cap, one real Next-to-usable-Activity action after first load
+(pointer) and again after the edit and uploaded sources are held (keyboard),
+plus gallery option selection to an actionable next preview control. Setup
+navigation is outside the clock; no forced click or retry is used in these
+interaction measurements. The existing decoded-image, durable Activity
+digest, generation identity and original-byte checks remain required.
+The initial navigation is on a loaded report, not a fresh server start;
+the later navigation differs in session state and input method and is NOT
+a controlled cold/warm pair. Do not use these rows as an improvement ratio.
+
+The receipt records browser version, HTTP request and WebSocket frame counts
+(no payloads), synthetic fixture full-run and preview-fragment-run deltas
+(null if unavailable), focus metadata and click-to-idle separately. Upload
+selection to the visible review selector is recorded separately from decoded
+thumbnail time; it is not an independently verified durable upload receipt.
+Process/cgroup peak and queue/admission evidence remain in the existing
+isolated resource receipts. Optional guided-run timing does not inspect
+or pickle session state, publish arbitrary keys, or measure process-global
+memory in the browser. Interrupted runs emit no completed timing receipt.
+
+Pending exact-head CI: no new measured speedup is claimed. Before a product
+optimization, compare the same image/limits/fixtures and browser versions on
+the pinned baseline and the integrated candidate; repeat both input methods
+in paired fresh/warm conditions and two independent sessions. Add the real
+staged Starting Report, receipt-to-review, clicks during running state,
+durable reload verification and hosted same-workload checks; those are not
+provided by this extension. No live data, tier, worker, workflow policy or
+deployment changes are authorized by this measurement.
