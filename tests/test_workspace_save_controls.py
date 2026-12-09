@@ -35,6 +35,14 @@ def setup(monkeypatch, tmp_path):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("EPC_AZURE_SSO_MEMORY", "1")
     monkeypatch.setattr(web_ui, "device_token", lambda _: SCOPE)
+    # Once the SSO branch is integrated, main() obtains its scope through the
+    # Azure identity adapter rather than the legacy cookie helper.
+    try:
+        from app import azure_user_identity
+    except ImportError:
+        pass
+    else:
+        monkeypatch.setattr(azure_user_identity, "azure_user_scope", lambda *_: SCOPE)
     monkeypatch.setattr(web_ui, "analyze_quote", lambda *_: (_ for _ in ()).throw(AssertionError("unexpected quote reader")))
     monkeypatch.setattr(expense_ui, "start_receipt", lambda *_: (_ for _ in ()).throw(AssertionError("unexpected receipt reader")))
     monkeypatch.setattr(expense_ui, "account_director", lambda _: ("Synthetic Director", "director@example.invalid"))
@@ -102,5 +110,6 @@ def test_expense_saved_original_and_edits_resume_before_widgets(tmp_path, monkey
 
 def test_controls_do_not_appear_without_verified_sso(tmp_path, monkeypatch):
     setup(monkeypatch, tmp_path)
+    monkeypatch.setenv("EPC_AZURE_SSO_MEMORY", "0")
     app = AppTest.from_file(ENTRY, default_timeout=30).run()
     assert not any(b.label in {"Save", "Clear All", "Resume saved work"} for b in app.button)
