@@ -271,8 +271,7 @@ def exercise(browser, name, base, record):
         capture("one-native-site-action")
 
         record["phase"] = "ordinary empty design then unsaved earlier month"
-        select(page, "Reporting month", "October", record=record)
-        select(page, "Reporting year", "2026")
+        select(page, "Reporting month", "October 2026", record=record)
         require_frontend_delivery(record)
         # No choice click when the ENFRA template is the only option.
         expect(page.get_by_role("button", name="Use ENFRA template", exact=True)).to_have_count(0)
@@ -281,7 +280,7 @@ def exercise(browser, name, base, record):
         actor.press("Tab")
         page.get_by_role("button", name="Start this report", exact=True).click()
         expect(page.locator(WATER)).to_be_attached(timeout=45000)
-        select(page, "Reporting month", "September", record=record)
+        select(page, "Reporting month", "September 2026", record=record)
         prepared = page.get_by_role("textbox", name="Prepared by", exact=True)
         prepared.fill(ACTOR)
         prepared.press("Tab")
