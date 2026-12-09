@@ -969,6 +969,12 @@ def save_report_setup(profile: ReportProfile, draft: ReportDraft, source: Path, 
         original = path / "imports" / (digest + ".docx")
         from app.monthly_report_objects import store_file
         store_file(original, source)
+        # Exact confirmed target and retained original, never mapped prose
+        # or a cross-period source catalog. Project lock/revision precede intake.
+        from app.monthly_report_embedded_sources import recover_embedded_sources
+        draft, recovery_messages = recover_embedded_sources(draft, original, review)
+        if recovery_messages:
+            review = dict(review, embedded_source_recovery=list(recovery_messages))
         saved_review = {"schema": 1, **review, "actor": actor, "at": _now()}
         if fresh_view is not None:
             # Verify the durable original too, not just a caller-owned path.
