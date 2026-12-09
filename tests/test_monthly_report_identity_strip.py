@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+from period_control_helper import set_period, period_value
 import pytest
 from streamlit.testing.v1 import AppTest
 
@@ -50,8 +51,8 @@ def test_one_details_disclosure_and_exact_identity_replace_repeated_site_prose(m
     assert not any("Sites selected (" in item.value for item in app.caption)
     assert not any(item.value == "Sites in this report" for item in app.subheader)
     # Month and year remain independently editable native controls together.
-    assert app.selectbox("report_month_number").value == 9
-    assert app.selectbox("report_year").value == 2026
+    assert period_value(app)[1] == 9
+    assert period_value(app)[0] == 2026
     assert library.list_profiles(RRH_CONTRACT) == ()
 
 

@@ -51,7 +51,7 @@ def test_immediate_upload_belongs_only_to_new_month(monkeypatch, tmp_path):
     # loss without attaching bytes to either submission on guessed intent.
     old_picker = next(w for w in app.file_uploader if w.label == "Add source files")
     old_picker.upload("synthetic-november.csv", raw, "text/csv")
-    app.selectbox("report_month_number").set_value(11).run()
+    app.selectbox("report_period").set_value((2026, 11)).run()
     assert not app.exception
     assert any("add the file again" in w.value.lower() for w in app.info)
     assert not working(ReportPeriod(2026, 11)).sources
@@ -66,7 +66,7 @@ def test_immediate_upload_belongs_only_to_new_month(monkeypatch, tmp_path):
     assert {k: text(working(november), k) for k in facts} == dict.fromkeys(facts, "")
     app.run()
     assert [s.sha256 for s in working(november).sources] == [digest]
-    app.selectbox("report_month_number").set_value(10).run()
+    app.selectbox("report_period").set_value((2026, 10)).run()
     assert not app.exception
     assert not working(october).sources
     assert {k: text(working(october), k) for k in facts} == facts
