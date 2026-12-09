@@ -313,7 +313,7 @@ def keyboard_long_identity(page, gate, record):
     # Start at a genuine preceding native control, never focus the caption or
     # inject tabindex. PageDown must reveal all of the full-height identity in
     # ordinary document flow, rather than relying on a tiny nested scrollbox.
-    page.get_by_role('combobox', name='Reporting year', exact=True).focus()
+    page.get_by_role('combobox', name='Reporting month', exact=True).focus()
     focus_path = []
     for _ in range(40):
         page.keyboard.press('Tab')
