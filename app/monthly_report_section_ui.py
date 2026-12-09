@@ -33,8 +33,10 @@ from app.monthly_report_sections import (
     section_reviews,
     table_without_prices,
 )
-from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS, MONTHLY_PICTURE_BLOCKS, design_profile, item_findings
+from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS, design_profile, item_findings
 
+
+_CALM = "\x00calm:"  # marks a progress line shown quietly instead of as a notice
 
 def _cover_action_key(prefix):
     """Retire only the cover radio when an explicit template action replaces it."""
@@ -140,7 +142,7 @@ def _replacement_pictures(section, p, plan):
         st.caption("Choose “Leave out” on the old picture when replacing it. Complete vendor, chemical and MBCx files can be added in This month’s work after setup.")
     # Monthly parts start fresh and are filled in the monthly editors, so
     # import never offers a replacement upload into a monthly slot.
-    labels = {slot: label for slot, label in labels.items() if slot not in MONTHLY_PICTURE_BLOCKS}
+    labels = {slot: label for slot, label in labels.items() if slot not in MONTHLY_CARRYOVER_BLOCKS}
     if not labels:
         st.caption("This section's pictures are monthly work. They start fresh and can be added in This month’s work after setup.")
         return
@@ -161,24 +163,13 @@ def _replacement_pictures(section, p, plan):
                     raw = read_picture_upload(upload, cover_photo=True)
                     replacements[slot] = normalize_cover_photo(raw, Path(upload.name).suffix)
                 else:
-                    from app.monthly_report_image_upload import (
-                        compression_choice, load_original, read_photo_upload_detailed,
-                        register_original_asset)
+                    from app.monthly_report_image_upload import read_photo_upload_detailed
+                    # Owner decision on #1243 (30 Nov): an oversized photo is
+                    # compressed silently and used; the original is kept
+                    # internally. No notice and no Use-original prompt.
                     outcome = read_photo_upload_detailed(upload)
                     line_art = section.key == "organization" or slot.endswith("logo")
-                    use_original = (not line_art) and compression_choice(
-                        p + f"_use_original_{slot}_{upload.name}_{upload.size}", outcome)
-                    if outcome.compressed and line_art:
-                        st.caption(outcome.line)
-                    if use_original:
-                        replacements[slot] = normalize_report_image(
-                            load_original(outcome.original_name) or outcome.data,
-                            Path(upload.name).suffix, use_original=True)
-                        register_original_asset(replacements[slot].data,
-                                                replacements[slot].extension,
-                                                outcome.original_name)
-                    else:
-                        replacements[slot] = normalize_report_image(outcome.data, Path(upload.name).suffix, line_art=line_art)
+                    replacements[slot] = normalize_report_image(outcome.data, Path(upload.name).suffix, line_art=line_art)
             except (ValueError, OSError) as exc:
                 if is_cover_photo:
                     from app.monthly_report_cover_ui import _picture_error
@@ -1942,13 +1933,16 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
         except (ValueError, OSError, RenderBusy) as exc:
             decisions.clear()
             st.session_state[incarnation_key] = uuid4().hex
-            st.error(str(exc))
+            if isinstance(exc, RenderBusy):
+                st.caption("Preparing the page comparison. Your report and upload are unchanged.")
+            else:
+                st.error(str(exc))
             if isinstance(exc, RenderBusy):
                 st.button("Retry report page comparison",
                           key=p + "_retry_page_comparison_" + review_scope,
                           on_click=st.session_state.__setitem__,
                           args=(prefix + "_comparison_retry", review_scope))
-                todo.append("Report page comparison is waiting for capacity. Your report and upload are unchanged.")
+                todo.append(_CALM + "Report page comparison is waiting for capacity. Your report and upload are unchanged.")
                 from app.monthly_report_busy_ui import auto_retry_when_free
                 auto_retry_when_free(prefix + "_comparison_retry", review_scope)
             else:
@@ -1957,7 +1951,10 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             from app.monthly_report_busy_ui import clear_auto_retry
             clear_auto_retry(prefix + "_comparison_retry")
     for message in todo:
-        st.info(message)
+        if message.startswith(_CALM):
+            st.caption(message[len(_CALM):])
+        else:
+            st.info(message)
     if not todo:
         st.success("Your sites and sections are ready. Continue to add this month’s files and finish the report.")
     st.caption("Saving remembers this design and its site information for next month. Saved content is shared in this public internal-testing app. Your entered name records the change; it is not a login.")

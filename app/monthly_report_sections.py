@@ -10,7 +10,7 @@ from app.monthly_report_checks import placeholder_matches
 from app.monthly_report_import import MappedImport, ImportMapping, _heading, read_import_image, _read_import_image, MAX_NORMALIZED_BYTES, is_logo_artwork, is_header_artwork
 from app.monthly_report_model import AnchoredTable, EmphasizedTable, ReportTable, ResolvedBlock, known_sections, layout_blocks
 from app.monthly_report_asset_review import approve_all_assets
-from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS, MONTHLY_PICTURE_BLOCKS
+from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS
 
 
 @dataclass(frozen=True)
@@ -161,7 +161,7 @@ def monthly_unsupported_item(item, section_key):
     known = {b.key for s in known_sections() for b in s.blocks}
     slot = item.suggested_slot if item.suggested_slot in known else (
         default_slot(section_key) if section_key in {s.key for s in known_sections()} else "")
-    return slot in MONTHLY_PICTURE_BLOCKS
+    return slot in MONTHLY_CARRYOVER_BLOCKS
 
 
 def build_section_import(path, inspection, plans, *, source_view=None, profile=None, period=None):
@@ -262,7 +262,7 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                 grouped["cover_photo"] = ResolvedBlock(
                     "cover_photo", "Omit", references=tuple(f"docx:{inspection.sha256}:{identity}" for identity in candidates))
         from app.monthly_report_visual_preservation import VISUAL_SLOTS
-        monthly_visual = VISUAL_SLOTS.get(plan["key"]) in MONTHLY_PICTURE_BLOCKS
+        monthly_visual = VISUAL_SLOTS.get(plan["key"]) in MONTHLY_CARRYOVER_BLOCKS
         if monthly_visual and (plan.get("page_layout") or plan.get("auto_native_diagrams")):
             monthly_dropped = True
             monthly_dropped_plans.add(plan["key"])
@@ -431,7 +431,7 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
             grouped[slot] = replace(block, references=tuple(dict.fromkeys((*block.references, reference))))
             mappings.append(ImportMapping(identity, slot))
         for slot, image in plan.get("new_assets", ()):
-            if slot in MONTHLY_PICTURE_BLOCKS:
+            if slot in MONTHLY_CARRYOVER_BLOCKS:
                 # Monthly parts are filled fresh in the monthly editors,
                 # never during starting-report import.
                 monthly_dropped = True

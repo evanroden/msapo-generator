@@ -1939,6 +1939,21 @@ def render_workorder_metrics(profile, period, prefix, contents, blocks, *, addit
                   on_click=accept_workorders, disabled=not confirmed)
 
 
+def _notice_month_switch_upload(picker_key, notice_key, mounted_period, previous_ids):
+    """A native delivery can arrive with the month selector in the same rerun."""
+    selected = (st.session_state.get("report_year"), st.session_state.get("report_month_number"))
+    if None in selected:
+        return
+    files = st.session_state.get(picker_key) or ()
+    if not any(file.file_id not in previous_ids for file in files):
+        return
+    if selected == (mounted_period.year, mounted_period.month):
+        st.session_state.pop(notice_key, None)
+    else:
+        # Leave bytes on their original widget; the new report cannot claim them.
+        st.session_state[notice_key] = (selected, mounted_period.label)
+
+
 def render_structured_uploads(profile, period, prefix, field, destination, *, blocks=None, assets=None, table_columns=None,
                               managed=False):
     """Keep native extraction free; read externally only on an exact user request."""
@@ -1967,10 +1982,21 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
         # their destinations rather than asking for a separate file-type step.
         st.caption("Work-order export (CSV/XLSX): review rows and totals. "
                    "Vendor service report (PDF/DOCX): review Activity text and evidence.")
-    reserve_empty_uploader(local_key + "_upload_" + context, intake_label)
+    picker_key = local_key + "_upload_" + context
+    reserve_empty_uploader(picker_key, intake_label)
+    callback_options = {}
+    if managed:
+        notice_key = "report_upload_month_change_" + _signature((profile.contract, profile.key))
+        notice = st.session_state.get(notice_key)
+        if notice and notice[0] == (period.year, period.month):
+            st.info(f"The upload reached the {notice[1]} file picker while you were switching months. "
+                    f"Add the file again here to include it in {period.label}.")
+        previous_ids = tuple(file.file_id for file in st.session_state.get(picker_key) or ())
+        callback_options = dict(on_change=_notice_month_switch_upload,
+                                args=(picker_key, notice_key, period, previous_ids))
     uploaded = st.file_uploader(intake_label, type=sorted(s.lstrip(".") for s in sources.SUPPORTED),
-                                accept_multiple_files=True, key=local_key + "_upload_" + context,
-                                **evidence_upload_options())
+                                accept_multiple_files=True, key=picker_key,
+                                **callback_options, **evidence_upload_options())
     picked = tuple((u.name, u.getvalue()) for u in (uploaded or ()))
     selected_ids = {hashlib.sha256(raw).hexdigest() for _, raw in picked}
     # A native uploader retains removed bytes. Other uploads must not undo

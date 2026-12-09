@@ -632,6 +632,8 @@ def assemble_docx(draft: ReportDraft, *, acknowledged_fingerprint: str = "",
 def _build_docx(draft, *, asset_loader=None, source_view=None):
     """Internal layout assembler. Final output always uses assemble_docx's gate."""
     from app.monthly_report_source_view_runtime import render_operation
+    from app.monthly_report_text_cleanup import clean_draft
+    draft, _ = clean_draft(draft)
     with render_operation(draft, source_view) as operation:
         return _build_verified_docx(draft, asset_loader=asset_loader, source_view=operation.view)
 
@@ -927,6 +929,8 @@ def generate_report(draft: ReportDraft, *, acknowledged_fingerprint: str = "",
 
 def _generate_report(draft, *, acknowledged_fingerprint='', asset_loader=None, source_view=None):
     from app.monthly_report_source_view_runtime import render_operation
+    from app.monthly_report_text_cleanup import clean_draft
+    draft, _ = clean_draft(draft)
     with render_operation(draft, source_view) as operation:
         return _generate_verified_report(draft, acknowledged_fingerprint=acknowledged_fingerprint,
                                           asset_loader=asset_loader, operation=operation)

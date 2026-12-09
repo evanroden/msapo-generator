@@ -154,7 +154,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class PhotoUploadOutcome:
-    """What an ordinary photo upload became, for the visible notice."""
+    """What an ordinary photo upload became (compression is silent; #1243)."""
 
     data: bytes
     original_name: str | None
@@ -189,16 +189,6 @@ def read_photo_upload_detailed(upload) -> PhotoUploadOutcome:
         return PhotoUploadOutcome(shrunk, name, len(original), len(shrunk))
     data = read_picture_upload(upload)
     return PhotoUploadOutcome(data, None, len(data), len(data))
-
-
-def compression_choice(key: str, outcome: PhotoUploadOutcome) -> bool:
-    """Show the compressed line + Use-original choice; True = use original."""
-    if not outcome.compressed:
-        return False
-    import streamlit as st
-    st.caption(outcome.line)
-    return bool(st.checkbox("Use original instead", key=key,
-                            help="Keep the full original photo in the report instead of the compressed copy."))
 
 
 def read_photo_upload(upload) -> bytes:

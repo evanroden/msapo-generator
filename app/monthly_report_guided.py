@@ -18,7 +18,7 @@ from app.monthly_report_docx import estimate_bytes, estimated_output_ranges, gen
 from app.monthly_report_editor import _grid, _key, _signature, _typed_table
 from app.monthly_report_model import (ReportDraft, ResolvedBlock,
                                      layout_blocks, profile_sections, picture_replacement_references)
-from app.monthly_report_setup import MONTHLY_BLOCKS, WorkOrderRolloverError, merge_blocks, month_selector, new_month_draft, suggested_period
+from app.monthly_report_setup import MONTHLY_BLOCKS, WorkOrderRolloverError, merge_blocks, month_selector, start_report_month, suggested_period
 from app.monthly_report_section_help import editor_section_guidance, editor_section_heading_help
 
 # UI location is separate from next-month clearing: issues and renewal plans carry forward.
@@ -1286,9 +1286,6 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
             # One reviewed source owns its derivative. Legacy/manual AR rows
             # keep their existing native table editor when no such receipt exists.
             handled.add("accounts_receivable")
-    from app.monthly_report_clear_section import CLEARABLE, render_clear_buttons
-    if section.key in CLEARABLE:
-        draft, blocks = render_clear_buttons(draft, blocks, section.key, prefix)
     if section.key == "organization":
         from app.monthly_report_organization_ui import render_organization
         blocks = render_organization(draft, blocks, specs, prefix, assets, field,
@@ -1390,6 +1387,16 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                              key=f"{prefix}_proposal_review_{identity}_{position}"):
                     block = clear_proposal_row_review(block, identity, row)
         blocks[spec.key] = block
+    from app.monthly_report_clear_section import CLEARABLE, render_clear_buttons
+    if section.key in CLEARABLE:
+        before, original = blocks, draft
+        draft, blocks = render_clear_buttons(draft, blocks, section.key, prefix, _rich_text_scope(prefix))
+        changed = {key for key in CLEARABLE[section.key] if before.get(key) != blocks.get(key)}
+        for key in changed:
+            _advance_rich_text_receipt(prefix, before[key], blocks[key])
+        if changed or draft != original:
+            _forget_block_widgets(prefix, changed)
+            st.session_state[prefix + "_period_editor_refresh"] = True
     return draft, blocks
 
 
@@ -1775,7 +1782,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             from app.monthly_report_designs import pin
             pinned_profile = pin(profile, latest_master=True)
             try:
-                draft = new_month_draft(prior_draft, period, profile=pinned_profile, fresh_proposals=False)
+                draft = start_report_month(prior_draft, period, profile=pinned_profile)
             except WorkOrderRolloverError as exc:
                 st.error(f"The previous work-order grid needs review before starting this month: {exc} Your saved reports are unchanged.")
                 return

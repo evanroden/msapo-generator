@@ -68,8 +68,7 @@ def test_new_month_carries_issues_and_proposals_without_costs_or_silent_resoluti
     assert not any("1200" in i.text for i in current.follow_ups)
     assert "Status:" not in current.follow_ups[1].text
     assert not any(b.text or b.rows for b in current.blocks)
-    # Carried proposals move silently: no decision confirmation is asked.
-    assert not any("Confirm this proposal" in c.message for c in preflight(current))
+    assert any(c.code == "follow_up" for c in preflight(current))
     assert new_month_draft(prior, prior.period) == prior
     assert library.draft_from_dict(json.loads(json.dumps(asdict(current)))) == current
 
@@ -127,7 +126,7 @@ def test_changed_source_still_blocks_issues_while_direct_edits_need_no_monthly_c
     assert not problems(item, current)
     assert not problems(replace(item, update="Different update"), current)
     proposal = current.follow_ups[1]
-    assert not any("Confirm this proposal" in p for p in problems(proposal, current))
+    assert any("Confirm this proposal" in p for p in problems(proposal, current))
     assert any(
         "source changed" in p
         for p in problems(

@@ -129,9 +129,7 @@ def test_native_all_sections_start_edit_clear_reopen_word_pdf(monkeypatch, tmp_p
     assert not any(b.key == "activity_summary" and b.text for b in imported.blocks)
     for section_key, (block_key, columns, row, _) in TABLES.items():
         if block_key in monthly_tables:
-            # Accounts Receivable and Proposals now carry from the starting report.
-            if block_key == "service_calls":
-                assert not any(b.key == block_key and b.extra_tables for b in imported.blocks), block_key
+            assert not any(b.key == block_key and b.extra_tables for b in imported.blocks), block_key
             item = next(i for i in inspection.items if i.kind == "table" and i.section == section_key)
             imported = _edit(imported, block_key, extra_tables=(ReportTable(
                 columns, (row,), reference=f"docx:{inspection.sha256}:{item.id}"),))

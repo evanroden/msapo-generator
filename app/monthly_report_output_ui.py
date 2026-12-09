@@ -108,6 +108,7 @@ def discard_current_session_pdf_preview(prefix: str, session_scope: str) -> None
     """Retire only this generated PDF's disposable cache on a draft reset."""
     from app.reference_preview import discard_reference_scope
     discard_reference_scope(_final_pdf_scope(prefix, session_scope))
+    st.session_state.pop(prefix + "_finished_pdf_view_copy", None)
 
 
 
@@ -137,6 +138,31 @@ def replace_current_session_pdf_package(prefix: str, session_scope: str, package
     st.session_state[prefix + "_package"] = package
 
 
+def _smaller_final_pdf_view(pdf: bytes, prefix: str):
+    """Return a lower-resolution view copy of an oversized finished PDF (#1243).
+
+    The download keeps the exact bytes. The view keeps page count and page
+    size, is built once per PDF for this session, and is None when even the
+    lowest step does not fit the view budget.
+    """
+    digest = sha256(pdf).hexdigest()
+    key = prefix + "_finished_pdf_view_copy"
+    cached = st.session_state.get(key)
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == digest:
+        return cached[1]
+    view = None
+    try:
+        import pymupdf as fitz
+        from app.monthly_report_preview import downsampled_preview_pdf
+        from app.monthly_report_render_jobs import work_slot
+        with work_slot(preview=True), fitz.open(stream=pdf, filetype="pdf") as document:
+            view = downsampled_preview_pdf(document, MAX_INLINE_FINAL_PDF_BYTES)
+    except Exception:
+        view = None
+    st.session_state[key] = (digest, view)
+    return view
+
+
 def render_current_session_pdf_preview(package, draft, prefix: str, *, session_scope: str) -> None:
     """Inspect the exact current package, never a saved draft or another session.
 
@@ -154,13 +180,15 @@ def render_current_session_pdf_preview(package, draft, prefix: str, *, session_s
         st.markdown("**Final PDF · current draft**")
         st.caption("This session's generated PDF only; shared history stores the draft, not PDF bytes. "
                    "PDF inspection does not certify native Word layout.")
-        if (identity is None or not package.pdf.startswith(b"%PDF-")
-                or len(package.pdf) > MAX_INLINE_FINAL_PDF_BYTES):
+        view = package.pdf if identity is not None and package.pdf.startswith(b"%PDF-") else None
+        if view is not None and len(view) > MAX_INLINE_FINAL_PDF_BYTES:
+            view = _smaller_final_pdf_view(package.pdf, prefix)
+        if view is None:
             st.info("In-app PDF preview unavailable. Download PDF remains available.")
             return
         from app.reference_preview import render_reference
         render_reference(key="finished_report_pdf",
                          owner_scope=_final_pdf_scope(prefix, session_scope),
-                         title="Finished report PDF", raw=package.pdf,
+                         title="Finished report PDF", raw=view,
                          filename=package.pdf_name or "report.pdf",
                          focus_on_open=True)

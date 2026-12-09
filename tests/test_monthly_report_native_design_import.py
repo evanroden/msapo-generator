@@ -88,8 +88,7 @@ def test_empty_unstyled_proposal_frames_do_not_block_native_tables(tmp_path, cou
     # monthly work and starts fresh, so it does not populate either.
     assert plan["approved"], plan["questions"]
     mapped, _ = build_starting_import(source, info, (plan,))
-    # Proposals now carry from the starting report; the point here is that empty frames never block.
-    assert mapped is not None
+    assert not any(b.key == "proposals" for b in mapped.blocks)
     if count:
         assert any(i.kind == "native_layout" and i.note == "Empty unstyled native text frames" for i in info.items)
     assert source.read_bytes() == original
@@ -125,8 +124,7 @@ def test_empty_or_textual_appearance_is_not_proof_of_harmless_native_art(tmp_pat
     assert all(identity in plan.get("monthly_not_carried", ()) for identity in unsupported) or not plan["approved"]
     if plan["approved"]:
         mapped, _ = build_starting_import(source, info, (plan,))
-        # Proposal tables carry now; the unread drawing itself never does.
-        assert mapped is not None
+        assert not any(b.key == "proposals" for b in mapped.blocks)
         assert not any("confidential figure" in b.text for b in mapped.blocks)
 
 
@@ -317,8 +315,7 @@ def test_recognized_native_report_can_continue_through_real_starting_ui(monkeypa
     # Monthly issues/proposal content starts fresh; the recognized native
     # report still continues and saves with its standing design.
     assert not any("coupling inspection" in b.text for b in saved.blocks)
-    # Pending & Declined Proposals now carry forward from the starting report.
-    assert any(t.rows == (("Repair coupling", "Pending"),) for b in saved.blocks for t in b.extra_tables)
+    assert not any(t.rows == (("Repair coupling", "Pending"),) for b in saved.blocks for t in b.extra_tables)
     assert source.read_bytes() == original
 
 

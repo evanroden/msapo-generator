@@ -161,7 +161,7 @@ def test_priced_source_picture_stays_out_of_declined_proposal_output(tmp_path, m
     assert picture.id in plans["proposals"]["monthly_not_carried"]
     assert picture.id not in plans["proposals"]["selected"]
     mapped, _ = build_starting_import(priced_path, inspection, plans.values())
-    assert not any("$" in str(c) for b in mapped.blocks if b.key == "proposals" for tb in b.extra_tables for r in tb.rows for c in r)  # carried, price column stripped
+    assert not any(b.key == "proposals" for b in mapped.blocks)
     # The September draft carries the reviewed proposal table as monthly
     # work (price column stripped, picture left out), as the monthly
     # editors would hold it.

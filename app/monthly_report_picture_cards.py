@@ -151,7 +151,7 @@ def review_pictures(images, section, path, prefix, scope, field, old, plan, bloc
     PENDING = "pending_review"
     from app.monthly_report_model import known_sections
     from app.monthly_report_sections import default_slot
-    from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS, MONTHLY_PICTURE_BLOCKS
+    from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS
     from app.monthly_report_visual_preservation import VISUAL_SLOTS
     known_blocks = {b.key for s in known_sections() for b in s.blocks}
 
@@ -164,7 +164,7 @@ def review_pictures(images, section, path, prefix, scope, field, old, plan, bloc
             resolved = VISUAL_SLOTS.get(section) or default_slot(section)
         else:
             return False
-        return resolved in MONTHLY_PICTURE_BLOCKS
+        return resolved in MONTHLY_CARRYOVER_BLOCKS
 
     # A full-page picture slot (org chart, each workflow, contact matrix)
     # holds one picture; two choices there would print on the same page.

@@ -580,9 +580,6 @@ def _capture_followup_controls(draft, prefix, category, options):
     return replace(draft, follow_ups=tuple(result))
 
 
-CHANGED_SOURCE_ROW = "changed-source-row"
-
-
 def seed_followups(draft):
     from app.monthly_report_issues import canonical_issues
     from app.monthly_report_page_reference import page_identity
@@ -603,9 +600,7 @@ def seed_followups(draft):
             # Rollover never re-includes a deliberate omission. An unsupported
             # resolution must remain visible, with its evidence gate intact.
             included=(item.included if item.category != "issue" or item.status != "resolved" else True),
-            # A left-out proposal needs a fresh decision if it is re-included.
-            reviewed_fingerprint=(CHANGED_SOURCE_ROW if item.category == "proposal" and not item.included else ""),
-            update_period=_carried_update_period(item, draft.period)
+            reviewed_fingerprint="", update_period=_carried_update_period(item, draft.period)
         )
         for item in draft.follow_ups
         if (item.category == "issue" and item.text.strip()
@@ -739,8 +734,6 @@ def seed_followups(draft):
                 saved_item,
                 text=_refresh_proposal_text(saved_item.text, text),
                 references=references,
-                # Never equals a confirmation: a re-import changed this row.
-                reviewed_fingerprint=CHANGED_SOURCE_ROW,
             )
     for key, category, text, status, _, references in candidates:
         if key in keys or key in matched:
@@ -807,13 +800,7 @@ def problem_details(item, draft):
         messages.append(FollowupProblem("sources",
             "A follow-up source changed or is missing. Review its current page again."
         ))
-    # A proposal rolled forward from an earlier month carries silently. Only a
-    # row a re-import changed (CHANGED_SOURCE_ROW) or an edited one still asks.
-    carried_silently = (item.carried_from not in ("", draft.period.key)
-                        and item.reviewed_fingerprint == ""
-                        and item.included and item.status != "not_confirmed")
-    if (item.category == "proposal" and not carried_silently
-            and item.reviewed_fingerprint != confirmation(item, draft.period)):
+    if item.category == "proposal" and item.reviewed_fingerprint != confirmation(item, draft.period):
         messages.append(FollowupProblem("decision",
             "Confirm this proposal's decision and whether it belongs in this report."
         ))

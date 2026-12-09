@@ -23,35 +23,8 @@ PERIOD_REVIEW_BLOCKS = frozenset({"utility_analysis", "mbcx_status", "equipment_
 # subcontractor and chemical reports, quotes and measurement/MBCx data belong
 # to the starting report's month and start fresh, even if selected. Standing
 # (Type 2/3) blocks keep their defaults.
-# Pending & Declined Proposals and Accounts Receivable now carry forward from the starting
-# report like other standing sections; managers trim them with the section's Clear buttons.
-STANDING_CARRY_IMPORT = frozenset({"proposals", "accounts_receivable", "accounts_receivable_notes"})
-MONTHLY_CARRYOVER_BLOCKS = (MONTHLY_BLOCKS | PERIOD_REVIEW_BLOCKS) - STANDING_CARRY_IMPORT
-# Pictures, drawings and priced content in those sections are still never carried and never
-# asked about (priced artwork must not enter): the old, wider "monthly" set applies to them.
-MONTHLY_PICTURE_BLOCKS = MONTHLY_BLOCKS | PERIOD_REVIEW_BLOCKS | {"proposals"}
+MONTHLY_CARRYOVER_BLOCKS = MONTHLY_BLOCKS | PERIOD_REVIEW_BLOCKS | {"proposals"}
 DECISIONS = ("Needs review", "Keep in report", "Save for reference", "Exclude from this draft")
-
-
-# Carried forward unchanged from the previous report, silently. Managers trim them with
-# "Clear prior months" / "Clear all data" in the section.
-STANDING_CARRY_BLOCKS = frozenset({"accounts_receivable", "accounts_receivable_notes"})
-
-
-def _carry_standing_receivable(block: ResolvedBlock, draft: ReportDraft) -> ResolvedBlock:
-    """Keep last month's receivable status rows, minus the source receipt tie.
-
-    The reviewed-source receipt binds a table to one month's upload (see
-    check_review_binding), so it cannot follow rows into a new month. Dropping the
-    tie leaves ordinary status rows; the pricing and client-page checks still apply.
-    """
-    from app.monthly_report_receivable_intake import _RECEIPT_LINK
-    source_ids = tuple(source.id for source in draft.sources)
-    references = tuple(r for r in block.references if not r.startswith(_RECEIPT_LINK)
-                       and not any(r == sid or r.startswith(sid + ":") for sid in source_ids))
-    if references == block.references:
-        return block
-    return replace(block, references=references, reviewed_fingerprint="", client_reviewed_fingerprint="")
 
 
 class WorkOrderRolloverError(ValueError):
@@ -536,6 +509,17 @@ def _carry_period_content(block: ResolvedBlock, period: ReportPeriod) -> Resolve
                    reviewed_fingerprint="", client_reviewed_fingerprint=""))
 
 
+def start_report_month(draft: ReportDraft, period: ReportPeriod, *, profile=None) -> ReportDraft:
+    """Seed a live submission. Raw historical rollover remains available for saved-data replay."""
+    if isinstance(period, ReportPeriod) and draft.period != period:
+        # A prior utility narrative, its charts and its report-only references
+        # belong to the saved month. Reset before resolving retained sources.
+        draft = replace(draft, blocks=tuple(
+            ResolvedBlock(block.key, "Omit" if block.source == "Omit" else "This month")
+            if block.key == "utility_analysis" else block for block in draft.blocks))
+    return new_month_draft(draft, period, profile=profile, fresh_proposals=True)
+
+
 def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, fresh_proposals: bool = False) -> ReportDraft:
     """Carry a month forward only for the *same* saved contract and site set.
 
@@ -595,9 +579,7 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
                                   if b.key == "equipment_issues" else
                                   b.references if b.key in carried_keys and b.asset_hashes and not (fresh_proposals and b.key == "proposals") else ()),
                       extra_tables=tuple(cleared(t) for t in b.extra_tables))), draft.period)
-        if (b.key in MONTHLY_BLOCKS and b.key not in STANDING_CARRY_BLOCKS) or b.key in carried_keys
-        else _carry_standing_receivable(b, draft) if b.key in STANDING_CARRY_BLOCKS
-        else _carry_period_content(b, draft.period) for b in draft.blocks)
+        if b.key in MONTHLY_BLOCKS or b.key in carried_keys else _carry_period_content(b, draft.period) for b in draft.blocks)
     # Keep evidence backing carried content at its original date and hash;
     # removing all sources would strand reviewed wording and attached charts.
     references = {r for b in blocks for r in (*b.references, *(t.reference for t in b.extra_tables),

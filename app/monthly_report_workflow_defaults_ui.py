@@ -12,6 +12,32 @@ def _queue(key, request):
     st.session_state[key] = request
 
 
+def _save_reasons(draft, block):
+    """Name every unmet contract-default precondition; empty means saveable."""
+    reasons = []
+    if draft.synthetic:
+        reasons.append("Demonstration reports cannot save contract defaults. Save from a real contract report.")
+    checked = workflows.refresh_asset_source_context(block, draft.sources)
+    if not workflows._eligible(checked):
+        named = len(reasons)
+        if checked.source == "Omit":
+            reasons.append("Include this procedure in the report before saving it as the contract default.")
+        elif checked.ai_written or checked.ai_paragraphs:
+            reasons.append("AI-written procedure content cannot be saved as a contract default.")
+        elif not checked.asset_hashes:
+            reasons.append("Upload the procedure pictures above first.")
+        else:
+            from app.monthly_report_asset_review import pending_asset_indexes
+            pending = pending_asset_indexes(checked)
+            if pending:
+                reasons.append(f"Review every procedure picture first ({len(pending)} still need review).")
+        if len(reasons) == named:
+            reasons.append("Review this procedure before saving it as the contract default.")
+    elif not workflows.source_pages_allowed(block, draft.sources, draft.profile):
+        reasons.append("Some procedure pages come from sources that are not approved for this report's sites. Review the source pages first.")
+    return reasons
+
+
 def render_contract_procedure(draft, block, assets, prefix):
     """Return (report block, explicit inclusion); passive rendering never saves."""
     from app.monthly_report_guided import _rich_text_scope
@@ -70,13 +96,14 @@ def render_contract_procedure(draft, block, assets, prefix):
         st.button("Use contract default in this report", key=root + "_use_" + identity,
                   help="Replace only this procedure's pictures. Keep report notes, contacts and other sections.",
                   on_click=_queue, args=(request_key, dict(receipt, action="use")))
+    reasons = _save_reasons(draft, block)
     st.button("Replace contract default" if item else "Save as contract default",
               key=root + "_save_" + identity,
-              disabled=draft.synthetic or not workflows._eligible(
-                  workflows.refresh_asset_source_context(block, draft.sources))
-                  or not workflows.source_pages_allowed(block, draft.sources, draft.profile),
+              disabled=bool(reasons),
               help="Publish these reviewed procedure pictures only for this contract. Existing reports stay pinned.",
               on_click=_queue, args=(request_key, dict(receipt, action="save")))
+    for reason in reasons:
+        st.caption(reason)
     if not item and not draft.synthetic:
         try:
             legacy = workflows.legacy_candidate(draft.profile.contract, block.key)

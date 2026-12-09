@@ -1,137 +1,153 @@
-"""One-tap "Clear prior months" / "Clear all data" for carried-forward sections.
+"""Explicit, report-local clear and undo for proposal, AR and capital sections."""
 
-Pending & Declined Proposals, Accounts Receivable and the capital lists now carry
-forward silently. These two actions let a manager trim them without hunting row by
-row. Both are undoable: the pre-clear state is kept for the session and one tap
-restores it. Proposals use the existing left-out mark (so a re-import cannot bring
-them back); table rows are removed from the block.
-"""
 from __future__ import annotations
 
-import re
+import calendar
 from dataclasses import replace
+from datetime import date
+import re
 
-MONTHS = {name: i for i, names in enumerate(
-    (("january", "jan"), ("february", "feb"), ("march", "mar"), ("april", "apr"),
-     ("may",), ("june", "jun"), ("july", "jul"), ("august", "aug"),
-     ("september", "sep", "sept"), ("october", "oct"), ("november", "nov"),
-     ("december", "dec")), 1) for name in names}
-_NAME = "|".join(sorted(MONTHS, key=len, reverse=True))
-_WORD = re.compile(rf"\b({_NAME})\.?\s+(?:\d{{1,2}}(?:st|nd|rd|th)?,?\s+)?(\d{{4}})\b", re.I)
-_ISO = re.compile(r"\b(\d{4})-(\d{2})(?:-\d{2})?\b")
-_US = re.compile(r"\b(\d{1,2})/(?:\d{1,2}/)?(\d{4}|\d{2})\b")
 
-# Sections that carry forward and get the two buttons: section key -> block keys.
 CLEARABLE = {
     "proposals": ("proposals",),
     "accounts_receivable": ("accounts_receivable", "accounts_receivable_notes"),
     "capital": ("capital_renewal", "end_of_life"),
 }
 
-
-def month_mentions(text):
-    """Every (year, month) a piece of text names. Empty when it names none."""
-    found = []
-    for name, year in _WORD.findall(text or ""):
-        found.append((int(year), MONTHS[name.lower()]))
-    for year, month in _ISO.findall(text or ""):
-        if 1 <= int(month) <= 12:
-            found.append((int(year), int(month)))
-    for month, year in _US.findall(text or ""):
-        year = int(year) + 2000 if len(year) == 2 else int(year)
-        if 1 <= int(month) <= 12:
-            found.append((year, int(month)))
-    return found
+_MONTHS = {name.casefold(): n for n in range(1, 13)
+           for name in (calendar.month_name[n], calendar.month_abbr[n])}
+_MONTHS["sept"] = 9
+_NAMES = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_NAMED = re.compile(rf"\b({_NAMES})\b\.?(?:\s+(\d{{1,2}})(?:st|nd|rd|th)?\b,?)?(?:\s+(\d{{4}})\b)?", re.I)
+_NUMERIC = re.compile(r"(?<![\w/.-])\d{1,4}([/-])\d{1,4}(?:\1\d{1,4})?(?![\w/-]|\.\d)")
 
 
-def is_prior(text, period):
-    """True only when the text has dates and every one is before the report month."""
-    dates = month_mentions(text)
-    return bool(dates) and all(d < (period.year, period.month) for d in dates)
+def _dates(text):
+    """Yield every supported date; an ambiguous or invalid one protects the item."""
+    for match in _NAMED.finditer(text):
+        month, day, year = match.groups()
+        if not year:
+            yield None
+            continue
+        try:
+            yield date(int(year), _MONTHS[month.casefold()], int(day or 1))
+        except ValueError:
+            yield None
+    for match in _NUMERIC.finditer(text):
+        parts = match[0].split(match[1])
+        if len(parts[0]) == 4:
+            year, month, *days = parts
+            day = days[0] if days else 1
+        elif len(parts[-1]) == 4:
+            month, *days, year = parts
+            day = days[0] if days else 1
+        else:
+            yield None
+            continue
+        try:
+            yield date(int(year), int(month), int(day))
+        except ValueError:
+            yield None
 
 
-def _row_prior(row, period):
-    return is_prior(" ".join(row), period)
+def _prior(text, period, *, carried_from=""):
+    dates = tuple(_dates(text))
+    if dates:
+        return all(stamp is not None and stamp < period.start for stamp in dates)
+    if re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", carried_from):
+        return carried_from < period.key
+    return False
 
 
-def clear_block(block, period, mode):
-    """Return the block with prior-dated (or all) content removed."""
-    everything = mode == "all"
-    keep = lambda row: not everything and not _row_prior(row, period)
-    rows = tuple(row for row in block.rows if keep(row))
-    extra = tuple(replace(t, rows=tuple(r for r in t.rows if keep(r))) for t in block.extra_tables)
-    text = block.text
-    if everything:
-        text = ""
-    elif text:
-        paragraphs = re.split(r"(\n\s*\n)", text)
-        text = "".join("" if (i % 2 == 0 and is_prior(p, period)) else p
-                       for i, p in enumerate(paragraphs)).strip()
-    if (rows, extra, text) == (block.rows, block.extra_tables, block.text) and not (everything and (block.asset_hashes or block.ai_paragraphs)):
+def _clear_block(block, period, mode):
+    if block.source == "Omit":
         return block
-    cleared = replace(block, rows=rows, extra_tables=extra, text=text,
-                      reviewed_fingerprint="", client_reviewed_fingerprint="")
-    if everything:
-        cleared = replace(cleared, asset_hashes=(), asset_captions=(), asset_instances=(),
-                          asset_provenance=(), ai_paragraphs=(), ai_written=False,
-                          references=tuple(r for r in block.references if r.startswith(("report-period:", "report-origin:"))))
-    elif not rows and not any(t.rows for t in extra) and not text:
-        cleared = replace(cleared, references=tuple(r for r in block.references if r.startswith(("report-period:", "report-origin:"))))
-    return cleared
+    # The status table and its receipt are inseparable. Omit the complete
+    # reviewed derivative, leaving the source and all evidence available.
+    bound_ar = block.key == "accounts_receivable" and any(
+        ref.startswith("receivable:v1:") for ref in block.references)
+    if bound_ar:
+        return replace(block, source="Omit") if mode == "all" else block
+    # A standing recommendation's target or recorded status month is not the
+    # month of the recommendation. Keep the pinned item and all child rows.
+    pinned_capital = block.key == "capital_renewal" and (
+        any(ref.startswith("capital-master:") for ref in block.references)
+        or any(table.columns == ("Facility", "Capital ID", "Field", "Value") for table in block.extra_tables))
+    if mode == "prior" and pinned_capital:
+        return block
+    if mode == "all":
+        if not (block.text or block.rows or any(t.rows for t in block.extra_tables)
+                or block.asset_hashes or block.ai_paragraphs):
+            return block
+        return replace(block, rows=(), text="", extra_tables=tuple(replace(t, rows=()) for t in block.extra_tables),
+                       asset_hashes=(),
+                       asset_captions=(), asset_instances=(), asset_provenance=(),
+                       client_asset_reviews=(), client_asset_deferrals=(), ai_paragraphs=(),
+                       ai_written=False, ai_evidence_fingerprint="",
+                       reviewed_fingerprint="", client_reviewed_fingerprint="")
+
+    def keep(rows):
+        return tuple(row for row in rows if not _prior(" ".join(row), period))
+
+    rows = keep(block.rows)
+    tables = tuple(replace(table, rows=keep(table.rows)) for table in block.extra_tables)
+    # Preserve the exact bytes of every retained line, including CRLF.
+    text = "".join(line for line in block.text.splitlines(keepends=True) if not _prior(line, period))
+    if (rows, tables, text) == (block.rows, block.extra_tables, block.text):
+        return block
+    return replace(block, rows=rows, extra_tables=tables, text=text,
+                   reviewed_fingerprint="", client_reviewed_fingerprint="")
 
 
-def clear_followups(follow_ups, period, mode):
-    """Leave proposals out (the durable mark) rather than deleting them."""
-    result = []
-    for item in follow_ups:
-        if item.category == "proposal" and item.included and (
-                mode == "all" or _prior_item(item, period)):
-            item = replace(item, included=False, reviewed_fingerprint="")
-        result.append(item)
-    return tuple(result)
-
-
-def _prior_item(item, period):
-    if is_prior(item.text + " " + item.update, period):
-        return True
-    try:
-        year, month = (int(v) for v in item.carried_from.split("-"))
-    except (ValueError, AttributeError):
-        return False
-    return (year, month) < (period.year, period.month)
-
-
-def clear_section(draft, blocks, section_key, mode):
-    """Apply a clear to the section's blocks and proposals. Pure; returns (draft, blocks)."""
+def clear_section(draft, blocks, section, mode):
+    if mode not in {"all", "prior"}:
+        raise ValueError("Choose a supported clear action.")
     blocks = dict(blocks)
-    for key in CLEARABLE[section_key]:
+    for key in CLEARABLE[section]:
         if key in blocks:
-            blocks[key] = clear_block(blocks[key], draft.period, mode)
-    if section_key == "proposals":
-        draft = replace(draft, follow_ups=clear_followups(draft.follow_ups, draft.period, mode))
+            blocks[key] = _clear_block(blocks[key], draft.period, mode)
+    if section == "proposals":
+        follow_ups = tuple(
+            replace(item, included=False, reviewed_fingerprint="")
+            if item.category == "proposal" and item.included and (
+                mode == "all" or _prior(item.text + "\n" + item.update, draft.period, carried_from=item.carried_from))
+            else item for item in draft.follow_ups)
+        draft = replace(draft, follow_ups=follow_ups)
     return draft, blocks
 
 
-def render_clear_buttons(draft, blocks, section_key, prefix):
-    """Two buttons and an undo. Returns (draft, blocks), changed only on a tap."""
+def _section_state(draft, blocks, section):
+    owned = {key: blocks[key] for key in CLEARABLE[section] if key in blocks}
+    proposals = tuple(i for i in draft.follow_ups if i.category == "proposal") if section == "proposals" else ()
+    return owned, proposals
+
+
+def render_clear_buttons(draft, blocks, section, prefix, scope):
+    """Called after section inputs are captured and before the report commit."""
     import streamlit as st
-    if section_key not in CLEARABLE:
-        return draft, blocks
-    key = prefix + "_clear_" + section_key
-    undo_key = key + "_undo"
-    left, right, third = st.columns(3)
-    for column, label, mode in ((left, "Clear prior months", "prior"), (right, "Clear all data", "all")):
+
+    key = f"{prefix}_clear_{scope}_{section}"
+    undo = key + "_undo"
+    before = _section_state(draft, blocks, section)
+    saved = st.session_state.get(undo)
+    if saved and saved[1] != before:
+        st.session_state.pop(undo)
+        saved = None
+    left, middle, right = st.columns(3)
+    for column, label, mode in ((left, "Clear prior months", "prior"), (middle, "Clear all data", "all")):
         if column.button(label, key=key + "_" + mode):
-            cleared_draft, cleared = clear_section(draft, blocks, section_key, mode)
-            if cleared_draft != draft or cleared != blocks:
-                st.session_state[undo_key] = (draft, dict(blocks), label)
-                draft, blocks = cleared_draft, cleared
+            draft, blocks = clear_section(draft, blocks, section, mode)
+            after = _section_state(draft, blocks, section)
+            if after != before:
+                st.session_state[undo] = before, after
             else:
-                st.caption("Nothing to clear.")
-    saved = st.session_state.get(undo_key)
-    if saved is not None:
-        st.caption("Cleared with “" + saved[2] + "”.")
-        if third.button("Undo clear", key=key + "_undo_button"):
-            draft, blocks = saved[0], saved[1]
-            st.session_state.pop(undo_key, None)
+                st.caption("No matching report content to clear.")
+            return draft, blocks
+    if saved and right.button("Undo clear", key=undo + "_button"):
+        (original_blocks, proposals), _ = st.session_state.pop(undo)
+        if proposals:
+            previous = iter(proposals)
+            draft = replace(draft, follow_ups=tuple(next(previous) if i.category == "proposal" else i
+                                                     for i in draft.follow_ups))
+        return draft, {**blocks, **original_blocks}
     return draft, blocks

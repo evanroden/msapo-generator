@@ -8,7 +8,7 @@ from app.monthly_report_followup_navigation import followup_target, resolve_foll
 
 
 def fixture(category='issue'):
-    items = tuple(ReportFollowUp(f'{category}-{n}', category, f'Inspect item {n}', '' if category == 'proposal' else '2026-09',
+    items = tuple(ReportFollowUp(f'{category}-{n}', category, f'Inspect item {n}', '2026-09',
         status='pending' if category == 'proposal' else 'ongoing') for n in range(30))
     items = (*items[:-1], replace(items[-1], text=''))
     return ReportDraft(synthetic_profiles()[0], ReportPeriod(2026, 10), 'Synthetic Editor',

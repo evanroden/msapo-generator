@@ -98,3 +98,35 @@ def test_explicit_false_break_override_is_preserved_against_inherited_true(tmp_p
     overrides = [p for p in output.paragraphs if p.style.style_id == style.style_id]
     assert len(overrides) == 1
     assert overrides[0].paragraph_format.page_break_before is False
+
+
+def test_cleared_tail_changes_only_its_break(tmp_path):
+    """#1136: the positive case keeps roster cells, section/header ownership
+    and every other body element; only the obsolete break goes."""
+    from lxml import etree
+    from test_monthly_native_roster_contact_pagination import COLUMNS, ROWS
+
+    (tmp_path / 'cleared').mkdir()
+    (tmp_path / 'control').mkdir()
+    path, draft = setup(tmp_path / 'cleared')
+    doc = Document(BytesIO(build_native_docx(draft, path, section_key='subcontractors')))
+    control_path, control_draft = setup(tmp_path / 'control', picture=False)
+    control = Document(BytesIO(build_native_docx(control_draft, control_path,
+                                                 section_key='subcontractors')))
+    cells = [tuple(cell.text for cell in row.cells) for table in doc.tables for row in table.rows]
+    assert cells == [tuple(COLUMNS), *map(tuple, ROWS)]
+    assert ([s.header.is_linked_to_previous for s in doc.sections]
+            == [s.header.is_linked_to_previous for s in control.sections])
+    assert [len(s.header.paragraphs) for s in doc.sections] == [
+        len(s.header.paragraphs) for s in control.sections]
+    for node in control._element.xpath('//w:pPr/w:pageBreakBefore'):
+        node.getparent().remove(node)
+    assert not doc._element.xpath('//w:drawing')
+    # The cleared picture leaves only an empty run behind; it renders nothing.
+    for run in doc._element.xpath('//w:body//w:r[not(*)]'):
+        run.getparent().remove(run)
+
+    def body(document):
+        return [etree.tostring(child, method='c14n') for child in document.element.body]
+
+    assert body(doc) == body(control)

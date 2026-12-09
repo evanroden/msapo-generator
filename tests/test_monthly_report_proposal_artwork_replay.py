@@ -109,7 +109,7 @@ def test_reviewed_proposal_replay_excludes_priced_artwork_from_every_pdf_page(
     assert picture.id in plans["proposals"]["monthly_not_carried"]
     assert picture.id not in plans["proposals"]["selected"]
     mapped, _ = build_starting_import(path, inspection, plans.values())
-    assert not any("$" in str(c) for b in mapped.blocks if b.key == "proposals" for tb in b.extra_tables for r in tb.rows for c in r)  # carried, price column stripped
+    assert not any(b.key == "proposals" for b in mapped.blocks)
     # The September draft carries the reviewed proposal table as monthly
     # work (price column stripped, artwork left out).
     from app.monthly_report_import import MappedImport
