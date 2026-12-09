@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import os
 import re
 from dataclasses import dataclass
 from decimal import Decimal
@@ -1813,17 +1814,37 @@ def main() -> None:
     # failure was indistinguishable from "no cookie yet" -- which is how an
     # invalid height=0 silently disabled every device-scoped memory feature on
     # both workflows for the life of the deployment.
-    try:
-        browser_token = device_token(st.context.cookies)
-    except Exception:
-        browser_token = ""
+    azure_identity_required = os.environ.get("EPC_AZURE_SSO_MEMORY", "").strip() == "1"
+    if azure_identity_required:
+        from app.azure_user_identity import azure_user_scope
+        try:
+            browser_token = azure_user_scope(
+                st.context.headers, os.environ.get("EPC_AZURE_TENANT_ID", ""))
+        except Exception:
+            browser_token = ""
+        if not browser_token:
+            st.error("Your signed-in account could not be verified. Reload this page to reconnect.")
+            st.stop()
+        previous_scope = st.session_state.get("_azure_authenticated_scope")
+        if previous_scope and previous_scope != browser_token:
+            st.error("Your signed-in account changed. Open a new session to continue.")
+            st.stop()
+        st.session_state["_azure_authenticated_scope"] = browser_token
+    else:
+        try:
+            browser_token = device_token(st.context.cookies)
+        except Exception:
+            browser_token = ""
     try:
         browser_timezone = str(st.context.timezone or "").strip()
     except Exception:
         browser_timezone = ""
     # A returning browser also gets the script once per session, which only
     # renews its existing cookie's expiry (no reload).
-    render_cookie_script, reload_for_cookie = cookie_script_plan(browser_token, st.session_state)
+    render_cookie_script, reload_for_cookie = (
+        (False, False) if azure_identity_required
+        else cookie_script_plan(browser_token, st.session_state)
+    )
     if render_cookie_script:
         try:
             ensure_device_cookie(reload_parent=reload_for_cookie)
