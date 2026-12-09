@@ -169,7 +169,7 @@ def _guard_carried_capital_tables(existing: ReportDraft, incoming: ReportDraft) 
 
 def merge_starting_drafts(existing: ReportDraft | None, incoming: ReportDraft,
                           previous: ReportDraft | None = None, *, verified: bool = True,
-                          cover_choice_explicit: bool = False, project_contribution=None) -> ReportDraft:
+                          cover_choice_explicit: bool = False, project_contribution=None, project_previous=None) -> ReportDraft:
     """Three-way, report-scoped replay; unrelated sources use the normal merge.
 
     ``previous`` is the last acknowledged contribution from these exact bytes
@@ -297,7 +297,7 @@ def merge_starting_drafts(existing: ReportDraft | None, incoming: ReportDraft,
             continue
         same_source = (_content(block) == _content(old)
                        and incoming_specs.get(block.key) == previous_specs.get(block.key))
-        if same_source:
+        if same_source and (project_previous is None or project_previous(old) == project(block)):
             continue
         present = current.get(block.key)
         # Native output also consumes address_line. A footer block matching
@@ -310,7 +310,8 @@ def merge_starting_drafts(existing: ReportDraft | None, incoming: ReportDraft,
                      or same_replacement_page_spec(current_specs.get(block.key), incoming_specs.get(block.key)))
                 and address_compatible):
             continue
-        unchanged_report = (_content(present) == _content(project(old))
+        old_output = project_previous(old) if project_previous else project(old)
+        unchanged_report = (_content(present) == _content(old_output)
                             and current_specs.get(block.key) == previous_specs.get(block.key)
                             and address_compatible)
         if not verified or not unchanged_report:

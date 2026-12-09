@@ -1794,6 +1794,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             contract, profile.key, period, inspection.sha256))
         previous, verified = library.starting_contribution(
             contract, profile.key, period, inspection.sha256, source_view=source_view) if replay_existing else (None, False)
+        from app.monthly_report_period_roll import read_cover_period
+        previous, previous_source_period = read_cover_period(previous, inspection.sha256)
         from app.monthly_report_start_replay import (
             retain_automatic_divider_contributions, retain_automatic_logo_contributions,
         )
@@ -1820,7 +1822,7 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             # last acknowledged import. Appending the snapshot again
             # can resurrect its older text or duplicate edited tables.
             base = prior_import
-        return mapped, profile, draft, previous, verified, consumed_logo_slots, current, base
+        return mapped, profile, draft, previous, verified, consumed_logo_slots, current, base, previous_source_period
 
     from app.monthly_report_start_conflicts import (
         LABELS, image_conflicts, apply_replacements, single_image_merge_refusals, snapshot_guard,
@@ -1861,7 +1863,7 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
     if recovery_preflight:
         from app.monthly_report_render_jobs import RenderBusy
         try:
-            mapped, profile, incoming_draft, previous, verified, _, current, base = _prepare_merge()
+            mapped, profile, incoming_draft, previous, verified, _, current, base, _ = _prepare_merge()
             scope = _signature((base, incoming_draft, previous, verified, state.revision,
                                 current.revision if current else 0))
             scope_key = prefix + "_image_conflict_scope"
@@ -1964,7 +1966,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             if todo:
                 raise ValueError("Resolve the remaining starting-report messages before continuing. Your draft and upload are unchanged.")
             with st.spinner("Saving your report and its reusable design…"):
-                mapped, profile, draft, previous, verified, consumed_logo_slots, current, base = _prepare_merge()
+                (mapped, profile, draft, previous, verified, consumed_logo_slots,
+                 current, base, previous_source_period) = _prepare_merge()
                 source_draft = draft
                 if decisions:
                     base = apply_replacements(base, draft, previous, decisions, **_conflict_context(current))
@@ -1985,11 +1988,16 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                                                 if d is not None else None)
                     draft = _without_cover(draft)
                     previous = _without_cover(previous)
-                from app.monthly_report_period_roll import merge_period_checked_import
+                from app.monthly_report_period_roll import merge_period_checked_import, record_cover_period
+                from app.monthly_report_start_import import cover_report_periods
                 source_period = ReportPeriod(*analysis.source_period) if analysis.source_period else None
                 draft = merge_period_checked_import(
                     base, draft, previous, source_period=source_period, verified=verified,
-                    cover_choice_explicit=cover_explicit)
+                    cover_choice_explicit=cover_explicit, previous_source_period=previous_source_period,
+                    cover_periods=(tuple(ReportPeriod(*p) for p in cover_report_periods(inspection))
+                                   if selected_source_period is not None else ()))
+                acknowledged = record_cover_period(
+                    source_draft, inspection.sha256, source_period if selected_source_period is not None else None)
                 # Existing reviewed logos belong to the selected sites/contract.
                 # A starting report must not replace them with older artwork.
                 assets = dict((*working_assets, *mapped.assets))
@@ -2094,7 +2102,7 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     saved_setup = library.save_report_setup(
                         profile, draft, path, review, assets=tuple(assets.items()),
                         expected_revision=state.revision if state else 0, actor=actor, confirmed=True,
-                        snapshot_revision=current.revision if current else 0, source_draft=source_draft, source_view=source_view)
+                        snapshot_revision=current.revision if current else 0, source_draft=acknowledged, source_view=source_view)
                 with guard:
                     if feed_allowed:
                         # Only a durable accepted save may publish standing capacity.

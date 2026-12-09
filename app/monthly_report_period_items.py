@@ -60,11 +60,16 @@ def historical_allowed(text, period, *, imported=False, source_period=None):
         return False
     # Scan ALL dates, including current/future follow-ups that don't warn. A
     # mixed line must be split/edited, not collectively relabeled historical.
+    # A year in a quarter, deadline or other unparsed date can make a line
+    # mixed even when all fully recognized dates are earlier.
+    unaccounted_years = {m.span() for m in re.finditer(r"\b(?:19|20|21)\d{2}\b", text)
+                         if int(m[0]) >= period.year} if imported else set()
     found_date = False
     for numeric in _DATE_RE.finditer(text):
         found_date = True
         parts = numeric.groups()
         year, month, day = parts[:3] if parts[0] else (parts[5], parts[3], parts[4])
+        unaccounted_years.discard(numeric.span(1 if parts[0] else 6))
         try:
             observed = date(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day))
         except ValueError:
@@ -74,15 +79,17 @@ def historical_allowed(text, period, *, imported=False, source_period=None):
     for compact in _MONTH_YEAR_RE.finditer(text):
         found_date = True
         observed_month, observed_year = int(compact["month"]), int(compact["year"])
+        unaccounted_years.discard(compact.span("year"))
         if not 1 <= observed_month <= 12 or (observed_year, observed_month) >= (period.year, period.month):
             return False
     for named in _MONTH_RE.finditer(text):
         prefix = text[:named.start()]
+        unaccounted_years.discard(named.span(2))
         if named[1].casefold() in ("may", "march") and not re.search(r"\d", named[0]):
             # Preserve ordinary verbs. In imported prose a date introducer or
             # day number identifies genuine references such as "since May".
             date_context = re.search(
-                r"\b(?:in|since|during|by|until|for|and|or|\d{1,2}(?:st|nd|rd|th)?)\s+$", prefix, re.I)
+                r"\b(?:in|since|during|by|until|for|and|or|next|last|coming|following|previous|\d{1,2}(?:st|nd|rd|th)?)\s+$", prefix, re.I)
             if not imported or not date_context:
                 continue
         found_date = True
@@ -108,7 +115,7 @@ def historical_allowed(text, period, *, imported=False, source_period=None):
                 date(year, month, int(day[1]))
             except ValueError:
                 return False
-    return found_date
+    return found_date and not unaccounted_years
 
 
 def is_historical(block, text, period, sources=()):

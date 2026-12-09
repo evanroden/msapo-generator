@@ -239,3 +239,36 @@ def test_yearless_wording_needs_a_matching_source_month_and_date_context():
         text = f"Reporting period: {name}\nThe crew may march in formation.\nCompleted in {name}."
         updated = merge(None, draft(text), source=source)
         assert updated.blocks[0].text.splitlines() == ["Reporting period: November", "The crew may march in formation."]
+
+
+def test_ambiguous_source_replay_preserves_edit_and_refuses_missing_prior_choice():
+    import pytest
+    from app.monthly_report_period_roll import read_cover_period, record_cover_period
+
+    september = ReportPeriod(2026, 9)
+    incoming = draft("Report for October 2026.\nIndependent standing wording.")
+    source_sha = "a" * 64
+    receipt = record_cover_period(incoming, source_sha, september)
+    previous, selected = read_cover_period(receipt, source_sha)
+    assert previous == incoming and selected == september
+    with pytest.raises(ValueError, match="no longer matches"):
+        read_cover_period(receipt, "b" * 64)
+
+    first = merge(None, incoming, source=september)
+    corrected = dict(source_period=OCT, verified=True, cover_choice_explicit=False,
+                     cover_periods=(september, OCT))
+    with pytest.raises(ValueError, match="was not recorded"):
+        merge_period_checked_import(first, incoming, previous, **corrected)
+    edited = replace(first, blocks=(replace(first.blocks[0], text="Operator kept this."),))
+    with pytest.raises(ValueError, match="differs"):
+        merge_period_checked_import(edited, incoming, previous, previous_source_period=selected, **corrected)
+    assert edited.blocks[0].text == "Operator kept this."
+    # Missing legacy month provenance does not block unrelated, identical text.
+    unaffected = draft("Independent standing wording.")
+    assert merge_period_checked_import(unaffected, unaffected, unaffected, **corrected) == unaffected
+
+
+def test_mixed_quarter_deadlines_are_preserved_even_without_a_second_month_name():
+    for deadline in ("Q1 2027", "Q4 2026", "next May"):
+        line = f"Inspected October 2026; next check due {deadline}."
+        assert merge(None, draft(line)).blocks[0].text == line

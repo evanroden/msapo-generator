@@ -123,15 +123,66 @@ def auto_roll_period_references(draft: ReportDraft, source: ReportPeriod | None 
     return replace(draft, blocks=tuple(blocks)), RollSummary(rolled, dropped)
 
 
-def merge_period_checked_import(existing, incoming, previous, *, source_period, verified, cover_choice_explicit):
-    """Project incoming narrative only; keep the immutable replay receipt raw."""
+# A Starting contribution is already stored under a content hash, original
+# digest, selected sites and target month. Record an ambiguous cover choice
+# only on its immutable receipt; never add these references to output blocks.
+_COVER_CHOICE = "starting-cover-period:v1:"
+
+
+def record_cover_period(draft, source_sha, period):
+    if period is None:
+        return draft
+    blocks = list(draft.blocks)
+    for index, block in enumerate(blocks):
+        if block.key not in SKIP_KEYS and block.key != "cover_photo" and block.text and _manual(block):
+            receipt = f"{_COVER_CHOICE}{source_sha}:{draft.period.key}:{block.fingerprint}:{period.key}"
+            blocks[index] = replace(block, references=(*block.references, receipt))
+            return replace(draft, blocks=tuple(blocks))
+    return draft
+
+
+def read_cover_period(draft, source_sha):
+    if draft is None:
+        return None, None
+    for index, block in enumerate(draft.blocks):
+        for ref in block.references:
+            if not ref.startswith(_COVER_CHOICE):
+                continue
+            original = replace(block, references=tuple(r for r in block.references if r != ref))
+            prefix = f"{_COVER_CHOICE}{source_sha}:{draft.period.key}:{original.fingerprint}:"
+            if not ref.startswith(prefix) or not re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", ref[len(prefix):]):
+                raise ValueError("The saved source-month choice no longer matches this original contribution.")
+            period = ReportPeriod(*(int(part) for part in ref[len(prefix):].split("-")))
+            return replace(draft, blocks=(*draft.blocks[:index], original, *draft.blocks[index + 1:])), period
+    return draft, None
+
+
+def merge_period_checked_import(existing, incoming, previous, *, source_period, verified, cover_choice_explicit,
+                                previous_source_period=None, cover_periods=()):
+    """Project each source review using the cover choice that produced it."""
     from app.monthly_report_start_replay import merge_starting_drafts
 
-    def project(block, retained=None):
+    def project(block, retained=None, *, period=source_period):
         return drop_earlier_dated_items(
-            roll_block_labels(block, source_period, incoming.period), incoming.period,
-            incoming.sources, retained=retained, source_period=source_period)
+            roll_block_labels(block, period, incoming.period), incoming.period,
+            incoming.sources, retained=retained, source_period=period)
+
+    prior_projection = None
+    if previous is not None and cover_periods:
+        if previous_source_period is None:
+            # A legacy receipt cannot tell which of conflicting cover titles
+            # an operator selected. Refuse only if the choice changes a block.
+            for block in previous.blocks:
+                proposed = project(block)
+                if any(project(block, period=period) != proposed for period in cover_periods):
+                    raise ValueError("The earlier source-month choice was not recorded. Keep this report and "
+                                     "correct the affected wording in its editor. The import did not change the saved report.")
+        elif previous_source_period not in cover_periods:
+            raise ValueError("The saved source month does not match this original cover.")
+        elif previous_source_period != source_period:
+            def prior_projection(block):
+                return project(block, period=previous_source_period)
 
     return merge_starting_drafts(
         existing, incoming, previous, verified=verified, cover_choice_explicit=cover_choice_explicit,
-        project_contribution=project)
+        project_contribution=project, project_previous=prior_projection)

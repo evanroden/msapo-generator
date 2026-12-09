@@ -9,7 +9,6 @@ from streamlit.testing.v1 import AppTest
 
 from app import monthly_report_guided as guided
 from app import monthly_report_library as library
-from app import monthly_report_section_ui as section_ui
 from app import monthly_report_start_ui as start_ui
 from app import pdf_converter
 from app.monthly_report_import import inspect_docx
@@ -32,19 +31,38 @@ render_guided_workflow("17171717171717171717171717171717", "UTC", _field, _move)
 """
 
 
+def capital_report(tmp_path, cover, text, *, activity=()):
+    path = report_file(tmp_path, month=cover, activity=activity)
+    document = Document(path)
+    document.add_heading("9 Priority Capital Renewal List", 1)
+    for paragraph in (*text, "Keep the approved planning scope."):
+        document.add_paragraph(paragraph)
+    document.save(path)
+    return path
+
+
+def upload_start(app, path, raw):
+    uploader = next(w for w in app.file_uploader if w.label == "Starting report")
+    uploader.upload(path.name, raw, "application/vnd.openxmlformats-officedocument.wordprocessingml.document").run()
+
+
+def continue_review(app):
+    box = next((w for w in app.checkbox if w.label.startswith("This work belongs in")), None)
+    if box:
+        box.check().run()
+    submit = next(b for b in app.button if b.label == "Continue to this month’s updates")
+    assert not submit.disabled, [w.value for w in (*app.error, *app.info)]
+    submit.click().run()
+    assert not app.exception and not app.error, [e.value for e in app.error]
+
+
 @requires_libreoffice
 def test_october_activity_is_excluded_before_continue_and_reopened_word_pdf_are_current(monkeypatch, tmp_path):
     period = ReportPeriod(2026, 11)
     profile = synthetic_profiles()[0]
-    path = report_file(tmp_path, month="October 2026", activity=(FACT,))
-    document = Document(path)
     # Activity is discarded during selection. A second copy in accepted
     # standing text also exercises the period guard inside Continue.
-    document.add_heading("9 Priority Capital Renewal List", 1)
-    document.add_paragraph(HEADING)
-    document.add_paragraph(FACT)
-    document.add_paragraph("Keep the approved planning scope.")
-    document.save(path)
+    path = capital_report(tmp_path, "October 2026", (HEADING, FACT), activity=(FACT,))
     raw = path.read_bytes()
     inspection = inspect_docx(path)
     analysis = analyze_starting_report(inspection, profile, period)
@@ -61,26 +79,11 @@ def test_october_activity_is_excluded_before_continue_and_reopened_word_pdf_are_
     monkeypatch.setattr(guided, "operator_today", lambda tz: date(2026, 12, 8))
     monkeypatch.setattr(start_ui, "contract_choices", lambda: [profile.contract])
     monkeypatch.setattr(start_ui, "_site_options", lambda contract: profile.facilities)
-    uploader = section_ui.st.file_uploader
-    with monkeypatch.context() as upload:
-        def receive(label, *args, **kwargs):
-            if label != "Starting report":
-                return uploader(label, *args, **kwargs)
-            stream = BytesIO(raw)
-            stream.name, stream.size = path.name, len(raw)
-            return stream
-
-        upload.setattr(section_ui.st, "file_uploader", receive)
-        app = AppTest.from_string(WORKSPACE, default_timeout=60).run()
-        next(b for b in app.button if b.label == profile.contract).click().run()
-        next(w for w in app.text_input if w.label == "Your name").set_value("Synthetic Editor").run()
-        box = next((w for w in app.checkbox if w.label.startswith("This work belongs in")), None)
-        if box:
-            box.check().run()
-        submit = next(b for b in app.button if b.label == "Continue to this month’s updates")
-        assert not submit.disabled, [w.value for w in (*app.error, *app.info)]
-        submit.click().run()
-        assert not app.exception and not app.error, [e.value for e in app.error]
+    app = AppTest.from_string(WORKSPACE, default_timeout=60).run()
+    upload_start(app, path, raw)
+    next(b for b in app.button if b.label == profile.contract).click().run()
+    next(w for w in app.text_input if w.label == "Your name").set_value("Synthetic Editor").run()
+    continue_review(app)
     profile, = library.list_profiles(profile.contract)
     saved = library.load_imported_draft(profile.contract, profile.key)
     incoming, verified = library.starting_contribution(profile.contract, profile.key, period, sha256(raw).hexdigest())
@@ -124,3 +127,32 @@ def test_october_activity_is_excluded_before_continue_and_reopened_word_pdf_are_
         assert "Keep the approved planning scope." in text
         assert HEADING not in text and FACT not in text and FALSE_FACT not in text
     assert path.read_bytes() == raw == library.imported_original(profile.contract, profile.key).read_bytes()
+
+
+def test_rechoosing_ambiguous_cover_reprojects_the_same_source_heading(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    profile = synthetic_profiles()[0]
+    path = capital_report(tmp_path, "September 2026 / October 2026", (HEADING,))
+    raw = path.read_bytes()
+    # Each review runs in a fresh session with no previous widget values;
+    # Continue reads the actual last contribution from the saved source.
+    review = """
+from app import monthly_report_library as library
+from app.monthly_report_model import synthetic_profiles, ReportPeriod
+from app.monthly_report_section_ui import render_section_setup
+from app.monthly_report_ui import _field
+p = synthetic_profiles()[0]
+state = library.load_profile(p.contract, p.key) if library.list_profiles(p.contract) else None
+render_section_setup(p.contract, ReportPeriod(2026, 11), "Synthetic Editor", _field, identity=p, state=state)
+"""
+    for month, expected_headings in ((9, 0), (10, 1), (10, 1)):
+        app = AppTest.from_string(review, default_timeout=45).run()
+        upload_start(app, path, raw)
+        selector = next(w for w in app.selectbox if w.label == "Reporting month shown by the uploaded source cover")
+        selector.set_value((2026, month)).run()
+        continue_review(app)
+        saved = library.load_imported_draft(profile.contract, profile.key)
+        text = next(b.text for b in saved.blocks if b.key == "capital_renewal")
+        assert text.count(NEW_HEADING) == expected_headings
+        assert HEADING not in text and text.count("Keep the approved planning scope.") == 1
+        assert library.imported_original(profile.contract, profile.key).read_bytes() == raw
