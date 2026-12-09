@@ -363,6 +363,11 @@ jobs:
       SMARTSHEET_API_MODE: disabled
     steps:
       - uses: actions/checkout@v4
+      - name: Check out the current upload candidate
+        uses: actions/checkout@v4
+        with:
+          ref: 437d1ccfdd52171aad83839a6fab445315258554
+          path: candidate
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -375,7 +380,10 @@ jobs:
           python -m pip install playwright==1.58.0
           python -m playwright install --with-deps chromium
       - name: Build the app image for the synthetic service
-        run: docker build --tag msapo-primary-85mib .
+        run: |
+          test "$(git -C candidate rev-parse HEAD)" = 437d1ccfdd52171aad83839a6fab445315258554
+          cp scripts/qa_85_primary_guided_app.py candidate/scripts/qa_85_primary_guided_app.py
+          docker build --tag msapo-primary-85mib candidate
       - name: Create an invented report and mark disposable storage
         run: |
           mkdir -p test-artifacts/capped-primary/fixtures test-artifacts/capped-primary/data test-artifacts/capped-primary/receipt

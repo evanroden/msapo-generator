@@ -55,9 +55,9 @@ with sync_playwright() as p:
         mark('primary_report_analyzed')
         month=page.get_by_role('combobox',name='Reporting month',exact=True)
         print('MONTH BEFORE',month.input_value(),flush=True)
-        if month.input_value() != 'September':
+        if month.input_value() != 'September 2026':
             month.click()
-            page.get_by_role('option',name='September',exact=True).click()
+            page.get_by_role('option',name='September 2026',exact=True).click()
             idle(page)
         print('MONTH AFTER',month.input_value(),flush=True)
         expect(page.locator('body')).to_contain_text('Target month: September 2026',timeout=120000)
@@ -89,8 +89,8 @@ with sync_playwright() as p:
         idle(page)
         page.get_by_test_id('stExpander').locator('summary').filter(has_text='Shared report history').click()
         save=page.get_by_role('button',name='Save shared version',exact=True)
-        save.scroll_into_view_if_needed()
-        save.click()
+        expect(save).to_be_visible(timeout=90000)
+        save.click(timeout=90000)
         manual=b'Synthetic primary-picker activity survives reopening.'
         for _ in range(240):
             snapshots=(x for x in data_root.rglob('2026-09.json') if 'snapshots' in x.parts)
