@@ -172,7 +172,7 @@ jobs:
           apt-get install -y --no-install-recommends git ca-certificates python3.12 python3.12-venv
       - uses: actions/checkout@v4
         with:
-          ref: cafa48c64db9a73715ed3b17ac4a7e4aa01a15bf
+          ref: fe5ea7d5653bc73d54e8ccb6910e499f7eb543d7
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
@@ -201,8 +201,8 @@ jobs:
           export FONTCONFIG_FILE="$GITHUB_WORKSPACE/runtime/fonts.conf"
           export INDEPENDENT_OUTPUT="$GITHUB_WORKSPACE/test-artifacts/independent-synthetic"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
-          test "$(git rev-parse HEAD)" = cafa48c64db9a73715ed3b17ac4a7e4aa01a15bf
-          git update-ref refs/remotes/origin/main 1b8b7745a186a78e5ee4465915fc3783fa600ffe
+          test "$(git rev-parse HEAD)" = fe5ea7d5653bc73d54e8ccb6910e499f7eb543d7
+          git update-ref refs/remotes/origin/main 44bba231ff3b8099578a69e1aa3ecc85e9c0aad1
           python -c "from app import monthly_report_render_jobs as j; state, available = j._memory_status(); print('ACTUAL_CGROUP', state, available); assert state == 'finite' and available > 0"
           mkdir -p test-artifacts/contact-site-integration
           python -m pytest -q tests/test_ci_failure_annotations.py tests/test_docs_index.py
