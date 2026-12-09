@@ -82,15 +82,24 @@ def roll_block_labels(block, source: ReportPeriod, target: ReportPeriod):
 
 
 def drop_earlier_dated_items(block, period: ReportPeriod, sources=()):
-    from app.monthly_report_period_items import pending_items, resolve_item
+    from app.monthly_report_period_items import pending_items, resolve_item, restored_texts
     if block.key in SKIP_KEYS:
         return block
+    restored = restored_texts(block, period)
     for _ in range(len(block.text.splitlines()) + 1):
-        item = next((i for i in pending_items(block, period, sources) if i.historical_allowed), None)
+        item = next((i for i in pending_items(block, period, sources)
+                     if i.historical_allowed and i.text not in restored), None)
         if item is None:
             break
         block = resolve_item(block, period, item.index, "exclude",
                              expected_fingerprint=block.fingerprint, sources=sources)
+    # A "Historical context:" marker from an older version is never shown.
+    from app.monthly_report_period_items import HISTORICAL
+    if _manual(block) and HISTORICAL in block.text:
+        text = "".join(line.removeprefix(HISTORICAL) for line in block.text.splitlines(keepends=True))
+        if text != block.text:  # a phrase in the middle of a line is left alone
+            block = preserve_asset_reviews(block, replace(block, text=text, reviewed_fingerprint="",
+                                                          client_reviewed_fingerprint=""))
     return block
 
 
