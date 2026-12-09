@@ -303,7 +303,7 @@ def _site_index() -> list[tuple[str, str, str]]:
     # runs load_dotenv() and creates OUTPUT_DIR as import-time side effects, and
     # app/contracts.py is imported by pure registry tests that must trigger
     # neither. Keep this local even after verifying no cycle exists today.
-    from app.config import FACILITIES, FACILITY_SHORT_NAMES  # local import avoids a cycle
+    from app.config import FACILITIES, FACILITY_SHORT_NAMES, canonical_site_label  # local import avoids a cycle
 
     entries: list[tuple[str, str, str]] = []
     for contract in _data():
@@ -312,7 +312,7 @@ def _site_index() -> list[tuple[str, str, str]]:
             if s:
                 entries.append((s.lower(), contract, s))
     for key, fac in FACILITIES.items():
-        short = FACILITY_SHORT_NAMES.get(key)
+        short = canonical_site_label(FACILITY_SHORT_NAMES.get(key))
         # An RRH facility with no short name is skipped SILENTLY: it can never
         # be auto-routed and nothing warns about it. The two dicts are in sync
         # today; add a facility to FACILITIES alone and quotes for it simply

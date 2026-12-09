@@ -574,3 +574,17 @@ def test_rendered_document_only_native_grid_has_no_blank_page(tmp_path, count, r
                 assert len(images) == 1 and images[0]['bbox'][2]-images[0]['bbox'][0] > 5*72
             if retained: assert 'Retained activity narrative' in output[0].get_text()
     finally: pdf.unlink(missing_ok=True)
+
+
+def test_long_document_caption_shrinks_within_the_floor_and_hopeless_one_still_blocks():
+    from docx import Document
+    from docx.shared import Pt
+    from app.monthly_report_asset_layout import document_caption_size, style_document_caption
+    assert document_caption_size('Short caption') == 10
+    medium = 'Boiler plant service finding recorded on the source page. ' * 4
+    size = document_caption_size(medium)
+    assert size is not None and 8 <= size < 10
+    paragraph = Document().add_paragraph(medium)
+    style_document_caption(paragraph)
+    assert paragraph.runs[0].font.size == Pt(size)
+    assert document_caption_size('Very long synthetic source finding. ' * 80) is None

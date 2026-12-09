@@ -5,9 +5,9 @@ captions. The saved report is not edited: preflight and the generated document s
 the cleaned text, so the check never fires and the output never carries the problem.
 
 * Unsupported control characters (the ones the Word writer cannot store) are removed.
-* A line that is plainly an unfilled template instruction is removed. Only phrases
-  that cannot be real report wording are covered; generic ones ("should include",
-  "Lunch/Learn") stay as blocking checks because deleting them could lose content.
+* A line that is plainly an unfilled template instruction is removed. Only complete
+  known template lines are covered; ambiguous wording stays available to the
+  existing preflight rather than being deleted.
 """
 from __future__ import annotations
 
@@ -15,21 +15,31 @@ import re
 from dataclasses import dataclass, replace
 
 INVALID_CHARS = re.compile(r"[\x00-\x08\x0e-\x1b\x1f\ud800-\udfff\ufffe\uffff]")
-TEMPLATE_LINE_PHRASES = ("Example:", "Author: Name", "Insert image", "Month Year", "X Hours", "CM/PM Pics", "Team Pics")
-_TEMPLATE = re.compile(
-    "|".join(r"(?<!\w)" + r"\s+".join(re.escape(w) for w in p.split()) + r"(?!\w)" for p in TEMPLATE_LINE_PHRASES),
-    re.IGNORECASE)
+# These controls were already treated as paragraph boundaries in prose by
+# splitlines(). Normalize them for cells/captions too, where Word XML rejects
+# the raw control but a newline retains the original separation.
+_XML_LINE_SEPARATORS = re.compile(r"[\x0b\x0c\x1c-\x1e]")
+TEMPLATE_LINE_PHRASES = (
+    "Example:", "Author: Name", "Insert image", "Insert image here",
+    "Month Year", "Month Year summary", "X Hours", "CM/PM Pics", "Team Pics",
+)
+_TEMPLATE_LINES = frozenset(p.casefold() for p in TEMPLATE_LINE_PHRASES)
 
 
 def clean_characters(text: str) -> str:
-    return INVALID_CHARS.sub("", text) if text else text
+    if not text:
+        return text
+    return _XML_LINE_SEPARATORS.sub("\n", INVALID_CHARS.sub("", text))
 
 
 def clean_template_lines(text: str) -> str:
-    if not text or not _TEMPLATE.search(text):
+    if not text:
         return text
-    kept = [line for line in text.splitlines(keepends=True) if not _TEMPLATE.search(line)]
-    return "".join(kept)
+    # Remove only complete, known template lines, never a substring of a
+    # sentence, equipment identifier, example, caption or financial claim.
+    # Ambiguous text remains available for the existing preflight decision.
+    return "".join(line for line in text.splitlines(keepends=True)
+                   if " ".join(line.split()).casefold() not in _TEMPLATE_LINES)
 
 
 def _text(value: str) -> str:

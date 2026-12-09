@@ -268,8 +268,7 @@ def exercise(engine, name, record):
         expect(site).to_be_visible()
         capture("fresh-site-selection", started=False)
         site.locator("xpath=ancestor::label[1]").click()
-        select(page, "Reporting month", "September")
-        select(page, "Reporting year", "2026")
+        select(page, "Reporting month", "September 2026")
         # No choice click when the ENFRA template is the only option.
         expect(page.get_by_role("button", name="Use ENFRA template", exact=True)).to_have_count(0)
         actor = page.get_by_role("textbox", name="Your name", exact=True)
