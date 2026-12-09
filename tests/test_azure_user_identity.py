@@ -49,6 +49,15 @@ def test_multiple_header_variants_and_invalid_tenant_fail_closed():
     assert azure_user_scope({"x-ms-client-principal": "a" * 32769}, TENANT) == ""
 
 
+def test_streamlit_headers_do_not_hide_a_repeated_principal():
+    from streamlit.runtime.context import StreamlitHeaders
+    principal = headers()["X-MS-CLIENT-PRINCIPAL"]
+    assert azure_user_scope(StreamlitHeaders([("X-MS-CLIENT-PRINCIPAL", principal)]), TENANT)
+    repeated = StreamlitHeaders([("X-MS-CLIENT-PRINCIPAL", principal),
+                                 ("x-ms-client-principal", principal)])
+    assert azure_user_scope(repeated, TENANT) == ""
+
+
 def test_identity_scope_separates_existing_requester_memory(tmp_path, monkeypatch):
     from app import memory
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))

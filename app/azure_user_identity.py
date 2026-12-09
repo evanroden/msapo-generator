@@ -34,8 +34,17 @@ def azure_user_scope(headers: Mapping[str, str] | None, expected_tenant: str) ->
     tenant = _uuid(expected_tenant)
     if not tenant or not isinstance(headers, Mapping):
         return ""
-    matches = [v for k, v in headers.items()
-               if isinstance(k, str) and k.casefold() == "x-ms-client-principal"]
+    # StreamlitHeaders.items() hides repeated header values. Check its native
+    # get_all API when available so an ambiguous request is never accepted.
+    get_all = getattr(headers, "get_all", None)
+    if callable(get_all):
+        try:
+            matches = list(get_all("x-ms-client-principal"))
+        except (TypeError, ValueError, KeyError):
+            return ""
+    else:
+        matches = [v for k, v in headers.items()
+                   if isinstance(k, str) and k.casefold() == "x-ms-client-principal"]
     if len(matches) != 1 or not isinstance(matches[0], str) or len(matches[0]) > _MAX_HEADER:
         return ""
     try:
