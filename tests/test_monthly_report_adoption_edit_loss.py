@@ -143,7 +143,7 @@ def test_first_run_delivery_parks_instead_of_vanishing(monkeypatch, tmp_path):
     prefix = "report_guided_" + _signature((RRH_CONTRACT, PROFILE_KEY, PERIOD.key))
     epoch = "ad09e57e57012403"
     tab_b.session_state[prefix + "_rich_text_epoch"] = epoch
-    scope = _signature((prefix, epoch, ""))
+    scope = _signature((prefix, epoch, "", ""))
     editor_key = prefix + "_edit_activity_summary_text_" + _signature(scope)
     tab_b.session_state[editor_key] = "SECOND-3 wording."
     tab_b.run()
@@ -244,7 +244,7 @@ def test_first_mount_blank_hydration_parks_nothing(monkeypatch, tmp_path):
     prefix = "report_guided_" + _signature((RRH_CONTRACT, PROFILE_KEY, PERIOD.key))
     epoch = "ad09e57e57012403"
     tab_b.session_state[prefix + "_rich_text_epoch"] = epoch
-    scope = _signature((prefix, epoch, ""))
+    scope = _signature((prefix, epoch, "", ""))
     editor_key = prefix + "_edit_activity_summary_text_" + _signature(scope)
     marker = editor_key + "_explicitly_edited"
     # State on the redraw after a blank first mount: the widget is still
@@ -287,8 +287,10 @@ def test_acknowledged_noop_is_not_this_sessions_save(monkeypatch, tmp_path):
 
     # Simulate tab 2's unchanged autosave interrupted after installing
     # its pending request: the replay takes the no-op branch.
-    prefix = next(k[:-len("_draft")] for k in tab_b.session_state.filtered_state
-                  if k.startswith("report_guided_") and k.endswith("_draft"))
+    from app.monthly_report_model import ReportDraft
+    prefix = next(k[:-len("_draft")] for k, v in tab_b.session_state.filtered_state.items()
+                  if k.startswith("report_guided_") and k.endswith("_draft")
+                  and isinstance(v, ReportDraft))
     draft = tab_b.session_state[prefix + "_draft"]
     scope = (RRH_CONTRACT, PROFILE_KEY, PERIOD.key,
              tab_b.session_state.filtered_state.get(prefix + "_rich_text_epoch", ""), "")
@@ -302,3 +304,28 @@ def test_acknowledged_noop_is_not_this_sessions_save(monkeypatch, tmp_path):
     state, timestamp, _ = _status(tab_b)
     assert state == "recovered" and timestamp == tab_a_timestamp
     assert tab_b.session_state.filtered_state.get(prefix + "_own_save_revision") != journal.revision
+
+def test_whole_copy_replacement_retires_old_widget_keys(monkeypatch, tmp_path):
+    """Codex P1 on #1424: "Use the newer browser copy" must retire the
+    discarded draft's native widget keys, so a delayed event from its
+    browser tree cannot stamp stale wording with the adopted baseline."""
+    from test_monthly_report_browser_conflict_ui import _two_copies, _button
+    from test_monthly_report_active_recovery_ui import _value, TOKEN as BC_TOKEN
+    first, _, newer = _two_copies(monkeypatch, tmp_path)
+    old_key = _value(first, "Activity summary").key
+    _button(first, "Compare browser copies").click().run()
+    _button(first, "Use the newer browser copy").click().run()
+    assert not first.exception
+    assert _value(first, "Activity summary").value == "Synthetic newer recovery wording."
+    new_key = _value(first, "Activity summary").key
+    assert new_key != old_key, "whole-copy replacement must retire old widget keys"
+
+    # A delayed event from the discarded tree arrives under the old key:
+    # it must not apply, park as this session's edit, or reach the journal.
+    first.session_state[old_key] = "Synthetic wording still on the first page."
+    first.run()
+    assert not first.exception
+    assert _value(first, "Activity summary").value == "Synthetic newer recovery wording."
+    journal = active.load(BC_TOKEN, RRH_CONTRACT, PROFILE_KEY, PERIOD)
+    assert next(b.text for b in journal.draft.blocks
+                if b.key == "activity_summary") == "Synthetic newer recovery wording."

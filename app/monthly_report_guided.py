@@ -77,7 +77,14 @@ def _rich_text_scope(prefix):
     # The durable journal receives its first generation *after* widgets render,
     # and a successful export can rotate that journal while keeping this editor.
     # Its save generation is therefore not an editor incarnation.
-    return _signature((prefix, epoch, st.session_state.get("_monthly_qa_generation", "")))
+    # A deliberate whole-copy replacement rotates the widget incarnation
+    # below (see _use_newer): two tabs sharing the journal epoch would
+    # otherwise recreate editors under the discarded draft's native keys,
+    # letting a delayed event from the old browser tree stamp stale
+    # wording with the adopted baseline. Merge adoptions keep the
+    # incarnation so parked receipts stay bound to their editors.
+    return _signature((prefix, epoch, st.session_state.get("_monthly_qa_generation", ""),
+                       st.session_state.get(prefix + "_widget_incarnation", "")))
 
 
 def _rotate_rich_text_epoch(prefix):

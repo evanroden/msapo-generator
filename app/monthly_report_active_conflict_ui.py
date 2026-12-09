@@ -88,6 +88,12 @@ def _use_newer(prefix, newer, preserve_recovery=False):
             if key.startswith(prefix) and key.endswith("_explicitly_edited_recovery") \
                     and isinstance(value, dict) and isinstance(value.get("text"), str):
                 preserved[key] = value
+    # Merge adoptions keep the widget incarnation so preserved receipts
+    # stay bound to their editors; a deliberate whole-copy replacement
+    # rotates it below so the discarded draft's native widget keys retire
+    # with it and delayed events from its browser tree cannot stamp stale
+    # wording with the adopted baseline.
+    incarnation = st.session_state.get(prefix + "_widget_incarnation", "")
     for key in list(st.session_state):
         if key.startswith(prefix):
             del st.session_state[key]
@@ -106,6 +112,9 @@ def _use_newer(prefix, newer, preserve_recovery=False):
     # any stale delivered input on the redraw that follows.
     st.session_state[prefix + "_rich_text_epoch"] = active_work._editor_epoch(
         getattr(newer, "editor_epoch", ""))
+    from uuid import uuid4
+    st.session_state[prefix + "_widget_incarnation"] = (
+        incarnation if preserve_recovery else uuid4().hex)
     st.session_state[prefix + "_discard_input_suppress"] = True
     st.session_state[prefix + "_assets"] = dict(newer.assets)
     st.session_state[prefix + "_revision"] = newer.base_snapshot_revision
