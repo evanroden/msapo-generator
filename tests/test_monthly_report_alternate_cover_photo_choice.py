@@ -175,7 +175,7 @@ def test_first_photo_choice_survives_continue_reopen_and_next_month(monkeypatch,
     button = lambda: next(b for b in app.button if b.label == "Continue to this month’s updates")
     assert button().disabled
     assert any("Choose a cover photograph" in x.value for x in app.info)
-    next(b for b in app.button if b.label == "Choose picture 1").click().run()
+    next(b for b in app.button if b.label == "Use picture 1 as the cover photo").click().run()
     assert not app.exception
     assert not button().disabled
     draft = save_start(app)
@@ -258,7 +258,7 @@ def test_selected_alternate_photo_reaches_live_preview_and_generated_word_pdf(mo
     path, _ = source(tmp_path)
     original = path.read_bytes()
     app = setup_app(monkeypatch, tmp_path, path, alternate=True)
-    next(b for b in app.button if b.label == "Choose picture 1").click().run()
+    next(b for b in app.button if b.label == "Use picture 1 as the cover photo").click().run()
     draft = save_start(app)
     loader = lambda ref: library.read_asset(draft.profile.contract, draft.profile.key, ref)
     # The Generate action requires explicit picture review and completed
@@ -295,7 +295,7 @@ def test_pinned_starting_report_native_design_uses_exact_selected_photo(monkeypa
     path, photograph = source(tmp_path)
     original = path.read_bytes()
     app = setup_app(monkeypatch, tmp_path, path, alternate=True)
-    next(b for b in app.button if b.label == "Choose picture 1").click().run()
+    next(b for b in app.button if b.label == "Use picture 1 as the cover photo").click().run()
     draft = save_start(app)
     loader = lambda ref: library.read_asset(draft.profile.contract, draft.profile.key, ref)
     assert designs.source_for(draft.profile) is None
