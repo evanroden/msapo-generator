@@ -82,19 +82,30 @@ def roll_block_labels(block, source: ReportPeriod | None, target: ReportPeriod):
 
 
 def drop_earlier_dated_items(block, period: ReportPeriod, sources=(), *, retained=None, source_period=None):
-    from app.monthly_report_period_items import exclude_line, historical_allowed, is_historical
+    from app.monthly_report_period_items import exclude_line, historical_allowed, is_historical, restored_texts
 
     if block.key in SKIP_KEYS or not _manual(block):
         return block
+    # Exact wordings the person deliberately restored are never auto-removed.
+    restored = restored_texts(block, period)
     retained_lines = set(retained.text.splitlines()) if retained is not None else set()
     lines = block.text.splitlines()
     for index in reversed(range(len(lines))):
         line = lines[index]
+        if line in restored:
+            continue
         if (historical_allowed(line, period, imported=True, source_period=source_period)
                 and not is_historical(block, line, period, sources)):
             # A matching line already in the editor's draft belongs to the
             # editor. Removing its incoming duplicate must not suppress it.
             block = exclude_line(block, period, index, record=line not in retained_lines)
+    # A "Historical context:" marker from an older version is never shown.
+    from app.monthly_report_period_items import HISTORICAL
+    if HISTORICAL in block.text:
+        text = "".join(line.removeprefix(HISTORICAL) for line in block.text.splitlines(keepends=True))
+        if text != block.text:  # a phrase in the middle of a line is left alone
+            block = preserve_asset_reviews(block, replace(block, text=text, reviewed_fingerprint="",
+                                                          client_reviewed_fingerprint=""))
     return block
 
 
