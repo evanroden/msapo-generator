@@ -531,8 +531,10 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             st.warning(message)
     if not contents:
         if accepted:
-            st.session_state[pending_key] = True
-            st.info("No source files are selected. This report keeps its last added selection until you explicitly remove it.")
+            # With no file selected the last added selection is simply kept,
+            # so nothing waits on the person. Removing it stays one tap.
+            st.session_state[pending_key] = bool(st.session_state.get(failure_key))
+            st.caption("No new source files are selected. This report keeps its last added pages and tables.")
             if st.button("Remove last added pages and tables from this report",
                          key=key + "_remove_accepted_" + accepted[0][:16]):
                 from app.monthly_report_source_retirement import record_retired_contributions
