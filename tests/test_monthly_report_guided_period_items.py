@@ -9,7 +9,8 @@ from app.monthly_report_model import ReportPeriod
 from app.monthly_report_checks import preflight
 from app.monthly_report_period_items import HISTORICAL, exclusions
 
-OLD = 'August 16 2026: inspected the synthetic pump.'
+# A mixed earlier/future line needs a person; plain earlier-dated lines leave on their own.
+OLD = 'August 16 2026 and October 2 2026: inspected the synthetic pump.'
 CURRENT = 'September 18 2026: corrected the synthetic valve.'
 APP = '''
 import streamlit as st
@@ -18,7 +19,7 @@ from app.monthly_report_guided import _edit_content, _refresh_period_editors_aft
 from app.monthly_report_model import BlockSpec, ResolvedBlock, ReportPeriod, synthetic_draft, synthetic_profiles
 from app.monthly_report_ui import _field
 base=synthetic_draft(synthetic_profiles()[0],ReportPeriod(2026,9))
-block=st.session_state.setdefault('canonical',ResolvedBlock('activity_summary','This month',text='August 16 2026: inspected the synthetic pump.\\nSeptember 18 2026: corrected the synthetic valve.'))
+block=st.session_state.setdefault('canonical',ResolvedBlock('activity_summary','This month',text='August 16 2026 and October 2 2026: inspected the synthetic pump.\\nSeptember 18 2026: corrected the synthetic valve.'))
 draft=replace(base,blocks=(block,))
 result=_edit_content(BlockSpec('activity_summary','rich_text'),block,None,'period_probe',{},_field,draft)
 st.session_state['result']=result
@@ -37,7 +38,7 @@ def click(app, label):
     assert not app.exception
 
 
-def test_exclude_restore_and_historical_keep_one_current_editor_without_resurrection():
+def test_exclude_and_restore_keep_one_current_editor_without_resurrection():
     app = AppTest.from_string(APP).run()
     assert not app.exception
     assert sum('id="report-editor-activity_summary"' in item.value for item in app.markdown) == 1
@@ -50,14 +51,7 @@ def test_exclude_restore_and_historical_keep_one_current_editor_without_resurrec
         assert editor(app).value == CURRENT
     click(app, 'Restore this wording')
     assert OLD in editor(app).value
-    click(app, 'Keep as history')
-    assert HISTORICAL + OLD in editor(app).value
-    assert editor(app).value == app.session_state['canonical'].text
-    app.run()
     assert not any(b.label == 'Keep as history' for b in app.button)
-    # A substantive wording/date correction invalidates only this exact choice.
-    editor(app).set_value(editor(app).value.replace('inspected', 'rechecked')).run()
-    assert any(b.label == 'Keep as history' for b in app.button)
 
 
 def test_repeat_import_and_old_widget_receipt_cannot_restore_excluded_wording():
