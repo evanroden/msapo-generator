@@ -50,11 +50,13 @@ from app import contracts
 from app.config import (
     FACILITIES,
     FACILITY_SHORT_NAMES,
+    LEGACY_FACILITY_KEYS,
     SUBMISSION_SITE_LABELS,
     WORK_CATEGORY_DISPLAY,
     canonical_site_label,
     lookup_cost_code,
     operator_today,
+    valid_categories_for_site,
 )
 from app.job_numbers import JOB_NUMBER_OPTIONS, RRH_JOB_NUMBERS
 from app.smartsheet import AGREEMENT_TYPE_OPTIONS, OBJECT_ACCOUNT_OPTIONS
@@ -254,13 +256,35 @@ def _selected_site(state: Mapping[str, Any], token: str, contract: str) -> str:
     renders only one of the two per contract, so at most one is ever populated.
     """
     if contracts.is_rrh(contract):
-        site = _state_text(state, f"site_{token}")
+        site = canonical_site_label(_state_text(state, f"site_{token}"))
     else:
         site = (
             _state_text(state, f"gsite_{token}_{contract}")
             or _state_text(state, f"gsitetxt_{token}_{contract}")
         )
     return "" if site == _SITE_PLACEHOLDER else site
+
+
+def reviewed_rrh_category(state: Mapping[str, Any], token: str, site_key: str) -> str:
+    """Read current review first, then a retired key for this same PO facility.
+
+    Only migrate categories accepted by today's mapping. A now-invalid saved
+    selection requires review rather than silently falling back to the model.
+    Legacy manual cost codes and asset fields are deliberately not remapped.
+    """
+    current_key = f"cat_{token}_{site_key}"
+    if current_key in state:
+        return _state_text(state, current_key)
+    for legacy, canonical in LEGACY_FACILITY_KEYS.items():
+        legacy_key = f"cat_{token}_{legacy}"
+        if canonical != site_key or legacy_key not in state:
+            continue
+        saved = _state_text(state, legacy_key)
+        category = _CATEGORY_LABEL_TO_KEY.get(saved, saved)
+        if category in valid_categories_for_site(site_key):
+            return WORK_CATEGORY_DISPLAY.get(category, category)
+        return _CATEGORY_PLACEHOLDER
+    return ""
 
 
 def _routing_fields(
@@ -291,7 +315,7 @@ def _routing_fields(
     rrh = contracts.is_rrh(contract)
     if rrh:
         site_key = _SITE_LABEL_TO_KEY.get(canonical_site_label(site))
-        category_label = _state_text(state, f"cat_{token}_{site_key}") if site_key else ""
+        category_label = reviewed_rrh_category(state, token, site_key) if site_key else ""
         if category_label == _CATEGORY_PLACEHOLDER:
             category_label = ""
         category_key = _CATEGORY_LABEL_TO_KEY.get(category_label, category_label)

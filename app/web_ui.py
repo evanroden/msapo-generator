@@ -105,6 +105,7 @@ from app.po_context import (
     account_manager_memory_context_id,
     build_po_context,
     pricing_problems,
+    reviewed_rrh_category,
     vendor_contact_memory_context_id,
 )
 from app.smartsheet import AGREEMENT_TYPE_OPTIONS, OBJECT_ACCOUNT_OPTIONS
@@ -1014,9 +1015,7 @@ def _routing_snapshot(
             if analysis.work_category in valid_categories
             else ""
         )
-        stored_category = str(
-            st.session_state.get(f"cat_{token}_{site_key}", "") or ""
-        )
+        stored_category = reviewed_rrh_category(st.session_state, token, site_key)
         if stored_category == CATEGORY_PLACEHOLDER:
             category_label = ""
         else:
@@ -1486,7 +1485,10 @@ def _render_routing_controls(
         category_options = [CATEGORY_PLACEHOLDER] + category_labels
         category_state_key = f"cat_{token}_{site_key}"
         if st.session_state.get(category_state_key) not in category_options:
-            st.session_state[category_state_key] = default_category
+            saved_category = reviewed_rrh_category(st.session_state, token, site_key)
+            st.session_state[category_state_key] = (
+                saved_category if saved_category in category_options else default_category
+            )
         category_label = st.selectbox(
             "Work category *",
             category_options,
