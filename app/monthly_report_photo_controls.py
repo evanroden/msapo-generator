@@ -18,7 +18,8 @@ def _source_revisions(draft, block):
 def photo_caption_identity(draft, block, *, scope):
     """Ordinary edits keep native IDs; replacement/reset/source changes do not."""
     block = refresh_asset_source_context(block, draft.sources)
-    value = (scope, block.key, block.asset_hashes, block.references, block.asset_provenance,
+    from app.monthly_report_widget_identity import widget_references
+    value = (scope, block.key, block.asset_hashes, widget_references(block), block.asset_provenance,
              tuple(item.key for item in block.asset_instances), _source_revisions(draft, block))
     return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
