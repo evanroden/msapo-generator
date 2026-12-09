@@ -30,3 +30,39 @@ jobs:
           name: pricing-baseline-source
           path: ${{ runner.temp }}/pricing-baseline.tar.gz
           retention-days: 1
+
+  synthetic-pdf-guard-diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ANTHROPIC_API_KEY: test-key-not-used
+      SMARTSHEET_API_MODE: disabled
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: observation
+      - uses: actions/checkout@v4
+        with:
+          ref: 7fb5c02abb70031bb10971dd6355b8423c4ed1f2
+          fetch-depth: 0
+          path: candidate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the same renderer and locked dependencies
+        run: |
+          sudo python3 candidate/scripts/ci_ubuntu_mirror_priority.py
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc fontconfig fonts-dejavu-core fonts-dejavu-extra fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fonts-texgyre fonts-opensymbol fonts-urw-base35
+          python -m pip install -r candidate/requirements-dev.lock
+      - name: Observe the actual cgroup and three synthetic PDF cases
+        working-directory: candidate
+        env:
+          FONTCONFIG_FILE: ${{ github.workspace }}/candidate/runtime/fonts.conf
+          PYTHONPATH: ${{ github.workspace }}/observation/scripts
+        run: |
+          python -c "from app import monthly_report_render_jobs as j; print('ACTUAL_CGROUP', j._memory_status())"
+          cat /proc/self/cgroup
+          for counter in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.current; do if test -f "$counter"; then printf '%s ' "$counter"; cat "$counter"; fi; done
+          python runtime/check_renderer.py
+          python -m pytest -q -s --tb=short -p qa_pdf_guard_observation tests/test_monthly_report_a17_complete_export.py::test_complete_twelve_section_application_export_audit tests/test_monthly_report_imperfect_pages_export.py::test_step6_selected_pages_all_reach_output tests/test_monthly_section_assembly_joined.py::test_scorecards_mbcx_and_water_keep_nine_occurrences_once_after_reopen
