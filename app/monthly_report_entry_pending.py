@@ -25,6 +25,7 @@ from app import monthly_report_library as library
 from app.monthly_report_active_work import enabled
 
 _PENDING_FILE = "pending.json"
+_SELECTION_FILE = ".selection"
 _SOURCE_FILE = "source.docx"
 _VERSION = 1
 # Each stage owns its own subdirectory, so staging a replacement never
@@ -119,7 +120,56 @@ def _write_record(directory: Path, record: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def record_staged(token: str, *, digest: str, filename: str, source: Path) -> None:
+def _write_selection(directory: Path, selection: str) -> None:
+    temporary = directory / (_SELECTION_FILE + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        temporary.write_text(selection, encoding="ascii")
+        os.replace(temporary, directory / _SELECTION_FILE)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _selection_matches(directory: Path, selection: str) -> bool:
+    if not isinstance(selection, str) or re.fullmatch(r"[0-9a-f]{32}", selection) is None:
+        return False
+    try:
+        return (directory / _SELECTION_FILE).read_text(encoding="ascii") == selection
+    except (OSError, UnicodeError):
+        return False
+
+
+def begin_selection(token: str) -> str | None:
+    """Reserve publication for a selection before its potentially slow read."""
+    directory = pending_directory(token)
+    if directory is None:
+        return None
+    selection = uuid.uuid4().hex
+    with _record_lock(directory):
+        _write_selection(directory, selection)
+    return selection
+
+
+def cancel_selection(token: str, selection: str | None) -> None:
+    """Cancel only this session's selection, never a later tab's selection."""
+    directory = pending_directory(token)
+    if directory is None or selection is None:
+        return
+    with _record_lock(directory):
+        if _selection_matches(directory, selection):
+            (directory / _SELECTION_FILE).unlink(missing_ok=True)
+
+
+def _can_publish(directory: Path, selection: str | None) -> bool:
+    # An explicit selection must still be the most recent one. Older callers
+    # publish synchronously: their publication itself is a new selection.
+    if selection is not None:
+        return _selection_matches(directory, selection)
+    _write_selection(directory, uuid.uuid4().hex)
+    return True
+
+
+def record_staged(token: str, *, digest: str, filename: str, source: Path,
+                  selection: str | None = None) -> bool | None:
     """Point at the staged original already written in its stage directory."""
     directory = pending_directory(token)
     if directory is None:
@@ -128,13 +178,17 @@ def record_staged(token: str, *, digest: str, filename: str, source: Path) -> No
     if not _valid_source(relative) or relative == _SOURCE_FILE:
         raise ValueError("The staged original is outside its stage directory.")
     with _record_lock(directory):
+        if not _can_publish(directory, selection):
+            return False
         _write_record(directory, {
             "version": _VERSION, "digest": digest, "filename": filename,
             "source": relative, "notice": None,
         })
+    return True
 
 
-def record_rejected(token: str, *, digest: str, filename: str, notice: str) -> str | None:
+def record_rejected(token: str, *, digest: str, filename: str, notice: str,
+                    selection: str | None = None) -> str | None:
     """Persist a named rejection so it survives the session that produced it.
 
     Returns the rejection's attempt id: equal bytes rejected in two tabs are
@@ -147,6 +201,8 @@ def record_rejected(token: str, *, digest: str, filename: str, notice: str) -> s
         return None
     attempt = uuid.uuid4().hex
     with _record_lock(directory):
+        if not _can_publish(directory, selection):
+            return None
         _write_record(directory, {
             "version": _VERSION, "digest": digest, "filename": filename,
             "source": None, "notice": notice, "attempt": attempt,

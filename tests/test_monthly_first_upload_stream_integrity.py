@@ -142,3 +142,125 @@ def test_unreadable_replacement_keeps_review_and_stops_downstream(monkeypatch, t
     assert any("could not read" in item.value.lower() for item in app.warning)
     assert any(item.value == "File: selected.docx" for item in app.text)
     assert all("synthetic-private" not in item.value for item in app.warning)
+
+
+def test_late_first_picker_result_cannot_replace_newer_tab(monkeypatch, tmp_path):
+    """A newer tab publishes while the first picker is still staging."""
+    first = _docx("Synthetic earlier selection.")
+    second = _docx("Synthetic later selection.")
+    old = BoundedUpload(first, reject_full_read=False)
+    new = BoundedUpload(second, reject_full_read=False)
+    old.name, new.name = "synthetic-old.docx", "synthetic-new.docx"
+    selected = {"upload": old, "published_new": False}
+    real_stage = entry._stage
+
+    def staged(upload, **kwargs):
+        if upload is old and not selected["published_new"]:
+            selected["published_new"] = True
+            directory = pending.stage_directory(TOKEN)
+            newer = real_stage(new, directory=directory)
+            pending.record_staged(TOKEN, digest=newer[2].sha256,
+                                  filename=new.name, source=newer[1])
+        return real_stage(upload, **kwargs)
+
+    monkeypatch.setattr(entry, "_stage", staged)
+    app = _app(monkeypatch, tmp_path, selected)
+    assert not app.exception
+    record = pending.read_pending(TOKEN)
+    assert record and record["digest"] == sha256(second).hexdigest()
+    assert pending.pending_source(TOKEN, record).read_bytes() == second
+    assert app.session_state["synthetic_stage_digest"] == ""
+    assert any("newer" in item.value.lower() for item in app.warning)
+
+
+def test_newer_selection_blocks_old_result_before_newer_stage_finishes(monkeypatch, tmp_path):
+    """A newer selection owns publication even before it finishes parsing."""
+    raw = _docx("Synthetic earlier selection awaiting analysis.")
+    upload = BoundedUpload(raw, reject_full_read=False)
+    real_stage = entry._stage
+
+    def staged(selected, **kwargs):
+        pending.begin_selection(TOKEN)
+        return real_stage(selected, **kwargs)
+
+    monkeypatch.setattr(entry, "_stage", staged)
+    app = _app(monkeypatch, tmp_path, {"upload": upload})
+    assert not app.exception
+    assert pending.read_pending(TOKEN) is None
+    assert app.session_state["synthetic_stage_digest"] == ""
+    assert any("newer" in item.value.lower() for item in app.warning)
+    assert not list(pending.pending_directory(TOKEN).glob("stage-*"))
+
+
+def test_newer_selection_during_hash_blocks_the_earlier_result(monkeypatch, tmp_path):
+    raw = _docx("Synthetic selection with a slow initial read.")
+
+    class InterruptedUpload(BoundedUpload):
+        def read(self, size=-1):
+            if not hasattr(self, "interrupted"):
+                self.interrupted = True
+                pending.begin_selection(TOKEN)
+            return super().read(size)
+
+    app = _app(monkeypatch, tmp_path,
+               {"upload": InterruptedUpload(raw, reject_full_read=False)})
+    assert not app.exception
+    assert pending.read_pending(TOKEN) is None
+    assert app.session_state["synthetic_stage_digest"] == ""
+    assert any("newer" in item.value.lower() for item in app.warning)
+
+
+def test_late_failed_analysis_does_not_replace_newer_tab(monkeypatch, tmp_path):
+    old = BoundedUpload(_docx("Synthetic older report."), reject_full_read=False)
+    new_bytes = _docx("Synthetic newer report.")
+    new = BoundedUpload(new_bytes, reject_full_read=False)
+    real_stage = entry._stage
+
+    def fail_old_after_newer(selected, **kwargs):
+        directory = pending.stage_directory(TOKEN)
+        newer = real_stage(new, directory=directory)
+        pending.record_staged(TOKEN, digest=newer[2].sha256,
+                              filename="new.docx", source=newer[1])
+        raise ValueError("Synthetic failed earlier analysis")
+
+    monkeypatch.setattr(entry, "_stage", fail_old_after_newer)
+    app = _app(monkeypatch, tmp_path, {"upload": old})
+    assert not app.exception
+    record = pending.read_pending(TOKEN)
+    assert record and record["filename"] == "new.docx"
+    assert pending.pending_source(TOKEN, record).read_bytes() == new_bytes
+    assert app.session_state["synthetic_stage_digest"] == ""
+    assert app.warning
+
+
+def test_selection_lock_failure_refuses_analysis_without_changing_prior(monkeypatch, tmp_path):
+    raw = _docx("Synthetic selected report.")
+    monkeypatch.setattr(pending, "begin_selection", lambda token: (_ for _ in ()).throw(
+        OSError("Synthetic lock failure")))
+    app = _app(monkeypatch, tmp_path, {"upload": BoundedUpload(raw, reject_full_read=False)})
+    assert not app.exception
+    assert any("recovery copy" in item.value.lower() for item in app.warning)
+    assert pending.read_pending(TOKEN) is None
+
+
+def test_newer_pending_selection_survives_old_rejection_and_cancellation(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    older = pending.begin_selection(TOKEN)
+    newer = pending.begin_selection(TOKEN)
+    assert older != newer
+    assert pending.record_rejected(TOKEN, digest="a" * 64, filename="old.docx",
+                                   notice="Synthetic rejection", selection=older) is None
+    pending.cancel_selection(TOKEN, older)
+    assert pending.read_pending(TOKEN) is None
+    assert pending.record_rejected(TOKEN, digest="b" * 64, filename="new.docx",
+                                   notice="Synthetic rejection", selection=newer)
+    assert pending.read_pending(TOKEN)["filename"] == "new.docx"
+
+
+def test_cancelled_selection_cannot_publish_a_late_rejection(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    selection = pending.begin_selection(TOKEN)
+    pending.cancel_selection(TOKEN, selection)
+    assert pending.record_rejected(TOKEN, digest="a" * 64, filename="old.docx",
+                                   notice="Synthetic rejection", selection=selection) is None
+    assert pending.read_pending(TOKEN) is None

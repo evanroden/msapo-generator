@@ -34,8 +34,11 @@ ENTRY_EPOCH = "report_entry_upload_epoch"
 ENTRY_UPLOAD_KEY = "report_entry_upload"
 ENTRY_FILENAME = "report_entry_filename"
 ENTRY_TOKEN = "report_entry_browser_token"
+ENTRY_SELECTION = "report_entry_selection"
 PUBLISH_FAILED = ("This browser could not keep a recovery copy of the report, so it was "
                   "not loaded. Saved reports were not changed. Retry the analysis.")
+_SUPERSEDED = ("A newer report was selected in another tab. This earlier analysis was not "
+               "published. Choose or retry the report to start a new analysis.")
 _UNRECOVERABLE = ("Your earlier starting-report upload could not be recovered; "
                   "its staged copy is unavailable. Choose the Word report again. "
                   "Saved reports were not changed.")
@@ -117,6 +120,7 @@ def remove_entry_upload():
     """Retire the first-use upload: its stage, every review pointing at that
     stage, its temporary bytes and the picker itself. Saved reports are never
     touched."""
+    _cancel_selection(st.session_state.get(ENTRY_TOKEN, ""))
     prior = st.session_state.pop(ENTRY_STAGE, None)
     digests = _owned_records(prior)
     st.session_state[ENTRY_EPOCH] = st.session_state.get(ENTRY_EPOCH, 0) + 1
@@ -129,6 +133,13 @@ def remove_entry_upload():
     # retire; retire this session's record through the token it rendered
     # with. Another tab's newer record and stage stay.
     _retire_records(st.session_state.get(ENTRY_TOKEN, ""), digests)
+
+
+def _cancel_selection(token):
+    selection = st.session_state.get(ENTRY_SELECTION)
+    if token:
+        pending.cancel_selection(token, selection)
+    st.session_state.pop(ENTRY_SELECTION, None)
 
 
 def _owned_records(stage):
@@ -237,6 +248,7 @@ def render_first_upload(field, contracts, browser_token=""):
         if user_cleared:
             # Removing the picker's file is a deliberate selection boundary:
             # retire its unsaved review and durable record with it.
+            _cancel_selection(token)
             digests = _owned_records(prior)
             _retire_stage(prior)
             _retire_records(token, digests)
@@ -267,6 +279,7 @@ def render_first_upload(field, contracts, browser_token=""):
                     # This session's earlier stage goes with the rejection,
                     # never re-offered with deleted bytes; another tab's
                     # newer record and stage stay.
+                    _cancel_selection(token)
                     dismissed = st.session_state.pop(ENTRY_STAGE, None)
                     digests = _owned_records(dismissed)
                     _retire_stage(dismissed)
@@ -289,7 +302,20 @@ def render_first_upload(field, contracts, browser_token=""):
             st.caption(f"Detected source month: {source_period[0]}-{source_period[1]:02d}. Choose the month you are preparing below.")
         st.caption("File read. Detected sites and sections will be checked against the selected report before import.")
         return None, prior, contracts
-    st.session_state.pop(ENTRY_CHANGED, None)
+    user_changed = bool(st.session_state.pop(ENTRY_CHANGED, False))
+    selection = st.session_state.get(ENTRY_SELECTION)
+    selection_started = False
+    # Reserve the selection before hashing, which itself can take time for a
+    # large report. A passive rerun of an old tab must not claim a new turn.
+    if token and (user_changed or (prior is None and selection is None
+                                   and not st.session_state.get("report_entry_failed_digest"))):
+        try:
+            selection = pending.begin_selection(token)
+        except OSError:
+            st.warning(PUBLISH_FAILED)
+            st.stop()
+        st.session_state[ENTRY_SELECTION] = selection
+        selection_started = True
     try:
         digest = _upload_digest(upload)
     except (ValueError, OSError) as exc:
@@ -308,8 +334,12 @@ def render_first_upload(field, contracts, browser_token=""):
             key="report_entry_retry")
         if failed != digest or retry:
             filename = getattr(upload, "name", "Uploaded Word report")
+            directory = None
             try:
-                directory = None
+                if token and not selection_started:
+                    selection = pending.begin_selection(token)
+                    st.session_state[ENTRY_SELECTION] = selection
+                    selection_started = True
                 with st.spinner("Reading the report and identifying its sites…"):
                     directory = pending.stage_directory(token)
                     staged = (_stage(upload, directory=directory) if directory is not None
@@ -322,17 +352,19 @@ def render_first_upload(field, contracts, browser_token=""):
                 if directory is not None:
                     shutil.rmtree(directory, ignore_errors=True)
                 failed_digest = exc.actual_digest if isinstance(exc, _SelectedUploadChanged) else digest
-                notice = ("The selected report changed while it was being read. Choose it again and retry; "
+                notice = (PUBLISH_FAILED if token and not selection_started else
+                          "The selected report changed while it was being read. Choose it again and retry; "
                           "your previous review is unchanged."
                           if isinstance(exc, _SelectedUploadChanged) else starting_docx_failure_notice(exc))
                 st.session_state["report_entry_failed_digest"] = failed_digest
                 st.session_state["report_entry_failed_notice"] = notice
                 st.session_state[ENTRY_FILENAME] = filename
                 attempt = None
-                if token:
+                if token and selection_started:
                     try:
                         attempt = pending.record_rejected(token, digest=failed_digest,
-                                                          filename=filename, notice=notice)
+                                                          filename=filename, notice=notice,
+                                                          selection=selection)
                     except OSError:
                         pass  # the named rejection still shows in this session
                 st.session_state[FAILED_ATTEMPT] = attempt
@@ -342,8 +374,15 @@ def render_first_upload(field, contracts, browser_token=""):
                 # its record intact and names a retryable refusal.
                 try:
                     if token:
-                        pending.record_staged(token, digest=digest, filename=filename,
-                                              source=staged[1])
+                        published = pending.record_staged(token, digest=digest, filename=filename,
+                                                          source=staged[1], selection=selection)
+                        if published is False:
+                            staged[0].cleanup()
+                            st.session_state["report_entry_failed_digest"] = digest
+                            st.session_state["report_entry_failed_notice"] = _SUPERSEDED
+                            st.session_state[FAILED_ATTEMPT] = None
+                            st.session_state[ENTRY_FILENAME] = filename
+                            st.rerun()
                 except (OSError, ValueError):
                     staged[0].cleanup()
                     st.session_state["report_entry_failed_digest"] = digest
