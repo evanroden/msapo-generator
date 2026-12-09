@@ -307,3 +307,49 @@ jobs:
       - name: Remove isolated service
         if: always()
         run: docker rm --force msapo-starting-85mib || true
+
+  standalone-starting-copy-selection:
+    name: Selected Starting Report copy tests on main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      FONTCONFIG_FILE: ${{ github.workspace }}/runtime/fonts.conf
+      ANTHROPIC_API_KEY: test-key-not-used
+      SMARTSHEET_API_MODE: disabled
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c96a3c9b0ea1a91cece0dddfbd25cd1a315d1b27
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - name: Install the renderer and locked dependencies
+        run: |
+          sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc fontconfig fonts-dejavu-core fonts-dejavu-extra fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fonts-texgyre fonts-opensymbol fonts-urw-base35
+          python -m pip install -r requirements-dev.lock
+          python -m pip check
+          python runtime/check_renderer.py
+      - name: Run synthetic smoke and selected tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = c96a3c9b0ea1a91cece0dddfbd25cd1a315d1b27
+          git update-ref refs/remotes/origin/main 57712f70b8c8a6ab8d167d770f75b174928d8d49
+          mkdir -p test-artifacts/standalone-starting-copy
+          python -m pytest -q tests/test_ci_failure_annotations.py tests/test_docs_index.py
+          python scripts/ci_select_tests.py --event pull_request --base origin/main --head HEAD --out /tmp/sel.txt
+          test -s /tmp/sel.txt
+          cp /tmp/sel.txt test-artifacts/standalone-starting-copy/selected.txt
+          python -m pytest -q --junitxml=test-artifacts/standalone-starting-copy/results.xml $(cat /tmp/sel.txt)
+      - name: Retain synthetic test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: standalone-starting-copy-results
+          path: test-artifacts/standalone-starting-copy/
+          retention-days: 7
+          if-no-files-found: warn
