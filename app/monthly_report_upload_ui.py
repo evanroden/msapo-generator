@@ -6,6 +6,7 @@ import json
 
 import streamlit as st
 
+from app.monthly_report_size_limits import MAX_PREPARED_IMAGES_BYTES, MAX_PREPARED_IMAGES_MB
 from app.monthly_report_source_choice_labels import source_choice_labels
 from app import monthly_report_sources as sources
 from app.monthly_report_cmms import CMMSMapping, map_cmms, month_window
@@ -472,7 +473,8 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                 progress_bar = st.progress(0.0)
 
                 def on_progress(name, copied, declared):
-                    progress_text.caption(f"Staging {name}: {copied:,} bytes read and hashed")
+                    from app.monthly_report_streamed_upload import upload_progress_text
+                    progress_text.caption(upload_progress_text(name, copied, declared))
                     progress_bar.progress(min(1.0, copied / max(1, declared or copied)))
 
                 def checkpoint(updated):
@@ -1668,7 +1670,7 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
                            f"{budget.available_pages} available slots. Include fewer pages "
                            "or remove existing report pages before reviewing this file.")
             elif budget.new_pages and st.button("Check whole-PDF image size", key=local_key + "_pdf_preflight_" + selected,
-                                                help="Optional: measure print-size pages against the remaining 60 MiB image budget before reviewing them."):
+                                                help=f"Optional: measure print-size pages against the remaining {MAX_PREPARED_IMAGES_MB} MiB image budget before reviewing them."):
                 try:
                     measured = preflight_whole_pdf(
                         profile, choices[selected], destination, blocks, assets, measure_bytes=True)
@@ -1682,9 +1684,8 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
                                    f"({needed:.1f} of {available:.1f} MiB available). "
                                    "Page-content review is still required.")
                     else:
-                        st.warning(f"The whole PDF cannot fit the image budget: its checked pages "
-                                   f"need at least {needed:.1f} MiB, with {available:.1f} MiB available. "
-                                   "Reduce selected pages or remove existing evidence before reviewing.")
+                        # Pages are compressed automatically when they are prepared.
+                        st.caption("Large pages are compressed automatically when they are added.")
     if destination == "mbcx_report":
         from app.monthly_report_mbcx_financial_pages import render_reviewed_batch
         from app.monthly_report_guided import _rich_text_scope

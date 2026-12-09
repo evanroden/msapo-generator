@@ -320,3 +320,14 @@ def test_unrelated_interior_bookmark_survives_break_removal(tmp_path):
     assert doc.element.xml == before
     assert etree.tostring(start) == bookmark_xml
     assert link.get(qn("w:anchor")) == "RetainedMark"
+
+
+def test_public_builder_regression_fails_with_cleanup_disabled(tmp_path, monkeypatch):
+    """#1145 negative control: with the interior cleanup turned off, the
+    public-builder regression above must fail (the obsolete break survives)."""
+    import pytest
+    import app.monthly_report_native_interior_tail as interior_tail
+
+    monkeypatch.setattr(interior_tail, "interior_picture_tails", lambda *args, **kwargs: [])
+    with pytest.raises(AssertionError):
+        test_public_builder_cleans_interior_old_picture_not_section(tmp_path)

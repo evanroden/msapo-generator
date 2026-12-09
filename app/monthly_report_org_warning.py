@@ -168,7 +168,7 @@ def resolve_representation(prefix, block_key, revision, choice):
     elif choice == "editable":
         updated = replace(block, asset_hashes=(), asset_captions=(),
                           asset_instances=(), asset_provenance=(),
-                          client_asset_reviews=(), client_reviewed_fingerprint="")
+                          client_asset_reviews=(), client_asset_deferrals=(), client_reviewed_fingerprint="")
     else:
         return
     st.session_state[prefix + "_draft"] = replace(current, blocks=tuple(

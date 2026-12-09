@@ -51,7 +51,7 @@ def _button(app):
 
 def test_required_error_is_grey_and_explained_near_generate(monkeypatch, tmp_path):
     app, seen = _generate_ui(monkeypatch, tmp_path)
-    next(w for w in app.text_area if w.label == "Activity summary").set_value("Insert image here").run()
+    next(w for w in app.text_area if w.label == "Activity summary").set_value("Vendor should include photos").run()
     assert not app.exception
     assert _button(app).disabled
     assert seen[-1] == ("secondary", True)

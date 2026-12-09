@@ -467,7 +467,7 @@ def render_profile_workflow(browser_token: str, browser_timezone: str, field, mo
         st.error(str(exc))
         return
     if not profiles:
-        st.info("Create a profile below. Each profile can cover one facility, several sites, or a region.")
+        st.caption("Create a profile below. Each profile can cover one facility, several sites, or a region.")
         from app.monthly_report_import import MAX_DOCX_BYTES as _MAX_DOCX_BYTES
         st.caption(f"Once the profile is saved, Import an existing DOCX can reuse report images, tables and text through confirmed mappings (up to {_MAX_DOCX_BYTES // (1024 * 1024)} MB).")
         _profile_manager(contract, None, field)

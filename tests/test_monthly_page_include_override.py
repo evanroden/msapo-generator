@@ -147,24 +147,24 @@ def test_routing_blocks_without_override_and_routes_with_it(content):
         assert routes[page].action in ("ready", "review"), routes[page]
 
 
-def test_near_blank_is_surfaced_not_suggested(content):
+def test_near_blank_is_left_out_quietly_unless_reviewed(content):
     source, profile = content[0].source, content[1]
     assert is_near_blank(NEAR_BLANK)
     assert not is_near_blank(TECHNICAL)
     assert 6 not in suggested_pages(source)
     assert 1 in suggested_pages(source)
-    # Selected but unreviewed: routing asks for an explicit choice.
+    # Selected but unreviewed: left out quietly (zero-warning rule), no question.
     selected = replace(source, selected_pages=(6,))
     routes = {r.page: r for r in route_pages([replace(content[0], source=selected)],
                                              profile, period=PERIOD)}
-    assert routes[6].action == "review"
-    assert "Near-blank" in routes[6].reason
+    assert routes[6].action == "excluded"
+    assert "almost no content" in routes[6].reason
     # Reviewed: the operator's explicit choice lets it through.
     chosen = reviewed(selected, 6)
     routes = {r.page: r for r in route_pages([replace(content[0], source=chosen)],
                                              profile, period=PERIOD)}
     assert routes[6].action in ("ready", "review")
-    assert "Near-blank" not in routes[6].reason
+    assert "almost no content" not in routes[6].reason
 
 
 def test_section_review_offers_deliberate_override_for_legal_page(monkeypatch, tmp_path):
@@ -191,7 +191,7 @@ def test_section_review_offers_deliberate_override_for_legal_page(monkeypatch, t
     assert len(app.session_state["test_blocks"]["vendor_reports"].asset_hashes) == 2
 
 
-def test_blank_output_page_is_flagged_in_preflight(content):
+def test_deliberately_included_blank_page_raises_no_warning(content):
     result, profile = content
     source = replace(overridden(result.source, 4), selected_pages=(4,))
     blocks = prepare_pages(profile, (replace(result, source=source),),
@@ -205,8 +205,4 @@ def test_blank_output_page_is_flagged_in_preflight(content):
     draft = ReportDraft(profile, PERIOD, "Synthetic Editor", sections, (water,),
                         synthetic=True, sources=(source,))
     checks = preflight(draft)
-    blank_flags = [c for c in checks if c.code == "blank_output_page"]
-    assert blank_flags, [c.code for c in checks]
-    assert not blank_flags[0].blocking
-    assert "blank" in blank_flags[0].message.casefold()
-    assert "4" in blank_flags[0].message
+    assert not [c for c in checks if c.code == "blank_output_page"]

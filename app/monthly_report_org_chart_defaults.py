@@ -215,7 +215,7 @@ def use_default(draft, block, assets, *, expected_revision, expected_fingerprint
     result=replace(block,source='This month',org_nodes=item.block.org_nodes,asset_hashes=item.block.asset_hashes,
         asset_captions=(),asset_instances=(),asset_provenance=item.block.asset_provenance,
         references=tuple(dict.fromkeys((*references,*item.block.references))),
-        reviewed_fingerprint='',client_reviewed_fingerprint='',client_asset_reviews=())
+        reviewed_fingerprint='',client_reviewed_fingerprint='',client_asset_reviews=(), client_asset_deferrals=())
     assets.update(prepared)
     return approve_all_assets(result)
 

@@ -825,21 +825,12 @@ def edit_photos(draft, block, prefix, assets, field, *, show_preview=True):
             pending = {}
             try:
                 for upload in uploads:
-                    from app.monthly_report_image_upload import (
-                        compression_choice, load_original, read_photo_upload_detailed,
-                        register_original_asset)
+                    from app.monthly_report_image_upload import read_photo_upload_detailed
+                    # Owner decision on #1243 (30 Nov): compress silently and
+                    # use the copy; the original is kept internally.
                     outcome = read_photo_upload_detailed(upload)
-                    use_original = compression_choice(
-                        p + f"_use_original_{upload.name}_{upload.size}", outcome)
-                    if use_original:
-                        normalized = normalize_report_image(
-                            load_original(outcome.original_name) or outcome.data,
-                            Path(upload.name).suffix, use_original=True)
-                        reference = register_original_asset(
-                            normalized.data, normalized.extension, outcome.original_name)
-                    else:
-                        normalized = normalize_report_image(outcome.data, Path(upload.name).suffix)
-                        reference = library.asset_reference(normalized.data, normalized.extension)
+                    normalized = normalize_report_image(outcome.data, Path(upload.name).suffix)
+                    reference = library.asset_reference(normalized.data, normalized.extension)
                     if not has_human_asset(block, reference):
                         pending[reference] = normalized.data
                 additions = pending

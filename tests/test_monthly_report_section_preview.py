@@ -81,8 +81,8 @@ def test_cover_preview_is_only_cover_and_keeps_cover_geometry():
 def test_empty_and_unfinished_template_sections_can_be_previewed():
     report = draft()
     assert "Water Treatment Reports" in text(engine.section_preview_docx(report, "water"))
-    unfinished = replace(report, blocks=(ResolvedBlock("training_summary", "This month", text="Insert image here"),))
-    assert "Insert image here" in text(engine.section_preview_docx(unfinished, "training"))
+    unfinished = replace(report, blocks=(ResolvedBlock("training_summary", "This month", text="Vendor should include photos"),))
+    assert "Vendor should include photos" in text(engine.section_preview_docx(unfinished, "training"))
     with pytest.raises(ValueError, match="template instructions"):
         assemble_docx(unfinished)
 

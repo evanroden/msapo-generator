@@ -132,7 +132,11 @@ def test_absent_scope_record_preserves_legacy_source_and_report_fingerprints(sam
     for block in draft_record["blocks"]:
         block.pop("asset_instances")
         block.pop("cover_original")
+<<<<<<< origin/main
+        block.pop("client_asset_deferrals")
+=======
         assert block.pop("contact_recovery") is None  # Not in the historical schema.
+>>>>>>> HEAD
     for source in draft_record["sources"]:
         source.pop("scope_review")
         source.pop("pdf_text_blocks")

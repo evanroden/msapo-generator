@@ -151,6 +151,8 @@ def _annual_work_order_month_cells(key, table):
 
 
 def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck, ...]:
+    from app.monthly_report_text_cleanup import clean_draft
+    draft, _ = clean_draft(draft)  # template leftovers and bad characters never warn
     checks = []
     from app.monthly_report_receivable_intake import check_review_binding
     receivable_problem = check_review_binding(draft)
@@ -273,11 +275,20 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
             if type(block.photos_per_page) is not int or not 1 <= block.photos_per_page <= 6:
                 checks.append(ReportCheck("photo_layout", "Choose between 1 and 6 photos per page.", True, block.key))
             from app.monthly_report_correction_targets import picture_target
-            from app.monthly_report_asset_review import pending_asset_indexes
+            from app.monthly_report_asset_review import deferred_picture_names, pending_asset_indexes
             pending_pictures = pending_asset_indexes(block, draft.sources)
             if pending_pictures:
-                count = len(pending_pictures)
-                checks.append(ReportCheck("client_pages", f"Check {count} new or changed picture{'s' if count != 1 else ''} in {block.key.replace('_', ' ')} for relevance and visible pricing before including them.", True, block.key,
+                deferred_names = deferred_picture_names(block, draft.sources)
+                ordinary = len(pending_pictures) - len(deferred_names)
+                parts = []
+                if ordinary:
+                    parts.append(f"Check {ordinary} new or changed picture{'s' if ordinary != 1 else ''} in {block.key.replace('_', ' ')} for relevance and visible pricing before including them.")
+                if deferred_names:
+                    shown = '; '.join(deferred_names[:3])
+                    if len(deferred_names) > 3:
+                        shown += f'; and {len(deferred_names) - 3} more'
+                    parts.append(f"{shown} left for correction; resolve in the Correction controls in the picture review — approve, replace, or remove — before generating.")
+                checks.append(ReportCheck("client_pages", ' '.join(parts), True, block.key,
                     tuple(picture_target(draft, block, n) for n in pending_pictures)))
             if block.asset_hashes:
                 from app.monthly_report_asset_review import asset_context
@@ -324,19 +335,10 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                             if decision.reason in (OUTPUT_PRICE_BLOCK, OUTPUT_UNREADABLE_BLOCK):
                                 checks.append(ReportCheck("pricing", decision.reason,
                                                           True, block.key, targets))
-                        if decision.allowed and page in source.selected_pages:
-                            # Flag a deliberately included blank page before
-                            # sharing: it prints as a blank output page (#1245).
-                            from app.monthly_report_content_policy import page_status
-                            if 1 <= page <= len(source.page_texts) and page_status(
-                                    source.page_texts[page - 1],
-                                    unreadable=page in source.needs_vision)[0] == "blank":
-                                targets = tuple(picture_target(draft, block, n, source=source, page=page)
-                                                for n in range(len(block.asset_hashes))
-                                                if reference in asset_context(block, n))
-                                checks.append(ReportCheck("blank_output_page",
-                                    f"Page {page} of {source.filename} is blank and will appear as a blank page in the generated report. Leave it out unless the blank page is intended.",
-                                    False, block.key, targets))
+                        # A blank page can only reach here through a deliberate include
+                        # receipt (#1245). That choice stands; no "prints blank" warning
+                        # (zero-warning rule, 8 Dec). Undeliberate blank pages are already
+                        # excluded at routing.
             for table in block.extra_tables:
                 month_labels = _annual_work_order_month_cells(block.key, table)
                 texts.extend((block.key, cell, None, (r, c) in month_labels)
@@ -350,7 +352,8 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
             # when rendered, so a bare numeric cell under a pricing heading is
             # a price even though the fragment alone carries no schema (#1270).
             for table in fold_continuation_tables(block.extra_tables):
-                if not financial_output_gate(table_pricing=table_has_pricing(table.columns, table.rows)).allowed:
+                if not financial_output_gate(table_pricing=table_has_pricing(
+                        table.columns, table.rows, destination=block.key)).allowed:
                     checks.append(ReportCheck("pricing", "Remove pricing or clarify ambiguous total rows in the client table.", True, block.key))
     layout_keys = {spec.key for spec in layout_blocks()} & used_block_keys(draft)
     for block in draft.blocks:
@@ -416,7 +419,8 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                 if block.rows:
                     if not financial_output_gate(table_pricing=table_has_pricing(
                             tuple(c.title for c in spec.columns), block.rows,
-                            work_orders=spec.type == "work_order_grid")).allowed:
+                            work_orders=spec.type == "work_order_grid",
+                            destination=spec.key)).allowed:
                         checks.append(ReportCheck("pricing", "Remove pricing or clarify ambiguous total rows in the client table.", True, spec.key))
                     texts.extend((spec.key, col.title) for col in spec.columns)
                     if any(any(i < len(r) and r[i].strip() for r in block.rows)
@@ -439,7 +443,8 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                 "text_character",
                 f"Remove unsupported text characters ({codes}) from {key.replace('_', ' ')} before creating the report.",
                 True, key, correction_targets))
-        if not financial_output_gate(text=text).allowed:
+        # The destination lets the gate read bare AR amounts as money (#458).
+        if not financial_output_gate(text=text, destination=key).allowed:
             checks.append(ReportCheck("pricing", f"Remove pricing from {key.replace('_', ' ')}. Client reports cannot contain prices.", True, key, correction_targets))
         # Preserve deliberate human edits for correction rather than silently
         # deleting them. Official contact/contract identity sections have their

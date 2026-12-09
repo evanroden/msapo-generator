@@ -56,9 +56,10 @@ def test_two_editors_preserve_disjoint_activity_and_training_after_reload(monkey
     assert saved.revision == 1
     app.run()
     assert not app.exception
+    # No field changed in both places: the two versions combine with no prompt.
     assert not any(item.label.startswith("Resolve ") for item in app.radio)
-    widget(app, "checkbox", "I compared the saved version and want to save my draft as the next version").check().run()
-    widget(app, "button", "Continue with my draft").click().run()
+    assert not any(item.label == "Continue with my draft" for item in app.button)
+    assert not any("Another version was saved" in item.value for item in app.warning)
     assert not app.exception
     merged = _state(app, "_draft")
     assert _block(merged, "activity_summary").text == "Locally corrected Activity"
@@ -91,9 +92,10 @@ def test_same_activity_field_must_select_exact_value_before_continuing(monkeypat
 
 def test_shared_head_advances_during_explicit_choice_without_adopting_stale_edit(monkeypatch, tmp_path):
     app, base = _prepare(monkeypatch, tmp_path)
-    remote = _with_text(_remote_start(app, base), "training_summary", "First shared training update")
+    remote = _with_text(_remote_start(app, base), "activity_summary", "First shared activity update")
     first = library.save_snapshot(remote, expected_revision=0, entered_editor="Synthetic remote")
     app.run()
+    [item for item in app.radio if item.label.startswith("Resolve ")][0].set_value("Use this page value").run()
     widget(app, "checkbox", "I compared the saved version and want to save my draft as the next version").check().run()
     original_merge = shared.merge_drafts
     original_save = library.save_snapshot

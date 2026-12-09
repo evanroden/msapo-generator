@@ -303,7 +303,7 @@ def prepare_cover_replacement(profile, block, raw, assets):
         block,source='Replace once',asset_hashes=(derivative,),cover_original=occurrence,
         asset_captions=(),references=picture_replacement_references(block),
         reviewed_fingerprint='',client_reviewed_fingerprint='',
-        asset_provenance=((derivative,()),),client_asset_reviews=()))
+        asset_provenance=((derivative,()),),client_asset_reviews=(), client_asset_deferrals=()))
     assets[derivative]=image.data
     return result,outcome
 
@@ -417,7 +417,7 @@ def apply_cover_recovery(draft,*,revision,assets):
     block=preserve_asset_reviews(old,replace(old,source='Replace once',
         asset_hashes=(request.derivative,),cover_original=occurrence,asset_captions=(),
         references=picture_replacement_references(old),reviewed_fingerprint='',
-        client_reviewed_fingerprint='',asset_provenance=((request.derivative,()),),client_asset_reviews=()))
+        client_reviewed_fingerprint='',asset_provenance=((request.derivative,()),),client_asset_reviews=(), client_asset_deferrals=()))
     if old.source != 'Omit' and old.asset_hashes == (request.derivative,):
         # Identical displayed artwork retains its existing content/provenance
         # approvals. The newly retained raw occurrence is private metadata.

@@ -346,6 +346,10 @@ def block_from_dict(value: dict) -> ResolvedBlock:
                 or (item.get("source_caption") is not None and not isinstance(item["source_caption"], str))
                 for item in instance_values)):
             raise ValueError("Invalid saved picture occurrence.")
+        deferral_values = value.get("client_asset_deferrals", ())
+        if (not isinstance(deferral_values, (tuple, list)) or len(deferral_values) > 1000
+                or any(not isinstance(item, str) or len(item) > 128 for item in deferral_values)):
+            raise ValueError("Invalid saved picture deferral.")
         block = ResolvedBlock(
             key=value["key"], source=value["source"], text=value.get("text", ""),
             cover_original=occurrence_from_dict(value),
@@ -361,6 +365,7 @@ def block_from_dict(value: dict) -> ResolvedBlock:
             org_nodes=tuple(OrgChartNode(**node) for node in value.get("org_nodes", ())),
             photos_per_page=int(value.get("photos_per_page", 1)),
             client_asset_reviews=tuple(value.get("client_asset_reviews", ())),
+            client_asset_deferrals=tuple(dict.fromkeys(deferral_values)),
             asset_provenance=tuple((reference, tuple(context)) for reference, context in value.get("asset_provenance", ())),
             asset_instances=tuple(AssetInstance(
                 item["key"], item["asset"], tuple(item.get("references", ())), item.get("source_caption"))

@@ -480,15 +480,12 @@ def render_inline_block_repairs(spec, block, prefix):
             st.error("Shared-library replacement cannot be completed here. "
                      "Keep this draft and import a supported report-only version.")
         else:
-            key = prefix + "_fix_library_save_" + block.key + "_" + block.fingerprint
-            st.markdown(native_warning_marker(prefix, "library_save", block.key,
-                                               block.fingerprint, key),
-                        unsafe_allow_html=True)
-            if st.button(("Cancel the pending library replacement; keep this block omitted"
-                          if block.source == "Omit" else
-                          "Keep this block in this report only; do not replace the shared library"),
-                         key=key):
-                block = replace(block, source=selection, pending_library_save=False)
+            # Zero-warning rule (8 Dec): an unconfirmed shared-library replacement
+            # resolves itself to the safe side, this report only. The shared
+            # library is never written without its own explicit confirmation.
+            block = replace(block, source=selection, pending_library_save=False)
+            st.caption("Kept for this report only; the shared library was not changed."
+                       if selection != "Omit" else "This block stays omitted; the shared library was not changed.")
     if type(block.photos_per_page) is not int or not 1 <= block.photos_per_page <= 6:
         key = prefix + "_fix_photo_layout_" + block.key + "_" + block.fingerprint
         st.markdown(native_warning_marker(prefix, "photo_layout", block.key,
