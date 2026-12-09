@@ -31,7 +31,7 @@ from app.monthly_report_section_uploads import prepare_section_pages
 from app.monthly_report_source_scope import correct_scope
 from tests.conftest import requires_libreoffice
 from tests.test_monthly_report_native_all_section_journey import (
-    HEADINGS, OLD_ACTIVITY, TABLES, TEXT, _block, _edit,
+    HEADINGS, OLD_ACTIVITY, TABLES, TEXT, _block, _body_regions, _edit,
 )
 from tests.test_monthly_report_start_import import report_file, save_start, start_app
 
@@ -135,7 +135,7 @@ def test_all_sections_with_cover_photo_mbcx_attachment_and_contents(monkeypatch,
     draft = replace(draft, sections=tuple(
         replace(s, included=True) if s.key in heading_keys else s for s in draft.sections))
     for key, (_, value) in TEXT.items():
-        draft = _edit(draft, key, text=value)
+        draft = _edit(draft, key, text=OLD_ACTIVITY if key == "activity_summary" else value)
     draft = _edit(draft, "equipment_issues", extra_tables=(ReportTable(
         ("Equipment", "Issue"), (("Synthetic pump", "Bearing vibration reviewed"),)),))
     draft = _edit(draft, "org_chart", org_nodes=(OrgChartNode("lead", "Synthetic Lead", "Lead"),))
@@ -164,20 +164,42 @@ def test_all_sections_with_cover_photo_mbcx_attachment_and_contents(monkeypatch,
     draft = _review_pictures(draft, "cover_photo")
     blocking = [c for c in preflight(draft) if c.blocking]
     assert not blocking, blocking
+    identity = (profile.contract, profile.key, draft.period)
     saved = library.save_snapshot(draft, expected_revision=0, assets=((reference, cover),),
                                   entered_editor="Synthetic reviewer")
+    assert saved.revision == 1
+    assert library.load_snapshot(*identity) == saved
+    cleared = library.save_snapshot(_edit(saved.draft, "activity_summary", text=""),
+                                    expected_revision=1, entered_editor="Synthetic reviewer")
+    assert cleared.revision == 2
+    assert library.load_snapshot(*identity) == cleared
+    assert _block(cleared.draft, "activity_summary").text == ""
+    revised = _edit(cleared.draft, "activity_summary", text=TEXT["activity_summary"][1])
+    # Independent negative controls: financial prose and a priced native
+    # proposal cell must block generation, not silently replace a good output.
+    for rejected in (
+        _edit(revised, "activity_summary", text="Synthetic invoice cost $98765.43."),
+        _edit(revised, "proposals", rows=(("Synthetic facility", "Synthetic vendor",
+                                           "Synthetic quote $98765.43", "Declined"),)),
+    ):
+        assert any(c.blocking and c.code == "pricing" for c in preflight(rejected))
+    assert not [c for c in preflight(revised) if c.blocking]
+    third = library.save_snapshot(revised, expected_revision=2, entered_editor="Synthetic reviewer")
+    reopened = library.load_snapshot(*identity)
+    assert reopened == third and third.revision == 3
+    assert library.load_snapshot_version(*identity, 1).draft == saved.draft
+    assert library.load_snapshot_version(*identity, 2).draft == cleared.draft
+    assert _block(reopened.draft, "cover_photo").asset_hashes == (reference,)
+    assert _block(reopened.draft, "mbcx_report").asset_hashes == mbcx.asset_hashes
+    assert _block(reopened.draft, "activity_summary").text == TEXT["activity_summary"][1]
+    # Export the durable reopened draft, not the editor's in-memory copy.
     package = generate_report(
-        saved.draft, acknowledged_fingerprint=saved.draft.fingerprint,
+        reopened.draft, acknowledged_fingerprint=reopened.draft.fingerprint,
         asset_loader=lambda ref: library.read_asset(profile.contract, profile.key, ref))
     assert package.docx and package.pdf, package.pdf_error
 
-    # Reopened, the saved cover photo and attached pages are the same items.
-    reopened = library.load_snapshot(profile.contract, profile.key, draft.period)
-    assert _block(reopened.draft, "cover_photo").asset_hashes == (reference,)
-    assert _block(reopened.draft, "mbcx_report").asset_hashes == mbcx.asset_hashes
-
     # The design's static contents page is current, so no stale-contents note.
-    assert finished_contents_current(package.docx, saved.draft.sections)
+    assert finished_contents_current(package.docx, reopened.draft.sections)
     assert package.contents_notice == ""
 
     expected = {"organization": "Synthetic Contact"}
@@ -227,10 +249,24 @@ def test_all_sections_with_cover_photo_mbcx_attachment_and_contents(monkeypatch,
         for n, page in enumerate(found, 1):
             assert f"synthetic-mbcx.pdf · page/item {n}" in pages[page]
         assert all(abs(page.rect.width - 612) < 1 and abs(page.rect.height - 792) < 1 for page in pdf)
+        assert all(OLD_ACTIVITY not in text and "98765.43" not in text for text in pages)
+        assert "42" in pages[starts[2]] or any("42" in text for text in pages[starts[2]:starts[3]])
 
     # Word: the contents page precedes the body, and the source is untouched.
     word = Document(BytesIO(package.docx))
     texts = [p.text for p in word.paragraphs]
     assert texts.index("Table of Contents") < texts.index(HEADINGS[0][1])
+    regions = _body_regions(word)
+    for section, value in expected.items():
+        assert regions[section].count(value) == 1, section
+        assert all(value not in text for key, text in regions.items() if key != section)
+    # Native tables must retain their exact editable cell values; the positive
+    # 42-ton engineering control is included, not removed by financial policy.
+    for _, (_, columns, row, _) in TABLES.items():
+        assert any(tuple(cell.text for cell in table.rows[0].cells) == columns
+                   and any(tuple(cell.text for cell in r.cells) == row for r in table.rows[1:])
+                   for table in word.tables), row
+    assert OLD_ACTIVITY not in " ".join(regions.values())
+    assert "98765.43" not in " ".join(regions.values())
     assert library.imported_original(profile.contract, profile.key).read_bytes() == original
     assert path.read_bytes() == original
