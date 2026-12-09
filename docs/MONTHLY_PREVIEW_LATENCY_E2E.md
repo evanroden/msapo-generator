@@ -449,15 +449,18 @@ this evidence.
 
 Keep #491's completed historical benchmark and existing A88 comparator unchanged.
 The native browser journey adds, for each existing three fresh contexts per
-engine and cap, one real Next-to-usable-Activity action after first load
-(pointer) and again after the edit and uploaded sources are held (keyboard),
-plus gallery option selection to an actionable next preview control. Setup
-navigation is outside the clock; no forced click or retry is used in these
-interaction measurements. The existing decoded-image, durable Activity
-digest, generation identity and original-byte checks remain required.
-The initial navigation is on a loaded report, not a fresh server start;
-the later navigation differs in session state and input method and is NOT
-a controlled cold/warm pair. Do not use these rows as an improvement ratio.
+engine and cap, a separate interaction phase AFTER the original A88 upload,
+edit and gallery clocks finish. With the large source held, switch to the
+small PDF through the real gallery selector and time until its next preview
+control is actionable. Then measure two consecutive single Next-to-focused
+Activity actions per input method (pointer and keyboard). Setup navigation
+is outside the clock; no forced click or retry is used in these additional
+measurements. The existing decoded-image, durable Activity digest,
+generation identity and original-byte checks remain required. The added
+phase starts with an already-loaded report and is NOT a fresh server or
+cold/warm comparison. The legacy journey retains its original action order;
+passive event counters and boundary snapshots add some measurement overhead.
+Use the same instrumentation on both builds for a software improvement ratio.
 
 The receipt records browser version, HTTP request and WebSocket frame counts
 (no payloads), synthetic fixture full-run and preview-fragment-run deltas

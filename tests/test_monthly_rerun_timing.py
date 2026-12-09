@@ -85,8 +85,10 @@ def test_opt_in_does_not_serialize_session_values_or_emit_custom_keys(monkeypatc
     app = AppTest.from_string("""
 import streamlit as st
 from app import monthly_rerun_timing as t
+calls = []
 class CannotSerialize:
     def __reduce__(self):
+        calls.append(True)
         raise AssertionError("diagnostic must not serialize session values")
 st.session_state["private-synthetic-widget-key"] = CannotSerialize()
 with t.timed_page_run():
@@ -94,6 +96,7 @@ with t.timed_page_run():
         pass
     with t.timed("section:another-synthetic-private-key"):
         pass
+assert not calls, "diagnostic tried to serialize a session value"
 """)
     app.query_params["rerun_timing"] = "1"
     with caplog.at_level(logging.DEBUG, logger="msapo.rerun_timing"):

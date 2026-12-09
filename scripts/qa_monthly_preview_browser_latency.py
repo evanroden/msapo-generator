@@ -142,7 +142,15 @@ def _section_action(page, field, traffic, *, keyboard):
             "focus_after": after["focus"], "value_retained": True}
 
 
-def _choose_option(page, combobox, value, next_control, traffic):
+def _choose_option(page, combobox, value):
+    """Preserve the original A88 gallery journey."""
+    _idle(page)
+    combobox.click()
+    page.get_by_role("option", name=value, exact=True).click()
+    _idle(page)
+
+
+def _choose_option_action(page, combobox, value, next_control, traffic):
     """Time real option selection until the next requested control is actionable."""
     _idle(page)
     combobox.click()
@@ -220,7 +228,6 @@ def _exercise(browser_type, engine):
                 assert before_layout[2] is True and before_layout[3] is False
                 before_generation = before_layout[0]
                 first_seconds = time.perf_counter() - start
-                cold_navigation = _section_action(page, field, traffic, keyboard=False)
 
                 # Browser upload-to-useful-thumbnail includes the native
                 # clicks needed to reveal the requested evidence page. The
@@ -251,7 +258,6 @@ def _exercise(browser_type, engine):
                     {"name": "synthetic-preview-large.pdf", "mimeType": "application/pdf", "buffer": large}])
                 expect(page.get_by_role("combobox", name="File to review", exact=True)).to_be_visible(timeout=90000)
                 review_selector_seconds = time.perf_counter() - upload_started
-                _idle(page)
                 upload_counts = _change_counts(before_upload, _snapshot(page, traffic))
                 page.get_by_role("button", name="Done with source files", exact=True).click()
                 issue = page.locator(gallery.ISSUES)
@@ -310,9 +316,7 @@ def _exercise(browser_type, engine):
                 # the large-file gallery section below, and measuring there
                 # would fold that gallery work into this edit's time.
                 edit_commit_seconds = time.perf_counter() - update_started
-                _idle(page)
                 edit_counts = _change_counts(before_edit, _snapshot(page, traffic))
-                warm_navigation = _section_action(page, field, traffic, keyboard=True)
 
                 # Larger-file evidence latency: first page and a late page
                 # of the 48-page photographic PDF, decoded in the gallery.
@@ -321,12 +325,10 @@ def _exercise(browser_type, engine):
                 # the range holding page 40) through its real controls.
                 qa.scroll_pair(page, gallery.ISSUES)
                 gallery.open_gallery(issue)
-                file_dropdown = _choose_option(
+                _choose_option(
                     page,
                     issue.get_by_role("combobox", name="Source file to inspect", exact=True),
-                    "synthetic-preview-large.pdf",
-                    issue.get_by_role("button", name="Preview synthetic-preview-large.pdf · page 1", exact=True),
-                    traffic)
+                    "synthetic-preview-large.pdf")
                 large_first_clicks = _open_preview(
                     page, issue, "synthetic-preview-large.pdf · page 1")
                 large_first = _decoded(issue.get_by_test_id("stImage").filter(
@@ -357,16 +359,31 @@ def _exercise(browser_type, engine):
                     page.wait_for_timeout(300)
                 page.keyboard.press("Escape")
                 assert target_range, f"No page range covers page 40: {range_labels!r}"
-                range_dropdown = _choose_option(
-                    page, ranges, target_range,
-                    issue.get_by_role("button", name="Preview synthetic-preview-large.pdf · page 40", exact=True),
-                    traffic)
+                _choose_option(page, ranges, target_range)
                 large_late_clicks = _open_preview(
                     page, issue, "synthetic-preview-large.pdf · page 40")
                 large_late = _decoded(issue.get_by_test_id("stImage").filter(
                     has_text="synthetic-preview-large.pdf · page 40 · Preview only; "
                              "use fullscreen to examine small details.").locator("img"))
                 large_late_seconds = time.perf_counter() - upload_started
+
+                # Do not insert extra navigation/trial clicks inside A88's
+                # cumulative upload-to-page clocks or change their prior state.
+                # This separate measured interaction phase starts with the
+                # already-ingested report and completed original journey.
+                file_dropdown = _choose_option_action(
+                    page,
+                    issue.get_by_role("combobox", name="Source file to inspect", exact=True),
+                    "synthetic-preview-latency.pdf",
+                    issue.get_by_role("button", name="Preview synthetic-preview-latency.pdf · page 1", exact=True),
+                    traffic)
+                navigation_pairs = {}
+                for keyboard in (False, True):
+                    method = "keyboard" if keyboard else "pointer"
+                    navigation_pairs[method] = [
+                        _section_action(page, field, traffic, keyboard=keyboard)
+                        for _ in range(2)]
+                assert field.input_value() == revised, "Manual edit was lost after navigation."
                 assert not external and not errors, {"external": external, "pageerrors": errors}
                 records.append({"index": sequence + 1, "cache_path": "cold",
                                  "navigation_to_first_interactive_seconds": round(first_interactive_seconds, 4),
@@ -374,9 +391,9 @@ def _exercise(browser_type, engine):
                                  "blank_starts": diagnostics["blank_starts"],
                                  "source_kind": "pdf",
                                  "browser_version": browser.version,
-                                 "interactions": {"first_loaded_navigation": cold_navigation,
-                                                  "after_edit_and_upload_navigation": warm_navigation,
-                                                  "file_dropdown": file_dropdown, "range_dropdown": range_dropdown,
+                                 "interactions": {"state": "after A88 gallery journey; held large source",
+                                                  "navigation_pairs": navigation_pairs,
+                                                  "file_dropdown": file_dropdown,
                                                   "upload_selection_to_review_selector_seconds": round(review_selector_seconds, 4),
                                                   "upload_to_review_selector_counts": upload_counts,
                                                   "edit_to_current_counts": edit_counts},
