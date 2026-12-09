@@ -186,8 +186,12 @@ def test_cover_only_advertises_its_actual_editable_footer():
                    suggested_slot="footer_text", text="Address"),
         ImportItem("photo", "image", "word/document.xml", 3, 1),
     )
+    # The cover states the next step in plain words, never a count of content types.
     assert content_type_summary(ImportSection("cover", "Cover", items)) == (
-        "Imported content: 1 text item · 1 picture")
+        "Next step: confirm the cover photo below, or choose No cover photograph. "
+        "Other cover content is not copied. The cover footer text can be edited.")
+    assert "Cover 1" not in content_type_summary(ImportSection("cover", "Cover", items))
+    assert content_type_summary(ImportSection("cover", "Cover", ())) == "Nothing to choose here. The saved cover is used."
     assert content_type_summary(ImportSection("activity", "Activity", ())) == ""
 
 

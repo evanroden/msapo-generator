@@ -1,6 +1,7 @@
 """Native placeholder sizing must preserve real inputs and their delivered values."""
 import re
 
+from period_control_helper import set_period, period_value
 import pytest
 from streamlit.testing.v1 import AppTest
 
@@ -115,18 +116,17 @@ if st.button('Record'):
     assert not app.exception and not app.get('html')
     ids = [widget.proto.id for widget in app.selectbox]
     monkeypatch.setattr(loading, "reserve_period_selector", reserve)
-    app.selectbox('report_month_number').set_value(3)
-    app.selectbox('report_year').set_value(2025)
+    app.selectbox("report_period").set_value((2025, 3))
     app.button[0].click().run()
     assert not app.exception
     assert app.session_state['received_period'] == '2025-03'
     assert [widget.proto.id for widget in app.selectbox] == ids
-    assert [widget.value for widget in app.selectbox] == [3, 2025]
-    assert [widget.options[widget.proto.default] for widget in app.selectbox] == ['March', '2025']
-    assert len(app.get('html')) == len(app.selectbox) == 2
+    assert [widget.value for widget in app.selectbox] == [(2025, 3)]
+    assert [widget.options[widget.proto.default] for widget in app.selectbox] == ['March 2025']
+    assert len(app.get('html')) == len(app.selectbox) == 1
     app.run()
     assert [widget.proto.id for widget in app.selectbox] == ids
-    assert [widget.value for widget in app.selectbox] == [3, 2025]
+    assert [widget.value for widget in app.selectbox] == [(2025, 3)]
 
 
 def test_period_placeholder_is_scoped_escaped_and_version_bound(monkeypatch):

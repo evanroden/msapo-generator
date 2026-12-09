@@ -4,6 +4,7 @@ from app import monthly_report_library as library
 from app.contracts import RRH_CONTRACT
 from app.monthly_report_model import ReportDraft, ResolvedBlock
 from test_monthly_report_ui import monthly
+from period_control_helper import set_period, period_value
 
 
 def test_ordinary_earlier_unsaved_month_has_empty_omitted_water_without_hydrated_report(monkeypatch, tmp_path):
@@ -11,7 +12,7 @@ def test_ordinary_earlier_unsaved_month_has_empty_omitted_water_without_hydrated
     assert library.list_profiles(RRH_CONTRACT) == ()
     assert not any(isinstance(v, ReportDraft) for v in app.session_state.filtered_state.values())
     next(w for w in app.checkbox if w.label == "United Memorial Medical Center").check().run()
-    app.selectbox("report_month_number").set_value(10).run()
+    set_period(app, month=10).run()
     # The ENFRA template is the only starting point here, so no choice is offered.
     assert not any(b.label == "Use ENFRA template" for b in app.button)
     next(w for w in app.text_input if w.label == "Your name").set_value("Synthetic Fresh Water Reviewer").run()
@@ -25,7 +26,7 @@ def test_ordinary_earlier_unsaved_month_has_empty_omitted_water_without_hydrated
     # different prerequisite from _initial_draft's optional Omit placeholder.
     assert next(b for b in draft.blocks if b.key == "water_reports") == ResolvedBlock("water_reports", "This month")
     assert draft.period.key == "2026-10"
-    app.selectbox("report_month_number").set_value(9).run()
+    set_period(app, month=9).run()
     assert not app.exception
     draft = next(v for k, v in app.session_state.filtered_state.items()
                  if k.startswith("report_guided_") and k.endswith("_draft")

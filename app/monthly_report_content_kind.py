@@ -34,6 +34,17 @@ def section_content_description(items, *, section_key=None):
               ("image", "picture", "pictures"),
               ("native_layout", "native layout", "native layouts"),
               ("unsupported", "layout needing review", "layouts needing review"))
+    if section_key == "cover":
+        # Plain next step instead of a count of content types.
+        pictures = counts["image"]
+        footer = " The cover footer text can be edited." if counts["text"] else ""
+        if pictures > 1:
+            return (f"Next step: choose which of the {pictures} pictures is the cover photo, "
+                    "or choose No cover photograph. Other cover content is not copied." + footer)
+        if pictures == 1:
+            return ("Next step: confirm the cover photo below, or choose No cover photograph. "
+                    "Other cover content is not copied." + footer)
+        return "Nothing to choose here. The saved cover is used." + footer
     parts = [f"{counts[kind]} {singular if counts[kind] == 1 else plural}"
              for kind, singular, plural in labels if counts[kind]]
     return "Imported content: " + " · ".join(parts) if parts else ""

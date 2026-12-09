@@ -108,3 +108,11 @@ _section_card(section, path, inspection, ReportPeriod(2026,9), 'report_picture_k
     app.run()
     assert not app.exception
     assert path.read_bytes() == original
+
+
+def test_cover_summary_names_the_next_step_for_one_and_many_pictures():
+    from app.monthly_report_import import ImportItem
+    two = (ImportItem("a", "image", "word/document.xml", 3, 1), ImportItem("b", "image", "word/document.xml", 4, 1))
+    text = section_content_description(two, section_key="cover")
+    assert text.startswith("Next step: choose which of the 2 pictures is the cover photo")
+    assert "layout" not in text and "requiring review" not in text

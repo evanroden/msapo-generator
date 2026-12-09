@@ -140,8 +140,11 @@ def test_newer_shared_revision_has_navigation_at_generation_action(monkeypatch, 
     from app.monthly_report_model import ReportPeriod
     prefix = "report_guided_" + guided._signature((
         RRH_CONTRACT, "synthetic-guided", ReportPeriod(2026, 9).key))
-    library.save_snapshot(app.session_state[prefix + "_draft"], expected_revision=0,
-                          entered_editor="Synthetic Editor")
+    from dataclasses import replace
+    # Both editors changed the same field, so the newer version still needs a
+    # choice. (A newer version with no shared field combines on its own.)
+    library.save_snapshot(replace(app.session_state[prefix + "_draft"], prepared_by="Another synthetic editor"),
+                          expected_revision=0, entered_editor="Another synthetic editor")
     app.run()
     assert not app.exception and _button(app).disabled
     assert any("Before generating: Compare the newer saved version" in c.value

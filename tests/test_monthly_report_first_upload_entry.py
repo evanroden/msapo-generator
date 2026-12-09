@@ -85,6 +85,9 @@ st.session_state["synthetic_result"] = (stage[2].sha256 if stage else "", contra
     assert calls == [b"synthetic-good-a", b"synthetic-bad", b"synthetic-good-b"]
     assert cleaned == [b"synthetic-good-a"]
     selected["upload"] = None
+    # A deliberate picker clear fires the uploader's change callback; a run
+    # that merely loses widget bytes must not retire the pending review.
+    app.session_state[entry.ENTRY_CHANGED] = True
     app.run()
     assert cleaned == [b"synthetic-good-a", b"synthetic-good-b"]
     assert app.session_state["synthetic_result"] == ("", ())
@@ -95,6 +98,7 @@ st.session_state["synthetic_result"] = (stage[2].sha256 if stage else "", contra
     app.run()
     assert calls == [b"synthetic-good-a", b"synthetic-bad", b"synthetic-good-b"]
     selected["upload"] = None
+    app.session_state[entry.ENTRY_CHANGED] = True
     app.run()
     selected["upload"] = _upload(b"synthetic-good-b")
     app.run()
@@ -210,3 +214,83 @@ def test_select_sites_suggests_entry_sites_but_remembered_profile_wins_as_seed()
     assert len(site_boxes) == 2
     assert all(box.value is True for box in site_boxes)
     assert remembered_app.session_state["candidate_sites"] == ("north", "south")
+
+
+def test_primary_publication_failure_then_corrected_same_name_reopens(monkeypatch, tmp_path):
+    """Keep the previous review through publication failure; a corrected
+    same-name real DOCX must be accepted and recover its own exact bytes."""
+    from docx import Document
+    from app import monthly_report_entry_pending as pending
+    from test_monthly_report_start_import import report_file
+
+    token = "82828282828282828282828282828282"
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(pending, "enabled", lambda token: True)
+    monkeypatch.setattr(entry, "inferred_contracts",
+                        lambda inspection, contracts: ("Synthetic",))
+
+    def variant(label):
+        folder = tmp_path / label
+        folder.mkdir()
+        path = report_file(folder)
+        document = Document(path)
+        document.add_paragraph("Synthetic " + label)
+        document.save(path)
+        return path.read_bytes()
+
+    first, failed, corrected = map(variant, ("first", "failed", "corrected"))
+    assert len({hashlib.sha256(raw).hexdigest() for raw in (first, failed, corrected)}) == 3
+    selected = {"upload": _upload(first)}
+    monkeypatch.setattr(entry.st, "file_uploader", lambda *a, **kw: selected["upload"])
+    source = """
+import streamlit as st
+from app.monthly_report_entry_upload import render_first_upload
+upload, stage, contracts = render_first_upload(None, ("Synthetic",), "82828282828282828282828282828282")
+st.session_state["synthetic_digest"] = stage[2].sha256 if stage else ""
+"""
+    app = AppTest.from_string(source, default_timeout=60).run()
+    assert not app.exception
+    previous = app.session_state[entry.ENTRY_STAGE][1]
+    old_record = pending.read_pending(token)
+    assert previous.read_bytes() == first
+    assert app.session_state["synthetic_digest"] == hashlib.sha256(first).hexdigest()
+
+    # Fail only the pending-record publication, not the parser or Streamlit.
+    def fail_publication(*args, **kwargs):
+        raise OSError("synthetic publication failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pending, "_write_record", fail_publication)
+        selected["upload"] = _upload(failed)
+        app.run()
+        assert not app.exception
+        assert app.session_state["synthetic_digest"] == ""
+        assert any("retry" in warning.value.lower() for warning in app.warning)
+        assert app.session_state[entry.ENTRY_STAGE][1] == previous
+        assert previous.read_bytes() == first
+        assert pending.read_pending(token) == old_record
+
+    # Losing the widget bytes is not a deliberate clear or approval of A.
+    selected["upload"] = None
+    app.run()
+    assert not app.exception
+    assert app.session_state["synthetic_digest"] == ""
+
+    # All three files share the filename; their bytes determine the outcome.
+    selected["upload"] = _upload(corrected)
+    app.run()
+    assert not app.exception
+    digest = hashlib.sha256(corrected).hexdigest()
+    assert app.session_state["synthetic_digest"] == digest
+    assert app.session_state[entry.ENTRY_STAGE][1].read_bytes() == corrected
+    record = pending.read_pending(token)
+    assert record["filename"] == "synthetic.docx" and record["digest"] == digest
+    assert pending.pending_source(token, record).read_bytes() == corrected
+    assert not previous.exists()
+
+    selected["upload"] = None
+    reopened = AppTest.from_string(source, default_timeout=60).run()
+    assert not reopened.exception
+    assert reopened.session_state["synthetic_digest"] == digest
+    assert reopened.session_state[entry.ENTRY_STAGE][1].read_bytes() == corrected
+    assert reopened.session_state[entry.ENTRY_FILENAME] == "synthetic.docx"
