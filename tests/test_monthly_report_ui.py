@@ -159,7 +159,7 @@ def test_guided_placeholder_warning_download_and_review_gates(monkeypatch, tmp_p
     assert any("Monthly Activity Summary" in e.value for e in app.error)
     assert not any("activity_summary" in e.value for e in app.error)
     step(app, 2)
-    next(w for w in app.text_area if w.label == "Activity summary").set_value("August 2026 activity.").run()
+    next(w for w in app.text_area if w.label == "Activity summary").set_value("November 2026 activity.").run()
     step(app, 4)
     assert next(b for b in app.button if b.label == "Create Word and PDF").disabled
     next(w for w in app.checkbox if w.label == "I checked these specific warnings").check().run()
@@ -167,7 +167,7 @@ def test_guided_placeholder_warning_download_and_review_gates(monkeypatch, tmp_p
     assert not app.exception
     assert [b.label for b in app.get("download_button")] == ["Download DOCX", "Download PDF"]
     step(app, 2)
-    next(w for w in app.text_area if w.label == "Activity summary").set_value("July 2026 activity.").run()
+    next(w for w in app.text_area if w.label == "Activity summary").set_value("December 2026 activity.").run()
     step(app, 4)
     assert not app.get("download_button")
     assert not next(w for w in app.checkbox if w.label == "I checked these specific warnings").value
