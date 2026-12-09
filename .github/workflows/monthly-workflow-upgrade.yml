@@ -97,7 +97,7 @@ jobs:
             commit: 95b5d8cc2041107afb1418b3985c1125f17d8441
             base: 9cc1568505ea6f102637e96e9005616f237f8017
           - lane: combined-intake-safety
-            commit: 437d1ccfdd52171aad83839a6fab445315258554
+            commit: 02202bd28bdde642b428d2dfc01f51f1be4a658c
             base: c1a16b55ed6c3b4c1568b79a6ab28893c00397fe
     env:
       FONTCONFIG_FILE: ${{ github.workspace }}/runtime/fonts.conf
