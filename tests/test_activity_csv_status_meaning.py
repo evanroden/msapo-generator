@@ -22,9 +22,9 @@ ACTION = "Replaced pump P-1."
 SAFE_ACTION = "Inspected valve V-2."
 STATUS = "Not completed; awaiting $500 approval"
 HEADERS = ("Work performed", "Status", "Vendor", "Event date", "Price")
-BAD = (ACTION, STATUS, "Synthetic Vendor", "2026-09-12", "$500")
-GOOD = (SAFE_ACTION, "Open", "Synthetic Vendor", "2026-09-13", "$100")
-SAFE_LINE = "2026-09-13 · Synthetic Vendor — Inspected valve V-2. (Status: Open)"
+BAD = (ACTION, STATUS, "Synthetic Vendor", "2026-11-12", "$500")
+GOOD = (SAFE_ACTION, "Open", "Synthetic Vendor", "2026-11-13", "$100")
+SAFE_LINE = "2026-11-13 · Synthetic Vendor — Inspected valve V-2. (Status: Open)"
 
 
 def csv_bytes(rows=(BAD, GOOD), columns=HEADERS):
@@ -68,7 +68,7 @@ def test_priced_status_holds_whole_row_and_preserves_safe_same_file_row(heading,
                                     "Cancelled; quote reference Q-500"])
 def test_nonfinancial_status_and_separate_price_column_keep_existing_work(status):
     content = parsed(((ACTION, status, *BAD[2:]),))
-    expected = "2026-09-12 · Synthetic Vendor — " + ACTION
+    expected = "2026-11-12 · Synthetic Vendor — " + ACTION
     if status:
         expected += " (Status: " + status + ")"
     assert structured.native_update((content,), "activity_summary").text == expected
