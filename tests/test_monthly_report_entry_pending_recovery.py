@@ -580,3 +580,57 @@ def test_recovery_sweeps_only_week_old_unreferenced_stages(monkeypatch, tmp_path
     assert copy.read_bytes() == b"original"
     assert pending.pending_source(TOKEN, pending.read_pending(TOKEN)) == copy
     assert not abandoned.exists() and recent.exists()
+
+
+def test_durable_record_is_published_before_the_heavy_read(monkeypatch, tmp_path):
+    """Served 2026-12-09: the staging run died during the heavy read (a
+    restart mid-inspection), before any durable record existed, so the
+    upload vanished silently. The record must be published before the
+    read, and the next session must recover the review from it."""
+    raw = _large_docx(tmp_path)
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    supplied = {"upload": _uploaded(raw)}
+    monkeypatch.setattr(entry.st, "file_uploader",
+                        lambda *a, **k: supplied["upload"])
+
+    from app import monthly_report_import as importer
+    real_inspect = importer.inspect_docx
+    published_before_read = []
+
+    def checking_inspect(path):
+        # The durable record must already exist when the heavy read runs:
+        # a run lost from here on still leaves a recoverable upload.
+        record = pending.read_pending(TOKEN)
+        published_before_read.append(
+            record is not None and record["notice"] is None
+            and record["digest"] == hashlib.sha256(raw).hexdigest())
+        return real_inspect(path)
+
+    monkeypatch.setattr(importer, "inspect_docx", checking_inspect)
+    app = AppTest.from_string(APP, default_timeout=120)
+    app.run()
+    assert not app.exception
+    assert published_before_read == [True]
+    assert _review_surfaced(app)
+
+
+def test_recovered_over_budget_upload_becomes_the_named_rejection(monkeypatch, tmp_path):
+    """A staged original whose inspection rejects it (expansion past the
+    limit) must recover as the durable named rejection, not vanish."""
+    raw = _over_budget_docx(tmp_path)
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(entry.st, "file_uploader", lambda *a, **k: None)
+    directory = pending.stage_directory(TOKEN)
+    source = directory / "source.docx"
+    source.write_bytes(raw)
+    pending.record_staged(TOKEN, digest=hashlib.sha256(raw).hexdigest(),
+                          filename="synthetic-start.docx", source=source)
+
+    app = AppTest.from_string(APP, default_timeout=120)
+    app.run()
+    assert not app.exception
+    assert not app.session_state["entry_stage_present"]
+    record = pending.read_pending(TOKEN)
+    assert record is not None and record["notice"]
+    assert "limit" in record["notice"]
+    assert any(record["notice"] in warning.value for warning in app.warning)
