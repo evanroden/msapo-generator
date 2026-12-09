@@ -189,3 +189,11 @@ def publish_staged_original(path: Path, staged: StagedUpload) -> None:
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def upload_progress_text(name, copied, declared):
+    """One plain progress line: a percent while the file arrives, then a
+    reading line while it is processed. No byte counts or limits."""
+    if declared and copied < declared:
+        return f"Uploading {name}: {min(99, int(copied * 100 / declared))}%"
+    return f"Reading {name}…"
