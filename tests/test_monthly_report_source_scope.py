@@ -23,6 +23,7 @@ from app.monthly_report_source_scope import (
     correct_scope, included_scope_valid, reviewed_scope,
 )
 from app.monthly_report_sources import ingest, source_bytes, source_reference
+from source_manager_open_helper import open_manager
 
 PERIOD = ReportPeriod(2026, 9)
 
@@ -415,7 +416,7 @@ def test_isolated_replay_scope_correction_has_exact_durable_report_ack(monkeypat
     assert site_blockers(saved.draft)
     original = next(source for source in saved.draft.sources if source.filename == "synthetic-activity.txt")
     # A30 mounts a source's detail form only once the source is visited.
-    next(button for button in app.button if button.label == "Manage source files").click().run()
+    open_manager(app)
     files = next(widget for widget in app.selectbox if widget.label == "File to review")
     if files.value != original.id:
         files.set_value(original.id).run()
