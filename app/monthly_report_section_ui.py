@@ -1050,6 +1050,12 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             # Consume its *same* validated bytes; never show a duplicate picker.
             if entry_stage is not None:
                 st.session_state[prefix + "_stage"] = entry_stage
+                # The loaded-file card names the pending source; the entry
+                # picker recorded it when the file was staged or recovered.
+                entry_filename = (getattr(entry_upload, "name", None)
+                                  or st.session_state.get("report_entry_filename"))
+                if entry_filename:
+                    st.session_state[prefix + "_uploaded_filename"] = entry_filename
             upload = entry_upload
             loaded_card_slot = st.empty()
             if state:
@@ -2176,6 +2182,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     if st.session_state.get("report_entry_stage") is staged:
                         st.session_state.pop("report_entry_stage", None)
                         st.session_state["report_entry_committed_digest"] = inspection.sha256
+                        from app.monthly_report_entry_upload import retire_committed_pending
+                        retire_committed_pending(inspection.sha256, staged[1])
                         # This one temporary original can have been reviewed
                         # against more than one proposed site selection. Never
                         # leave a second review pointing to cleaned-up bytes.
