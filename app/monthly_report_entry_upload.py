@@ -12,6 +12,7 @@ so a session lost mid-review re-offers the review instead of discarding the
 upload silently.
 """
 import hashlib
+from pathlib import Path
 import shutil
 
 import streamlit as st
@@ -292,8 +293,9 @@ def render_first_upload(field, contracts, browser_token=""):
     try:
         digest = _upload_digest(upload)
     except (ValueError, OSError) as exc:
-        filename = getattr(upload, "name", "Uploaded Word report")
-        st.warning(f"Could not read {filename}. {starting_docx_failure_notice(exc)}")
+        filename = Path(str(getattr(upload, "name", "")).replace("\\", "/")).name or "Uploaded Word report"
+        st.warning(f"Could not read the selected report. {starting_docx_failure_notice(exc)}")
+        st.text(f"File: {filename}")
         st.caption("Your earlier review and saved work are unchanged. Choose the report again to retry.")
         # Do not let downstream setup treat an earlier stage as this unreadable
         # selection or start its own read of bytes whose identity is unknown.

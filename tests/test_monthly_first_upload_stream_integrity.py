@@ -128,6 +128,8 @@ def test_unreadable_replacement_keeps_review_and_stops_downstream(monkeypatch, t
     downstream_runs = app.session_state["synthetic_downstream_count"]
 
     class Unreadable(BoundedUpload):
+        name = "/synthetic-private/selected.docx"
+
         def read(self, size=-1):
             raise OSError("Synthetic read failure")
 
@@ -138,3 +140,5 @@ def test_unreadable_replacement_keeps_review_and_stops_downstream(monkeypatch, t
     assert prior[1].read_bytes() == old
     assert app.session_state["synthetic_downstream_count"] == downstream_runs
     assert any("could not read" in item.value.lower() for item in app.warning)
+    assert any(item.value == "File: selected.docx" for item in app.text)
+    assert all("synthetic-private" not in item.value for item in app.warning)
