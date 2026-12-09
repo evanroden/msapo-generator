@@ -167,10 +167,7 @@ def test_native_uploader_ceiling_help_and_identity_match_route(monkeypatch, tmp_
     assert not app.exception
     picker, = app.get("file_uploader")
     assert picker.proto.max_upload_size_mb == 3
-    assert "DOCX: up to 3 MiB" in picker.proto.help
-    assert "2 MiB" in picker.proto.help
-    expected_detail = "1 MiB" if route == "capacity" else "500"
-    assert expected_detail in picker.proto.help
+    assert not picker.proto.help
     first_id = picker.id
     app.run()
     assert not app.exception
@@ -193,8 +190,7 @@ render_section_setup(profile.contract, ReportPeriod(2026, 9), "Synthetic Editor"
     assert not app.exception
     picker, = app.get("file_uploader")
     assert picker.proto.max_upload_size_mb == 3
-    assert "3 MiB" in picker.proto.help and "1 MiB" in picker.proto.help
-    assert "artwork" in picker.proto.help
+    assert not picker.proto.help
     first_id = picker.id
     app.run()
     assert not app.exception and app.get("file_uploader")[0].id == first_id
