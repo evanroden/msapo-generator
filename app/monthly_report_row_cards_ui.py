@@ -557,7 +557,8 @@ def _render_fields(columns, fields, args, field, queue=_queue, *, prose=None):
 def _table_key(spec, block, prefix):
     from app.monthly_report_guided import _rich_text_scope
 
-    context = (spec.key, _rich_text_scope(prefix), block.references,
+    from app.monthly_report_widget_identity import widget_references
+    context = (spec.key, _rich_text_scope(prefix), widget_references(block),
                tuple(table.reference for table in block.extra_tables), spec.columns)
     return prefix + "_row_cards_" + _signature(context)
 

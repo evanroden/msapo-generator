@@ -149,6 +149,8 @@ def test_confirmed_import_resumes_even_with_an_older_saved_snapshot(monkeypatch,
 def test_guided_placeholder_warning_download_and_review_gates(monkeypatch, tmp_path):
     monkeypatch.setattr(guided, "generate_report", lambda draft, **kwargs: ReportPackage(
         assemble_docx(draft, **kwargs), b"%PDF-synthetic", "synthetic.docx", "synthetic.pdf", draft.fingerprint))
+    from synthetic_warning_helper import always_warn
+    always_warn(monkeypatch)
     app = monthly(monkeypatch, tmp_path)
     next(w for w in app.text_input if w.label == "Prepared by").set_value("Synthetic Editor").run()
     step(app, 2)
@@ -159,7 +161,7 @@ def test_guided_placeholder_warning_download_and_review_gates(monkeypatch, tmp_p
     assert any("Monthly Activity Summary" in e.value for e in app.error)
     assert not any("activity_summary" in e.value for e in app.error)
     step(app, 2)
-    next(w for w in app.text_area if w.label == "Activity summary").set_value("August 2026 activity.").run()
+    next(w for w in app.text_area if w.label == "Activity summary").set_value("Synthetic first update.").run()
     step(app, 4)
     assert next(b for b in app.button if b.label == "Create Word and PDF").disabled
     next(w for w in app.checkbox if w.label == "I checked these specific warnings").check().run()
@@ -167,7 +169,7 @@ def test_guided_placeholder_warning_download_and_review_gates(monkeypatch, tmp_p
     assert not app.exception
     assert [b.label for b in app.get("download_button")] == ["Download DOCX", "Download PDF"]
     step(app, 2)
-    next(w for w in app.text_area if w.label == "Activity summary").set_value("July 2026 activity.").run()
+    next(w for w in app.text_area if w.label == "Activity summary").set_value("Synthetic second update.").run()
     step(app, 4)
     assert not app.get("download_button")
     assert not next(w for w in app.checkbox if w.label == "I checked these specific warnings").value

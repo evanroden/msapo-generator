@@ -60,8 +60,10 @@ def test_required_error_is_grey_and_explained_near_generate(monkeypatch, tmp_pat
 
 
 def test_unacknowledged_warning_is_grey_and_ack_enables_generate(monkeypatch, tmp_path):
+    from synthetic_warning_helper import always_warn
+    always_warn(monkeypatch)
     app, seen = _generate_ui(monkeypatch, tmp_path)
-    next(w for w in app.text_area if w.label == "Activity summary").set_value("August 2026 activity.").run()
+    next(w for w in app.text_area if w.label == "Activity summary").set_value("Synthetic first update.").run()
     assert not app.exception
     assert seen[-1] == ("secondary", True)
     assert _button(app).disabled
@@ -70,7 +72,7 @@ def test_unacknowledged_warning_is_grey_and_ack_enables_generate(monkeypatch, tm
     assert not app.exception
     assert seen[-1] == ("primary", False)
     assert not _button(app).disabled
-    next(w for w in app.text_area if w.label == "Activity summary").set_value("July 2026 activity.").run()
+    next(w for w in app.text_area if w.label == "Activity summary").set_value("Synthetic second update.").run()
     assert not app.exception
     assert seen[-1] == ("secondary", True)
     assert _button(app).disabled

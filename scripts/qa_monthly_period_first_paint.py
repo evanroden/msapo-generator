@@ -28,7 +28,7 @@ def geometry(page):
         return {x:r.x,y:r.y,w:r.width,h:r.height};
       };
       return {button:rect('.st-key-period_action button'),
-        month:rect('.st-key-report_month_number'),year:rect('.st-key-report_year'),
+        period:rect('.st-key-report_period'),
         scroll:document.querySelector('[data-testid="stMain"]').scrollTop};
     }''')
 
@@ -76,7 +76,7 @@ def exercise(engine, name, width, scale, long_label):
             action=page.get_by_role('button',name='Record synthetic action',exact=True)
             expect(action).to_be_visible()
             page.wait_for_function('window.__periodModuleWaiting === true')
-            expect(page.locator('.st-key-report_month_number > [data-testid="stSkeleton"]')).to_have_count(1)
+            expect(page.locator('.st-key-report_period > [data-testid="stSkeleton"]')).to_have_count(1)
             page.wait_for_function('document.querySelector("[data-testid=stApp]")?.dataset.testScriptState === "notRunning"')
             action.evaluate('node => document.querySelector("[data-testid=stMain]").scrollTop += node.getBoundingClientRect().top-400')
             frames(page)
@@ -92,8 +92,7 @@ def exercise(engine, name, width, scale, long_label):
             y=before['button']['y']+before['button']['h']/2
             page.mouse.move(x,y);page.mouse.down()
             module=page.evaluate('() => {window.__releasePeriodModule();return window.__periodModuleHash}')
-            expect(page.locator('.st-key-report_month_number [data-testid="stSelectbox"]')).to_have_count(1)
-            expect(page.locator('.st-key-report_year [data-testid="stSelectbox"]')).to_have_count(1)
+            expect(page.locator('.st-key-report_period [data-testid="stSelectbox"]')).to_have_count(1)
             frames(page)
             after=geometry(page)
             page.mouse.up()
@@ -103,18 +102,19 @@ def exercise(engine, name, width, scale, long_label):
             page.screenshot(path=str(OUT/(label+'-'+load+'.png')))
             assert abs(after['button']['y']-before['button']['y'])<=3,run
             assert abs(after['scroll']-before['scroll'])<=3,run
-            for control in ('month','year'):
-                assert abs(after[control]['h']-before[control]['h'])<=3,run
+            assert abs(after['period']['h']-before['period']['h'])<=3,run
             assert [e['type'] for e in events]==['pointerdown','pointerup','click'],run
             assert all(e['trusted'] and e['owned'] for e in events),run
             expect(page.get_by_text('Native actions: 1',exact=True)).to_be_visible()
             expect(page.get_by_text('Received period: (2026, 9)',exact=True)).to_be_visible()
             # Full native labels remain readable in flow. No fixed-height live
             # control, hidden label, nested scroller or duplicate input exists.
-            for key in ('month_number','year'):
-                control=page.locator('.st-key-report_'+key)
-                expect(control.locator('[data-testid="stWidgetLabel"]')).to_be_visible()
-                assert control.evaluate('node => node.scrollHeight <= node.clientHeight+1')
+            control=page.locator('.st-key-report_period')
+            label_text=('Synthetic original report with a long descriptive period label month'
+                        if long_label else 'Reporting month')
+            expect(control.locator('[data-testid="stWidgetLabel"]')).to_be_visible()
+            expect(control.get_by_role('combobox', name=label_text, exact=True)).to_have_count(1)
+            assert control.evaluate('node => node.scrollHeight <= node.clientHeight+1')
         assert not errors and not external
     except Exception as error:
         result['failure']=str(error)
