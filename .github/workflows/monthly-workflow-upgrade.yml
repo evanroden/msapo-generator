@@ -84,7 +84,7 @@ jobs:
           - lane: contact
             commit: b27fccb7a644b3de1d3df98f762a1f906f27deef
           - lane: upload
-            commit: 7fb5c02abb70031bb10971dd6355b8423c4ed1f2
+            commit: aa59dcea03a73e2a7e00568eebec5ffd499cc4b6
     env:
       FONTCONFIG_FILE: ${{ github.workspace }}/runtime/fonts.conf
       ANTHROPIC_API_KEY: test-key-not-used
