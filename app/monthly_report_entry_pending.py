@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -163,6 +164,49 @@ def pending_source(token: str, record: dict) -> Path | None:
         return None
     path = directory / source
     return path if path.is_file() else None
+
+
+# A stage no live session can still hold: Streamlit sessions end with their
+# connection, so a week-old unreferenced stage is an abandoned recovery copy.
+_STALE_STAGE_SECONDS = 7 * 24 * 3600
+
+
+def adopt_copy(token: str, record: dict) -> Path | None:
+    """Copy the record's staged original into a fresh stage this session owns.
+
+    Another tab may still be reviewing the original stage, so a recovering
+    session never shares its directory: retiring either review can then
+    never delete the other's bytes. The record is re-pointed at the copy
+    only while it is still exactly ``record``; a newer record another tab
+    published stays. Unreferenced stages older than a week are swept.
+    """
+    directory = pending_directory(token)
+    source = pending_source(token, record)
+    if directory is None or source is None:
+        return None
+    stage = stage_directory(token)
+    copy = stage / _SOURCE_FILE
+    try:
+        shutil.copyfile(source, copy)
+    except OSError:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    with _record_lock(directory):
+        if read_pending(token) == record:
+            _write_record(directory, dict(record, source=copy.relative_to(directory).as_posix()))
+        current = read_pending(token)
+        keep = {stage.name}
+        if current is not None and current.get("source"):
+            keep.add(Path(current["source"]).parent.name)
+        cutoff = time.time() - _STALE_STAGE_SECONDS
+        for candidate in directory.glob("stage-*"):
+            try:
+                stale = candidate.is_dir() and candidate.stat().st_mtime < cutoff
+            except OSError:
+                continue
+            if stale and candidate.name not in keep:
+                shutil.rmtree(candidate, ignore_errors=True)
+    return copy
 
 
 def pending_exists(token: str) -> bool:

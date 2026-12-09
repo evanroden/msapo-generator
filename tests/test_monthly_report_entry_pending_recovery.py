@@ -529,3 +529,54 @@ def test_failed_publication_keeps_the_earlier_review_and_names_a_retry(monkeypat
     # B's stage was retired, and no temporary record files were left.
     assert set(stage_a.parent.parent.glob("stage-*")) == stages_before
     assert not list(stage_a.parent.parent.glob("*.tmp"))
+
+
+def test_recovering_tab_reviews_its_own_copy_of_the_staged_original(monkeypatch, tmp_path):
+    """Codex P2 on #1364: a second tab recovering the first tab's pending
+    upload must not share its stage directory, so retiring either review
+    never deletes the other's original."""
+    first = _variant_docx(tmp_path, "first.docx", b"first")
+    supplied = {"upload": _uploaded(first, "first.docx")}
+    tab_a = _app(monkeypatch, tmp_path, supplied)
+    assert _review_surfaced(tab_a)
+    stage_a = tab_a.session_state[entry.ENTRY_STAGE][1]
+
+    supplied["upload"] = None
+    tab_b = _app(monkeypatch, tmp_path, supplied)
+    assert _review_surfaced(tab_b)
+    stage_b = tab_b.session_state[entry.ENTRY_STAGE][1]
+    assert stage_b.parent != stage_a.parent and stage_b.read_bytes() == first
+    record = pending.read_pending(TOKEN)
+    assert pending.pending_source(TOKEN, record) == stage_b
+
+    # Tab A clears its upload: tab B's copy and its record stay.
+    tab_a.session_state[entry.ENTRY_CHANGED] = True
+    tab_a.run()
+    assert not tab_a.exception and not stage_a.exists()
+    assert stage_b.read_bytes() == first
+    assert pending.pending_source(TOKEN, pending.read_pending(TOKEN)) == stage_b
+    tab_b.run()
+    assert not tab_b.exception and _review_surfaced(tab_b)
+
+    # Tab B removes its upload: the record goes with it.
+    with monkeypatch.context() as patch:
+        patch.setattr(entry.st, "session_state", {
+            entry.ENTRY_STAGE: tab_b.session_state[entry.ENTRY_STAGE], entry.ENTRY_TOKEN: TOKEN})
+        entry.remove_entry_upload()
+    assert not stage_b.exists() and pending.read_pending(TOKEN) is None
+
+
+def test_recovery_sweeps_only_week_old_unreferenced_stages(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(pending, "enabled", lambda token: True)
+    stage = pending.stage_directory(TOKEN)
+    (stage / "source.docx").write_bytes(b"original")
+    pending.record_staged(TOKEN, digest="e" * 64, filename="a.docx", source=stage / "source.docx")
+    abandoned, recent = pending.stage_directory(TOKEN), pending.stage_directory(TOKEN)
+    old = __import__("time").time() - 8 * 24 * 3600
+    os.utime(abandoned, (old, old))
+    os.utime(stage, (old, old))  # referenced by the record until re-pointed
+    copy = pending.adopt_copy(TOKEN, pending.read_pending(TOKEN))
+    assert copy.read_bytes() == b"original"
+    assert pending.pending_source(TOKEN, pending.read_pending(TOKEN)) == copy
+    assert not abandoned.exists() and recent.exists()

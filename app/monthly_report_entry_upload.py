@@ -33,6 +33,9 @@ ENTRY_FILENAME = "report_entry_filename"
 ENTRY_TOKEN = "report_entry_browser_token"
 PUBLISH_FAILED = ("This browser could not keep a recovery copy of the report, so it was "
                   "not loaded. Saved reports were not changed. Retry the analysis.")
+_UNRECOVERABLE = ("Your earlier starting-report upload could not be recovered; "
+                  "its staged copy is unavailable. Choose the Word report again. "
+                  "Saved reports were not changed.")
 # The durable rejection this session recorded or recovered.
 FAILED_ATTEMPT = "report_entry_failed_attempt"
 ENTRY_RECOVERED = "report_entry_recovered_digest"
@@ -143,23 +146,32 @@ def _restore_pending(token):
         st.session_state[ENTRY_FILENAME] = record["filename"]
         return False
     path = pending.pending_source(token, record)
-    directory = pending.pending_directory(token)
     try:
         if path is None or _file_digest(path) != record["digest"]:
             raise ValueError("staged original unavailable")
-        from app.monthly_report_import import inspect_docx
-        inspection = inspect_docx(path)
     except (ValueError, OSError):
+        # The record's own original is missing or changed: retire exactly
+        # that record and its stage; another tab's record stays.
         pending.retire_record(token, record["digest"], source=record["source"],
                               attempt=record.get("attempt"), stage=True)
-        st.warning("Your earlier starting-report upload could not be recovered; "
-                   "its staged copy is unavailable. Choose the Word report again. "
-                   "Saved reports were not changed.")
+        st.warning(_UNRECOVERABLE)
         return False
-    # The handle owns only this stage's directory (legacy records staged
-    # directly in the token directory keep that directory as their owner).
-    owner = path.parent if path.parent != directory else directory
-    st.session_state[ENTRY_STAGE] = (_DirectoryHandle(owner), path, inspection)
+    copy = None
+    try:
+        # Another tab may still be reviewing the original stage, so this
+        # session reviews its own copy and owns only that copy's directory.
+        copy = pending.adopt_copy(token, record)
+        if copy is None or _file_digest(copy) != record["digest"]:
+            raise ValueError("staged original unavailable")
+        from app.monthly_report_import import inspect_docx
+        inspection = inspect_docx(copy)
+    except (ValueError, OSError):
+        if copy is not None:
+            shutil.rmtree(copy.parent, ignore_errors=True)
+            pending.retire_record(token, record["digest"], source=copy)
+        st.warning(_UNRECOVERABLE)
+        return False
+    st.session_state[ENTRY_STAGE] = (_DirectoryHandle(copy.parent), copy, inspection)
     st.session_state[ENTRY_FILENAME] = record["filename"]
     st.session_state[ENTRY_RECOVERED] = record["digest"]
     st.session_state.pop(ENTRY_COMMITTED, None)
