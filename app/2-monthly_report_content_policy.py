@@ -1,0 +1,594 @@
+"""Client-facing content gates. Original evidence is never edited or deleted."""
+
+import hashlib
+import re
+from dataclasses import replace
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.monthly_report_model import BlockSpec, ResolvedBlock
+
+
+_CURRENCIES = r"USD|CAD|EUR|GBP|CHF|AUD|NZD|JPY|CNY|HKD|SGD|SEK|NOK|DKK|INR|ILS|AED|SAR|MXN|ZAR|BRL|KRW"
+_CURRENCY_SYMBOLS = r"[$€£¥₹₪₩₽₺₴₦₱฿₫]"
+_MONEY = re.compile(
+    rf"(?:{_CURRENCY_SYMBOLS}\s*(?:~\s*)?(?:\(\s*)?(?:~\s*)?[-+]?\d|"
+    rf"\b(?:{_CURRENCIES})\b[\s():]*(?:~\s*)?(?:\(\s*)?(?:~\s*)?[-+]?\d|"
+    rf"\d[\d,.]*(?:\s*\))?(?:\s*[kmb])?(?:\s*\))?\s*(?:{_CURRENCY_SYMBOLS}|(?:{_CURRENCIES}|dollars?)\b))", re.I)
+_PRICE_LABEL = re.compile(
+    r"\b(?:unit\s+price|pricing|prices?|costs?|(?:hourly|billing|labor|labour)\s+rates?|"
+    r"subtotal|(?:grand|invoice|proposal|quote|project)\s+total|total\s+(?:amount|charges?|due)|"
+    r"invoice\s+balance|balance\s+due|amount(?:\s+(?:due|quoted))?|labor\s+charges?|material\s+charges?|sales\s+tax|"
+    r"(?:quoted|quotation|invoice|proposal|quote)\s+amount|(?:project|proposal|quote)\s+(?:budget|fee)|"
+    r"budget|fees?|quotations?|quote[ds]?|estimated\s+(?:repair|replacement)|estimates?|est\.?|"
+    r"NTE|not[\s-]+to[\s-]+exceed)(?!\w)", re.I)
+_NON_MONEY_LABEL_DETAIL = re.compile(
+    r"^(?:(?:effective|free)\b|(?:no\.?|number|ref\.?|reference|identifier|id|date|status|"
+    r"decision|expiry|expiration|duration|time|completion)\b|#)", re.I)
+_QUANTITY_LABEL_DETAIL = re.compile(
+    r"^(?:"
+    r"(?:of\s+)?(?:the\s+)?(?:number|count|quantity)\s+of\b|"
+    r"(?:of\s+)?(?:refrigerant|water|fuel|energy|chemicals?|flow|pressure)\b|"
+    r"(?:in\s+)?(?:hours?|days?|months?|years?)\b)", re.I)
+_REFERENCE_LABEL = re.compile(r"quotations?|quote[ds]?|estimates?|est\.?", re.I)
+_QUANTITY_LABEL = re.compile(
+    r"quotations?|quote[ds]?|estimates?|est\.?|estimated\s+(?:repair|replacement)|amount|"
+    r"NTE|not[\s-]+to[\s-]+exceed", re.I)
+_LEADING_REFERENCE_METADATA = re.compile(
+    r"\b(?:date|reference|ref\.?|identifier|id|(?:number|count|quantity)\s+of)\s*$", re.I)
+_REFERENCE_METADATA = re.compile(r"^(?:received|requested|submitted)\b", re.I)
+# Approximation and parentheses do not change a value's financial context.
+# Consume each complete range endpoint before checking its trailing units.
+# Keep the earlier extracted forms (3.2)k and unmatched (3200 recognized too.
+# Bind whitespace to its token so a missing amount cannot repartition a long
+# extracted gap between this matcher and the preceding label separators.
+_NUMBER = (r"(?:~\s*)?(?:\(\s*)?(?:~\s*)?[-+]?\d[\d,]*(?:\.\d+)?"
+           r"(?:\s*\))?(?:\s*[kmb](?!\w))?(?:\s*\))?")
+_AMOUNT_VALUE = _NUMBER + r"(?:\s*(?:[-–—]|\bto\b)\s*" + _NUMBER + r")?"
+# Do not backtrack to the first number of a date or technical range, nor stop
+# inside a closing parenthesis before the following unit.
+_NUMERIC_CONTINUATION = r"\s*(?:[/–—-]|\bto\b)\s*(?:~\s*)?(?:\(\s*)?(?:~\s*)?[-+]?\d"
+_AMOUNT_END = r"(?!\w|\s*\)|" + _NUMERIC_CONTINUATION + r"|\.\d)"
+# The leading matcher and each optional word already consume their separators.
+_AMOUNT_AFTER_LABEL = re.compile(
+    r"^[\s:=,–—-]*(?:(?:is|was|are|were|of|at|to|from|for|repair|repairs|replace|replacement|"
+    r"reduced|increased|decreased|estimated|approximately|about|up|not|more|than|emergency|"
+    r"including|labor|labour|materials?|parts|revised|limit|total|and|tax(?:es)?|remains)\b[\s:=,–—-]*)*"
+    r"(?P<amount>" + _AMOUNT_VALUE + r")" + _AMOUNT_END, re.I)
+_AMOUNT_AFTER_PROSE = re.compile(
+    # A bounded phrase may identify the vendor or scope. Require an explicit
+    # value assignment after it; an arbitrary asset number is not an amount.
+    r"^(?:(?![.;](?:\s|$)).){1,160}?(?:[:=–—]\s*|\s(?:is|was|are|were|totals?|totaled|at|to|for)\s+)"
+    r"(?P<amount>" + _AMOUNT_VALUE + r")" + _AMOUNT_END, re.I)
+_PRICE_PERIOD_PREFIX = re.compile(
+    r"^\s*(?:for|in)\s+(?:(?:calendar|fiscal)\s+year\s+|FY\s*)?"
+    r"(?:~\s*)?(?:\(\s*)?(?:~\s*)?(?:19|20|21)\d{2}(?:\s*\))?"
+    r"(?:\s*[-–—/]\s*(?:~\s*)?(?:\(\s*)?(?:~\s*)?(?:19|20|21)\d{2})?(?:\s*\))?"
+    r"(?![\d,.]|" + _NUMERIC_CONTINUATION + r"|\s*[kmb](?!\w))"
+    r"(?=\s|[:=–—-]|$)[\s:=–—-]*", re.I)
+_TECHNICAL_VALUE_SUFFIX = re.compile(
+    r"^\s*(?:%|percent\b|(?:psi|psig|psia|gpm|rpm|cfm|kw|kwh|mw|mwh|hp|btu|tons?|tonnes?|"
+    r"gallons?|liters?|litres?|lb|lbs|kg|hours?|hrs?|minutes?|mins?|seconds?|secs?|days?|weeks?|"
+    r"months?|years?|deg|degrees?|V|volts?|(?-i:A)|amps?|amperes?|F|C|Hz|kHz|bar|kPa|Pa|mm|cm|m|"
+    r"m3|L|g|uS/cm|phases?|starts?|cycles?|stops?|attempts?|pumps?|fans?|repairs?|events?)\b|°)", re.I)
+_TECHNICAL_HEADING_DETAIL = re.compile(
+    r"^(?:hours?|hrs?|days?|weeks?|months?|years?|kg|lb|lbs|g|gallons?|liters?|litres?|"
+    r"gpm|cfm|psi|kPa|bar|V|(?-i:A)|F|C|kW|kWh|tons?|m3|L)\b", re.I)
+# Exact power-unit headings also occur in electrical-load reports.
+# Rates, energy units and extra financial words do not match this proof.
+_ENGINEERING_LOAD_ESTIMATE = re.compile(
+    r"(?:est\.?|estimates?)\s+peak\s*coincident\s*load\s*\(\s*(?:tons?|MBH|W|kW|MW)\s*\)", re.I)
+_LEGAL_TERMS = ("terms and conditions", "limitation of liability", "indemnif", "governing law", "entire agreement", "waiver", "arbitration", "force majeure", "consequential damages", "jurisdiction", "severability", "warranty disclaimer")
+
+
+
+# This projection is for *new, extractive* technical suggestions/reader input,
+# never for author-edited report text, immutable source records or page images.
+# Native/raster source-page inclusion keeps the separate full-page safety veto.
+_SOURCE_CLAUSES = re.compile(r";\s*|(?<=[.!?])\s+(?=[A-Z])")
+_SOURCE_CONTACT = re.compile(
+    r"\b(?:contact|phone|telephone|mobile|fax|e-?mail|email|attn|attention|"
+    r"prepared\s+by)\s*[:=]|\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|"
+    r"(?:\+?1[-. ]?)?(?:\(\d{3}\)|\d{3})[-. ]\d{3}[-. ]\d{4}\b|"
+    r"\b(?:technician|engineer|operator|reported\s+by|performed\s+by)\s+"
+    r"(?-i:[A-Z][a-z]+\s+[A-Z][a-z]+)\b", re.I)
+_SOURCE_PHONE = re.compile(
+    r"(?:\+?1[-. ]?)?(?:\(\d{3}\)|\d{3})[-. ]\d{3}[-. ]\d{4}\b", re.I)
+# A phone-shaped substring in an explicitly identified equipment/CMMS number
+# is not a contact. Match the immediately adjacent technical label only.
+_SOURCE_TECHNICAL_ID = re.compile(
+    r"(?i)\b(?:asset(?:\s+(?:serial|number|no\.?|id))?|serial|"
+    r"model|tag|identifier|part|work\s+order|job)"
+    r"(?:\s+(?:number|no\.?|id))?\s*[:#]?\s*"
+    r"(?:[A-Za-z][A-Za-z0-9/_-]{0,63}[-_/])?$")
+
+_SOURCE_BARE_NUMBER = re.compile(r"^\s*" + _AMOUNT_VALUE + r"\s*$", re.I)
+# An unqualified Total/amount row cannot be assumed to be a work count.
+_SOURCE_UNQUALIFIED_TOTAL = re.compile(
+    r"^(?:grand\s+)?total\s*[:=]?\s+" + _AMOUNT_VALUE + r"\s*$", re.I)
+
+
+def contains_private_contact(text: str) -> bool:
+    """Recognize explicit private contact fields, addresses and phone forms."""
+    for match in _SOURCE_CONTACT.finditer(text):
+        if (_SOURCE_PHONE.fullmatch(match.group())
+                and _SOURCE_TECHNICAL_ID.search(text[max(0, match.start() - 100):match.start()])):
+            continue
+        return True
+    return False
+
+
+def technical_source_text(text: str, *, allow_contact: bool = False) -> str:
+    """Project only independently safe source spans, preserving their wording.
+
+    A priced line/page is not an authorization to drop unrelated work.
+    Source-authored semicolon/sentence boundaries and *positioned* table
+    columns allow unpriced neighbors through. Mixed/unresolved fragments and
+    unlabelled numeric-only cells are held for private source review rather
+    than guessed into client Activity or an external model prompt. No image
+    pixels are changed or approved by this text-only projection.
+
+    ``allow_contact`` keeps phone and email text. Only the native report-row
+    path sets it (contact details stay in the shared report); text sent to an
+    external model never does.
+    """
+    if not isinstance(text, str):
+        raise TypeError("Source text must be a string.")
+    safe = []
+    table = None  # (physical width, excluded columns, original headings)
+    financial_label = False
+
+    for line in text.splitlines():
+        if not line.strip():
+            table = None
+            financial_label = False
+            continue
+        cells = line.split("\t")
+        if len(cells) > 1:
+            # Headers identify *positions*, not values: a bare amount in the
+            # Quote Amount column must never become an unlabelled safe number.
+            headings = tuple(cell.strip() for cell in cells)
+            excluded = set(table_price_columns(headings, ())) | set(
+                ambiguous_price_columns(headings))
+            if excluded:
+                table = (len(cells), excluded, headings)
+            elif table is not None and len(cells) != table[0]:
+                table = None
+            chosen = ((i, cell) for i, cell in enumerate(cells)
+                      if table is None or i not in table[1])
+            financial_label = False
+        else:
+            table = None
+            label = line.strip().rstrip(" :")
+            if _PRICE_LABEL.fullmatch(label) or (
+                    _price_heading(label) and not re.search(r"\d", label)
+                    and len(label) <= 60
+                    and not re.search(r"\b(?:pending|requested|received|reviewed|approved|declined)\b", label, re.I)):
+                financial_label = True
+                continue
+            if financial_label and _SOURCE_BARE_NUMBER.fullmatch(line):
+                financial_label = False
+                continue
+            financial_label = False
+            chosen = ((0, line),)
+        for index, cell in chosen:
+            # Only a known technical-column title can establish that a bare
+            # number is a reading rather than a cost. Otherwise omit it.
+            technical_number = bool(table and len(cells) == table[0]
+                                    and index not in table[1]
+                                    and re.search(
+                                        r"\b(?:flow|pressure|temperature|rpm|cfm|gpm|"
+                                        r"hours?|counts?|readings?|voltage|power|"
+                                        r"kW|kWh|psi|amperage)\b", table[2][index], re.I))
+            clauses = _SOURCE_CLAUSES.split(cell)
+            permitted = []
+            for clause in clauses:
+                piece = clause.strip()
+                if (not piece or contains_price(piece)
+                        or _MONEY.search(piece)
+                        or (not allow_contact and contains_private_contact(piece))
+                        or _SOURCE_UNQUALIFIED_TOTAL.fullmatch(piece)
+                        or (_SOURCE_BARE_NUMBER.fullmatch(piece) and not technical_number)):
+                    continue
+                permitted.append(piece)
+            if permitted:
+                # Retain authored punctuation when every clause is safe, and
+                # keep dependent negative tails on the same activity line when
+                # a preceding contact/price clause is removed.
+                safe.append(cell.strip() if len(permitted) == len(clauses)
+                            else "; ".join(permitted))
+    return "\n".join(safe)
+
+
+def _nonmonetary_detail(label, tail, *, heading=False):
+    # Separators carry no semantic difference in imported table headings.
+    detail = tail.lstrip(" \t,:/–—-([")
+    if _NON_MONEY_LABEL_DETAIL.match(detail):
+        return True
+    # Units qualify quantities and estimates. They do not make Cost / kg,
+    # Unit Price / kWh or Fee / hour nonfinancial: those are monetary rates.
+    if (_QUANTITY_LABEL.fullmatch(label)
+            and (_QUANTITY_LABEL_DETAIL.match(detail) or _TECHNICAL_HEADING_DETAIL.match(detail))):
+        return True
+    # Quote dates/statuses are metadata; Amount Received remains financial.
+    # In narrative, "Quote received from Acme: 500" assigns an actual amount.
+    return bool(heading and _REFERENCE_LABEL.fullmatch(label)
+                and _REFERENCE_METADATA.match(detail))
+
+
+def _reference_metadata_prefix(label, prefix):
+    # Imported schemas may put Date/Reference/Count before the quote label.
+    # Quote Amount and financial labels still describe monetary values.
+    return bool(_REFERENCE_LABEL.fullmatch(label) and _LEADING_REFERENCE_METADATA.search(prefix))
+
+
+def contains_price(text):
+    if _MONEY.search(text):
+        return True
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    for n, line in enumerate(lines):
+        for match in _PRICE_LABEL.finditer(line):
+            tail = line[match.end():]
+            if (_nonmonetary_detail(match.group(), tail)
+                    or _reference_metadata_prefix(match.group(), line[:match.start()])):
+                continue
+            # Bind the value to a monetary label, rather than to any digit in
+            # the sentence. Dates, equipment identifiers and measurements in
+            # maintenance discussions are not prices.
+            # "Budget for 2026" names a period. Continue checking any actual
+            # amount after that period; plain "Budget: 2026" remains monetary.
+            value_tail = _PRICE_PERIOD_PREFIX.sub("", tail, count=1)
+            for amount_pattern in (_AMOUNT_AFTER_LABEL, _AMOUNT_AFTER_PROSE):
+                amount = amount_pattern.match(value_tail)
+                if amount and not _TECHNICAL_VALUE_SUFFIX.match(value_tail[amount.end():]):
+                    return True
+            if not tail.strip(" .:;") and re.search(
+                    r"(?<![\w/.-])" + _AMOUNT_VALUE + r"\s*[:–-]?\s*$", line[:match.start()], re.I):
+                return True
+            # PDF text often puts a monetary table heading and its bare amount
+            # on separate lines. Only a heading may claim the next line's value.
+            if (not tail.strip(" .:;") and n + 1 < len(lines)
+                    and re.fullmatch(r"\s*" + _AMOUNT_VALUE + r"\s*", lines[n+1], re.I)):
+                return True
+    return False
+
+
+def _price_heading(title):
+    # This complete, unit-qualified engineering heading is not a quotation.
+    # Word can wrap or join its words. Extra financial/mixed labels must still
+    # reach the ordinary gate; a unit anywhere in a heading is not a waiver.
+    if _ENGINEERING_LOAD_ESTIMATE.fullmatch(" ".join(title.split())):
+        return False
+    return (any(not _nonmonetary_detail(match.group(), title[match.end():], heading=True)
+                and not _reference_metadata_prefix(match.group(), title[:match.start()])
+                for match in _PRICE_LABEL.finditer(title))
+            or bool(re.search(r"\b(?:tax|total charge)\b", title, re.I))
+            or title.strip().casefold() == "rate")
+
+
+def _mixed_price_heading(title):
+    """A flattened Word heading can name several different columns at once.
+
+    Removing that physical column would discard technical content rather than
+    reliably remove prices. Preserve it until its headings have been reviewed.
+    """
+    return _price_heading(title) and bool(re.search(
+        r"\b(?:description|recommendation|deficienc(?:y|ies)|scope|condition|useful\s+life|replacement\s+timing)\b",
+        title, re.I,
+    ))
+
+
+def price_column(title, kind=""):
+    # Even a supplied currency type is not enough to discard a mixed heading.
+    return not _mixed_price_heading(title) and (kind == "currency" or _price_heading(title))
+
+
+def logical_table_columns(columns):
+    """Recover the explicit four- and five-column ENFRA capital header variants.
+
+    Other mixed headers stay ambiguous. This recognizes the complete ordered
+    canonical label sequences and their exact grid widths, never data values.
+    """
+    values = tuple(columns)
+    if (len(values) == 4
+            and re.sub(r"[^a-z]", "", values[0].casefold()) ==
+            "equipmentdescriptionendofusefullifecostsummaryofdeficiency"
+            and all(not title.strip() or re.fullmatch(r"(?:Column|Detail)\s+[234]", title.strip(), re.I)
+                    for title in values[1:])):
+        return ("Equipment Description", "End of Useful Life", "Cost", "Summary of deficiency")
+    # This five-column Word header has two visual lines. The second line
+    # contains “Life” (column 2) and “Sub.” (column 5), but OOXML flattens
+    # both after the first line. Recover only this complete known sequence.
+    if (len(values) == 5
+            and re.sub(r"[^a-z]", "", values[0].casefold()) ==
+            "equipmentdescriptionendofusefulcostsummaryofdeficiencydatelifesub"
+            and all(not title.strip() or re.fullmatch(r"(?:Column|Detail)\s+[2345]", title.strip(), re.I)
+                    for title in values[1:])):
+        return ("Equipment Description", "End of Useful Life", "Cost", "Summary of deficiency", "Date Sub.")
+    return values
+
+
+def _table_headings(columns, rows):
+    """Inspect adjacent header lines before the first numeric data row."""
+    columns = logical_table_columns(columns)
+    header_rows = [columns]
+    for row in rows[:3]:
+        if any(re.search(r"\d", str(cell)) for cell in row):
+            break
+        # A standalone total label marks a data row, not a heading
+        # continuation. An exact-cell correction can leave a totals row
+        # digit-free ("Grand total" / "Amount omitted"); folding it into the
+        # headings would invent an ambiguous/price heading from report data
+        # and keep flagging the corrected table as pricing. Use the same
+        # total-cell pattern as the total-row gate in table_has_pricing.
+        if any(re.fullmatch(r"(?:grand\s+)?total\s*:?[ ]*", str(cell).strip(), re.I)
+               for cell in row):
+            break
+        # A sentence is a data cell, not a wrapped heading label. Folding a
+        # digit-free data row ("Quote in preparation" under Status, beside a
+        # sentence of notes) would turn an ordinary Status column into a
+        # pricing heading and silently drop it from the report.
+        if any(len(str(cell).split()) >= 5 for cell in row):
+            break
+        header_rows.append(row)
+    # A standalone missing-reading dash is data, not a heading continuation.
+    # Ignore it only in this inferred view; never rewrite the supplied cells
+    # or weaken explicit price headings, currency types or monetary values.
+    return tuple(" ".join(row[i] for n, row in enumerate(header_rows)
+                          if i < len(row) and (n == 0 or row[i].strip() not in {"-", "–", "—"}))
+                 for i in range(len(columns)))
+
+
+def ambiguous_price_columns(columns, rows=()):
+    """Columns needing header correction before any price filtering is safe."""
+    return tuple(i for i, title in enumerate(_table_headings(columns, rows)) if _mixed_price_heading(title))
+
+
+def receivable_amount_columns(columns):
+    """Aged receivable buckets are monetary only in an explicit invoice context."""
+    headings = tuple(" ".join(str(c).casefold().split()) for c in logical_table_columns(columns))
+    invoice = any(re.search(r"\binvoice\b|accounts? receivable", c) for c in headings)
+    money = any(re.search(r"\bamount(?: due)?\b|\bbalance\b", c) for c in headings)
+    if not (invoice and money):
+        return ()
+    return tuple(i for i, title in enumerate(headings)
+                 if title in {"current", "total", "grand total", "balance", "balance due", "amount due", "invoice amount"}
+                 or re.fullmatch(r"[\dG]+\s*[-–]\s*(?:[\dG]+|over)(?:\s*days?)?", title, re.I))
+
+
+def table_price_columns(columns, rows):
+    excluded = {i for i, title in enumerate(_table_headings(columns, rows)) if price_column(title)}
+    excluded.update(receivable_amount_columns(columns))
+    return tuple(sorted(excluded))
+
+
+def proposal_price_columns(columns, rows=()):
+    """Money-only headings in proposal schedules, not engineering tables.
+
+    Bare Total and Unit Rate are common commercial headings whose numeric
+    cells lack a currency marker. Their source columns remain immutable; only
+    the report-facing projection excludes them.
+    """
+    excluded = set(table_price_columns(columns, rows))
+    excluded.update(i for i, title in enumerate(logical_table_columns(columns))
+                    if " ".join(str(title).casefold().split()) in {
+                        "unit rate", "unit rates", "total", "totals", "grand total",
+                    })
+    return tuple(sorted(excluded))
+
+
+def schema_price_columns(columns, rows, *, kinds=()):
+    """Keep raw-title/type guards, with the same complete load-heading proof."""
+    headings = _table_headings(columns, rows)
+    excluded = []
+    for i, title in enumerate(columns):
+        kind = kinds[i] if i < len(kinds) else ""
+        engineering = _ENGINEERING_LOAD_ESTIMATE.fullmatch(" ".join(headings[i].split()))
+        if price_column(title, kind) and (kind == "currency" or not engineering):
+            excluded.append(i)
+    return tuple(excluded)
+
+
+def table_has_pricing(columns, rows, *, work_orders=False, destination=None):
+    """Check client tables; an explicit AR destination identifies bare financial headings.
+
+    The destination must be the current output block, not the source label.
+    Default behavior remains unchanged for existing non-AR callers.
+    """
+    if destination:
+        from app.monthly_report_financial_policy import _is_receivable_locator
+        if _is_receivable_locator(destination):
+            headings = tuple(" ".join(str(c).casefold().split())
+                             for c in logical_table_columns(columns))
+            # AR is a status-only view. These exact headers describe money in
+            # this destination even without an invoice or currency heading.
+            # Do not reinterpret explicitly technical headings or status counts.
+            monetary = {
+                "balance", "balance due", "outstanding balance", "open balance",
+                "unpaid balance", "remaining balance", "aged balance",
+                "current balance", "current", "total", "grand total",
+                "payment", "payments", "payment amount", "amount paid",
+                "credit", "credits", "credit amount", "aged total", "aging total",
+            }
+            indexes = (i for i, title in enumerate(headings)
+                       if title in monetary or re.fullmatch(
+                           r"\d+\s*[-–]\s*\d+(?:\s*days?)?|\d+\s*\+(?:\s*days?)?",
+                           title))
+            if any(i < len(row) and re.search(r"\d", row[i])
+                   for i in indexes for row in rows):
+                return True
+    if ambiguous_price_columns(columns, rows) and any(any(str(cell).strip() for cell in row) for row in rows):
+        return True
+    if any(contains_price("\t".join(row)) for row in rows):
+        return True
+    if any(any(i < len(row) and re.search(r"\d", row[i]) for row in rows) for i in table_price_columns(columns, rows)):
+        return True
+    # An unlabeled Total/500 row is ambiguous and must be clarified before export.
+    # Explicit engineering/count headers distinguish legitimate technical totals.
+    technical = work_orders or bool(re.search(r"\b(?:counts?|hours?|temperature|pressure|flow|gpm|readings?|work.orders?|PM|CM)\b", " ".join(columns), re.I))
+    return not technical and any(any(re.fullmatch(r"(?:grand\s+)?total\s*:?[ ]*", cell.strip(), re.I) for cell in row)
+                                 and any(re.fullmatch(r"[\d,.()\s+-]+", cell.strip()) and re.search(r"\d", cell) for cell in row) for row in rows)
+
+
+def price_free_table(spec: "BlockSpec", block: "ResolvedBlock") -> tuple["BlockSpec", "ResolvedBlock", tuple[str, ...]]:
+    """Return an editable client copy and the removed pricing-column labels.
+
+    Saved snapshots and originals are immutable inputs. Only identified pricing
+    columns are removed; money inside narrative/detail cells remains visible
+    for correction and is still rejected by the normal preflight gate. Extra
+    cells with no supplied header get neutral headers instead of being lost.
+    Callers must explain the removed columns before saving this revised draft.
+    """
+    from app.monthly_report_model import ColumnSpec, folded_continuation_indices
+
+    removed = []
+
+    def filter_rows(columns, rows, currency=()):
+        width = max((len(row) for row in rows), default=len(columns))
+        headings = tuple(columns) + tuple(
+            f"Detail {n + 1}" for n in range(len(columns), width)
+        )
+        headings = logical_table_columns(headings)
+        excluded = (set(proposal_price_columns(headings, rows)
+                        if spec.key == "proposals" else table_price_columns(headings, rows))
+                    | set(currency)) - set(ambiguous_price_columns(headings, rows))
+        removed.extend(headings[n] for n in sorted(excluded))
+        indexes = tuple(n for n in range(len(headings)) if n not in excluded)
+        filtered = tuple(tuple(row[n] if n < len(row) else "" for n in indexes) for row in rows)
+        return headings, indexes, filtered if indexes else ()
+
+    updated_spec = spec
+    updated_rows = block.rows
+    if spec.type in ("table", "work_order_grid"):
+        headings, indexes, updated_rows = filter_rows(
+            tuple(c.title for c in spec.columns), block.rows,
+            schema_price_columns(tuple(c.title for c in spec.columns), block.rows,
+                                 kinds=tuple(c.type for c in spec.columns)),
+        )
+        keys = {c.key for c in spec.columns}
+        columns = [replace(column, title=headings[n]) for n, column in enumerate(spec.columns)]
+        for n in range(len(columns), len(headings)):
+            key = f"unmapped_detail_{n + 1}"
+            while key in keys:
+                key += "_extra"
+            keys.add(key)
+            columns.append(ColumnSpec(key, headings[n]))
+        updated_spec = replace(spec, columns=tuple(columns[n] for n in indexes))
+    tables = []
+    consumed = folded_continuation_indices(block.extra_tables)
+    header_width = 0
+    header_excluded = ()
+    for position, table in enumerate(block.extra_tables):
+        if position in consumed:
+            # A folded fragment renders under its header table's schema, so
+            # removing that table's pricing columns must clear the matching
+            # fragment cells too; otherwise the price survives under a
+            # neutral heading. The fragment stays headerless and keeps
+            # folding into the filtered header table.
+            if header_excluded is None:
+                continue  # Its header table was removed whole; so is it.
+            indexes = tuple(n for n in range(header_width) if n not in header_excluded)
+            rows = tuple(tuple(row[n] if n < len(row) else "" for n in indexes)
+                         for row in table.rows)
+            tables.append(replace(table, rows=rows))
+            continue
+        headings, indexes, rows = filter_rows(table.columns, table.rows)
+        header_width = len(headings)
+        # None marks a header table removed whole (every column priced);
+        # its fragments have no surviving schema to fold into.
+        header_excluded = (None if headings and not indexes else
+                           tuple(n for n in range(len(headings)) if n not in indexes))
+        if indexes:
+            tables.append(replace(table, columns=tuple(headings[n] for n in indexes), rows=rows))
+        elif not headings:
+            tables.append(table)
+    updated_block = replace(block, rows=updated_rows, extra_tables=tuple(tables))
+    if updated_spec != spec or updated_block != block:
+        from app.monthly_report_asset_review import preserve_asset_reviews
+        updated_block = replace(updated_block, reviewed_fingerprint="", client_reviewed_fingerprint="")
+        updated_block = preserve_asset_reviews(block, updated_block)
+    return updated_spec, updated_block, tuple(dict.fromkeys(removed))
+
+
+def page_status(text, *, unreadable=False):
+    """Proposals only; a readable page still needs a visual client-output check."""
+    if contains_price(text):
+        return "pricing", "Contains pricing — cannot be included in the client report"
+    normalized = " ".join(text.casefold().split())
+    if sum(term in normalized for term in _LEGAL_TERMS) >= 2:
+        return "legal", "Contract/legal terms — leave out of the monthly report"
+    words = re.findall(r"[A-Za-z]+", text)
+    # Glyph junk (stray ligature letters such as "fi") and footer-only text
+    # such as "Page 3 of 7" carry no report content: treat them as blank.
+    footer_free = re.sub(r"\b(?:page|pg)\s*\d+(?:\s*(?:of|/)\s*\d+)?\b", " ", text, flags=re.I)
+    if not re.search(r"\d", footer_free) and all(
+            w.casefold() in {"fi", "fl", "ff", "ffi", "ffl", "st"} for w in re.findall(r"[A-Za-z]+", footer_free)):
+        words = []
+    if not words:
+        return ("review", "Image or unreadable page — inspect before including") if unreadable else ("blank", "No report content found")
+    if len(words) < 35 and re.search(r"\b(?:signature|signed by|authorized by|accepted by|approved by)\b", normalized) and not re.search(r"\b(?:work|repair|inspected|finding|result|equipment|service performed)\b", normalized):
+        return "signature", "Signature-only page — leave out of the monthly report"
+    return ("review", "Image content needs a visual check") if unreadable else ("technical", "Check relevance and confirm that no pricing is visible")
+
+
+def page_fingerprint(source, page):
+    caption = dict(source.captions).get(page, "")
+    text = source.page_texts[page - 1]
+    return hashlib.sha256(f"client-pages-v1\0{source.sha256}\0{page}\0{text}\0{caption}".encode()).hexdigest()
+
+
+# Page kinds the operator may include deliberately despite detection
+# (#1245). Pricing is a hard monetary-exclusion block and is never
+# overridable; a priced caption blocks every kind.
+OVERRIDABLE_PAGE_KINDS = frozenset({"legal", "blank", "signature"})
+
+
+def page_include_overridden(source, page):
+    """True only for a deliberate-include receipt on the exact page content."""
+    if type(page) is not int or not 1 <= page <= len(source.page_texts):
+        return False
+    kind, _ = page_status(source.page_texts[page - 1],
+                          unreadable=page in source.needs_vision)
+    if kind not in OVERRIDABLE_PAGE_KINDS:
+        return False
+    return (dict(getattr(source, "client_page_include_overrides", ())).get(page)
+            == page_fingerprint(source, page))
+
+
+def is_near_blank(text):
+    """A page with a few words and no work evidence: surface, don't suggest.
+
+    Near-blank pages sometimes carry genuine closing notes, so they are
+    neither auto-suggested nor silently dropped — the operator chooses.
+    """
+    words = re.findall(r"[A-Za-z]+", text)
+    if not words or len(words) > 8 or re.search(r"\d", text):
+        return False
+    normalized = " ".join(text.casefold().split())
+    return not re.search(
+        r"\b(?:repair|inspected|inspection|finding|defects?|found|completed|"
+        r"result|equipment|service performed|tested|passed|replaced|installed|"
+        r"checked|measured|verified|operating|limits?|pressure|temperature|"
+        r"readings?|values?|pump|motor|valve|filter|damper|fan|boiler|chiller)\b",
+        normalized)
+
+
+def page_allowed(source, page, *, profile=None, destination=None, output_captions=()):
+    from app.monthly_report_financial_policy import financial_output_gate
+    if not financial_output_gate(source=source, page=page, profile=profile,
+                                 destination=destination, output_captions=output_captions).allowed:
+        return False
+    # A page naming a site outside the report scope keeps its site gate even
+    # after a whole-file facility correction; the financial gate above has
+    # already established that the page index is valid.
+    if profile is not None:
+        from app.monthly_report_source_scope import page_site_conflicts
+        if page_site_conflicts(source.page_texts[page - 1], profile):
+            return False
+    return True
+
+
+def suggested_pages(source):
+    return tuple(n for n, text in enumerate(source.page_texts, 1)
+                 if page_status(text, unreadable=n in source.needs_vision)[0] == "technical"
+                 and not is_near_blank(text))
