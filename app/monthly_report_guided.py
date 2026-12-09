@@ -1988,9 +1988,11 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                       st.session_state.get("_monthly_qa_generation", ""))
     recovery_ack_error = None
     recovery_acknowledged = None
+    recovery_ack_wrote = False
     if recovery_available:
         try:
-            recovery_acknowledged = recovery_save.acknowledge(st.session_state, prefix, recovery_scope, browser_token)
+            recovery_acknowledged, recovery_ack_wrote = recovery_save.acknowledge_result(
+                st.session_state, prefix, recovery_scope, browser_token)
         except (library.LibraryError, OSError) as exc:
             # Keep rendering delivered edits; the ordinary save-status branch
             # below reports this exact failure without adopting a newer head.
@@ -2487,16 +2489,18 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 # a fresh commit now, this session's interrupted save
                 # acknowledged at render start, or the revision this
                 # session committed earlier. A no-op save over a copy this
-                # session merely adopted is recovery, not a save (#1240).
+                # session merely adopted is recovery, not a save (#1240) —
+                # and an acknowledged replay that wrote nothing (the
+                # unchanged-content no-op) is not a commit either.
                 committed = (recovered.revision != previous_sequence
-                             or recovery_acknowledged is not None)
+                             or recovery_ack_wrote)
                 if committed:
                     st.session_state[prefix + "_own_save_revision"] = recovered.revision
                 if committed or st.session_state.get(prefix + "_own_save_revision") == recovered.revision:
                     save_status.browser_saved(recovered.updated_at)
                 else:
                     save_status.recovered(recovered.updated_at)
-                if recovered.revision != previous_sequence or recovery_acknowledged is not None:
+                if recovered.revision != previous_sequence or recovery_ack_wrote:
                     record_report_preferences(browser_token, contract, selected)
                     record_report_period(browser_token, contract, selected, period.key)
                     if prepared.strip():

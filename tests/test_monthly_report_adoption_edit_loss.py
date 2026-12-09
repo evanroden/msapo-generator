@@ -269,3 +269,36 @@ def test_first_mount_blank_hydration_parks_nothing(monkeypatch, tmp_path):
     choose_report(tab_c, "Demonstration North Facility")
     assert not tab_c.exception
     _assert_parked(tab_c, "")
+
+def test_acknowledged_noop_is_not_this_sessions_save(monkeypatch, tmp_path):
+    """Codex P2 on #1424: an interrupted unchanged autosave acknowledged
+    on the next render must not mark another tab's revision as this
+    session's own save."""
+    from app import monthly_report_recovery_save as recovery_save
+    _visit(monkeypatch)
+    tab_a = monthly(monkeypatch, tmp_path)
+    _activity(tab_a).set_value("FIRST-3 wording.").run()
+    journal, _ = _journal()
+    tab_a_timestamp = journal.updated_at
+
+    tab_b = _open(monkeypatch, tmp_path)
+    state, timestamp, _ = _status(tab_b)
+    assert state == "recovered" and timestamp == tab_a_timestamp
+
+    # Simulate tab 2's unchanged autosave interrupted after installing
+    # its pending request: the replay takes the no-op branch.
+    prefix = next(k[:-len("_draft")] for k in tab_b.session_state.filtered_state
+                  if k.startswith("report_guided_") and k.endswith("_draft"))
+    draft = tab_b.session_state[prefix + "_draft"]
+    scope = (RRH_CONTRACT, PROFILE_KEY, PERIOD.key,
+             tab_b.session_state.filtered_state.get(prefix + "_rich_text_epoch", ""), "")
+    request = recovery_save.PendingSave(
+        scope, TOKEN, draft, draft.fingerprint, (),
+        journal.revision, journal.generation,
+        journal.base_snapshot_revision, "a" * 32)
+    tab_b.session_state[prefix + "_pending_browser_save"] = request
+    tab_b.run()
+    assert not tab_b.exception
+    state, timestamp, _ = _status(tab_b)
+    assert state == "recovered" and timestamp == tab_a_timestamp
+    assert tab_b.session_state.filtered_state.get(prefix + "_own_save_revision") != journal.revision
