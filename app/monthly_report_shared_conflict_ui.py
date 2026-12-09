@@ -40,6 +40,26 @@ def _text(value):
     return shown if len(shown) < 240 else shown[:237] + "..."
 
 
+def combines_automatically(draft, snapshot, prefix, profile):
+    """True when the shared three-way merge needs no field decision.
+
+    Mirrors render_shared_merge_choice's preconditions exactly: a snapshot
+    with reviewable sites, an exact ancestor, and a conflict-free merge.
+    Any doubt (missing ancestor, comparison failure, a real conflict)
+    returns False so the explicit choice path runs instead.
+    """
+    if not snapshot or not _reviewable_sites(profile, draft, snapshot.draft):
+        return False
+    try:
+        base = _ancestor(draft, prefix)
+        if base is None:
+            return False
+        _, conflicts = merge_drafts(base, draft, snapshot.draft)
+    except (library.LibraryError, OSError, ValueError):
+        return False
+    return not conflicts
+
+
 def render_shared_merge_choice(draft, snapshot, prefix, assets, profile):
     """Continue only with an exact three-way field reconciliation.
 
@@ -81,14 +101,18 @@ def render_shared_merge_choice(draft, snapshot, prefix, assets, profile):
         if decision:
             decisions[item.path] = "newer" if decision == "Retain newer value" else "this_page"
 
-    confirmed = st.checkbox(
-        "I compared the saved version and want to save my draft as the next version",
-        key=prefix + "_accept_" + identity)
-    st.caption("Continue combines independent fields and your explicit collision choices. "
-               "It does not save a shared report; Save shared version or Create Word and PDF still does that.")
-    if not st.button("Continue with my draft", key=prefix + "_accept_revision_" + identity,
-                     disabled=not confirmed or len(decisions) != len(conflicts)):
-        return
+    if conflicts:
+        confirmed = st.checkbox(
+            "I compared the saved version and want to save my draft as the next version",
+            key=prefix + "_accept_" + identity)
+        st.caption("Continue combines independent fields and your explicit collision choices. "
+                   "It does not save a shared report; Save shared version or Create Word and PDF still does that.")
+        if not st.button("Continue with my draft", key=prefix + "_accept_revision_" + identity,
+                         disabled=not confirmed or len(decisions) != len(conflicts)):
+            return
+    # No conflicts: nothing to decide, so the independent fields combine
+    # without a gate. The merge below still re-verifies the head revision
+    # and identity before adopting anything.
     try:
         merged, unresolved = merge_drafts(base, draft, snapshot.draft, decisions)
         if unresolved or merged is None:

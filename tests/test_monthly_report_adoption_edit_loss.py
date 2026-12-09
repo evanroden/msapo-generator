@@ -176,3 +176,24 @@ def test_warm_session_lost_callback_parks_then_conflicts(monkeypatch, tmp_path):
     assert any("new working copy has newer changes" in e.value for e in tab_b.error)
     assert _status(tab_b)[0] == "failed"
     assert _journal()[1] == "FIRST-3 wording."
+
+def test_unreadable_journal_keeps_saved_report_usable(monkeypatch, tmp_path):
+    """Codex P2 on #1424: the editor-epoch read must stay inside the
+    recovery error boundary. An unreadable working.json warns once and
+    the workflow still renders the saved report instead of aborting."""
+    _visit(monkeypatch)
+    tab_a = monthly(monkeypatch, tmp_path)
+    _activity(tab_a).set_value("FIRST-3 wording.").run()
+    assert _journal()[1] == "FIRST-3 wording."
+
+    journals = list(tmp_path.rglob("working.json"))
+    assert journals, "the journal file must exist to corrupt"
+    for journal_path in journals:
+        journal_path.write_text("{ not json", encoding="utf-8")
+
+    tab_b = _tab(monkeypatch, tmp_path)
+    choose_report(tab_b, "Demonstration North Facility")
+    assert not tab_b.exception
+    assert any("could not be restored" in w.value for w in tab_b.warning)
+    # The workflow rendered (saved report usable), not aborted.
+    assert _activity(tab_b) is not None

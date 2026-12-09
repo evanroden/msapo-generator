@@ -1842,9 +1842,16 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             # re-entering after a deliberate restart already carries the
             # fresh identity that restart retired the old widgets into,
             # and adoption must not resurrect the retired one.
-            journal_epoch = (active.editor_epoch if active else
-                             active_work.current_editor_epoch(browser_token, contract, selected, period)
-                             if recovery_available else "")
+            # The epoch read stays inside the recovery error boundary: an
+            # unreadable journal already warned above, and re-reading it
+            # here must not abort the workflow — the saved report stays
+            # usable with an unknown (empty) journal identity.
+            try:
+                journal_epoch = (active.editor_epoch if active else
+                                 active_work.current_editor_epoch(browser_token, contract, selected, period)
+                                 if recovery_available else "")
+            except (library.LibraryError, OSError):
+                journal_epoch = ""
             if prefix + "_rich_text_epoch" not in st.session_state:
                 st.session_state[prefix + "_rich_text_epoch"] = journal_epoch
         _rich_text_scope(prefix)

@@ -145,8 +145,17 @@ def test_save_keeps_name_and_revision_gates_without_extra_confirmation(monkeypat
     assert next(value for value in app.button if value.label == "Save shared version").disabled
     next(value for value in app.text_input if value.label == "Prepared by").set_value("Synthetic Editor").run()
     assert not next(value for value in app.button if value.label == "Save shared version").disabled
+    next(value for value in app.text_area if value.label == "Activity summary").set_value(
+        "Local Activity wording.").run()
     _, draft = working_state(app)
-    library.save_snapshot(draft, expected_revision=0, entered_editor="Another synthetic editor")
+    # A newer shared revision that changed the same Activity wording the
+    # local draft carries is a real conflict: it must gate saving until
+    # the explicit comparison resolves it (a conflict-free revision would
+    # combine automatically instead).
+    remote = replace(draft, blocks=tuple(
+        replace(item, text="Another editor's Activity wording.", source="This month")
+        if item.key == "activity_summary" else item for item in draft.blocks))
+    library.save_snapshot(remote, expected_revision=0, entered_editor="Another synthetic editor")
     app.run()
     assert next(value for value in app.button if value.label == "Save shared version").disabled
     assert any("Another version was saved" in value.value for value in app.warning)

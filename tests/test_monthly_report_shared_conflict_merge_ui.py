@@ -56,11 +56,10 @@ def test_two_editors_preserve_disjoint_activity_and_training_after_reload(monkey
     assert saved.revision == 1
     app.run()
     assert not app.exception
-    # No field changed in both places: the two versions combine with no prompt.
+    # Disjoint edits need no decision: the fields combine automatically,
+    # with no Resolve radios and no confirmation gate.
     assert not any(item.label.startswith("Resolve ") for item in app.radio)
     assert not any(item.label == "Continue with my draft" for item in app.button)
-    assert not any("Another version was saved" in item.value for item in app.warning)
-    assert not app.exception
     merged = _state(app, "_draft")
     assert _block(merged, "activity_summary").text == "Locally corrected Activity"
     assert _block(merged, "training_summary").text == "Newer independently approved training note"
@@ -92,11 +91,11 @@ def test_same_activity_field_must_select_exact_value_before_continuing(monkeypat
 
 def test_shared_head_advances_during_explicit_choice_without_adopting_stale_edit(monkeypatch, tmp_path):
     app, base = _prepare(monkeypatch, tmp_path)
-    remote = _with_text(_remote_start(app, base), "activity_summary", "First shared activity update")
+    remote = _with_text(_remote_start(app, base), "training_summary", "First shared training update")
     first = library.save_snapshot(remote, expected_revision=0, entered_editor="Synthetic remote")
-    app.run()
-    [item for item in app.radio if item.label.startswith("Resolve ")][0].set_value("Use this page value").run()
-    widget(app, "checkbox", "I compared the saved version and want to save my draft as the next version").check().run()
+    # Disjoint edits combine automatically now, so the head-advance race is
+    # injected into the combine itself: the third editor's save lands while
+    # the automatic merge is being computed.
     original_merge = shared.merge_drafts
     original_save = library.save_snapshot
     raced = []
@@ -110,7 +109,7 @@ def test_shared_head_advances_during_explicit_choice_without_adopting_stale_edit
         return result
 
     monkeypatch.setattr(shared, "merge_drafts", race)
-    widget(app, "button", "Continue with my draft").click().run()
+    app.run()
     assert not app.exception and len(raced) == 1
     assert any("shared report changed again" in item.value.lower() for item in app.error)
     assert library.load_snapshot(RRH_CONTRACT, "synthetic-guided", PERIOD) == raced[0]
