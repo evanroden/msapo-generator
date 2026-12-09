@@ -354,15 +354,55 @@ def test_real_downloadable_word_and_pdf_semantics_reproduce_for_same_report(
         monkeypatch, tmp_path, kind):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     draft, loader = fixture_variant(kind)
+    from app import monthly_report_library as library
+    from app import monthly_report_sources as sources
+
     activity_key = "activity_summary" if kind == "regional_images" else "demo_activity"
-    accepted_text = next(b.text for b in draft.blocks if b.key == activity_key)
-    # An unaccepted interpretation is not a new report fact. Keep it in the
-    # source list while pinning the accepted draft for both complete exports.
-    rejected_text = "Synthetic rejected proposal: replace the accepted activity."
-    rejected = ReportSource("synthetic-conflict", "rejected.txt", "b" * 64, ".txt",
-                            page_texts=(rejected_text,))
-    draft = replace(draft, sources=(rejected,))
+    accepted_text = "Synthetic editor confirmed the pump remains operational."
+    rejected_text = "Synthetic rejected proposal: the pump stopped operating."
+    # Seed the isolated store with actual synthetic originals. Intake itself
+    # is intentionally unavailable under the fail-on-reader fixture.
+    def saved_source(key, text, classification):
+        raw = text.encode("utf-8")
+        source = ReportSource(
+            key, key + ".txt", sha256(raw).hexdigest(), ".txt",
+            classification=classification, confidence="high",
+            facility=draft.profile.facilities[0].title,
+            service_date=draft.period.start.isoformat(),
+            page_texts=(text,),
+        )
+        path = sources._path(draft.profile, source.sha256, source.suffix)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        return source, raw
+
+    accepted, accepted_raw = saved_source(
+        "synthetic-accepted", "Synthetic pump inspection found no fault.", "Vendor service")
+    rejected, rejected_raw = saved_source(
+        "synthetic-conflict", rejected_text, "Reference only")
+    reference = source_reference(accepted, 1)
+    draft = replace(draft, sources=(accepted, rejected), blocks=tuple(
+        replace(block, text=accepted_text, references=(reference,))
+        if block.key == activity_key else block for block in draft.blocks))
+    assets = ()
+    if kind == "regional_images":
+        raw = loader("synthetic-divider.png")
+        asset = library.asset_reference(raw, "png")
+        draft = replace(draft, sections=tuple(
+            replace(section, divider_asset=asset) if section.divider_asset else section
+            for section in draft.sections))
+        assets = ((asset, raw),)
+        def loader(ref):
+            return library.read_asset(draft.profile.contract, draft.profile.key, ref)
+
+    saved = library.save_snapshot(draft, expected_revision=0, assets=assets,
+                                  entered_editor="Synthetic Editor")
+    args = (draft.profile.contract, draft.profile.key, draft.period)
+    reopened = library.load_snapshot(*args)
+    assert reopened == saved
+    draft = reopened.draft
     before = canonical_input_manifest(draft, asset_loader=loader)
+    assert before["manifest"]["sources"] == [(accepted.id, accepted.sha256, accepted.fingerprint)]
     before_sources = tuple((s.id, s.sha256, s.fingerprint) for s in draft.sources)
     first = generate_report(draft, acknowledged_fingerprint=draft.fingerprint,
                             asset_loader=loader)
@@ -371,6 +411,10 @@ def test_real_downloadable_word_and_pdf_semantics_reproduce_for_same_report(
     assert first.pdf and second.pdf, (first.pdf_error, second.pdf_error)
     assert canonical_input_manifest(draft, asset_loader=loader) == before
     assert tuple((s.id, s.sha256, s.fingerprint) for s in draft.sources) == before_sources
+    assert library.load_snapshot(*args) == saved
+    assert library.load_snapshot_version(*args, saved.revision) == saved
+    assert sources.source_bytes(draft.profile, accepted) == accepted_raw
+    assert sources.source_bytes(draft.profile, rejected) == rejected_raw
     assert canonical_docx_manifest(first.docx) == canonical_docx_manifest(second.docx)
     for package in (first, second):
         paragraphs = [p.text for p in Document(BytesIO(package.docx)).paragraphs]
