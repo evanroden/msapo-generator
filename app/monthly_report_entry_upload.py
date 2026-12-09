@@ -13,6 +13,7 @@ upload silently.
 """
 import hashlib
 import shutil
+from pathlib import Path
 
 import streamlit as st
 
@@ -129,6 +130,21 @@ def _file_digest(path):
     return digest.hexdigest()
 
 
+def _record_references(token, source) -> bool:
+    """Whether the durable record still points at this staged original."""
+    record = pending.read_pending(token)
+    if record is None or not record.get("source"):
+        return False
+    directory = pending.pending_directory(token)
+    if directory is None:
+        return False
+    try:
+        relative = Path(source).relative_to(directory).as_posix()
+    except ValueError:
+        return False
+    return record["source"] == relative
+
+
 def _restore_pending(token):
     """Re-offer a durable pending review/rejection this session has not seen.
 
@@ -177,7 +193,12 @@ def _restore_pending(token):
                 attempt = pending.record_rejected(token, digest=record["digest"],
                                                   filename=record["filename"], notice=notice, source=copy)
             except OSError:
-                pass  # keep bytes for the durable pointer; show this rejection locally
+                # Publication failed; keep the bytes only while the record
+                # still references them, so a later session can retry the
+                # recovery. If another tab superseded this attempt, the
+                # record points elsewhere and the copy is orphaned: drop it.
+                if not _record_references(token, copy):
+                    shutil.rmtree(copy.parent, ignore_errors=True)
             else:
                 shutil.rmtree(copy.parent, ignore_errors=True)
         st.session_state["report_entry_failed_digest"] = record["digest"]
@@ -326,7 +347,12 @@ def render_first_upload(field, contracts, browser_token=""):
                                                           filename=filename, notice=notice,
                                                           source=published, expected=before)
                     except OSError:
-                        pass  # preserve a published stage so another session can retry
+                        # Publication failed; preserve the stage only while
+                        # the record still references it, so another session
+                        # can retry. A superseded stage is orphaned: drop it.
+                        if (directory is not None and published is not None
+                                and not _record_references(token, published)):
+                            shutil.rmtree(directory, ignore_errors=True)
                     else:
                         if directory is not None:
                             shutil.rmtree(directory, ignore_errors=True)

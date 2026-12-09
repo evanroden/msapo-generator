@@ -726,3 +726,59 @@ def test_prestage_rejection_preserves_newer_tab(monkeypatch, tmp_path):
     assert record["filename"] == "newer.docx"
     assert pending.pending_source(TOKEN, record) == replacement
     assert replacement.read_bytes() == raw
+
+
+def _stage_over_budget(monkeypatch, tmp_path):
+    raw = _over_budget_docx(tmp_path)
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(entry.st, "file_uploader", lambda *a, **k: None)
+    directory = pending.stage_directory(TOKEN)
+    source = directory / "source.docx"
+    source.write_bytes(raw)
+    pending.record_staged(TOKEN, digest=hashlib.sha256(raw).hexdigest(),
+                          filename="synthetic-start.docx", source=source)
+    return raw, directory
+
+
+def test_failed_rejection_publication_keeps_referenced_stage(monkeypatch, tmp_path):
+    """Codex P2 on #1439: when publishing the recovery rejection fails, the
+    staged bytes stay only while the record still references them, so a
+    later session can retry; a superseded copy is dropped, not orphaned."""
+    raw, directory = _stage_over_budget(monkeypatch, tmp_path)
+
+    def failing_publish(*args, **kwargs):
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(pending, "record_rejected", failing_publish)
+    app = AppTest.from_string(APP, default_timeout=120)
+    app.run()
+    assert not app.exception
+    record = pending.read_pending(TOKEN)
+    assert record is not None and record["notice"] is None
+    kept = pending.pending_source(TOKEN, record)
+    assert kept is not None and kept.is_file()
+
+
+def test_failed_rejection_publication_drops_superseded_stage(monkeypatch, tmp_path):
+    raw, directory = _stage_over_budget(monkeypatch, tmp_path)
+    real_record_staged = pending.record_staged
+
+    def superseding_publish(token, **kwargs):
+        # Another tab publishes its own stage, then this publication fails.
+        other = pending.stage_directory(token)
+        other_source = other / "source.docx"
+        other_source.write_bytes(raw)
+        real_record_staged(token, digest=hashlib.sha256(raw).hexdigest(),
+                           filename="other-tab.docx", source=other_source)
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(pending, "record_rejected", superseding_publish)
+    app = AppTest.from_string(APP, default_timeout=120)
+    app.run()
+    assert not app.exception
+    record = pending.read_pending(TOKEN)
+    assert record is not None and record["filename"] == "other-tab.docx"
+    stages = {p.name for p in pending.pending_directory(TOKEN).glob("stage-*")}
+    # The original stage (another tab may own it) and the superseding
+    # tab's stage remain; this attempt's adopted copy was dropped.
+    assert stages == {directory.name, pending.Path(record["source"]).parent.name}
