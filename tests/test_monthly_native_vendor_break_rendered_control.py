@@ -5,6 +5,11 @@ renderer behavior change, or approval to prune arbitrary sparse pages.
 """
 from dataclasses import replace
 from io import BytesIO
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
 from zipfile import ZipFile
 
 from docx import Document
@@ -15,6 +20,7 @@ from PIL import Image
 import pymupdf
 
 from conftest import requires_libreoffice
+from app import pdf_converter
 from app.monthly_report_docx import _convert_report_pdf
 from app.monthly_report_import import inspect_docx
 from app.monthly_report_model import ResolvedBlock, default_sections
@@ -102,22 +108,65 @@ def _raster(page):
     return pix.width, pix.height, pix.samples
 
 
+def _evidence_folder(tmp_path):
+    root = Path(os.environ.get("INDEPENDENT_OUTPUT", str(tmp_path / "evidence")))
+    folder = root / "msapo12-vendor-break-rendered-control"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _record_pdf(folder, label, raw):
+    if not raw:
+        return []
+    (folder / f"{label}.pdf").write_bytes(raw)
+    result = []
+    with pymupdf.open(stream=raw, filetype="pdf") as pdf:
+        for number, page in enumerate(pdf, 1):
+            pix = page.get_pixmap(dpi=110, alpha=False)
+            pix.save(folder / f"{label}-page-{number}.png")
+            result.append({
+                "page": number,
+                "geometry_pt": [page.rect.width, page.rect.height],
+                "raster_sha256": sha256(pix.samples).hexdigest(),
+                "text": page.get_text(),
+            })
+    return result
+
+
 @requires_libreoffice
 def test_same_source_interior_break_rendered_control(tmp_path, monkeypatch):
     import app.monthly_report_native_interior_tail as cleanup
 
+    monkeypatch.setattr(pdf_converter, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(pdf_converter, "PDF_BACKEND", "libreoffice")
     path, draft = _source(tmp_path)
     original = path.read_bytes()
+    folder = _evidence_folder(tmp_path)
+    (folder / "source.docx").write_bytes(original)
     fixed = build_native_docx(draft, path)
     with monkeypatch.context() as patch:
         patch.setattr(cleanup, "interior_picture_tails", lambda *args, **kwargs: [])
         control = build_native_docx(draft, path)
+    (folder / "control.docx").write_bytes(control)
+    (folder / "fixed.docx").write_bytes(fixed)
     assert path.read_bytes() == original
-    _package_proof(control, fixed)
 
     before, before_error = _convert_report_pdf(draft, control)
     after, after_error = _convert_report_pdf(draft, fixed)
+    receipt = {
+        "synthetic_only": True,
+        "sha": os.environ.get("MSAPO_SHA", ""),
+        "renderer": subprocess.check_output(["libreoffice", "--version"],
+                                              text=True, timeout=30).strip(),
+        "source_sha256": sha256(original).hexdigest(),
+        "control_pages": _record_pdf(folder, "control", before),
+        "fixed_pages": _record_pdf(folder, "fixed", after),
+        "conversion_errors": [before_error, after_error],
+    }
+    manifest = folder / "manifest.json"
+    manifest.write_text(json.dumps(receipt, indent=2) + "\n")
     assert before and after, (before_error, after_error)
+    _package_proof(control, fixed)
     with pymupdf.open(stream=before, filetype="pdf") as a, pymupdf.open(stream=after, filetype="pdf") as b:
         assert len(a) == len(b) + 1, (len(a), len(b))
         # No page-number fields in this fixture. All retained pixels must
@@ -128,6 +177,8 @@ def test_same_source_interior_break_rendered_control(tmp_path, monkeypatch):
                    if before_frames[:n] + before_frames[n+1:] == after_frames]
         assert len(dropped) == 1, dropped
         n = dropped[0]
+        receipt["removed_physical_page"] = n + 1
+        manifest.write_text(json.dumps(receipt, indent=2) + "\n")
         assert "Synthetic Vendor" in a[n-1].get_text()
         assert "Synthetic current water treatment check." in a[n+1].get_text()
         assert "Synthetic Vendor" not in a[n].get_text()
