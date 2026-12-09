@@ -59,8 +59,14 @@ def chart_page_review(section, path, period, prefix, field, old, plan, blocking)
                                        key=field(page_key + "_keep", page.number in choices and not forbidden))
                     if not keep or forbidden:
                         continue
+                    # A page naming both outage procedures has no default:
+                    # someone chooses its slot before it can be kept.
                     slot = st.radio("Use this page as", slots, format_func=readable_label, horizontal=True,
-                                        key=field(page_key + "_slot", choices.get(page.number, organization_page_slot(page.text))))
+                                        key=field(page_key + "_slot", choices.get(
+                                            page.number, organization_page_slot(page.text) or None)))
+                    if slot is None:
+                        blocking.append(f"Choose what page {page.number} is used as before including it.")
+                        continue
                     if stale_period_mentions(page.text, period.year, period.month):
                         st.warning("This page mentions another month. Check that it is still current before keeping it.")
                     checked = st.checkbox(f"Page {page.number} matches the original and is current, complete and price-free",
