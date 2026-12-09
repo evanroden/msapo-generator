@@ -174,6 +174,9 @@ jobs:
         with:
           ref: cafa48c64db9a73715ed3b17ac4a7e4aa01a15bf
           fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Install verified renderer, fonts and locked test dependencies
         run: |
           set -euo pipefail
@@ -184,6 +187,13 @@ jobs:
           /tmp/msapo-test-venv/bin/python -m pip install -r requirements-dev.lock
           /tmp/msapo-test-venv/bin/python -m pip check
           /tmp/msapo-test-venv/bin/python runtime/check_renderer.py
+      - name: Check the Node-dependent test prerequisites
+        run: |
+          set -euo pipefail
+          export PATH="/tmp/msapo-test-venv/bin:$PATH"
+          export FONTCONFIG_FILE="$GITHUB_WORKSPACE/runtime/fonts.conf"
+          node --version
+          python -m pytest -q tests/test_cover_photo_size_limits.py::test_installed_streamlit_frontend_converts_cover_ceiling_on_both_platforms tests/test_import_retention_fixture.py::test_atomic_receipt_gate_rejects_duplicate_running_and_stale_dom tests/test_import_retention_fixture.py::test_confirmation_settlement_rejects_transient_and_persistent_duplicate_cards tests/test_monthly_qa_reset_readiness.py::test_actual_browser_predicate_rejects_duplicates_stale_busy_and_old_observations tests/test_monthly_qa_reset_readiness.py::test_readiness_diagnostics_allowlist_invalid_values_and_bounded_duplicates tests/test_progress_photo_journey.py::test_progress_collector_source_has_only_its_exact_origin_and_default_fresh_origin_stays_strict tests/test_progress_photo_journey.py::test_actual_browser_wait_requires_ordered_content_durable_equality_new_receipt_and_completed_editor tests/test_workflow_shell_width.py::test_native_measurement_rejects_placeholders_stale_and_wrong_owners tests/test_workspace_history_observations.py::test_browser_acknowledgment_cannot_accept_old_wrong_cookie_or_undurable_values
       - name: Run smoke and selected integration tests
         run: |
           set -euo pipefail
