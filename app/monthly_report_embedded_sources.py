@@ -112,6 +112,8 @@ def recover_embedded_sources(draft, path, review):
                     messages.append("Additional embedded objects exceed the source count limit. " + _MANUAL)
                     break
                 label = "Embedded object " + str(index)
+                if member:
+                    label += " (" + PurePosixPath(member).name[:120] + ")"
                 if not member:
                     messages.append(label + ": linked, missing or unsupported relationship. " + _MANUAL)
                     continue
@@ -135,7 +137,12 @@ def recover_embedded_sources(draft, path, review):
                 filename = (PurePosixPath(member).stem or "embedded-source")[:100] + suffix
                 digest = sha256(raw).hexdigest()
                 duplicate = any(item.source.sha256 == digest for item in contents)
-                contents, notes = sources.ingest_batch(draft.profile, ((filename, raw),), contents)
+                try:
+                    contents, notes = sources.ingest_batch(draft.profile, ((filename, raw),), contents)
+                except (ValueError, OSError, RuntimeError):
+                    messages.append(label + ": source intake was unavailable. " + _MANUAL)
+                    del raw
+                    continue
                 if any(item.source.sha256 == digest for item in contents):
                     messages.append(label + (": matches an existing source; check any missing-file notice."
                                              if duplicate else ": recovered for ordinary source review."))
@@ -145,6 +152,8 @@ def recover_embedded_sources(draft, path, review):
                 del raw
     except (ValueError, OSError, BadZipFile, RuntimeError, XMLSyntaxError, zlib.error):
         messages.append("Embedded source inspection could not finish. " + _MANUAL)
-    if messages:
+    items = review.get("items", ())
+    if messages or (isinstance(items, (list, tuple)) and any(
+            isinstance(item, dict) and item.get("kind") in ("image", "table") for item in items)):
         messages.append("Rendered pictures and tables in the report are not original attachments. " + _MANUAL)
-    return replace(draft, sources=tuple(item.source for item in contents)), tuple(messages)
+    return replace(draft, sources=tuple(item.source for item in contents)), tuple(dict.fromkeys(messages))

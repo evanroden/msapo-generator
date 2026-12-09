@@ -14,6 +14,7 @@ from app.monthly_report_import import inspect_docx
 from app.monthly_report_start_import import analyze_starting_report
 from app.monthly_report_model import ReportPeriod
 from app.monthly_report_source_recovery import restore_sources
+from app.monthly_report_saved_source_reuse import starting_recovery_messages
 from tests.test_monthly_report_start_import import PERIOD, report_file, save_start, start_app
 
 _REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -79,6 +80,11 @@ def test_ordinary_starting_save_recovers_workbook_as_normal_source(monkeypatch, 
     assert not any("Do not publish" in block.text for block in imported.blocks)
     reopened = library.load_imported_draft(imported.profile.contract, imported.profile.key)
     assert reopened.sources == imported.sources
+    assert any("recovered for ordinary" in message for message in starting_recovery_messages(reopened))
+    assert starting_recovery_messages(replace(reopened, period=ReportPeriod(2026, 10))) == ()
+    library.save_snapshot(reopened, expected_revision=0, entered_editor="Synthetic Editor")
+    reopened = library.load_snapshot(reopened.profile.contract, reopened.profile.key, PERIOD).draft
+    assert reopened.sources == imported.sources
     available, missing = restore_sources(reopened.profile, reopened.sources)
     assert not missing and len(available) == 1
     assert sources.source_bytes(reopened.profile, available[0].source) == raw
@@ -94,7 +100,7 @@ def test_recovery_scope_duplicate_missing_unsupported_and_flattened(monkeypatch,
     other = tmp_path / "other"
     other.mkdir()
     initial = save_start(start_app(monkeypatch, tmp_path, report_file(other)))
-    original, _ = sources.ingest(initial.profile, "previous.xlsx", duplicate)
+    original, _ = sources.ingest(initial.profile, "misleading.xlsx", duplicate)
     reviewed = replace(original.source, classification="Vendor service",
                        captions=((1, "Existing review"),))
     initial = replace(initial, sources=(reviewed,))
@@ -110,6 +116,8 @@ def test_recovery_scope_duplicate_missing_unsupported_and_flattened(monkeypatch,
     result, notes = recover_embedded_sources(initial, path, review)
     assert len(result.sources) == 2
     assert result.sources[0] == reviewed
+    assert result.sources[0].filename == result.sources[1].filename == "misleading.xlsx"
+    assert result.sources[1].captions != reviewed.captions
     assert {s.sha256 for s in result.sources} == {sha256(duplicate).hexdigest(), sha256(new).hexdigest()}
     assert any("unavailable" in note for note in notes)
     assert any("unsupported" in note for note in notes)
@@ -118,3 +126,34 @@ def test_recovery_scope_duplicate_missing_unsupported_and_flattened(monkeypatch,
     replay, _ = recover_embedded_sources(result, path, review)
     assert replay.sources == result.sources
     assert {sources.source_bytes(result.profile, source) for source in result.sources} == {duplicate, new}
+
+def test_pdf_and_interrupted_sibling_recovery(monkeypatch, tmp_path):
+    import pymupdf
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    page.insert_text((50, 50), "Synthetic September 2026 equipment service. " * 3)
+    raw_pdf = pdf.tobytes()
+    pdf.close()
+    raw_book = workbook_bytes(56)
+    path = report_file(tmp_path)
+    attach_objects(path, (("book.bin", raw_book, False), ("report.bin", raw_pdf, False)))
+    other = tmp_path / "other"
+    other.mkdir()
+    initial = save_start(start_app(monkeypatch, tmp_path, report_file(other)))
+    analysis = analyze_starting_report(inspect_docx(path), initial.profile, PERIOD)
+    review = {"period": PERIOD.key, "inferred_source": asdict(analysis)}
+    assert _suffix(raw_pdf) == ".pdf"
+    normal = sources.ingest_batch
+    def refuse_first(profile, files, existing):
+        if files[0][0] == "book.xlsx":
+            raise OSError("synthetic interrupted storage")
+        return normal(profile, files, existing)
+    monkeypatch.setattr(sources, "ingest_batch", refuse_first)
+    partial, notes = recover_embedded_sources(initial, path, review)
+    assert tuple(item.suffix for item in partial.sources) == (".pdf",)
+    assert any("source intake was unavailable" in note for note in notes)
+    monkeypatch.setattr(sources, "ingest_batch", normal)
+    finished, _ = recover_embedded_sources(partial, path, review)
+    assert {item.suffix for item in finished.sources} == {".xlsx", ".pdf"}
+    assert len(finished.sources) == 2
+    assert {sources.source_bytes(finished.profile, item) for item in finished.sources} == {raw_pdf, raw_book}
