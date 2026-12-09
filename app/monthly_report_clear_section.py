@@ -18,19 +18,22 @@ _MONTHS = {name.casefold(): n for n in range(1, 13)
            for name in (calendar.month_name[n], calendar.month_abbr[n])}
 _MONTHS["sept"] = 9
 _NAMES = "|".join(sorted(_MONTHS, key=len, reverse=True))
-_NAMED = re.compile(rf"\b({_NAMES})\b\.?(?:\s+(\d{{1,2}})(?:st|nd|rd|th)?\b,?)?(?:\s+(\d{{4}})\b)?", re.I)
+_NAMED = re.compile(
+    rf"\b(?:(\d+)(?:st|nd|rd|th)?\s+)?({_NAMES})\b\.?"
+    rf"(?:\s+(\d{{1,2}})(?:st|nd|rd|th)?\b,?)?(?:\s+(\d{{4}})\b)?", re.I)
+_YEAR = re.compile(r"(?<!\d)(?:19|20|21)\d{2}(?!\d)")
 _NUMERIC = re.compile(r"(?<![\w/.-])\d{1,4}([/-])\d{1,4}(?:\1\d{1,4})?(?![\w/-]|\.\d)")
 
 
 def _dates(text):
     """Yield every supported date; an ambiguous or invalid one protects the item."""
     for match in _NAMED.finditer(text):
-        month, day, year = match.groups()
-        if not year:
+        leading_day, month, trailing_day, year = match.groups()
+        if not year or (leading_day and trailing_day):
             yield None
             continue
         try:
-            yield date(int(year), _MONTHS[month.casefold()], int(day or 1))
+            yield date(int(year), _MONTHS[month.casefold()], int(leading_day or trailing_day or 1))
         except ValueError:
             yield None
     for match in _NUMERIC.finditer(text):
@@ -48,6 +51,12 @@ def _dates(text):
             yield date(int(year), int(month), int(day))
         except ValueError:
             yield None
+
+    # A fiscal year, quarter or unparsed date gives no exact earlier month.
+    # It must also protect a row that separately names a proven older date.
+    unmatched = _NAMED.sub(" ", _NUMERIC.sub(" ", text))
+    if _YEAR.search(unmatched):
+        yield None
 
 
 def _prior(text, period, *, carried_from=""):

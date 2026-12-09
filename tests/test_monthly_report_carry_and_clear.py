@@ -70,10 +70,12 @@ def test_prior_scope_keeps_mixed_dates_and_whole_standing_capital(monkeypatch):
     assert clear_section(report, {capital.key: capital}, "capital", "prior")[1][capital.key] == capital
     rows = tuple(("A", text, "Open") for text in (
         "9/30/2026", "2026/10/15", "2026/11/01", "September 2026 and November 2026",
-        "September 2026 and 12/31/99", "September 2026 and 2026/99/01", "Unknown"))
+        "September 2026 and 12/31/99", "September 2026 and 2026/99/01",
+        "Check 31 September 2026", "Data from September 2026. Resolve in FY 2028.",
+        "Inspected October 2026; next check due Q1 2027", "Unknown"))
     block = ResolvedBlock("accounts_receivable", "This month", rows=rows, references=("manual-source",))
-    out = clear_section(report, {block.key: block}, "accounts_receivable", "prior")[1][block.key]
-    assert out == replace(block, rows=rows[1:])
+    out = clear_section(replace(report, period=NOV), {block.key: block}, "accounts_receivable", "prior")[1][block.key]
+    assert out == replace(block, rows=rows[2:])
 
 
 def test_reviewed_ar_clear_preserves_original_and_source_receipt(monkeypatch):
