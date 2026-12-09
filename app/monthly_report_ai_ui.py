@@ -212,7 +212,7 @@ def _finish_job(draft, prefix):
     if not job:
         return
     if not job["future"].done():
-        st.info(
+        st.caption(
             "Reading evidence… You can keep editing. Your existing report stays intact."
         )
         st.button("Check reading progress", key=prefix + "_ai_check")
@@ -799,8 +799,7 @@ def render_drafting(draft, blocks, prefix, field, allowed_keys=None, *, editor_c
             ) or read_again:
                 try:
                     if already_reviewed and not read_again:
-                        st.info("Prior reviewed facts are displayed above. No paid extraction "
-                                "request was made; earlier work remains historical.")
+                        st.caption("Prior reviewed facts are shown above; nothing was re-read.")
                     else:
                         if source.facility and source.facility.casefold() not in names:
                             raise ValueError("This file is assigned to another site. Correct its source scope before sending it to the reader.")
