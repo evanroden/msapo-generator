@@ -19,7 +19,7 @@ from app.monthly_report_sources import SourceContent
 from app.monthly_report_work_order_normalized import (
     ALIASES, FIELDS, MONTHS, ColumnMapping, WorkOrderReview, _aggregate, _issues,
     _mark_duplicates, _name, correct_row, exclude_row, normalize_table,
-    reimport_review, restore_review, review_record,
+    reimport_review, restore_review, review_record, suggest_mapping,
 )
 
 DATE_ORDERS = ("", "MDY", "DMY")
@@ -67,7 +67,7 @@ def suggest_csv_mapping(columns):
     return ColumnMapping(**picks, ambiguous=tuple(ambiguous))
 
 
-def _aggregate_csv_grid(columns, rows):
+def _aggregate_spreadsheet_grid(columns, rows):
     """Month/total grids are counts, even when their row label says 'WO'."""
     # The generic normalized adapter detects month headings, but historically
     # preferred the presence of a WO heading when choosing the review kind.
@@ -191,7 +191,7 @@ def review_csv(content: SourceContent, profile: ReportProfile, period: ReportPer
 
 def review_spreadsheet(content: SourceContent, profile: ReportProfile, period: ReportPeriod, *,
                mapping: ColumnMapping | None = None, numeric_date_order: str = "", table_number=1):
-    """Interpret one vetted CSV with a deliberate mapping and date-locale choice.
+    """Interpret one vetted spreadsheet with a deliberate mapping and date-locale choice.
 
     Numeric date corrections are batched: converting a 20,000-row input by
     repeatedly calling one-row CAS would be quadratic. Original source rows,
@@ -201,15 +201,17 @@ def review_spreadsheet(content: SourceContent, profile: ReportProfile, period: R
         raise ValueError("Work-order review requires a saved CSV or workbook source.")
     if numeric_date_order not in DATE_ORDERS:
         raise ValueError("Choose MDY, DMY, or leave numeric dates for review.")
-    if (content.source.suffix == ".csv" and type(table_number) is int
-            and 1 <= table_number <= len(content.tables)):
+    if type(table_number) is int and 1 <= table_number <= len(content.tables):
         table = content.tables[table_number - 1]
-        if mapping is None:
+        if mapping is None and content.source.suffix == ".csv":
             mapping = suggest_csv_mapping(table.columns)
-        if _aggregate_csv_grid(table.columns, table.rows) and mapping.work_order is not None:
-            # Mark this table as aggregate without discarding source rows or
-            # allowing even an explicit WO remap to invent per-order records.
-            mapping = replace(mapping, work_order=None)
+        if _aggregate_spreadsheet_grid(table.columns, table.rows):
+            if mapping is None:
+                mapping = suggest_mapping(table.columns)
+            if mapping.work_order is not None:
+                # Keep the same guard for workbook sheets and CSVs, including
+                # explicit remaps. The original cells remain available for review.
+                mapping = replace(mapping, work_order=None)
     review = normalize_table(content, table_number, profile, period, mapping=mapping)
     if not numeric_date_order or review.kind != "records":
         return CsvReview(review, numeric_date_order)

@@ -11,7 +11,7 @@ from app.monthly_report_picture_uploader import picture_uploader
 from app import monthly_report_library as library
 from app.monthly_report_asset_review import preserve_asset_reviews
 from app.monthly_report_docx import normalize_report_image
-from app.monthly_report_image_upload import image_upload_limit, read_photo_upload
+from app.monthly_report_image_upload import PhotoUploadError, image_upload_limit, read_photo_upload
 from app.monthly_report_cover_images import image_byte_limit, read_picture_upload, normalize_cover_photo, cover_uploader_limit_mb
 from app.monthly_report_upload_limits import byte_limit_label, uploader_limit_mib
 from app.monthly_report_editor import _signature
@@ -162,6 +162,8 @@ def _picture_help(*, cover_photo=False):
 def _picture_error(exc):
     # Show our actionable validation messages, not arbitrary decoder internals.
     message = str(exc)
+    if isinstance(exc, PhotoUploadError):
+        return message
     if isinstance(exc, ValueError) and message.startswith(("Choose ", "Image is too large", "This image is empty", "Another report", "This photograph needs more memory")):
         return message
     return "This picture could not be read. Export a fresh PNG or JPEG; your current artwork is retained."
