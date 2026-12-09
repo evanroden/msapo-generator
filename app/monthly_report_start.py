@@ -5,7 +5,7 @@ import hashlib
 
 from app import monthly_report_library as library
 from app.monthly_report_model import BandedWorkOrderTable, ReportDraft, ReportPeriod, ReportTable, ResolvedBlock, profile_sections, layout_blocks
-from app.monthly_report_setup import new_month_draft
+from app.monthly_report_setup import start_report_month
 
 
 def membership_key(facilities):
@@ -103,14 +103,21 @@ def rollover_prior_draft(contract, key, period, browser_token=None):
     from app import monthly_report_active_work as active_work
     if not active_work.enabled(browser_token):
         return imported, prior, prior_draft, assets
-    candidates = {ReportPeriod(period.year - 1, 12) if period.month == 1
-                  else ReportPeriod(period.year, period.month - 1)}
+    # Search back a full year: reporting months can be skipped, and the
+    # operator's latest standing choices may live in an earlier journal.
+    candidates = set()
+    year, month = period.year, period.month
+    for _ in range(12):
+        month -= 1
+        if month == 0:
+            year, month = year - 1, 12
+        candidates.add(ReportPeriod(year, month))
     if prior_draft is not None:
         candidates.add(prior_draft.period)
     if imported is not None:
         candidates.add(imported.period)
     best = None
-    for candidate in sorted(candidates):
+    for candidate in sorted(candidates, key=lambda item: item.key):
         if candidate.key >= period.key:
             continue
         try:
@@ -270,5 +277,5 @@ def save_design_start(draft, assets, *, actor, confirmed):
 def returning_draft(state, period, actor):
     prior = latest_snapshot(state.profile.contract, state.profile.key, period)
     if prior:
-        return replace(new_month_draft(prior.draft, period, profile=state.profile, fresh_proposals=True), prepared_by=actor), prior
+        return replace(start_report_month(prior.draft, period, profile=state.profile), prepared_by=actor), prior
     return None, None

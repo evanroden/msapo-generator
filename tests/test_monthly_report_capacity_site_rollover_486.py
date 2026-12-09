@@ -291,3 +291,24 @@ def test_preserved_capacity_emphasis_is_bold_and_shaded():
     for cell in south.cells:
         assert _cell_fill(cell) in (None, "auto")
         assert all(run.bold is False for p in cell.paragraphs for run in p.runs)
+
+def test_skipped_month_journal_still_seeds_rollover(profile):
+    """Codex P2 on #1394: with no October report, November rollover must
+    still find September's browser journal instead of seeding from the
+    older August snapshot."""
+    state = saved(profile)
+    both = both_sites(profile)
+    pinned = capacity.capacity_block(both, state)
+    september = draft(both, capacity_inclusion(pinned, False))
+    from app import monthly_report_active_work as active_work
+    active_work.save(TOKEN, september, expected_revision=0,
+                     base_snapshot_revision=0, assets={})
+    assert library.load_snapshot(both.contract, both.key, SEP) is None
+
+    from app.monthly_report_start import rollover_prior_draft
+    november = ReportPeriod(2026, 11)
+    _, _, prior, _ = rollover_prior_draft(both.contract, both.key, november, TOKEN)
+    assert prior is not None and prior.period == SEP
+    seeded = new_month_draft(prior, november, profile=both, fresh_proposals=True)
+    block = next(b for b in seeded.blocks if b.key == "thermal_capacity")
+    assert block.source == "Omit"

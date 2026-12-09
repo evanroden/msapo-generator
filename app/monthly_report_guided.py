@@ -18,7 +18,7 @@ from app.monthly_report_docx import estimate_bytes, estimated_output_ranges, gen
 from app.monthly_report_editor import _grid, _key, _signature, _typed_table
 from app.monthly_report_model import (ReportDraft, ResolvedBlock,
                                      layout_blocks, profile_sections, picture_replacement_references)
-from app.monthly_report_setup import MONTHLY_BLOCKS, WorkOrderRolloverError, merge_blocks, month_selector, new_month_draft, suggested_period
+from app.monthly_report_setup import MONTHLY_BLOCKS, WorkOrderRolloverError, merge_blocks, month_selector, start_report_month, suggested_period
 from app.monthly_report_section_help import editor_section_guidance, editor_section_heading_help
 
 # UI location is separate from next-month clearing: issues and renewal plans carry forward.
@@ -1102,6 +1102,15 @@ def client_table_draft(draft):
 
 def _render_section_editor_body(draft, section, blocks, specs, state, prefix, assets, field,
                                 *, capture_baselines, prepared):
+    from app.monthly_rerun_timing import timed
+    with timed("section:" + section.key):
+        return _render_section_editor_body_timed(
+            draft, section, blocks, specs, state, prefix, assets, field,
+            capture_baselines=capture_baselines, prepared=prepared)
+
+
+def _render_section_editor_body_timed(draft, section, blocks, specs, state, prefix, assets, field,
+                                      *, capture_baselines, prepared):
     """Render one included section's guidance, editor and preview columns."""
     from app.monthly_report_section_preview_ui import render_section_preview
     from app.workspace_layout import workspace_columns
@@ -1387,6 +1396,16 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                              key=f"{prefix}_proposal_review_{identity}_{position}"):
                     block = clear_proposal_row_review(block, identity, row)
         blocks[spec.key] = block
+    from app.monthly_report_clear_section import CLEARABLE, render_clear_buttons
+    if section.key in CLEARABLE:
+        before, original = blocks, draft
+        draft, blocks = render_clear_buttons(draft, blocks, section.key, prefix, _rich_text_scope(prefix))
+        changed = {key for key in CLEARABLE[section.key] if before.get(key) != blocks.get(key)}
+        for key in changed:
+            _advance_rich_text_receipt(prefix, before[key], blocks[key])
+        if changed or draft != original:
+            _forget_block_widgets(prefix, changed)
+            st.session_state[prefix + "_period_editor_refresh"] = True
     return draft, blocks
 
 
@@ -1543,6 +1562,12 @@ def _finish_review_section(prefix):
 
 @recover_render_busy
 def render_guided_workflow(browser_token, browser_timezone, field, move):
+    from app.monthly_rerun_timing import timed_page_run
+    with timed_page_run("total_run"):
+        return _render_guided_workflow(browser_token, browser_timezone, field, move)
+
+
+def _render_guided_workflow(browser_token, browser_timezone, field, move):
     from app.monthly_report_step_spine import monthly_step_spine, monthly_step_states
     # Stable first-screen slot: later updates never move the native editors.
     step_spine = st.empty()
@@ -1566,8 +1591,13 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     # First-use intake belongs ahead of the account and site forms. Returning
     # editors retain their optional replace-report control inside the editor.
     from app.monthly_report_entry_upload import render_first_upload, ENTRY_STAGE
+    from app.monthly_report_entry_pending import pending_exists
     from app.monthly_report_directory_ui import contract_choices
-    entry_active = not bool(last_profile) or bool(st.session_state.get(ENTRY_STAGE))
+    # A durable pending first-use review mounts the entry surface even when
+    # this browser already has a remembered report, so a lost session
+    # re-offers the review instead of discarding the upload silently.
+    entry_active = (not bool(last_profile) or bool(st.session_state.get(ENTRY_STAGE))
+                    or pending_exists(browser_token))
     entry_upload = entry_stage = None
     inferred_accounts = ()
     # One keyed slot on every run, filled only while the entry upload applies.
@@ -1577,7 +1607,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     # show the old and new copies of the editor together.
     with st.container(key="monthly_entry_upload_slot"):
         if entry_active:
-            entry_upload, entry_stage, inferred_accounts = render_first_upload(field, contract_choices())
+            entry_upload, entry_stage, inferred_accounts = render_first_upload(field, contract_choices(), browser_token)
             if len(inferred_accounts) == 1 and not last_contract:
                 contract_key = field("report_contract", "")
                 if not st.session_state.get(contract_key) and not st.session_state.get("report_change_contract"):
@@ -1773,7 +1803,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             from app.monthly_report_designs import pin
             pinned_profile = pin(profile, latest_master=True)
             try:
-                draft = new_month_draft(prior_draft, period, profile=pinned_profile, fresh_proposals=True)
+                draft = start_report_month(prior_draft, period, profile=pinned_profile)
             except WorkOrderRolloverError as exc:
                 st.error(f"The previous work-order grid needs review before starting this month: {exc} Your saved reports are unchanged.")
                 return
@@ -2181,6 +2211,11 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         ancestor = snapshot or latest_prior
         return (ancestor.open_issues if ancestor else (),
                 ancestor.pending_proposals if ancestor else ())
+    if conflict:
+        from app.monthly_report_shared_conflict_ui import combines_automatically, render_shared_merge_choice
+        if combines_automatically(draft, snapshot, prefix, profile):
+            # Nothing to decide: combine before any warning is drawn.
+            render_shared_merge_choice(draft, snapshot, prefix, assets, profile)
     if conflict:
         st.markdown('<span id="monthly-conflict-review"></span>', unsafe_allow_html=True)
         st.warning("Another version was saved. Your working draft is preserved. "
