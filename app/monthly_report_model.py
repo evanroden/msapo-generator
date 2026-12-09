@@ -541,13 +541,10 @@ def _digest(value: object) -> str:
                 block.pop("cover_original", None)
             if not block.get("asset_instances"):
                 block.pop("asset_instances", None)
-<<<<<<< origin/main
-            if not block.get("client_asset_deferrals"):
-                block.pop("client_asset_deferrals", None)
-=======
             if block.get("contact_recovery") is None:
                 block.pop("contact_recovery", None)
->>>>>>> HEAD
+            if not block.get("client_asset_deferrals"):
+                block.pop("client_asset_deferrals", None)
         for source in record["sources"]:
             for field in ("financial_source_review", "financial_page_reviews"):
                 if not source.get(field):
