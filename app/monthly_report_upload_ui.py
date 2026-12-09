@@ -236,15 +236,10 @@ def render_source_details(source, profile, prefix, field, *, applied_caption="Co
         initial_date = source_date(source.service_date)
         initial_facility = facility_choice(source, profile)
         date_key = field(p + "_date", initial_date)
-        # Sites named in the file name or text start ticked; saving them still
-        # takes the person's "Use these source details" tap.
-        from app.monthly_report_source_details import suggest_sites
-        suggested = tuple(site.key for site in suggest_sites(source, profile.facilities)) if not initial_facility else ()
-        shown_facility = initial_facility or (suggested[0] if len(suggested) == 1 else "")
-        site_key = field(p + "_site", shown_facility)
+        site_key = field(p + "_site", initial_facility)
         stored_scope = source_review(source)
         initial_sites = (list(stored_scope.get("facilities", ())) if initial_facility == MULTIPLE_FACILITIES
-                         else [initial_facility] if initial_facility else list(suggested))
+                         else [initial_facility] if initial_facility else [])
         # Let the native widget own its first initialization. Pre-seeding
         # its state as well as its default produces a duplicate-default warning.
         sites_key = p + "_sites"
@@ -253,7 +248,7 @@ def render_source_details(source, profile, prefix, field, *, applied_caption="Co
         if changed_elsewhere:
             # Never apply a stale form over another source view's newer correction.
             st.session_state[date_key] = initial_date
-            st.session_state[site_key] = shown_facility
+            st.session_state[site_key] = initial_facility
             st.session_state[sites_key] = initial_sites
             pending_sites = initial_sites
         # Native calendar limits extend ten years on either side. Extreme
@@ -281,7 +276,7 @@ def render_source_details(source, profile, prefix, field, *, applied_caption="Co
                 st.info("This source was corrected elsewhere. Check the updated details before saving.")
             if source.service_date and initial_date is None:
                 st.warning("The source date could not be read: " + source.service_date)
-            st.caption("Use the date and site shown in the source. Sites named in the file name or text are ticked for you to confirm; leave unknown details blank.")
+            st.caption("Use the date and site shown in the source. Leave unknown details blank; the filename does not establish them.")
             if source.selected_pages:
                 st.caption("Selected source pages/items: " + ", ".join(map(str, source.selected_pages)))
             sites = {site.key: site.title for site in profile.facilities}
@@ -297,7 +292,7 @@ def render_source_details(source, profile, prefix, field, *, applied_caption="Co
                 # artwork exception; show its current choice but reject resubmission.
                 options.append(CONTRACT_ARTWORK)
             if st.session_state[site_key] not in options:
-                st.session_state[site_key] = shown_facility
+                st.session_state[site_key] = initial_facility
             labels = {"": "Not established", KEEP_FACILITY: "Keep unresolved: " + source.facility,
                       MULTIPLE_FACILITIES: "Review previously selected sites",
                       CONTRACT_ARTWORK: "Shared contract artwork — no site activity", **sites}
@@ -478,7 +473,8 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                 progress_bar = st.progress(0.0)
 
                 def on_progress(name, copied, declared):
-                    progress_text.caption(f"Staging {name}: {copied:,} bytes read and hashed")
+                    from app.monthly_report_streamed_upload import upload_progress_text
+                    progress_text.caption(upload_progress_text(name, copied, declared))
                     progress_bar.progress(min(1.0, copied / max(1, declared or copied)))
 
                 def checkpoint(updated):
