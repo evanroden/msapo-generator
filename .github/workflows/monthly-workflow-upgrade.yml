@@ -88,8 +88,8 @@ jobs:
             commit: 58bcfe883f991b1ecfdf3012493dbea5aafe9f14
             base: 91399254b82d6dd0117eaf8d6093ab96ee5ab0b5
           - lane: pdf-heap-on-main
-            commit: 1e70d25f1ea8195414ebcf83c920ad8aac3a86f3
-            base: 57712f70b8c8a6ab8d167d770f75b174928d8d49
+            commit: fe636541e0e63aa132df505462eb0fbb1f3155d8
+            base: c6afb0ba407a2d2aa9887e6a679b6c5d7bda1d98
     env:
       FONTCONFIG_FILE: ${{ github.workspace }}/runtime/fonts.conf
       ANTHROPIC_API_KEY: test-key-not-used
