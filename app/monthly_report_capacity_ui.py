@@ -233,8 +233,9 @@ def render_capacity(draft, block, prefix, field, *, show_scope=True):
     # can_refresh_capacity rejects omitted blocks and manual overrides.
     approved = capacity.capacity_block(profile, state) if state is not None else None
     if approved is None:
-        st.caption("No approved reusable thermal capacity for this contract. "
-                   "Enter report-only values or upload a capacity source below.")
+        # The settled scope summary owns the empty/saved status. Reserve its
+        # sibling slot so the uploader keeps the same position after first fill.
+        st.empty()
     elif approved == block:
         # Do not reload historical revisions on every no-op editor rerun.
         st.caption("Approved thermal capacity is already in this report. "

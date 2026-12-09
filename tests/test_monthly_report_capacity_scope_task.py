@@ -305,6 +305,8 @@ def test_first_fill_inventory_updates_on_first_settled_render(profile, monkeypat
     assert not app.exception
     state = capacity.load_capacity(profile.contract)
     assert state.revision == 1
+    assert not any("No approved reusable thermal capacity" in c.value
+                   or "none saved for this contract" in c.value for c in app.caption)
     assert len([c for c in app.caption if "4 saved contract rows" in c.value and
                 "2 rows emphasized for this report" in c.value]) == 1
     assert any(f"version {state.revision}" in c.value and
