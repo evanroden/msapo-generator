@@ -44,3 +44,18 @@ def test_primary_browser_rejects_a_wrong_synthetic_marker(tmp_path):
     assert result.returncode != 0
     assert "marked disposable synthetic data root" in result.stderr
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("trace_args", [
+    ("--trace-above", "503316480"),
+    ("--trace-after-browser", "synthetic-phases.jsonl"),
+])
+def test_cgroup_sampler_rejects_unpaired_trace_configuration(tmp_path, trace_args):
+    result = subprocess.run([
+        sys.executable, "scripts/qa_85_cgroup_sample.py", "--pid", "1",
+        "--output", str(tmp_path / "samples.jsonl"), "--stop", str(tmp_path / "stop"),
+        *trace_args,
+    ], cwd=ROOT, capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0
+    assert "must be provided together" in result.stderr
+    assert not (tmp_path / "samples.jsonl").exists()

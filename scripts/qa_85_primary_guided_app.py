@@ -1,8 +1,10 @@
 """Local-only synthetic wrapper for the ordinary guided first-upload route."""
 from datetime import date
+import faulthandler
 from pathlib import Path
 import ipaddress
 import os
+import signal
 import sys
 
 root = Path(__file__).resolve().parents[1]
@@ -20,6 +22,10 @@ from app import monthly_report_guided as guided
 from app.monthly_report_ui import _field, _move
 
 if not getattr(sys, '_msapo_primary_synthetic_guard', False):
+    # The isolated QA sampler can request only a Python stack dump after the
+    # synthetic browser disconnects. The app has already required its marked
+    # disposable root above; no private source bytes are printed.
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
     def audit(event, args):
         if event not in {'socket.connect', 'socket.getaddrinfo'}:
             return
