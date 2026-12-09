@@ -229,3 +229,60 @@ def test_digest_mismatch_keeps_the_captured_record(monkeypatch):
     assert captured is not None
     assert not release.release_captured_record(captured, sha256(b"different").hexdigest())
     assert manager.get_files("synthetic-session", [record.file_id]) == [record]
+
+
+def test_concurrent_replacement_waits_for_release_and_survives(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    from streamlit.runtime.memory_uploaded_file_manager import MemoryUploadedFileManager
+    from app import monthly_report_upload_release as release
+
+    raw = b"synthetic earlier upload"
+    record = UploadedFileRec("synthetic-id", "old.docx", "application/docx", raw)
+    newer = UploadedFileRec("synthetic-id", "new.docx", "application/docx", b"synthetic replacement")
+    manager = MemoryUploadedFileManager("/synthetic-upload")
+    manager.add_file("synthetic-session", record)
+    context = SimpleNamespace(session_id="synthetic-session", uploaded_file_mgr=manager)
+    monkeypatch.setattr(release, "get_script_run_ctx", lambda **kwargs: context)
+    captured = release.capture_uploaded_record(UploadedFile(record, FileURLs()))
+    digest = sha256(raw).hexdigest()
+    hashing, resume, written = threading.Event(), threading.Event(), threading.Event()
+    results, errors = [], []
+
+    def paused_sha256(data):
+        hashing.set()
+        if not resume.wait(5):
+            raise AssertionError("Synthetic release rendezvous timed out")
+        return sha256(data)
+
+    monkeypatch.setattr(release, "hashlib", SimpleNamespace(sha256=paused_sha256))
+
+    def retire():
+        try:
+            results.append(release.release_captured_record(captured, digest))
+        except BaseException as exc:
+            errors.append(exc)
+
+    def replace():
+        try:
+            manager.add_file("synthetic-session", newer)
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            written.set()
+
+    first, second = threading.Thread(target=retire), threading.Thread(target=replace)
+    first.start()
+    try:
+        assert hashing.wait(5)
+        second.start()
+        blocked_until_release = not written.wait(0.2)
+    finally:
+        resume.set()
+        first.join(5)
+        if second.ident is not None:
+            second.join(5)
+    assert not first.is_alive() and not second.is_alive()
+    assert not errors, errors
+    assert blocked_until_release and results == [True]
+    assert manager.get_files("synthetic-session", [newer.file_id]) == [newer]
