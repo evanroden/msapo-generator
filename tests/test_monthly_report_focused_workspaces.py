@@ -13,6 +13,7 @@ from app.monthly_report_model import (BlockSpec, ColumnSpec, ReportDraft, Report
 from app.monthly_report_sources import SourceContent
 from app.monthly_report_section_help import editor_section_title
 from test_monthly_report_ui import monthly, step
+from period_control_helper import set_period, period_value
 
 
 def choose_section(app, key):
@@ -340,7 +341,7 @@ def test_saved_cleared_contacts_and_capacity_stay_blank_after_reopen_and_rollove
     assert not reopened.exception
     _, continued = working_state(reopened)
     assert all(not block.rows and not block.extra_tables for block in continued.blocks if block.key in cleared)
-    reopened.selectbox("report_month_number").set_value(10).run()
+    set_period(reopened, month=10).run()
     assert not reopened.exception
     current = next(value for key, value in reopened.session_state.filtered_state.items()
                    if key.startswith("report_guided_") and key.endswith("_draft") and isinstance(value, ReportDraft) and value.period == ReportPeriod(2026, 10))
