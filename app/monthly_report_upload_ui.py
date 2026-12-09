@@ -444,18 +444,15 @@ def _selection_identity(upload):
     return tuple((item.name, size(item), getattr(item, "file_id", "")) for item in (upload or ()))
 
 
-def _suggest_month(contents, period, field):
-    """Set the reporting month from the added files when they all agree and
-    the person has not chosen one. The next run applies it."""
+def _source_month_notice(contents, period):
+    """Report differing evidence without moving files or switching reports."""
     from app.monthly_report_month_inference import content_files, infer_period
-    month_key = field("report_month_number", period.month)
-    if st.session_state.get(month_key + "_touched"):
-        return False
     inferred = infer_period(content_files(contents))
-    if inferred and inferred != (period.year, period.month):
-        st.session_state[month_key + "_inferred"] = inferred
-        return True
-    return False
+    if not inferred or inferred == (period.year, period.month):
+        return ""
+    suggested = ReportPeriod(*inferred)
+    return (f"These files point to {suggested.label}. "
+            f"This report remains set to {period.label}; no files were moved.")
 
 
 def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, field, *, retain_accepted=False,
@@ -473,6 +470,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     accepted_key = key + "_accepted_batch"
     pending_key = key + "_pending_acceptance"
     failure_key = key + "_accepted_failure"
+    month_notice_key = key + "_month_notice"
     retired_key = key + "_retired_contributions"
     accepted = st.session_state.get(accepted_key) if retain_accepted else None
     if show_intake:
@@ -485,6 +483,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
         upload = st.file_uploader("Monthly source files", type=sorted(s.lstrip(".") for s in sources.SUPPORTED),
                                  accept_multiple_files=True, key=upload_key, **evidence_upload_options())
         if st.button("Read monthly files", disabled=not upload, key=prefix + "_read_sources"):
+            before = {content.source.sha256 for content in contents}
             from app.monthly_report_streamed_upload import ingest_uploaded_selection
             with st.status("Processing selected source files…", expanded=True) as status:
                 progress_text = st.empty()
@@ -519,8 +518,14 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             else:
                 st.session_state.pop(key + "_attempted_selection", None)
                 st.session_state[generation_key] = generation + 1
-            if _suggest_month(contents, period, field):
-                st.rerun()
+            # An inferred month is evidence to review, not permission to
+            # change the period-scoped draft after receiving its files.
+            st.session_state[month_notice_key] = (
+                _source_month_notice(tuple(content for content in contents if content.source.sha256 not in before),
+                                     period)
+                if receipts and all(result in _READ_RESULTS for _, result, _ in receipts)
+                else ""
+            )
         if upload and st.session_state.get(key + "_attempted_selection") == _selection_identity(upload):
             from app.monthly_report_source_recovery_ui import render_failed_file_retries
             picked = tuple((u.name, u.getvalue()) for u in upload)
@@ -550,6 +555,8 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     for message in st.session_state.get(key + "_messages", ()):
         if message not in receipt_messages and not message.startswith(("Duplicate skipped:", "Saved source restored:")):
             st.warning(message)
+    if contents and st.session_state.get(month_notice_key):
+        st.info(st.session_state[month_notice_key])
     if not contents:
         if accepted:
             # With no file selected the last added selection is simply kept,
