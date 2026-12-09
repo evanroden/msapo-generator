@@ -711,6 +711,7 @@
             "path": "tests/test_monthly_report_subcontractor_roster.py",
             "symbols": [
               "test_two_sites_and_contracts_have_independent_approved_rosters",
+              "test_legacy_contract_wide_roster_is_superseded_by_exact_site_set",
               "test_report_only_manual_override_and_vendor_picture_are_preserved",
               "test_conflict_preserves_newer_scope_and_immutable_history"
             ]

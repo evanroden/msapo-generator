@@ -249,11 +249,15 @@ def eligible_rosters(state: RosterState, profile: ReportProfile):
     selected = {facility.key for facility in profile.facilities}
     # Tier 3: reuse requires the publishing report's exact site set. A
     # saved roster for other sites cannot silently appear in this report.
+    exact = tuple(entry for entry in state.entries
+                  if entry.sites and set(entry.sites) == selected)
+    if exact:
+        return exact
     # Legacy contract-wide entries (sites == (), saved before the
-    # per-report rule) stay usable until each site set publishes its own;
-    # reports that already applied one keep their own table regardless.
-    return tuple(entry for entry in state.entries
-                 if not entry.sites or set(entry.sites) == selected)
+    # per-report rule) remain an explicit migration path only until the
+    # selected site set publishes its own exact roster. Reports that
+    # already applied one keep their own table regardless.
+    return tuple(entry for entry in state.entries if not entry.sites)
 
 
 def _for_sites(table, entry, profile):
