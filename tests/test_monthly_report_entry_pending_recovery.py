@@ -416,3 +416,45 @@ def test_retirement_never_deletes_a_record_published_after_its_read(monkeypatch,
     monkeypatch.setattr(pending, "read_pending", original_read)
     record = pending.read_pending(TOKEN)
     assert record is not None and record["digest"] == "b" * 64
+
+
+def test_clearing_one_tabs_upload_keeps_another_tabs_newer_stage(monkeypatch, tmp_path):
+    """Codex P2 on #1364: two tabs share the browser token. Clearing tab A's
+    older upload retires only A's stage, never tab B's newer review."""
+    first = _variant_docx(tmp_path, "first.docx", b"first")
+    second = _variant_docx(tmp_path, "second.docx", b"second")
+    supplied = {"upload": _uploaded(first, "first.docx")}
+    tab_a = _app(monkeypatch, tmp_path, supplied)
+    assert _review_surfaced(tab_a)
+    stage_a = tab_a.session_state[entry.ENTRY_STAGE][1]
+
+    supplied["upload"] = _uploaded(second, "second.docx")
+    tab_b = _app(monkeypatch, tmp_path, supplied)
+    assert _review_surfaced(tab_b)
+    stage_b = tab_b.session_state[entry.ENTRY_STAGE][1]
+    assert stage_a.parent != stage_b.parent
+
+    supplied["upload"] = None
+    tab_a.session_state[entry.ENTRY_CHANGED] = True
+    tab_a.run()
+    assert not tab_a.exception
+    assert not tab_a.session_state["entry_stage_present"]
+    assert not stage_a.exists()
+    assert stage_b.read_bytes() == second
+    record = pending.read_pending(TOKEN)
+    assert record["digest"] == hashlib.sha256(second).hexdigest()
+    assert pending.pending_source(TOKEN, record) == stage_b
+
+    # Removing through the explicit control is scoped the same way.
+    supplied["upload"] = _uploaded(first, "first.docx")
+    tab_a.run()
+    assert _review_surfaced(tab_a)
+    stage_a = tab_a.session_state[entry.ENTRY_STAGE][1]
+    # A re-staged after B, so A owns the record; B's stage stays intact.
+    assert stage_b.read_bytes() == second
+    with monkeypatch.context() as patch:
+        patch.setattr(entry.st, "session_state", {entry.ENTRY_STAGE: tab_a.session_state[entry.ENTRY_STAGE],
+                                                  entry.ENTRY_TOKEN: TOKEN})
+        entry.remove_entry_upload()
+    assert not stage_a.exists()
+    assert stage_b.read_bytes() == second

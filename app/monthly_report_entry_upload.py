@@ -76,16 +76,30 @@ def remove_entry_upload():
     stage, its temporary bytes and the picker itself. Saved reports are never
     touched."""
     prior = st.session_state.pop(ENTRY_STAGE, None)
+    digests = _owned_digests(prior)
     st.session_state[ENTRY_EPOCH] = st.session_state.get(ENTRY_EPOCH, 0) + 1
     for key in (ENTRY_COMMITTED, ENTRY_FILENAME, ENTRY_RECOVERED, ENTRY_CHANGED,
                 "report_entry_failed_digest", "report_entry_failed_notice"):
         st.session_state.pop(key, None)
     _retire_stage(prior)
     # A stage-less pending record (a persisted rejection) has no handle to
-    # retire; clear it through the token this session rendered with.
-    token = st.session_state.get(ENTRY_TOKEN, "")
+    # retire; retire this session's record through the token it rendered
+    # with. Another tab's newer record and stage stay.
+    _retire_records(st.session_state.get(ENTRY_TOKEN, ""), digests)
+
+
+def _owned_digests(stage):
+    """The digests this session's upload may have recorded durably."""
+    digests = {st.session_state.get("report_entry_failed_digest")}
+    if stage is not None:
+        digests.add(stage[2].sha256)
+    return digests - {None}
+
+
+def _retire_records(token, digests):
     if token:
-        pending.clear_pending(token)
+        for digest in digests:
+            pending.retire_record(token, digest)
 
 
 def retire_committed_pending(digest):
@@ -126,7 +140,7 @@ def _restore_pending(token):
         from app.monthly_report_import import inspect_docx
         inspection = inspect_docx(path)
     except (ValueError, OSError):
-        pending.clear_pending(token)
+        pending.retire_record(token, record["digest"], stage=True)
         st.warning("Your earlier starting-report upload could not be recovered; "
                    "its staged copy is unavailable. Choose the Word report again. "
                    "Saved reports were not changed.")
@@ -164,9 +178,9 @@ def render_first_upload(field, contracts, browser_token=""):
         if user_cleared:
             # Removing the picker's file is a deliberate selection boundary:
             # retire its unsaved review and durable record with it.
+            digests = _owned_digests(prior)
             _retire_stage(prior)
-            if token:
-                pending.clear_pending(token)
+            _retire_records(token, digests)
             st.session_state.pop(ENTRY_COMMITTED, None)
             st.session_state.pop(ENTRY_STAGE, None)
             st.session_state.pop(ENTRY_FILENAME, None)
@@ -190,16 +204,17 @@ def render_first_upload(field, contracts, browser_token=""):
                 st.warning(st.session_state["report_entry_failed_notice"])
                 st.caption("Choose the Word report again to retry its analysis.")
                 if st.button("Dismiss this rejection", key="report_entry_dismiss_rejection"):
-                    # The durable directory goes with the record, so an
-                    # earlier stage it holds is retired too, never re-offered
-                    # with deleted bytes.
-                    _retire_stage(st.session_state.pop(ENTRY_STAGE, None))
+                    # This session's earlier stage goes with the rejection,
+                    # never re-offered with deleted bytes; another tab's
+                    # newer record and stage stay.
+                    dismissed = st.session_state.pop(ENTRY_STAGE, None)
+                    digests = _owned_digests(dismissed)
+                    _retire_stage(dismissed)
                     st.session_state.pop(ENTRY_RECOVERED, None)
                     st.session_state.pop("report_entry_failed_digest", None)
                     st.session_state.pop("report_entry_failed_notice", None)
                     st.session_state.pop(ENTRY_FILENAME, None)
-                    if token:
-                        pending.clear_pending(token)
+                    _retire_records(token, digests)
                     st.rerun()
                 return None, None, ()
             return None, None, ()

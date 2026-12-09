@@ -125,7 +125,8 @@ def read_pending(token: str) -> dict | None:
     if directory is None:
         return None
     try:
-        record = json.loads((directory / _PENDING_FILE).read_text(encoding="utf-8"))
+        raw = (directory / _PENDING_FILE).read_text(encoding="utf-8")
+        record = json.loads(raw)
     except (OSError, ValueError):
         return None
     if (not isinstance(record, dict) or record.get("version") != _VERSION
@@ -134,7 +135,13 @@ def read_pending(token: str) -> dict | None:
             or not _valid_source(record.get("source"))
             or not (record.get("notice") is None or isinstance(record.get("notice"), str))
             or (record.get("source") is None) != bool(record.get("notice"))):
-        clear_pending(token)
+        # Drop only this malformed record; stage directories other tabs
+        # still own are left alone. A record replaced since this read stays.
+        try:
+            if (directory / _PENDING_FILE).read_text(encoding="utf-8") == raw:
+                (directory / _PENDING_FILE).unlink(missing_ok=True)
+        except OSError:
+            pass
         return None
     return record
 
@@ -157,25 +164,37 @@ def pending_exists(token: str) -> bool:
     return directory is not None and (directory / _PENDING_FILE).is_file()
 
 
+def retire_record(token: str, digest: str | None, *, stage: bool = False) -> None:
+    """Drop the record only while it still names ``digest``.
+
+    Two tabs of one browser share the record and the token directory, so
+    retiring one tab's upload never removes another tab's newer record or
+    its independently owned stage directory. With ``stage``, the retired
+    record's own staged original goes too (used when it is unrecoverable).
+    """
+    directory = pending_directory(token)
+    if directory is None or not digest:
+        return
+    if not (directory / _PENDING_FILE).is_file():
+        return
+    with _record_lock(directory):
+        record = read_pending(token)
+        if record is None or record["digest"] != digest:
+            return
+        (directory / _PENDING_FILE).unlink(missing_ok=True)
+        source = record.get("source")
+        if stage and source:
+            owned = directory / source
+            if source == _SOURCE_FILE:
+                owned.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(owned.parent, ignore_errors=True)
+
+
 def retire_committed(token: str, digest: str) -> None:
     """Drop the record once its staged source has been imported.
 
     Only a record for this exact digest is removed; a newer stage or
     rejection written by another tab stays.
     """
-    directory = pending_directory(token)
-    if directory is None:
-        return
-    if not (directory / _PENDING_FILE).is_file():
-        return
-    with _record_lock(directory):
-        record = read_pending(token)
-        if record is not None and record["digest"] == digest:
-            (directory / _PENDING_FILE).unlink(missing_ok=True)
-
-
-def clear_pending(token: str) -> None:
-    directory = pending_directory(token)
-    if directory is None:
-        return
-    shutil.rmtree(directory, ignore_errors=True)
+    retire_record(token, digest)
