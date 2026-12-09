@@ -13,9 +13,14 @@ def source_date(value):
         return None
 
 
-_TITLE_MONTH = re.compile(
-    r"\b(January|February|March|April|May|June|July|August|September|October|November|December)"
-    r"(?:\s+\d{1,2},?)?\s+(20\d{2})\b", re.IGNORECASE)
+_MONTH_YEAR = (
+    r"(January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"\s+(20\d{2})")
+_PERIOD_LABEL = re.compile(
+    r"(?:reporting period|reporting month|service period|service month)\s*[:=]\s*"
+    + _MONTH_YEAR, re.IGNORECASE)
+_MONTH_LINE = re.compile(_MONTH_YEAR, re.IGNORECASE)
+_REPORT_HEADING = re.compile(r"(?:monthly (?:activity |service |inspection )?report)", re.IGNORECASE)
 
 
 def source_month(source):
@@ -43,16 +48,20 @@ def date_in_period(source, period):
 
 
 def title_page_month(source):
-    """(year, month) from the document's own title page or header, only when unambiguous.
-
-    A file carrying one month name and year in its first lines is that month's report.
-    Several different months there (a range, a comparison) establish nothing."""
+    """Read an explicit report period, never a date mentioned in body prose."""
     import calendar
     pages = getattr(source, "page_texts", ()) or ()
     head = (pages[0] if pages else "")[:1500]
-    found = {(int(m[2]), [n.lower() for n in calendar.month_name].index(m[1].lower()))
-             for m in _TITLE_MONTH.finditer(head)}
+    lines = [line.strip() for line in head.splitlines() if line.strip()][:12]
+    found = set()
+    for i, line in enumerate(lines):
+        match = _PERIOD_LABEL.fullmatch(line)
+        if match is None and i and _REPORT_HEADING.fullmatch(lines[i - 1]):
+            match = _MONTH_LINE.fullmatch(line)
+        if match:
+            found.add((int(match[2]), [n.lower() for n in calendar.month_name].index(match[1].lower())))
     return next(iter(found)) if len(found) == 1 else None
+
 
 
 def facility_choice(source, profile):
@@ -190,7 +199,7 @@ _MONTH_NAMES = {name: number for number, name in enumerate(
      "september", "october", "november", "december"), 1)}
 
 
-def body_dates(text, period):
+def body_dates(text, period=None):
     """Dates a source's own text writes, as real dates.
 
     Full dates (2026-11-30, 11/30/2026, 11/30/26, "November 30, 2026") count as
@@ -210,40 +219,71 @@ def body_dates(text, period):
         add(int(y), int(m), int(d))
     for m, d, y in re.findall(r"(?<![\d/.-])(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})(?![\d/])", text):
         add(int(y) + (2000 if len(y) == 2 else 0), int(m), int(d))
-    for m, d in re.findall(r"(?<![\d/.,$-])(\d{1,2})/(\d{1,2})(?!\d|/|%|[.,]\d|\s*(?:of|per)\b)", text):
-        add(period.year, int(m), int(d))
+    if period is not None:
+        for m, d in re.findall(r"(?<![\d/.,$-])(\d{1,2})/(\d{1,2})(?!\d|/|%|[.,]\d|\s*(?:of|per)\b)", text):
+            add(period.year, int(m), int(d))
     names = "|".join(sorted(_MONTH_NAMES, key=len, reverse=True))
     short = {name[:3]: number for name, number in _MONTH_NAMES.items()}
     for word, d, y in re.findall(rf"(?i)\b({names}|{'|'.join(short)})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?\b", text):
         month = _MONTH_NAMES.get(word.casefold()) or short.get(word.casefold()[:3])
-        if month:
+        if month and (y or period is not None):
             add(int(y) if y else period.year, month, int(d))
     return found
 
 
-def establish_from_body(source, profile, period):
-    """Fill a blank source date and site from the source's own text.
+_SERVICE_DATE_LINE = re.compile(
+    r"(?:service date|inspection date|visit date|work performed date|work completed date)"
+    r"\s*[:=]\s*(.+)", re.IGNORECASE)
+_FULL_SERVICE_DATE = re.compile(
+    r"(?:20\d{2}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/20\d{2}|"
+    r"[A-Za-z]+\.?\s+\d{1,2}(?:st|nd|rd|th)?[,]?\s+20\d{2})", re.IGNORECASE)
 
-    Only blanks are filled, only from unambiguous evidence, and nothing the
-    person already chose is replaced:
-    - site: exactly one report site named by the file name or text (the same
-      alias matching the site suggestion uses);
-    - date: the dates written in the text that fall inside the report month;
-      one such date is used, several give the latest (all are in the month,
-      which is all this field decides). Dates outside the month never fill it.
-    Returns the same object when nothing is established.
-    """
+
+def explicit_service_date(text):
+    """Return (label_present, date) without borrowing the report year or month."""
+    found = set()
+    labeled = False
+    if len(text) > 30_000:
+        return True, None  # the bounded scan cannot rule out contradictory fields
+    for line in text.splitlines():
+        field = _SERVICE_DATE_LINE.fullmatch(line.strip())
+        if not field:
+            continue
+        labeled = True
+        value = field[1].strip()
+        if not _FULL_SERVICE_DATE.fullmatch(value):
+            return True, None
+        values = body_dates(value)
+        if len(values) != 1:
+            return True, None
+        found.update(values)
+    return labeled, next(iter(found)) if len(found) == 1 else None
+
+
+def establish_from_body(source, profile, period):
+    """Fill exact, blank details without treating the chosen month as evidence."""
+    if source.scope_review:
+        # Dates bind existing site/contribution receipts. An automatic date
+        # update must neither discard nor renew a saved scope decision.
+        return source
     when = source_date(source.service_date)
     current_site = facility_choice(source, profile)
     new_date = when
     if when is None and not source.service_date:
-        in_month = sorted(d for d in body_dates("\n".join(source.page_texts), period)
-                          if period.start <= d <= period.end)
-        new_date = in_month[-1] if in_month else None
+        pages = source.page_texts
+        if source.suffix == ".pdf":
+            from app.monthly_report_vendor_passages import passage_notice
+            pages = tuple(text for n, text in enumerate(pages, 1)
+                          if passage_notice(n, reason="geometry") not in source.notices)
+        _, new_date = explicit_service_date("\n".join(pages))
     site_key = current_site
     if not current_site:
         suggested = suggest_sites(source, profile.facilities)
         site_key = suggested[0].key if len(suggested) == 1 else ""
     if new_date == when and site_key == current_site:
+        return source
+    if site_key == current_site:
+        return replace(source, service_date=new_date.isoformat()) if new_date else source
+    if source.service_date and when is None:
         return source
     return correct_source_details(source, profile, new_date, site_key)

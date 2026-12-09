@@ -21,18 +21,40 @@ def test_body_dates_read_common_writings_and_default_the_year():
     assert date(2026, 11, 30) in body_dates("Done 11/30.", PERIOD)
 
 
-def test_date_is_filled_from_body_inside_the_report_month_only():
+def test_labeled_service_date_is_not_limited_to_the_selected_month():
+    from app.monthly_report_source_details import date_in_period
     profile = synthetic_profiles()[0]
-    source = establish_from_body(make(profile, "Inspected pump P-1 on 11/17.\nOlder visit 10/15."), profile, PERIOD)
-    assert source.service_date == "2026-11-17"
-    none = establish_from_body(make(profile, "Only October work, 10/15 and 10/20."), profile, PERIOD)
-    assert none.service_date == ""
+    original = make(profile, "Inspection Date: 10/17/2026\nIssued: 11/03/2026\nDue: 11/30/2026")
+    source = establish_from_body(original, profile, PERIOD)
+    assert source.service_date == "2026-10-17"
+    assert date_in_period(source, PERIOD) is False
 
 
-def test_several_in_month_dates_use_the_latest():
+def test_unlabelled_or_conflicting_dates_do_not_clear_review():
     profile = synthetic_profiles()[0]
-    source = establish_from_body(make(profile, "Visits 11/03 and 11/24."), profile, PERIOD)
-    assert source.service_date == "2026-11-24"
+    for text in ("Visits 11/03 and 11/24.",
+                 "Inspected 10/17/2026.\nReport issued 11/03/2026.\nDue 11/30/2026.",
+                 "Replaced 11/16-inch bolts.",
+                 "Service Date: 11/02/2026\nInspection Date: 11/12/2026",
+                 "Service Date: 11/02", "Service Date: 11/02/2026 through 11/04/2026"):
+        source = make(profile, text)
+        assert establish_from_body(source, profile, PERIOD).service_date == ""
+
+
+def test_explicit_same_day_labels_can_agree():
+    profile = synthetic_profiles()[0]
+    source = make(profile, "Service Date: November 17, 2026\nInspection Date: 2026-11-17")
+    assert establish_from_body(source, profile, PERIOD).service_date == "2026-11-17"
+
+
+def test_existing_multiple_sites_and_artwork_scope_stay_untouched():
+    from app.monthly_report_source_scope import correct_scope, reviewed_scope
+    profile = synthetic_profiles()[1]
+    original = make(profile, "Service Date: November 17, 2026")
+    for scoped in (correct_scope(original, profile, tuple(f.key for f in profile.facilities)),
+                   correct_scope(original, profile, contract_artwork=True, artwork_keys=("client_logo",))):
+        assert reviewed_scope(scoped, profile)
+        assert establish_from_body(scoped, profile, PERIOD) is scoped
 
 
 def test_existing_date_and_unreadable_date_are_never_replaced():
@@ -56,3 +78,12 @@ def test_nothing_changes_returns_the_same_object():
     profile = synthetic_profiles()[0]
     source = make(profile, "No dates or sites here.")
     assert establish_from_body(source, profile, PERIOD) is source
+
+
+
+def test_uncertain_pdf_geometry_cannot_establish_service_date():
+    from app.monthly_report_vendor_passages import passage_notice
+    profile = synthetic_profiles()[0]
+    source = make(profile, "Service Date: 11/17/2026", suffix=".pdf",
+                  notices=(passage_notice(1, reason="geometry"),))
+    assert establish_from_body(source, profile, PERIOD).service_date == ""
