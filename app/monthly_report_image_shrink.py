@@ -5,6 +5,8 @@ from io import BytesIO
 
 from PIL import Image, ImageChops
 
+from app.image_open import open_image
+
 
 def shrink_image_bytes(data: bytes, max_bytes: int) -> tuple[bytes, str, int, int] | None:
     """Return a byte-budget fit only when prepared page pixels are unchanged.
@@ -17,7 +19,7 @@ def shrink_image_bytes(data: bytes, max_bytes: int) -> tuple[bytes, str, int, in
     if max_bytes <= 0:
         return None
     try:
-        with Image.open(BytesIO(data)) as opened:
+        with open_image(BytesIO(data), formats=("PNG", "JPEG")) as opened:
             if opened.format not in ("PNG", "JPEG") or getattr(opened, "n_frames", 1) != 1:
                 return None
             opened.load()
@@ -36,7 +38,7 @@ def shrink_image_bytes(data: bytes, max_bytes: int) -> tuple[bytes, str, int, in
                 if out.tell() > max_bytes:
                     return None
                 raw = out.getvalue()
-                with Image.open(BytesIO(raw)) as check:
+                with open_image(BytesIO(raw), formats=("PNG",)) as check:
                     if check.size != original.size or any(high for _, high in
                             ImageChops.difference(original, check.convert("RGBA")).getextrema()):
                         return None
