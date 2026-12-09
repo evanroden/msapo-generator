@@ -1,0 +1,178 @@
+"""Issue #1240 cycle 3: delivered Activity input must survive journal adoption.
+
+Served trace (2026-12-08, build 160c5ed2, three tabs on the Activity
+summary textbox): tab 1 saved FIRST-3; tab 2 entered SECOND-3 and
+blurred. Tab 2 then showed FIRST-3 with "Saved <tab 1's exact
+timestamp>" and no conflict wording. The delivered edit was silently
+discarded by the adoption rerun — fresh entry rotated the editor epoch,
+orphaning the delivered widget state, and the editor's
+unreceipted-divergence reset dropped what remained — while the no-op
+journal save reported the other copy's timestamp as this session's save.
+
+These tests deliver widget input without a callback receipt (the
+session-replacement / lost-callback interleaving) and require it to park
+for an explicit choice instead of vanishing, and require the save status
+to distinguish a recovered copy from this session's own save.
+"""
+import re
+from pathlib import Path
+
+from streamlit.testing.v1 import AppTest
+
+from app import monthly_report_active_work as active
+from app.contracts import RRH_CONTRACT
+from app.monthly_report_editor import _signature
+from app.monthly_report_model import ReportPeriod
+from test_monthly_report_ui import monthly, choose_report
+
+ROOT = Path(__file__).resolve().parents[1]
+PERIOD = ReportPeriod(2026, 9)
+TOKEN = "42424242424242424242424242424242"
+PROFILE_KEY = "synthetic-guided"
+
+
+def _visit(monkeypatch):
+    from app import web_ui
+    monkeypatch.setattr(web_ui, "device_token", lambda cookies: TOKEN)
+
+
+def _tab(monkeypatch, tmp_path):
+    """Open a fresh tab (new Streamlit session) on the same report."""
+    from datetime import date
+
+    from app import monthly_report_guided as guided
+    from app import monthly_report_section_preview_ui
+    monkeypatch.setattr(monthly_report_section_preview_ui,
+                        "render_section_preview", lambda *a, **kw: None)
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(guided, "operator_today", lambda tz: date(2026, 10, 7))
+    app = AppTest.from_file(ROOT / "run_web.py", default_timeout=60).run()
+    app.segmented_control[0].set_value("Monthly report").run()
+    return app
+
+
+def _open(monkeypatch, tmp_path):
+    app = _tab(monkeypatch, tmp_path)
+    choose_report(app, "Demonstration North Facility")
+    assert not app.exception
+    return app
+
+
+def _activity(app):
+    return next(w for w in app.text_area if w.label == "Activity summary")
+
+
+def _status(app):
+    for markdown in app.markdown:
+        if "enfra-browser-save-status" in markdown.value:
+            state = re.search(r'data-save-state="([^"]+)"', markdown.value).group(1)
+            timestamp = re.search(r'title="([^"]*)"', markdown.value).group(1)
+            text = re.sub(r"<[^>]+>", "", markdown.value)
+            return state, timestamp, text
+    raise AssertionError("save status was not rendered")
+
+
+def _journal():
+    journal = active.load(TOKEN, RRH_CONTRACT, PROFILE_KEY, PERIOD)
+    assert journal is not None
+    text = next(b.text for b in journal.draft.blocks if b.key == "activity_summary")
+    return journal, text
+
+
+def _deliver_without_receipt(app, text):
+    """Deliver widget input the way a replacement session receives it:
+    the value is present, but no on_change callback ever fired for it."""
+    app.session_state[_activity(app).key] = text
+    app.run()
+    assert not app.exception
+
+
+def _assert_parked(app, delivered):
+    assert any("earlier edit was interrupted" in w.value for w in app.warning), (
+        "delivered input must park for an explicit choice, not vanish")
+    assert any(b.label == "Apply interrupted edit" for b in app.button)
+    assert any(delivered in c.value for c in app.code), (
+        "the parked wording must be the delivered text")
+
+
+def test_adoption_parks_delivered_edit_and_status_stays_honest(monkeypatch, tmp_path):
+    _visit(monkeypatch)
+    tab_a = monthly(monkeypatch, tmp_path)
+    _activity(tab_a).set_value("FIRST-3 wording.").run()
+    journal, text = _journal()
+    assert text == "FIRST-3 wording."
+    tab_a_timestamp = journal.updated_at
+    assert _status(tab_a)[0] == "saved"
+
+    # Tab 2 is a replacement session: fresh entry adopts tab 1's journal.
+    tab_b = _open(monkeypatch, tmp_path)
+    assert _activity(tab_b).value == "FIRST-3 wording."
+    state, timestamp, _ = _status(tab_b)
+    assert not (state == "saved" and timestamp == tab_a_timestamp), (
+        "adopting another copy's save must not masquerade as this "
+        "session's own save")
+
+    # The operator's blur delivered SECOND-3, but its callback context
+    # died with the replaced session: value present, no receipt.
+    _deliver_without_receipt(tab_b, "SECOND-3 wording.")
+    _assert_parked(tab_b, "SECOND-3 wording.")
+    assert _activity(tab_b).value == "FIRST-3 wording."
+    assert _journal()[1] == "FIRST-3 wording."
+    state, timestamp, _ = _status(tab_b)
+    assert not (state == "saved" and timestamp == tab_a_timestamp)
+
+    # Applying the parked edit saves it as this session's own save.
+    next(b for b in tab_b.button if b.label == "Apply interrupted edit").click().run()
+    assert not tab_b.exception
+    journal, text = _journal()
+    assert text == "SECOND-3 wording."
+    assert journal.updated_at != tab_a_timestamp
+    state, timestamp, _ = _status(tab_b)
+    assert state == "saved" and timestamp == journal.updated_at
+
+
+def test_first_run_delivery_parks_instead_of_vanishing(monkeypatch, tmp_path):
+    _visit(monkeypatch)
+    tab_a = monthly(monkeypatch, tmp_path)
+    _activity(tab_a).set_value("FIRST-3 wording.").run()
+    tab_a_timestamp = _journal()[0].updated_at
+
+    # The replacement session's very first editor render already carries
+    # the delivered value under the editor identity it will use.
+    tab_b = _tab(monkeypatch, tmp_path)
+    prefix = "report_guided_" + _signature((RRH_CONTRACT, PROFILE_KEY, PERIOD.key))
+    epoch = "ad09e57e57012403"
+    tab_b.session_state[prefix + "_rich_text_epoch"] = epoch
+    scope = _signature((prefix, epoch, ""))
+    editor_key = prefix + "_edit_activity_summary_text_" + _signature(scope)
+    tab_b.session_state[editor_key] = "SECOND-3 wording."
+    tab_b.run()
+    choose_report(tab_b, "Demonstration North Facility")
+    assert not tab_b.exception
+    _assert_parked(tab_b, "SECOND-3 wording.")
+    assert _activity(tab_b).value == "FIRST-3 wording."
+    state, timestamp, _ = _status(tab_b)
+    assert not (state == "saved" and timestamp == tab_a_timestamp)
+
+
+def test_warm_session_lost_callback_parks_then_conflicts(monkeypatch, tmp_path):
+    _visit(monkeypatch)
+    tab_a = monthly(monkeypatch, tmp_path)
+    tab_b = _open(monkeypatch, tmp_path)
+    _activity(tab_a).set_value("FIRST-3 wording.").run()
+    assert _journal()[1] == "FIRST-3 wording."
+
+    # Tab 2 stays warm on its pre-save draft; its blur's callback is lost
+    # (interrupted rerun), so SECOND-3 arrives with no receipt while the
+    # journal has already moved under it.
+    _deliver_without_receipt(tab_b, "SECOND-3 wording.")
+    _assert_parked(tab_b, "SECOND-3 wording.")
+    assert _journal()[1] == "FIRST-3 wording."
+
+    # Applying the parked edit reaches the journal CAS and conflicts
+    # explicitly instead of overwriting tab 1's save.
+    next(b for b in tab_b.button if b.label == "Apply interrupted edit").click().run()
+    assert not tab_b.exception
+    assert any("new working copy has newer changes" in e.value for e in tab_b.error)
+    assert _status(tab_b)[0] == "failed"
+    assert _journal()[1] == "FIRST-3 wording."

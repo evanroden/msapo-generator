@@ -2,7 +2,6 @@
 from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
-from uuid import uuid4
 
 import streamlit as st
 
@@ -73,7 +72,7 @@ def _use_newer(prefix, newer):
     # Retire the CURRENT finished-PDF owner before removing the old report's
     # epoch. The new browser copy may have the same site/month but new bytes;
     # otherwise an old preview fragment remains authorized after replacement.
-    if st.session_state.get(prefix + "_rich_text_epoch"):
+    if prefix + "_rich_text_epoch" in st.session_state:
         from app.monthly_report_guided import _rich_text_scope
         from app.monthly_report_output_ui import discard_current_session_pdf_preview
         discard_current_session_pdf_preview(prefix, _rich_text_scope(prefix))
@@ -87,7 +86,17 @@ def _use_newer(prefix, newer):
         if not key.startswith(prefix)
     }
     st.session_state[prefix + "_draft"] = newer.draft
-    st.session_state[prefix + "_rich_text_epoch"] = uuid4().hex
+    # Adopt the chosen copy's editor epoch verbatim so widget identities
+    # stay the journal's: rotating here would make the next journal save
+    # differ only by epoch and write a spurious revision for a pure
+    # adoption. An empty epoch is the identity of a journal predating
+    # recorded epochs; every session addressing it adopts the same empty
+    # identity, so identities stay stable without minting one. The
+    # explicit choice retires this page's edits, so suppress parking of
+    # any stale delivered input on the redraw that follows.
+    st.session_state[prefix + "_rich_text_epoch"] = active_work._editor_epoch(
+        getattr(newer, "editor_epoch", ""))
+    st.session_state[prefix + "_discard_input_suppress"] = True
     st.session_state[prefix + "_assets"] = dict(newer.assets)
     st.session_state[prefix + "_revision"] = newer.base_snapshot_revision
     st.session_state[prefix + "_active_sequence"] = newer.revision
@@ -165,7 +174,8 @@ def render_older_draft_conflict(active, snapshot, token, prefix):
             chosen = refresh_profile_identity(chosen, current_profile)
             kept = active_work.save(token, chosen, expected_revision=active.revision,
                 expected_generation=active.generation, base_snapshot_revision=snapshot.revision if snapshot else 0,
-                assets=chosen_assets)
+                assets=chosen_assets,
+                editor_epoch=active_work._editor_epoch(st.session_state.get(prefix + "_rich_text_epoch", "")))
     except active_work.ActiveWorkConflict:
         st.error("A version changed again. Nothing was replaced; review the latest differences before choosing.")
         return None
@@ -174,6 +184,7 @@ def render_older_draft_conflict(active, snapshot, token, prefix):
         return None
     st.session_state.pop(open_key, None)
     st.session_state.pop(identity_key, None)
+    st.session_state[prefix + "_own_save_revision"] = kept.revision
     st.session_state[prefix + "_recovery_choice_notice"] = (
         "Your unfinished draft is saved in this browser. The completed report is unchanged."
         if keep_draft else f"Opened saved report version {snapshot.revision}. Your browser copy now matches that version.")
@@ -240,7 +251,8 @@ def render_browser_conflict(draft, token, prefix, assets, base_revision):
                 chosen = refresh_profile_identity(draft, current_profile)
                 kept = active_work.save(token, chosen,
                     expected_revision=newer.revision if newer else 0,
-                    expected_generation=generation, base_snapshot_revision=base_revision, assets=assets)
+                    expected_generation=generation, base_snapshot_revision=base_revision, assets=assets,
+                    editor_epoch=active_work._editor_epoch(st.session_state.get(prefix + "_rich_text_epoch", "")))
         except active_work.ActiveWorkConflict:
             st.error("The recovery copy changed again. Nothing was replaced; compare the latest copies before choosing.")
         except (library.LibraryError, OSError):
@@ -249,6 +261,7 @@ def render_browser_conflict(draft, token, prefix, assets, base_revision):
             st.session_state[prefix + "_active_sequence"] = kept.revision
             st.session_state[prefix + "_active_generation"] = kept.generation
             st.session_state[prefix + "_active_updated_at"] = kept.updated_at
+            st.session_state[prefix + "_own_save_revision"] = kept.revision
             st.session_state[prefix + "_draft"] = kept.draft
             _retire_replaced_save(prefix, token, draft, pending_save)
             st.session_state.pop(open_key, None)
@@ -264,7 +277,8 @@ def render_browser_conflict(draft, token, prefix, assets, base_revision):
                 if chosen != current.draft:
                     kept = active_work.save(token, chosen,
                         expected_revision=current.revision, expected_generation=current.generation,
-                        base_snapshot_revision=current.base_snapshot_revision, assets=dict(current.assets))
+                        base_snapshot_revision=current.base_snapshot_revision, assets=dict(current.assets),
+                        editor_epoch=current.editor_epoch)
                     current = replace(kept, assets=current.assets)
         except active_work.ActiveWorkConflict:
             st.error("The recovery copy changed again. This page is unchanged; compare the latest copies before choosing.")

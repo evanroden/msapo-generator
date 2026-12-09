@@ -32,6 +32,19 @@ class ActiveWork:
     assets: tuple[tuple[str, bytes], ...] = ()
     generation: str = ""
     updated_at: str = ""
+    editor_epoch: str = ""
+
+
+def _editor_epoch(value) -> str:
+    """The editor incarnation identity persisted with the journal.
+
+    It binds rich-text widget identities across Streamlit sessions for one
+    journal incarnation, so a replacement session receives delivered
+    widget input instead of orphaning it (#1240 cycle 3). Advisory only:
+    an absent or malformed value derives a fresh identity, never blocks
+    recovery of the draft itself.
+    """
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{1,64}", value) else ""
 
 
 def enabled(token: str) -> bool:
@@ -108,6 +121,18 @@ def current_generation(token: str, contract: str, key: str, period: ReportPeriod
     return _generation(library._read(path)) if path.exists() else ""
 
 
+def current_editor_epoch(token: str, contract: str, key: str, period: ReportPeriod) -> str:
+    """The editor identity of the current journal incarnation, if recorded.
+
+    Readable after a discard tombstone too, so the replacement incarnation
+    keeps the identity the discard retired the old widgets into.
+    """
+    if not enabled(token):
+        return ""
+    path = _directory(token, contract, key, period) / "working.json"
+    return _editor_epoch(library._read(path).get("editor_epoch")) if path.exists() else ""
+
+
 def load(token: str, contract: str, key: str, period: ReportPeriod) -> ActiveWork | None:
     if not enabled(token):
         return None
@@ -145,12 +170,14 @@ def load(token: str, contract: str, key: str, period: ReportPeriod) -> ActiveWor
             raise library.LibraryError("An unfinished report picture failed its integrity check.")
         result.append((name, raw))
     return ActiveWork(draft, value["revision"], value["base_snapshot_revision"], tuple(result), _generation(value),
-                      value.get("updated_at", "") if isinstance(value.get("updated_at"), str) else "")
+                      value.get("updated_at", "") if isinstance(value.get("updated_at"), str) else "",
+                      _editor_epoch(value.get("editor_epoch")))
 
 
 def save(token: str, draft: ReportDraft, *, expected_revision: int,
          base_snapshot_revision: int, assets: dict[str, bytes] | None = None,
-         expected_generation: str | None = None, operation_id: str = "") -> ActiveWork:
+         expected_generation: str | None = None, operation_id: str = "",
+         editor_epoch: str = "") -> ActiveWork:
     """Atomically retain active input without creating report-history revisions.
 
     Content-addressed pictures are published before the journal manifest. If a
@@ -166,6 +193,8 @@ def save(token: str, draft: ReportDraft, *, expected_revision: int,
         raise library.LibraryError("Invalid active report recovery identity.")
     if operation_id != "" and (not enabled(operation_id) or expected_generation is None):
         raise library.LibraryError("Invalid active report save identity.")
+    if editor_epoch != _editor_epoch(editor_epoch):
+        raise library.LibraryError("Invalid active report editor identity.")
     if len(pending) > 100:
         raise library.LibraryError("There are too many unsaved pictures to retain automatically.")
     for name, raw in pending.items():
@@ -194,6 +223,7 @@ def save(token: str, draft: ReportDraft, *, expected_revision: int,
                     and previous.get("draft", {}).get("cover_recovery_request") == (
                         json.loads(json.dumps(asdict(draft.cover_recovery_request))) if draft.cover_recovery_request else None)
                     and previous.get("base_snapshot_revision") == base_snapshot_revision
+                    and _editor_epoch(previous.get("editor_epoch")) == editor_epoch
                     and tuple(previous.get("assets", ())) == asset_names)
         operation = {"id": operation_id, "parent_revision": expected_revision,
                      "parent_generation": expected_generation}
@@ -232,7 +262,8 @@ def save(token: str, draft: ReportDraft, *, expected_revision: int,
                 if len(retained) > library.MAX_ASSET_BYTES or retained != raw:
                     raise library.LibraryError("A committed browser-save picture failed its integrity check.")
             return ActiveWork(draft, revision, base_snapshot_revision, generation=generation,
-                              updated_at=previous.get("updated_at", ""))
+                              updated_at=previous.get("updated_at", ""),
+                              editor_epoch=_editor_epoch(previous.get("editor_epoch")))
         if revision != expected_revision or (expected_generation is not None
                                              and generation != expected_generation):
             raise ActiveWorkConflict(
@@ -262,7 +293,8 @@ def save(token: str, draft: ReportDraft, *, expected_revision: int,
                 except OSError as exc:
                     raise library.LibraryError("A retained browser-save picture could not be restored safely.") from exc
             return ActiveWork(draft, revision, base_snapshot_revision, generation=generation,
-                              updated_at=previous.get("updated_at", ""))
+                              updated_at=previous.get("updated_at", ""),
+                              editor_epoch=editor_epoch)
         for name, raw in pending.items():
             target = folder / "assets" / name
             if not target.is_file():
@@ -270,19 +302,20 @@ def save(token: str, draft: ReportDraft, *, expected_revision: int,
         next_generation = generation or uuid.uuid4().hex
         value = {"schema": 1, "kind": "browser_active_work_v1", "revision": next_revision,
                  "generation": next_generation, "base_snapshot_revision": base_snapshot_revision,
-                 "fingerprint": draft.fingerprint,
+                 "fingerprint": draft.fingerprint, "editor_epoch": editor_epoch,
                  "updated_at": library._now(), "assets": asset_names,
                  "draft": asdict(draft)}
         if operation_id:
             value["save_operation"] = {**operation, "revision": next_revision, "generation": next_generation}
         library._atomic_write(path, library._store_json_bytes(value))
         return ActiveWork(draft, next_revision, base_snapshot_revision, generation=next_generation,
-                          updated_at=value["updated_at"])
+                          updated_at=value["updated_at"], editor_epoch=editor_epoch)
 
 
 def discard(token: str, contract: str, key: str, period: ReportPeriod, *,
             expected_revision: int | None = None,
-            expected_generation: str | None = None) -> str:
+            expected_generation: str | None = None,
+            editor_epoch: str = "") -> str:
     """Discard only this browser copy; retain a durable, nonrepeating boundary.
 
     An atomic tombstone replaces the working manifest. A later first save starts
@@ -315,7 +348,8 @@ def discard(token: str, contract: str, key: str, period: ReportPeriod, *,
             raise ActiveWorkConflict("Another tab changed this unfinished report. Nothing was cleared.")
         next_generation = uuid.uuid4().hex
         tombstone = {"schema": 1, "kind": "browser_active_work_discarded_v1",
-                     "revision": revision + 1, "generation": next_generation}
+                     "revision": revision + 1, "generation": next_generation,
+                     "editor_epoch": _editor_epoch(editor_epoch)}
         library._atomic_write(path, library._store_json_bytes(tombstone))
         assets = folder / "assets"
         if assets.is_dir():

@@ -81,6 +81,8 @@ def render_merge_choice(draft, newer, token, prefix, assets, profile, identity):
                     expected_generation=newer.generation,
                     base_snapshot_revision=newer.base_snapshot_revision,
                     assets=combined_assets,
+                    editor_epoch=active_work._editor_epoch(
+                        st.session_state.get(prefix + "_rich_text_epoch", "")),
                 )
         except active_work.ActiveWorkConflict:
             st.error("A browser version changed during this choice. Nothing was replaced; compare the new copies.")
@@ -88,4 +90,6 @@ def render_merge_choice(draft, newer, token, prefix, assets, profile, identity):
             st.error("The resolved edits could not be saved. Both original copies remain available for retry.")
         else:
             _use_newer(prefix, replace(kept, assets=tuple(combined_assets.items())))
+            # The merged save is this session's own commit.
+            st.session_state[prefix + "_own_save_revision"] = kept.revision
             st.rerun()

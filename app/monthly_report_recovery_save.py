@@ -34,10 +34,15 @@ def acknowledge(state, prefix, scope, token):
             or (request.draft.profile.contract, request.draft.profile.key, request.draft.period.key) != scope[:3]
             or request.draft.fingerprint != request.fingerprint):
         raise active.ActiveWorkConflict("A pending browser save belongs to another report incarnation.")
+    # The scope's epoch becomes the journal's editor identity so a
+    # replacement session adopts the same widget identities. Only the
+    # bounded hex form is persisted; anything else derives afresh.
+    epoch = request.scope[3] if len(request.scope) > 3 else ""
     saved = active.save(token, request.draft, expected_revision=request.expected_revision,
                         expected_generation=request.expected_generation,
                         base_snapshot_revision=request.base_snapshot_revision,
-                        assets=dict(request.assets), operation_id=request.operation_id)
+                        assets=dict(request.assets), operation_id=request.operation_id,
+                        editor_epoch=active._editor_epoch(epoch))
     state[prefix + "_active_sequence"] = saved.revision
     state[prefix + "_active_generation"] = saved.generation
     # The exact acknowledged copy is the three-way ancestor for this tab.
