@@ -121,6 +121,7 @@ jobs:
       python scripts/qa_review_keyboard_u14.py
     displayName: Monthly simplicity and native PO/Expense keyboard/browser evidence
     env:
+      RUNNER_TEMP: $(Agent.TempDirectory)
       PLAYWRIGHT_BROWSERS_PATH: $(Pipeline.Workspace)/playwright
       PIP_CACHE_DIR: $(Pipeline.Workspace)/pip
       FONTCONFIG_FILE: $(Build.SourcesDirectory)/runtime/fonts.conf
