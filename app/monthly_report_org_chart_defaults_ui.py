@@ -10,6 +10,45 @@ def _queue(key, request):
     st.session_state[key]=request
 
 
+def _publish_reasons(draft,checked,confirm):
+    """Name every unmet publishing precondition; empty means publishable."""
+    reasons=[]
+    if draft.synthetic:
+        reasons.append('Demonstration reports cannot publish chart defaults. Publish from a real contract report.')
+    if not confirm:
+        reasons.append('Check the confirmation above to enable publishing.')
+    if not charts.eligible(checked):
+        named=len(reasons)
+        if checked.source=='Omit':
+            reasons.append('Include this chart in the report before publishing it.')
+        elif checked.ai_written or checked.ai_paragraphs:
+            reasons.append('AI-written chart content cannot be published as a contract default.')
+        elif checked.asset_hashes and checked.org_nodes:
+            reasons.append('Choose either editable positions or one reviewed chart picture, not both.')
+        elif not checked.asset_hashes and not checked.org_nodes:
+            reasons.append('Add chart positions or a reviewed chart picture first.')
+        else:
+            from app.monthly_report_asset_review import pending_asset_indexes
+            pending=pending_asset_indexes(checked)
+            if pending:
+                reasons.append(f'Review every chart picture first ({len(pending)} still need review).')
+            elif checked.org_nodes:
+                from app.monthly_report_visuals import org_chart_problem, validate_org
+                problem=org_chart_problem(checked.org_nodes)
+                if problem:
+                    reasons.append(problem)
+                else:
+                    try:
+                        validate_org(checked.org_nodes)
+                    except ValueError as exc:
+                        reasons.append(str(exc))
+        if len(reasons)==named:
+            reasons.append('Review this chart before publishing it.')
+    elif not charts.source_pages_allowed(checked,draft.sources,draft.profile):
+        reasons.append("Some chart pages come from sources that are not approved for this report's sites. Review the source pages first.")
+    return reasons
+
+
 def render_chart_defaults(draft,block,assets,prefix):
     from app.monthly_report_guided import _rich_text_scope
     scope=_signature((asdict(draft.profile),draft.period.key,draft.prepared_by,_rich_text_scope(prefix)))
@@ -50,7 +89,10 @@ def render_chart_defaults(draft,block,assets,prefix):
         target=st.radio('Publish for',options,format_func=lambda v:'All sites in this contract' if v=='contract' else 'This site only',key=root+'_target')
         confirm=st.checkbox('Make this reviewed chart available to future reports in this scope',key=root+'_confirm_'+token+'_'+target)
         checked=charts.refresh_asset_source_context(block,draft.sources)
+        reasons=_publish_reasons(draft,checked,confirm)
         st.button('Publish chart default',key=root+'_save_'+token+'_'+target,
-            disabled=not confirm or draft.synthetic or not charts.eligible(checked) or not charts.source_pages_allowed(checked,draft.sources,draft.profile),
+            disabled=bool(reasons),
             on_click=_queue,args=(request_key,dict(receipt,action='save',target=target)))
+        for reason in reasons:
+            st.caption(reason)
     return block,explicit

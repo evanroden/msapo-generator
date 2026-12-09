@@ -46,8 +46,7 @@ def roll_period_labels(text: str, source: ReportPeriod | None, target: ReportPer
         word = match["name"]
         if word:
             if (_NAMES[word.casefold()] != source.month or
-                    (match["year"] and int(match["year"]) != source.year) or
-                    (not match["year"] and word.casefold() in {"may", "march"})):
+                    (match["year"] and int(match["year"]) != source.year)):
                 return line
             full = word.casefold() == calendar.month_name[source.month].casefold()
             label = calendar.month_name[target.month] if full else calendar.month_abbr[target.month]
@@ -82,22 +81,20 @@ def roll_block_labels(block, source: ReportPeriod | None, target: ReportPeriod):
                                                  client_reviewed_fingerprint=""))
 
 
-def drop_earlier_dated_items(block, period: ReportPeriod, sources=(), *, retained=None):
-    from app.monthly_report_period_items import pending_items, resolve_item
-    if block.key in SKIP_KEYS:
+def drop_earlier_dated_items(block, period: ReportPeriod, sources=(), *, retained=None, source_period=None):
+    from app.monthly_report_period_items import exclude_line, historical_allowed, is_historical
+
+    if block.key in SKIP_KEYS or not _manual(block):
         return block
     retained_lines = set(retained.text.splitlines()) if retained is not None else set()
-    for _ in range(len(block.text.splitlines()) + 1):
-        item = next((i for i in pending_items(block, period, sources) if i.historical_allowed), None)
-        if item is None:
-            break
-        before = block.references
-        block = resolve_item(block, period, item.index, "exclude",
-                             expected_fingerprint=block.fingerprint, sources=sources)
-        if item.text in retained_lines:
-            # The incoming copy is stale, but the same line already belongs
-            # to the editor's report. No exclusion receipt may target it.
-            block = preserve_asset_reviews(block, replace(block, references=before))
+    lines = block.text.splitlines()
+    for index in reversed(range(len(lines))):
+        line = lines[index]
+        if (historical_allowed(line, period, imported=True, source_period=source_period)
+                and not is_historical(block, line, period, sources)):
+            # A matching line already in the editor's draft belongs to the
+            # editor. Removing its incoming duplicate must not suppress it.
+            block = exclude_line(block, period, index, record=line not in retained_lines)
     return block
 
 
@@ -120,7 +117,7 @@ def auto_roll_period_references(draft: ReportDraft, source: ReportPeriod | None 
     for block in draft.blocks:
         new = roll_block_labels(block, source, draft.period)
         rolled += new is not block
-        again = drop_earlier_dated_items(new, draft.period, draft.sources)
+        again = drop_earlier_dated_items(new, draft.period, draft.sources, source_period=source)
         dropped += again is not new
         blocks.append(again)
     return replace(draft, blocks=tuple(blocks)), RollSummary(rolled, dropped)
@@ -133,7 +130,7 @@ def merge_period_checked_import(existing, incoming, previous, *, source_period, 
     def project(block, retained=None):
         return drop_earlier_dated_items(
             roll_block_labels(block, source_period, incoming.period), incoming.period,
-            incoming.sources, retained=retained)
+            incoming.sources, retained=retained, source_period=source_period)
 
     return merge_starting_drafts(
         existing, incoming, previous, verified=verified, cover_choice_explicit=cover_choice_explicit,

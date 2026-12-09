@@ -197,3 +197,45 @@ def test_starting_upload_saves_only_current_facts_and_retains_the_original(monke
     assert "Report for September 2026." in rendered and "Retain the planning scope." in rendered
     assert "pump was serviced" not in rendered and "100 MWh" not in rendered
     assert library.imported_original(profile.contract, profile.key).read_bytes() == original
+
+
+def test_earlier_source_month_facts_are_excluded_across_new_year_and_undo_is_exact():
+    from app.monthly_report_period_items import apply_exclusions, exclusions, restore_excluded
+
+    source, target = ReportPeriod(2026, 12), ReportPeriod(2027, 1)
+    facts = (
+        "The pump was repaired in December.",
+        "No leaks were found in December.",
+        "The inspection was planned for December.",
+        "A response was due in December.",
+        "The bypass was active since December.",
+        "Report for December 2026 was issued late.",
+    )
+    mixed = "Repaired in December 2026 and inspected in January 2027."
+    original = draft("\n".join(("Reporting month: Dec", *facts, mixed)), period=target)
+    updated = merge(None, original, source=source)
+    block = updated.blocks[0]
+    assert block.text.splitlines() == ["Reporting month: Jan 2027", mixed]
+    assert {entry["text"] for entry in exclusions(block, target)} == set(facts)
+    assert merge(updated, original, original, source=source) == updated
+    restored = restore_excluded(block, target, facts[0], expected_fingerprint=block.fingerprint)
+    assert restored.text.splitlines() == ["Reporting month: Jan 2027", mixed, facts[0]]
+    assert apply_exclusions(restored, target) == restored
+    resumed = replace(updated, blocks=(restored,))
+    assert merge(resumed, original, original, source=source) == resumed
+    assert any(c.code == "period" for c in preflight(updated))
+    assert original.blocks[0].text.splitlines() == ["Reporting month: Dec", *facts, mixed]
+
+
+def test_yearless_wording_needs_a_matching_source_month_and_date_context():
+    for wording in ("Reporting period: October", "The inspection was due in October."):
+        assert merge(None, draft(wording), source=None).blocks[0].text == wording
+    relative = "The inspection is scheduled for next October."
+    assert merge(None, draft(relative), source=OCT).blocks[0].text == relative
+    # May and March are ordinary words outside month context; inside a
+    # complete reporting-period heading their meaning is established.
+    for month, name in ((3, "March"), (5, "May")):
+        source = ReportPeriod(2026, month)
+        text = f"Reporting period: {name}\nThe crew may march in formation.\nCompleted in {name}."
+        updated = merge(None, draft(text), source=source)
+        assert updated.blocks[0].text.splitlines() == ["Reporting period: November", "The crew may march in formation."]

@@ -96,7 +96,7 @@ render_guided_workflow('', '', _field, _move)
         app.run()
         assert not app.exception
         assert not any(w.label == 'Prepared by' for w in app.text_input)
-        assert any('Another report is being prepared' in x.value for x in app.info)
+        assert any('Another report is being prepared' in x.value for x in app.caption)
         assert app.session_state['report_draft_mirror']['report_synthetic_pending_edit'] == 'Synthetic unsaved wording'
         retry = next(b for b in app.button if b.label == 'Retry')
     finally:

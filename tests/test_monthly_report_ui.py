@@ -151,7 +151,7 @@ def test_guided_placeholder_warning_download_and_review_gates(monkeypatch, tmp_p
     app = monthly(monkeypatch, tmp_path)
     next(w for w in app.text_input if w.label == "Prepared by").set_value("Synthetic Editor").run()
     step(app, 2)
-    next(w for w in app.text_area if w.label == "Activity summary").set_value("Insert image here").run()
+    next(w for w in app.text_area if w.label == "Activity summary").set_value("Vendor should include photos").run()
     step(app, 4)
     assert next(b for b in app.button if b.label == "Create Word and PDF").disabled
     assert any("template instructions" in e.value for e in app.error)
