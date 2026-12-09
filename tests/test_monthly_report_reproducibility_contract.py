@@ -349,18 +349,51 @@ def test_verifier_rejects_asset_input_changed_during_assembly(monkeypatch):
 
 
 @requires_libreoffice
-def test_real_downloadable_word_and_pdf_semantics_reproduce_for_same_report(monkeypatch, tmp_path):
+@pytest.mark.parametrize("kind", ("single", "two_sites", "regional_images"))
+def test_real_downloadable_word_and_pdf_semantics_reproduce_for_same_report(
+        monkeypatch, tmp_path, kind):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
-    draft, loader = fixture_variant("two_sites")
+    draft, loader = fixture_variant(kind)
+    activity_key = "activity_summary" if kind == "regional_images" else "demo_activity"
+    accepted_text = next(b.text for b in draft.blocks if b.key == activity_key)
+    # An unaccepted interpretation is not a new report fact. Keep it in the
+    # source list while pinning the accepted draft for both complete exports.
+    rejected_text = "Synthetic rejected proposal: replace the accepted activity."
+    rejected = ReportSource("synthetic-conflict", "rejected.txt", "b" * 64, ".txt",
+                            page_texts=(rejected_text,))
+    draft = replace(draft, sources=(rejected,))
+    before = canonical_input_manifest(draft, asset_loader=loader)
+    before_sources = tuple((s.id, s.sha256, s.fingerprint) for s in draft.sources)
     first = generate_report(draft, acknowledged_fingerprint=draft.fingerprint,
                             asset_loader=loader)
     second = generate_report(draft, acknowledged_fingerprint=draft.fingerprint,
                              asset_loader=loader)
     assert first.pdf and second.pdf, (first.pdf_error, second.pdf_error)
+    assert canonical_input_manifest(draft, asset_loader=loader) == before
+    assert tuple((s.id, s.sha256, s.fingerprint) for s in draft.sources) == before_sources
     assert canonical_docx_manifest(first.docx) == canonical_docx_manifest(second.docx)
+    for package in (first, second):
+        paragraphs = [p.text for p in Document(BytesIO(package.docx)).paragraphs]
+        assert paragraphs.count(accepted_text) == 1
+        assert all(rejected_text not in p for p in paragraphs)
     with fitz.open(stream=first.pdf, filetype="pdf") as left, fitz.open(
             stream=second.pdf, filetype="pdf") as right:
         assert len(left) == len(right)
         assert tuple(page.get_text() for page in left) == tuple(page.get_text() for page in right)
         assert tuple((page.rect.width, page.rect.height) for page in left) == tuple(
             (page.rect.width, page.rect.height) for page in right)
+        # Compare visible positioning without relying on volatile PDF object IDs.
+        def placement(pdf):
+            return tuple((
+                tuple((tuple(round(v, 2) for v in word[:4]), word[4])
+                      for word in page.get_text("words")),
+                tuple(sorted(tuple(round(v, 2) for v in image["bbox"])
+                             for image in page.get_image_info())),
+            ) for page in pdf)
+        assert placement(left) == placement(right)
+        for pdf in (left, right):
+            text = " ".join(" ".join(page.get_text().split()) for page in pdf)
+            assert " ".join(accepted_text.split()) in text
+            assert rejected_text not in text
+        if kind == "regional_images":
+            assert any(page.get_image_info() for page in left)
