@@ -170,9 +170,10 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
     active_key = prefix + "_source_active_selected"
     pending = _pending_source_selection(prefix)
     states = _statuses(draft, blocks, prefix)
-    # First-file intake is immediately available. Seed only once so an explicit
-    # Done remains respected, including on empty reports and interrupted work.
-    manager_key = field(prefix + "_batch_files_open", not states)
+    # The source workspace (with Add source files) is open whenever the report
+    # opens, with or without files. Seed only once so an explicit Done is
+    # remembered for the session; completing sources never closes it.
+    manager_key = field(prefix + "_batch_files_open", True)
     status_key = prefix + "_source_manager_resolution"
     previous = st.session_state.get(status_key)
     open_requested = st.session_state.pop(manager_key + "_open_request", False)
@@ -182,10 +183,6 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
     # An explicit native open (including a warning link) takes precedence,
     # even when resolution changed in the same render. The request is consumed
     # once so later independent acceptance can still close the workspace.
-    if (not open_requested and not pending and isinstance(previous, dict)
-            and previous.keys() == resolution.keys()
-            and not all(previous.values()) and resolution and all(resolution.values())):
-        st.session_state[manager_key] = False
     opened = bool(st.session_state[manager_key])
     st.markdown('<span id="monthly-step-sources" class="po-step-anchor" aria-hidden="true"></span>',
                 unsafe_allow_html=True)
@@ -408,7 +405,6 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
             draft, blocks = apply_prepared(draft, blocks, additions, incoming_specs, prefix)
             updated = _statuses(draft, blocks, prefix)
             if blocks is not previous_blocks and updated and all(item.resolved for item in updated):
-                st.session_state[manager_key] = False
                 st.session_state[prefix + "_period_editor_refresh"] = True
         if selected and has_activity:
             render_workorder_metrics(draft.profile, draft.period, prefix,
@@ -447,17 +443,6 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
     with manifest_slot.container():
         render_source_manifest_audit(replace(draft, blocks=tuple(blocks.values())),
             st.session_state.get(prefix + "_evidence", ()), prefix)
-    # Resolution can complete inside this render (a delivered correction or
-    # page decision), not only before it. Close the workspace on that same
-    # transition so completion never needs an extra Done click.
-    final_resolution = {item.source_id: item.resolved for item in final_states}
-    if (not open_requested and not _pending_source_selection(prefix)
-            and resolution.keys() == final_resolution.keys()
-            and not all(resolution.values()) and final_resolution
-            and all(final_resolution.values())
-            and st.session_state.get(manager_key)):
-        st.session_state[manager_key] = False
-        st.session_state[prefix + "_period_editor_refresh"] = True
     st.session_state[status_key] = {item.source_id: item.resolved
                                     for item in _statuses(draft, blocks, prefix)}
     return draft, blocks
