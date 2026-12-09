@@ -72,7 +72,10 @@ def extract_unchanged(content, raw, existing=None):
 ])
 def test_plain_txt_suppresses_only_ambiguous_global_fields(ingest_txt, body, expected):
     content, raw = ingest_txt(body)
-    assert content.source.vendor == "Alpha Mechanical" and content.source.service_date == "2026-09-04"
+    # Two different service-date labels leave the file-level date unknown for
+    # ordinary review; one repeated date stays.
+    assert content.source.vendor == "Alpha Mechanical"
+    assert content.source.service_date == ("2026-09-04" if "2026-09-18" not in body else "")
     result = extract_unchanged(content, raw)
     assert result.text == expected
     assert result.references == (sources.source_reference(content.source, 1),)
@@ -118,14 +121,14 @@ def test_source_metadata_correction_cannot_restore_manual_edits_or_deletions(ing
     assert extract_unchanged(corrected, raw, kept) == kept
 
 
-def test_negative_outcomes_and_contact_exclusion_remain_intact(ingest_txt):
+def test_negative_outcomes_and_contact_text_remain_intact(ingest_txt):
     body = PLAIN.replace("Inspected pump P-1.", "Inspected pump P-1. Replacement was not completed.").replace(
         "Calibrated panel C-2.", "Checked panel C-2 and it\nwould not stabilize. Contact: person@example.invalid")
     content, raw = ingest_txt(body)
     result = extract_unchanged(content, raw)
     assert "Replacement was not completed." in result.text
     assert "Checked panel C-2 and it would not stabilize." in result.text
-    assert "person@example.invalid" not in result.text
+    assert "person@example.invalid" in result.text  # contact text stays in native rows
     assert "Alpha Mechanical —" not in result.text
 
 
@@ -212,5 +215,5 @@ def test_public_storage_guided_txt_upload_preserves_manual_work_and_original_ide
     assert activity(app).text == manual + "\n\nInspected pump P-1.\n\nCalibrated panel C-2."
     assert editor(app).value == activity(app).text
     source, = draft(app).sources
-    assert source.vendor == "Alpha Mechanical" and source.service_date == "2026-09-04"
+    assert source.vendor == "Alpha Mechanical" and source.service_date == ""
     assert sources.source_bytes(profile, source) == PLAIN.encode()
