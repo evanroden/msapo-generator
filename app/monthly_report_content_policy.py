@@ -118,7 +118,7 @@ def contains_private_contact(text: str) -> bool:
     return False
 
 
-def technical_source_text(text: str) -> str:
+def technical_source_text(text: str, *, allow_contact: bool = False) -> str:
     """Project only independently safe source spans, preserving their wording.
 
     A priced line/page is not an authorization to drop unrelated work.
@@ -127,6 +127,10 @@ def technical_source_text(text: str) -> str:
     unlabelled numeric-only cells are held for private source review rather
     than guessed into client Activity or an external model prompt. No image
     pixels are changed or approved by this text-only projection.
+
+    ``allow_contact`` keeps phone and email text. Only the native report-row
+    path sets it (contact details stay in the shared report); text sent to an
+    external model never does.
     """
     if not isinstance(text, str):
         raise TypeError("Source text must be a string.")
@@ -181,7 +185,8 @@ def technical_source_text(text: str) -> str:
             for clause in clauses:
                 piece = clause.strip()
                 if (not piece or contains_price(piece)
-                        or _MONEY.search(piece) or contains_private_contact(piece)
+                        or _MONEY.search(piece)
+                        or (not allow_contact and contains_private_contact(piece))
                         or _SOURCE_UNQUALIFIED_TOTAL.fullmatch(piece)
                         or (_SOURCE_BARE_NUMBER.fullmatch(piece) and not technical_number)):
                     continue
