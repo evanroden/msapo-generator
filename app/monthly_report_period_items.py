@@ -132,6 +132,12 @@ def item_sources(block, item, sources):
     return tuple(labels)
 
 
+def restored_texts(block, period):
+    """Exact wordings the person deliberately restored; automatic removal skips them."""
+    return {value["text"] for value in decisions(block, period)
+            if value.get("action") == "restored" and isinstance(value.get("text"), str)}
+
+
 def resolve_item(block, period, index, action, *, expected_fingerprint, sources=()):
     if block.fingerprint != expected_fingerprint:
         raise ValueError("This wording changed. Check the current item before choosing again.")
@@ -194,6 +200,9 @@ def restore_excluded(block, period, text, *, expected_fingerprint):
     restored = block.text
     if current_count <= allowed:
         restored = "\n".join(filter(None, (block.text.rstrip("\r\n"), text)))
+    # Remember the restore so earlier-dated wording is not removed again
+    # automatically on the next render; the person chose to keep it.
+    marker = _record({"period": period.key, "action": "restored", "text": text})
     return preserve_asset_reviews(block, replace(block, text=restored,
-        references=tuple(ref for ref in block.references if ref != removed),
+        references=tuple(dict.fromkeys((*(ref for ref in block.references if ref != removed), marker))),
         reviewed_fingerprint="", client_reviewed_fingerprint=""))
