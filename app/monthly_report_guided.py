@@ -780,7 +780,8 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
         # existing native grid; an empty editor slot is never report content.
         # Reset/import/source replacement receives different native IDs while
         # ordinary row edits keep the same mounted editor and input seed.
-        key += "_" + _signature((_rich_text_scope(prefix), block.references,
+        from app.monthly_report_widget_identity import widget_references
+        key += "_" + _signature((_rich_text_scope(prefix), widget_references(block),
                                  tuple(table.reference for table in block.extra_tables)))
         request_notice = st.empty()
         edit_tables = entry_open(block, key)
