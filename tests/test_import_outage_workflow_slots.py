@@ -140,3 +140,17 @@ def test_separate_workflow_captions_do_not_displace_chart_or_contacts(tmp_path):
     assert tuple(plan["destinations"].get(image.id) for image in images) == expected
     assert all(image.id in plan["selected"] for image in images)
     assert path.read_bytes() == before
+
+
+def test_shared_caption_cannot_leak_past_multiple_picture_occurrences(tmp_path):
+    doc = Document()
+    doc.add_heading("Organizational Chart", 1)
+    paragraph = doc.add_paragraph("Business hours outage procedure")
+    for _ in range(2):
+        paragraph.add_run().add_picture(BytesIO(chart(40)), width=Inches(3))
+    doc.add_picture(BytesIO(chart(40)), width=Inches(6))
+    path = tmp_path / "shared-caption.docx"
+    doc.save(path)
+    images = [i for i in inspect_docx(path).items if i.kind == "image"]
+    assert len({image.id for image in images}) == 3
+    assert [image.suggested_slot for image in images] == ["", "", "org_chart"]

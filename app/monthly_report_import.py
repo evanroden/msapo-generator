@@ -543,6 +543,7 @@ def workflow_picture_captions(items):
     for item in items:
         if item.kind == "image":
             images_per_unit[(item.part, item.word_section, item.position)] += 1
+    remaining = images_per_unit.copy()
     caption = None
     result = {}
     for item in items:
@@ -566,14 +567,11 @@ def workflow_picture_captions(items):
             if slot or ambiguous:
                 multiple = images_per_unit[(item.part, item.word_section, item.position)] > 1
                 result[item.id] = ("" if ambiguous or multiple else slot, caption.id)
-        # Keep a shared same-paragraph label for every occurrence only.
-        if (caption is not None and item.position != caption.position
-                and images_per_unit[(item.part, item.word_section, item.position)] == 1):
-            caption = None
-        elif caption is not None and images_per_unit[(item.part, item.word_section, item.position)] > 1:
-            # The next separate paragraph cannot inherit this shared label.
-            caption = replace(caption, position=item.position)
-        else:
+        # A caption may name several occurrences in one physical paragraph,
+        # but is consumed after its final image and cannot leak to the next.
+        unit = (item.part, item.word_section, item.position)
+        remaining[unit] -= 1
+        if not remaining[unit]:
             caption = None
     return result
 
