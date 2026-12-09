@@ -2174,6 +2174,11 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         return (ancestor.open_issues if ancestor else (),
                 ancestor.pending_proposals if ancestor else ())
     if conflict:
+        from app.monthly_report_shared_conflict_ui import combines_automatically, render_shared_merge_choice
+        if combines_automatically(draft, snapshot, prefix, profile):
+            # Nothing to decide: combine before any warning is drawn.
+            render_shared_merge_choice(draft, snapshot, prefix, assets, profile)
+    if conflict:
         st.markdown('<span id="monthly-conflict-review"></span>', unsafe_allow_html=True)
         st.warning("Another version was saved. Your working draft is preserved. "
                    "Compare the newer report and resolve competing fields before continuing.")
