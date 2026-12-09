@@ -67,6 +67,27 @@ def test_identity_scope_separates_existing_requester_memory(tmp_path, monkeypatc
     assert memory.remembered_report_preparer(b, "Synthetic Contract", "site-a") == ""
 
 
+def test_same_user_reopens_monthly_work_and_stale_tab_cannot_overwrite(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from app import monthly_report_active_work as active
+    from app.monthly_report_model import ReportPeriod, synthetic_draft, synthetic_profiles
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    a = azure_user_scope(headers(), TENANT)
+    same_user_other_browser = azure_user_scope({**headers(), "Cookie": "new"}, TENANT)
+    b = azure_user_scope(headers(USER_B), TENANT)
+    draft = synthetic_draft(synthetic_profiles()[0], ReportPeriod(2026, 9))
+    scope = (draft.profile.contract, draft.profile.key, draft.period)
+    first = active.save(a, draft, expected_revision=0, base_snapshot_revision=0)
+    assert active.load(same_user_other_browser, *scope).draft == draft
+    assert active.load(b, *scope) is None
+    changed = replace(draft, prepared_by="Newer synthetic edit")
+    active.save(a, changed, expected_revision=first.revision, base_snapshot_revision=0)
+    with pytest.raises(active.ActiveWorkConflict):
+        active.save(same_user_other_browser, draft, expected_revision=first.revision, base_snapshot_revision=0)
+    assert active.load(a, *scope).draft == changed
+
+
 def test_ordinary_app_rejects_missing_identity_and_binds_verified_user(tmp_path, monkeypatch):
     from types import SimpleNamespace
     import streamlit as st
