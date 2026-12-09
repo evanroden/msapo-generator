@@ -1964,7 +1964,11 @@ def render_workorder_metrics(profile, period, prefix, contents, blocks, *, addit
 
 def _notice_month_switch_upload(picker_key, notice_key, mounted_period, previous_ids):
     """A native delivery can arrive with the month selector in the same rerun."""
-    selected = (st.session_state.get("report_year"), st.session_state.get("report_month_number"))
+    # The single month control holds the delivered choice before it renders in
+    # this rerun; the plain year/month keys are mirrored only after it runs.
+    chosen = st.session_state.get("report_period")
+    selected = (tuple(chosen) if isinstance(chosen, tuple) and len(chosen) == 2 else
+                (st.session_state.get("report_year"), st.session_state.get("report_month_number")))
     if None in selected:
         return
     files = st.session_state.get(picker_key) or ()
