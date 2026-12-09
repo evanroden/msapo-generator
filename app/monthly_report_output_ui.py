@@ -138,28 +138,35 @@ def replace_current_session_pdf_package(prefix: str, session_scope: str, package
     st.session_state[prefix + "_package"] = package
 
 
-def _smaller_final_pdf_view(pdf: bytes, prefix: str):
+def _smaller_final_pdf_view(pdf: bytes, prefix: str, session_scope: str):
     """Return a lower-resolution view copy of an oversized finished PDF (#1243).
 
     The download keeps the exact bytes. The view keeps page count and page
     size, is built once per PDF for this session, and is None when even the
     lowest step does not fit the view budget.
     """
-    digest = sha256(pdf).hexdigest()
+    from app.monthly_report_render_jobs import RenderBusy, work_slot
+
+    identity = (_final_pdf_scope(prefix, session_scope), sha256(pdf).hexdigest(),
+                MAX_INLINE_FINAL_PDF_BYTES)
     key = prefix + "_finished_pdf_view_copy"
     cached = st.session_state.get(key)
-    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == digest:
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == identity:
         return cached[1]
+    # Do not retain a derivative belonging to a different report or scope.
+    st.session_state.pop(key, None)
     view = None
     try:
         import pymupdf as fitz
         from app.monthly_report_preview import downsampled_preview_pdf
-        from app.monthly_report_render_jobs import work_slot
         with work_slot(preview=True), fitz.open(stream=pdf, filetype="pdf") as document:
             view = downsampled_preview_pdf(document, MAX_INLINE_FINAL_PDF_BYTES)
+    except RenderBusy:
+        # Admission is transient: never cache it as a permanent failure.
+        raise
     except Exception:
         view = None
-    st.session_state[key] = (digest, view)
+    st.session_state[key] = (identity, view)
     return view
 
 
@@ -182,7 +189,13 @@ def render_current_session_pdf_preview(package, draft, prefix: str, *, session_s
                    "PDF inspection does not certify native Word layout.")
         view = package.pdf if identity is not None and package.pdf.startswith(b"%PDF-") else None
         if view is not None and len(view) > MAX_INLINE_FINAL_PDF_BYTES:
-            view = _smaller_final_pdf_view(package.pdf, prefix)
+            from app.monthly_report_render_jobs import RenderBusy
+            try:
+                view = _smaller_final_pdf_view(package.pdf, prefix, session_scope)
+            except RenderBusy:
+                st.info("PDF preview is temporarily busy. Download PDF remains available.")
+                st.button("Retry PDF preview", key=prefix + "_retry_finished_pdf_view")
+                return
         if view is None:
             st.info("In-app PDF preview unavailable. Download PDF remains available.")
             return

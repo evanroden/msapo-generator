@@ -430,6 +430,19 @@ def _neutral_design_names(output):
         if renamed:
             output[name] = XML.tostring(root, encoding='UTF-8', xml_declaration=True, standalone=True)
     _neutral_bookmark_names(output)
+    if 'word/numbering.xml' in output:
+        # An abstract numbering definition's name is a display label like a
+        # style name; the definitions render by abstractNumId, so the label
+        # takes a neutral name without changing any list.
+        root, renamed = _xml(output['word/numbering.xml']), False
+        for index, node in enumerate(root.iter('{' + W + '}abstractNum'), 1):
+            name_node = node.find('{' + W + '}name')
+            neutral = f'Native Numbering {index}'
+            if name_node is not None and name_node.get('{' + W + '}val') not in (None, neutral):
+                name_node.set('{' + W + '}val', neutral)
+                renamed = True
+        if renamed:
+            output['word/numbering.xml'] = XML.tostring(root, encoding='UTF-8', xml_declaration=True, standalone=True)
     if 'word/styles.xml' not in output:
         return
     used = set()
