@@ -3,10 +3,14 @@
 This is not a layout reconstruction: compatibility choices/fallbacks remain wrapped
 so the office renderer selects one, and image bytes are not resampled.
 """
+from copy import copy as copy_info
+from dataclasses import dataclass
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 import posixpath
 import struct
+import tempfile
 from urllib.parse import urlsplit
 from zipfile import ZipFile, ZIP_DEFLATED
 
@@ -530,6 +534,66 @@ def _neutral_design_names(output):
         output['word/styles.xml'] = XML.tostring(root, encoding='UTF-8', xml_declaration=True, standalone=True)
 
 
+@dataclass(frozen=True)
+class _ArchivedPart:
+    """A validated binary member to copy again from this open archive."""
+    digest: bytes
+    size: int
+
+
+def _archive_part_digest(archive, name):
+    """Hash a bounded member in chunks and finish its ZIP CRC check."""
+    digest = sha256()
+    size = archive.getinfo(name).file_size
+    total = 0
+    with archive.open(name) as source:
+        while chunk := source.read(1024 * 1024):
+            total += len(chunk)
+            if total > size:
+                raise ImportError('Native report media exceeded its verified size.')
+            digest.update(chunk)
+    if total != size:
+        raise ImportError('Native report media changed during validation.')
+    return digest.digest()
+
+
+def _validated_raster_digest(archive, name):
+    """Validate the exact bytes copied into an owned, bounded scratch file.
+
+    Pillow needs a seekable source. Keeping this one temporary member on disk
+    avoids holding every media part in memory, and the digest ties the later
+    streamed copy to the same bytes that Pillow verified.
+    """
+    size = archive.getinfo(name).file_size
+    digest = sha256()
+    try:
+        scratch = tempfile.TemporaryFile(mode='w+b')
+    except OSError as exc:
+        raise ImportError('Native report media could not be staged safely. Retry; the original is unchanged.') from exc
+    with scratch:
+        try:
+            total = 0
+            with archive.open(name) as source:
+                while chunk := source.read(1024 * 1024):
+                    total += len(chunk)
+                    if total > size:
+                        raise ImportError('Native report media exceeded its verified size.')
+                    digest.update(chunk)
+                    if scratch.write(chunk) != len(chunk):
+                        raise OSError('Incomplete native media scratch write.')
+            if total != size:
+                raise ImportError('Native report media changed during validation.')
+            scratch.flush()
+            scratch.seek(0)
+        except OSError as exc:
+            raise ImportError('Native report media could not be staged safely. Retry; the original is unchanged.') from exc
+        with open_image(scratch, formats=("PNG", "JPEG", "GIF", "TIFF", "BMP", "WEBP")) as picture:
+            if picture.format not in {'PNG', 'JPEG', 'GIF', 'TIFF', 'BMP', 'WEBP'}:
+                raise ValueError('unsupported raster')
+            picture.verify()
+    return digest.digest()
+
+
 def passive_docx(path: Path) -> bytes:
     """Return a bounded native DOCX with only reachable passive dependencies.
 
@@ -568,28 +632,41 @@ def passive_docx(path: Path) -> bytes:
             if name not in names or not name.startswith('word/'):
                 raise ImportError('A native report dependency is missing or outside the Word package.')
             visiting.add(name)
-            raw = archive.read(name)
             if kind in {'image', 'hdphoto'}:
                 try:
                     if Path(name).suffix.lower() == '.emf':
+                        raw = archive.read(name)
                         if not _static_emf(raw):
                             raise ValueError('unsupported metafile')
+                        expected = sha256(raw).digest()
                     elif Path(name).suffix.lower() == '.wmf':
+                        raw = archive.read(name)
                         if not _static_wmf(raw):
                             raise ValueError('unsupported metafile')
+                        expected = sha256(raw).digest()
                     else:
-                        with open_image(BytesIO(raw), formats=("PNG", "JPEG", "GIF", "TIFF", "BMP", "WEBP")) as picture:
-                            if picture.format not in {'PNG', 'JPEG', 'GIF', 'TIFF', 'BMP', 'WEBP'}:
-                                raise ValueError('unsupported raster')
-                            picture.verify()
+                        expected = _validated_raster_digest(archive, name)
+                except ImportError:
+                    raise
                 except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
                     raise ImportError('This native report contains an unsupported image format; a PNG/JPEG replacement is needed to preserve that drawing.') from exc
-                output[name] = raw
+                # Keep XML-named binary parts on the old parser path: design
+                # name neutralization still checks all retained XML parts.
+                if name.endswith('.xml'):
+                    raw = archive.read(name)
+                    if sha256(raw).digest() != expected:
+                        raise ImportError('Native report media changed while being copied.')
+                    output[name] = raw
+                else:
+                    output[name] = _ArchivedPart(expected, archive.getinfo(name).file_size)
             elif kind == 'font':
                 # Embedded local font binaries are passive. Their package format
                 # and font-key remain unchanged for Word's obfuscation handling.
-                output[name] = raw
+                output[name] = (archive.read(name) if name.endswith('.xml')
+                                else _ArchivedPart(_archive_part_digest(archive, name),
+                                                   archive.getinfo(name).file_size))
             else:
+                raw = archive.read(name)
                 root = _xml(raw)
                 original_xml = XML.tostring(root)
                 _passive_markup(root, bookmarks)
@@ -770,7 +847,22 @@ def passive_docx(path: Path) -> bytes:
                 if name.endswith('/') and any(part.startswith(name) for part in retained_names):
                     result.writestr(archive.getinfo(name), b'')
                 if name in output:
-                    result.writestr(archive.getinfo(name), output.pop(name))
+                    data = output.pop(name)
+                    if isinstance(data, _ArchivedPart):
+                        digest = sha256()
+                        total = 0
+                        # Writing mutates ZipInfo; preserve the source's entry.
+                        with archive.open(name) as source, result.open(copy_info(archive.getinfo(name)), 'w') as target:
+                            while chunk := source.read(1024 * 1024):
+                                total += len(chunk)
+                                if total > data.size:
+                                    raise ImportError('Native report media changed while being copied.')
+                                digest.update(chunk)
+                                target.write(chunk)
+                        if total != data.size or digest.digest() != data.digest:
+                            raise ImportError('Native report media changed while being copied.')
+                    else:
+                        result.writestr(archive.getinfo(name), data)
             for name, data in sorted(output.items()):
                 result.writestr(name, data)
         return buffer.getvalue()
