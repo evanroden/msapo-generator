@@ -4,11 +4,13 @@ from io import BytesIO
 
 from openpyxl import Workbook
 import pytest
+from streamlit.testing.v1 import AppTest
 
 from app import monthly_report_library as library
 from app import monthly_report_sources as sources
 from app import monthly_report_work_order_review_flow as flow
 from test_monthly_report_work_order_review_flow import draft_source
+from test_monthly_report_work_order_review_ui import SCRIPT, button
 
 
 HEADERS = ("Work Order", "Site", "Date", "Status", "September", "October")
@@ -90,3 +92,20 @@ def test_workbook_remap_keeps_grid_in_review_but_other_sheet_can_publish(
     work_orders = next(item for item in reopened.blocks if item.key == "work_orders")
     assert tuple(row[0] for row in work_orders.extra_tables[0].rows) == ("0007",)
     assert sources.source_bytes(draft.profile, content.source) == raw
+
+
+def test_workbook_grid_shows_review_warning_and_disables_inclusion(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    draft, content = draft_source(_workbook(), "synthetic-grid.xlsx")
+    app = AppTest.from_string(SCRIPT, default_timeout=20)
+    app.session_state["draft"] = draft
+    app.session_state["content"] = content
+    app.run()
+    button(app, "Review and correct imported rows").click().run()
+
+    assert not app.exception
+    assert any("Aggregate counts are not individual work-order records" in item.value
+               for item in app.warning)
+    assert button(app, "Include reviewed rows in Activity").disabled
+    assert not next(block for block in app.session_state["draft"].blocks
+                    if block.key == "work_orders").extra_tables
