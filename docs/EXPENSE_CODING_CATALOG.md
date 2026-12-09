@@ -19,7 +19,9 @@ formulas, follow external links, or publish output. The new private JSON is
 a mapping containing internal codes, or their related personnel/contact details.
 
 - **Active Jobs** supplies project/service site/job and optional travel coding.
-  A row can share its job with other sites. Map project/site to the exact Expense
+  A row can share its job with other sites; a project without a service site
+  remains a candidate, never an approved mapping. Expected lookup headers
+  must match before extraction. Map project/site to the exact Expense
   account and division; confirm current status, resolve duplicates and verify
   which components of the travel reference belong in JDE columns J and K.
 - **Development Jobs** is a distinct candidate list, not a fallback for active
@@ -60,8 +62,11 @@ in the legacy account registry, configured divisions replace its legacy job
 choices. Every app user who can access this instance can see its configured
 options; use an appropriately restricted instance until access by division exists.
 Selecting a division never assigns an approver. Job IDs are text to preserve
-leading zeros; approval pairs are optional, offered only for the exact job, and
-never applied automatically. The global PO dropdown is not an Expense fallback.
+leading zeros and internal punctuation; approval pairs are optional, offered
+only for the exact job, and never applied automatically. The global PO dropdown
+and approximate PO account matching are not Expense fallbacks. Existing exact
+legacy job labels and explicit legacy aliases remain; ambiguous legacy accounts
+require an approved catalog mapping rather than a guessed assignment.
 The job-only export guard still prevents Work Order and Other/Overhead coding.
 
 ## Returning employees
@@ -69,8 +74,14 @@ The job-only export guard still prevents Work Order and Other/Overhead coding.
 After a valid report using one consistent coding choice, the employee can save
 that choice for this browser. Memory uses the existing persistent data directory
 and separates the employee, account, division and (legacy RRH) service year.
-The current job allowlist is checked before recall; remembered selections remain
-editable. Receipt files, descriptions and amounts are not written by this feature.
+The exact account/division identity and current scoped job/travel configuration
+are checked before recall; a change to that configuration requires fresh review.
+Do not enable this on a shared browser. This is self-asserted employee identity
+combined with a browser cookie, not authenticated employee identity. Legacy
+employee and profile memory remain readable; ambiguous normalized coding keys
+from pre-release builds are deliberately not reused. Remembered selections
+remain editable. Receipt files, descriptions and amounts are not written by
+this feature.
 
 This works independently per host if `EPC_DATA_DIR` is persistent and the browser
 keeps its device cookie. It does not copy private codes across Render and Azure,

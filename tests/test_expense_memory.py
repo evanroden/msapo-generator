@@ -361,3 +361,55 @@ def test_confirmed_expense_coding_persists_and_is_isolated(monkeypatch, tmp_path
             row = conn.execute("SELECT * FROM device_expense_coding").fetchone()
         assert row[2:] == saved
         assert len(row[0]) == len(row[1]) == 64
+
+
+def test_coding_recall_exact_scope_and_catalog_revision(monkeypatch, tmp_path):
+    import json
+    from app import memory
+    from app.expense_coding import CATALOG_ENV
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    job = {"id": "00-42.01", "label": "Synthetic", "travel_type": "00-A", "travel_code": "01/02"}
+    scopes = [{"account": name, "division": "Demo", "jobs": [dict(job)]}
+              for name in ("Demo Branch", "Demo  Branch")]
+    monkeypatch.setenv(CATALOG_ENV, json.dumps(scopes))
+    key = ("personal-browser", "Demo Branch", "Demo", "Demo Employee", "007", None)
+    saved = ("00-42.01", "00-A", "01/02")
+    assert memory.record_expense_coding(*key, saved)
+    assert memory.remembered_expense_coding(*key) == saved
+    assert memory.remembered_expense_coding(key[0], "Demo  Branch", *key[2:]) == ()
+    scopes[0]["jobs"][0]["travel_code"] = "03/04"
+    monkeypatch.setenv(CATALOG_ENV, json.dumps(scopes))
+    assert memory.remembered_expense_coding(*key) == ()
+    assert memory.remembered_expense_coding(key[0], "Demo  Branch", *key[2:]) == ()
+
+
+def test_coding_persists_across_process_restart_but_not_between_roots(monkeypatch, tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    from app.expense_coding import CATALOG_ENV
+    script = """
+import sys
+from app import memory
+key = ("personal-browser", "Demo Branch", "Facilities", "Demo Employee", "007", None)
+mode, expected = sys.argv[1:]
+if mode == "save":
+    assert memory.record_expense_coding(*key, ("00-42.01", "00-A", expected))
+else:
+    assert memory.remembered_expense_coding(*key) == (("00-42.01", "00-A", expected) if expected else ())
+    assert memory.remembered_expense_coding(key[0], key[1], "Development", *key[3:]) == ()
+    assert memory.remembered_expense_coding(key[0], key[1], key[2], "Other Employee", "008", None) == ()
+"""
+    root = Path(__file__).resolve().parents[1]
+    def run(host, mode, expected):
+        env = dict(os.environ, EPC_DATA_DIR=str(tmp_path / host))
+        env.pop(CATALOG_ENV, None)
+        subprocess.run([sys.executable, "-c", script, mode, expected],
+                       cwd=root, env=env, check=True, capture_output=True, text=True, timeout=30)
+    for host, code in (("render-isolated", "01/02"), ("azure-isolated", "03/04")):
+        run(host, "read", "")
+        run(host, "save", code)
+        run(host, "read", code)
+    run("render-isolated", "read", "01/02")
+    run("azure-isolated", "read", "03/04")

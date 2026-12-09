@@ -74,7 +74,7 @@ def test_proposal_summary_exposes_identifiers_status_and_decision_without_a_grid
     assert field(app, 'Work Description', 'text_area').value == PROPOSAL_ROWS[0][3]
 
 
-def test_same_event_edit_then_close_reopen_keeps_native_identity_and_exact_other_row():
+def test_same_event_edit_then_close_reopen_keeps_committed_value_and_exact_other_row():
     app = workspace()
     before = app.session_state['block']
     button(app, 'Edit proposal').click().run()
@@ -87,8 +87,13 @@ def test_same_event_edit_then_close_reopen_keeps_native_identity_and_exact_other
     assert result.rows[1] == before.rows[1] and result.references == before.references
     button(app, 'Edit proposal').click().run()
     assert field(app, 'Decision').value == result.rows[0][5]
-    assert field(app, 'Decision').proto.id == identity
+    # Each editor session mounts fresh field keys (as contact editors do) so
+    # a cancelled session's mirrored text cannot resurface; identity is
+    # stable within the reopened session instead.
+    reopened_identity = field(app, 'Decision').proto.id
+    assert reopened_identity != identity
     field(app, 'Status').set_value('Owner-specific status remains literal').run()
+    assert field(app, 'Decision').proto.id == reopened_identity
     assert app.session_state['block'].rows[0][4] == 'Owner-specific status remains literal'
 
 
@@ -285,7 +290,9 @@ def test_new_row_blur_and_close_before_parent_commit_keep_the_original_baseline(
     app.run()
     assert app.session_state['block'] == result
     button(app, 'Edit ' + noun).click().run()
-    assert field(app, prose, 'text_area').proto.id == identity
+    # The reopened session mounts fresh field keys; the committed text is
+    # what must survive, seeded from the draft row.
+    assert field(app, prose, 'text_area').proto.id != identity
     assert field(app, prose, 'text_area').value == 'Synthetic complete request or work scope.'
     assert result.references == original.references
     if extra:

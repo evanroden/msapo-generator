@@ -410,7 +410,8 @@ def test_busy_admission_never_decodes_or_retains_old_action(collision, monkeypat
     monkeypatch.setattr(importer, "build_starting_import", forbidden)
     monkeypatch.setattr(jobs, "memory_headroom", lambda: 0)
     app.run()
-    assert not app.exception and app.error
+    assert not app.exception and not app.error
+    assert any("waiting for capacity" in c.value for c in app.caption)
     assert button(app, "Continue to this month’s updates").disabled
     assert manifest(initial).read_bytes() == before
     monkeypatch.setattr(jobs, "memory_headroom", lambda: None)

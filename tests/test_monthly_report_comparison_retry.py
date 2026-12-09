@@ -53,6 +53,9 @@ def test_retry_is_one_shot_while_automatic_preflight_stays_fail_fast(collision, 
     monkeypatch.setattr(jobs, 'work_slot', gate)
     app.run()
     assert calls[-1] == {'preview': True, 'review': False}
+    assert not any('waiting for capacity' in x.value for x in app.info)
+    assert not any('Synthetic occupied slot' in x.value for x in app.error)
+    assert any('waiting for capacity' in x.value for x in app.caption)
     button(app, 'Retry report page comparison').click().run()
     assert calls[-1] == {'preview': True, 'review': True}
     assert any(b.label == 'Use incoming organization chart' for b in app.button)

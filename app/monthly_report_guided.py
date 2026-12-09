@@ -374,6 +374,10 @@ def review_message(check, draft):
     if check.code in {"review", "ai_evidence", "ai_number"}:
         return f"Check the wording and linked evidence for {label.lower()} above, then confirm its review." + (" Correct any unsupported numbers." if check.code == "ai_number" else "")
     if check.code == "client_pages":
+        from app.monthly_report_asset_review import deferred_picture_names
+        block = next((b for b in draft.blocks if b.key == key), None)
+        if block is not None and deferred_picture_names(block, draft.sources):
+            return check.message + " The Correction controls are in the picture review in Review and download below."
         return f"Review the new or changed pictures in {label} above and confirm they are relevant and have no prices. Unchanged reviewed pictures stay ready."
     if check.code == "library_save":
         return f"The shared replacement for {label.lower()} needs confirmation before it can be saved. Keep the existing saved content to continue."
@@ -422,7 +426,12 @@ def generation_block_actions(draft, *, conflict, checks, warnings_ok):
                         if section.key == key or any(block.key == key for block in section.blocks)), None)
         source = next((source for source in draft.sources if source.id == key), None)
         if check.code == "client_pages":
-            message = "Review the new or changed pictures and confirm that they are relevant and contain no prices."
+            from app.monthly_report_asset_review import deferred_picture_names
+            block = next((b for b in draft.blocks if b.key == key), None)
+            if block is not None and deferred_picture_names(block, draft.sources):
+                message = review_message(check, draft)
+            else:
+                message = "Review the new or changed pictures and confirm that they are relevant and contain no prices."
             target, label = "#report-review", "Review pictures"
         elif source is not None and check.code in {"source_facility", "source_period", "source_date_unknown"}:
             message = review_message(check, draft)
@@ -1033,12 +1042,12 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
             previous = block
             from app.monthly_report_asset_instances import new_asset_instance, with_asset_instances
             block = with_asset_instances(replace(block, source="Replace once", asset_hashes=(reference,), asset_captions=(),
-                                                 references=picture_replacement_references(block), client_asset_reviews=(),
+                                                 references=picture_replacement_references(block), client_asset_reviews=(), client_asset_deferrals=(),
                                                  reviewed_fingerprint="", client_reviewed_fingerprint=""),
                                          (new_asset_instance(reference),))
             if spec.key in ("brand_logo", "client_logo"):
                 block = replace(block, reviewed_fingerprint="", client_reviewed_fingerprint="",
-                                asset_provenance=((reference, ()),), client_asset_reviews=())
+                                asset_provenance=((reference, ()),), client_asset_reviews=(), client_asset_deferrals=())
             if spec.type == "pdf_pages":
                 st.session_state[key + "_replacement_undo"] = (block.fingerprint, previous)
             st.image(image.data, width="stretch", caption="Added page in this report" if adding_page else "Updated image in this report")
@@ -1463,23 +1472,73 @@ def _current_source_detail(source, contents):
 
 
 def _monthly_step_markup(draft, prefix):
-    """Presentation only: reuse source review's existing resolved-state receipts."""
+    """Presentation only, derived from the generation gate's own checks.
+
+    The step states must never contradict the review panel in the same
+    render: Sources completes when every source review receipt is resolved
+    and no source-owned blocking check remains (whether or not the source
+    workspace is still open), and Sections completes when no blocking
+    check of any kind remains. Deriving both from the same preflight the
+    Create gate uses keeps the navigation and the gate in agreement on
+    the interaction that resolves the last required item.
+    """
     from app.monthly_report_source_manager_ui import _statuses, _pending_source_selection
     from app.monthly_report_step_spine import monthly_step_spine, monthly_step_states
 
     statuses = _statuses(draft, {block.key: block for block in draft.blocks}, prefix)
     package = st.session_state.get(prefix + "_package")
     generated = bool(package and package.fingerprint == draft.fingerprint and package.docx)
+    assets = st.session_state.get(prefix + "_assets", {})
+    try:
+        estimated = estimate_bytes(draft, lambda ref: assets[ref] if ref in assets
+                                   else library.read_asset(draft.profile.contract,
+                                                           draft.profile.key, ref))
+    except (library.LibraryError, OSError, KeyError):
+        estimated = 0
+    blocking = [check for check in preflight(draft, estimated)
+                if check.blocking and check.code != "empty"]
+    source_codes = {"source_facility", "source_period", "source_date_unknown",
+                    "client_pages", "unavailable_source"}
+    # A quiet source (retained reference, plain included text) is not
+    # "resolved" in the manager's approval sense, but it presents no
+    # actionable task and the gate does not block on it; only a status
+    # carrying a reason is a required source item.
     sources_ready = generated or (
-        not st.session_state.get(prefix + "_batch_files_open", not statuses)
-        and not _pending_source_selection(prefix)
-        and all(item.resolved for item in statuses)
+        not _pending_source_selection(prefix)
+        and all(item.resolved or not item.reason for item in statuses)
+        and not any(check.code in source_codes for check in blocking)
     )
-    sections_ready = generated or bool(monthly_entries_by_section(draft))
+    sections_ready = generated or (sources_ready and not blocking)
     return monthly_step_spine(monthly_step_states(
         report_ready=True, sources_ready=sources_ready,
         sections_ready=sections_ready, generated=generated,
     ), section_count=len(draft.sections))
+
+
+def _finish_review_section(prefix):
+    """Retire replaced review elements when this section's render completes.
+
+    Streamlit 1.61.1 retains a former render's stale children inside a
+    container until the whole report finishes, so during generation the
+    previous estimate/Create block could show beside its replacement.
+    Only direct stale children of this one keyed section are hidden, and
+    only after the last current section element arrives (mirrors the
+    contact/row-card rule). Remove this compatibility rule when a pinned
+    Streamlit upgrade retires replaced children before later native
+    actions become available.
+    """
+    if getattr(st, "__version__", None) != "1.61.1":
+        return
+    import re
+    selector = ".st-key-" + re.sub(r"[^a-zA-Z0-9_-]", "-", (prefix + "_review_section").strip())
+    child = ' > [data-testid="stElementContainer"]'
+    marker = "[data-enfra-review-finished]"
+    current = child + '[data-stale="false"] ' + marker
+    st.html('<span hidden data-enfra-review-finished="true"></span><style>'
+            + selector + ":has(" + current + ")" + child
+            + '[data-stale="true"]{display:none;}'
+            + selector + child + ":has(" + marker + "){display:none;}"
+            + "</style>")
 
 
 @recover_render_busy
@@ -2202,7 +2261,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         st.session_state.pop(prefix + "_package", None)
         package = None
     st.divider()
-    with st.container():
+    with st.container(key=prefix + "_review_section"):
         st.subheader("Review and download", anchor="report-review")
         from app.monthly_report_picture_batch_ui import review_picture_batch
         if prepared.strip():
@@ -2541,6 +2600,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                                                    session_scope=_rich_text_scope(prefix))
             if package.pdf_error:
                 st.warning(package.pdf_error)
+        _finish_review_section(prefix)
 
     from app.monthly_report_followup_navigation import NOTICE as FOLLOWUP_NOTICE
     pending_followup = st.session_state.pop(prefix + "_followup_navigation_pending", None)

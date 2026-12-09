@@ -914,8 +914,9 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
             remember_key = "expense_remember_job_coding_" + hashlib.sha256(
                 repr(coding_scope[1:]).encode()).hexdigest()[:16]
             remember_coding = st.checkbox(
-                "Remember this job and cost coding on this browser",
+                "Remember this job and cost coding on this personal browser",
                 key=remember_key,
+                help="Do not enable this on a shared device. This is browser memory, not signed-in identity; it does not follow you to another browser or host.",
             )
         if st.button(
             "Generate expense report and email draft",
@@ -1771,6 +1772,7 @@ def _render_job_allocation_fields(
     # previous facility must not silently ride along on the new account.
     if st.session_state.get(f"{prefix}_job_number") not in selectable:
         st.session_state[f"{prefix}_job_number"] = _JOB_PLACEHOLDER
+        _clear_job_specific_codes(prefix)
 
     coding_columns = st.columns(3)
     with coding_columns[0]:
@@ -2317,6 +2319,13 @@ def _seed_job_allocation(prefix: str, seed: ExpenseAllocation) -> None:
         "account_cost_type": seed.account_cost_type,
         "cost_code": seed.cost_code_or_wo_type,
     }
+    previous_job = st.session_state.get(f"{prefix}_job_number")
+    if (previous_job not in (None, "", _JOB_PLACEHOLDER)
+            and previous_job == st.session_state.get(f"{prefix}_prior_default_job_number")
+            and previous_job != defaults["job_number"]):
+        # A replacement default job is not approval to retain the old job's
+        # manually entered cost components.
+        _clear_job_specific_codes(prefix)
     for suffix, value in defaults.items():
         key = f"{prefix}_{suffix}"
         prior_key = f"{prefix}_prior_default_{suffix}"

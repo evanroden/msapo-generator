@@ -6,12 +6,24 @@ import json
 import os
 import re
 
-from app.job_numbers import JOB_NUMBER_OPTIONS, job_number_identifier, job_numbers_for_contract
+from app.job_numbers import JOB_NUMBER_OPTIONS, _account_label, job_number_identifier
 
 CATALOG_ENV = "EPC_EXPENSE_CODING_JSON"
-JOB_ID = re.compile(r"(?:[0-9]{7,12}|[A-Z]{2}[0-9]{6,10}|[0-9]{7,10}[A-Z])")
-COMPONENT = re.compile(r"[A-Z0-9]{1,16}")
-HOME_BU = re.compile(r"[A-Za-z0-9]{1,12}")
+# Explicitly configured identifiers are text, not PO display labels. Permit
+# internal punctuation without changing spelling, zero padding or case.
+# Never accept whitespace, formula prefixes, or ambiguous separators.
+JOB_ID = re.compile(r"(?=[A-Za-z0-9._/-]{1,32}\Z)(?=[A-Za-z0-9._/-]*[0-9])[A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*")
+COMPONENT = re.compile(r"(?=[A-Za-z0-9._/-]{1,16}\Z)[A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*")
+HOME_BU = re.compile(r"(?=[A-Za-z0-9._/-]{1,12}\Z)[A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*")
+
+# Preserve only the repository's explicit legacy aliases. A new or expanded
+# accounting context needs a reviewed catalog, not a name-similarity guess.
+_LEGACY_LABELS = {
+    "Rochester Regional Health": "RRH",
+    "Unity Health System": "Unity",
+    "Unity Health": "Unity",
+    "Memorial Health Illinois": "MEM HEALTH IL",
+}
 
 
 @dataclass(frozen=True)
@@ -67,7 +79,10 @@ def _parse(raw):
                         or set(entry) - {"id", "label", "travel_type", "travel_code"}):
                     raise ValueError
                 identifier = _label(entry["id"])
-                if not JOB_ID.fullmatch(identifier) or identifier in seen:
+                if (not JOB_ID.fullmatch(identifier) or identifier in seen
+                        or identifier in JOB_NUMBER_OPTIONS):
+                    # A configured ID cannot be a legacy display option: the
+                    # export would otherwise have two interpretations.
                     raise ValueError
                 seen.add(identifier)
                 kind, code = entry.get("travel_type", ""), entry.get("travel_code", "")
@@ -106,13 +121,16 @@ def expense_jobs(account, division=""):
         return tuple(job.identifier for job in scoped.jobs)
     if division or any(s.account == account for s in scopes):
         return ()
-    matches = job_numbers_for_contract(account)
-    # The PO form deliberately falls back to the entire dropdown. That is
-    # never evidence for the account being charged on an expense report.
-    return () if matches == JOB_NUMBER_OPTIONS else matches
+    # An exact legacy label or explicit legacy alias is the only fallback.
+    # PO's prefix / first-word matcher is deliberately NOT used by Expense.
+    label = _LEGACY_LABELS.get(account, account)
+    return tuple(option for option in JOB_NUMBER_OPTIONS
+                 if _account_label(option).casefold() == label.casefold()) if label else ()
 
 
 def expense_job_identifier(value):
-    if isinstance(value, str) and JOB_ID.fullmatch(value):
-        return value
-    return job_number_identifier(value) if value in JOB_NUMBER_OPTIONS else None
+    if not isinstance(value, str):
+        return None
+    if value in JOB_NUMBER_OPTIONS:
+        return job_number_identifier(value)
+    return value if JOB_ID.fullmatch(value) else None

@@ -86,6 +86,51 @@ def pending_asset_indexes(block, sources=None):
                  if not asset_reviewed(block, index))
 
 
+def deferred_asset_indexes(block, sources=None):
+    """Pending pictures the operator explicitly left for correction."""
+    if sources is not None:
+        block = refresh_asset_source_context(block, sources)
+    deferred = set(block.client_asset_deferrals)
+    return tuple(index for index in pending_asset_indexes(block)
+                 if asset_fingerprint(block, index) in deferred)
+
+
+def _pruned_deferrals(block, fingerprints, reviews):
+    """Keep only deferrals still naming a current, unapproved picture."""
+    current = set(fingerprints)
+    return tuple(dict.fromkeys(
+        value for value in block.client_asset_deferrals
+        if value in current and value not in reviews))
+
+
+def defer_asset(block, index):
+    """Record an explicit leave-for-correction choice for one picture.
+
+    Re-deferring moves the picture behind the other deferred occurrences, so
+    no doubtful first picture traps correction navigation.
+    """
+    block = normalize_asset_reviews(block)
+    fingerprint = asset_fingerprint(block, index)
+    if fingerprint in block.client_asset_reviews:
+        return block
+    return replace(block, client_asset_deferrals=tuple(
+        (*[value for value in block.client_asset_deferrals if value != fingerprint], fingerprint)))
+
+
+def deferred_picture_names(block, sources=None):
+    """Operator-facing names for deferred pictures, in deferral order."""
+    from app.monthly_report_sections import readable_label
+    indexes = deferred_asset_indexes(block, sources)
+    order = {value: n for n, value in enumerate(block.client_asset_deferrals)}
+    indexes = tuple(sorted(indexes, key=lambda n: order.get(asset_fingerprint(block, n), len(order))))
+    names = []
+    for index in indexes:
+        caption = block.asset_captions[index].strip() if index < len(block.asset_captions) else ""
+        name = f"{readable_label(block.key)} · picture {index + 1}"
+        names.append(f"{name} ({caption})" if caption else name)
+    return tuple(names)
+
+
 def _source_context_marker(source, number):
     text = source.page_texts[number - 1] if 1 <= number <= len(source.page_texts) else None
     values = (source.sha256, number, text, dict(source.captions).get(number, ""),
@@ -187,9 +232,21 @@ def refresh_asset_source_context(block, sources):
     reviews = set(block.client_asset_reviews)
     for index in trusted_migrations:
         reviews.add(asset_fingerprint(updated, index))
-    return replace(updated, client_asset_reviews=tuple(dict.fromkeys(
+    kept_reviews = tuple(dict.fromkeys(
         asset_fingerprint(updated, n) for n, asset in enumerate(updated.asset_hashes)
-        if n not in unavailable and asset_fingerprint(updated, n) in reviews)))
+        if n not in unavailable and asset_fingerprint(updated, n) in reviews))
+    # A trusted first marker acquisition renames the occurrence; a deferral
+    # recorded against the legacy fingerprint follows it, like an approval.
+    # Any other context change leaves the picture pending for a fresh choice.
+    kept_deferrals = _pruned_deferrals(
+        replace(updated, client_asset_deferrals=tuple(dict.fromkeys(
+            (*block.client_asset_deferrals,
+             *(asset_fingerprint(updated, n) for n in sorted(trusted_migrations)
+               if asset_fingerprint(block, n) in block.client_asset_deferrals))))),
+        tuple(asset_fingerprint(updated, n) for n, asset in enumerate(updated.asset_hashes)
+              if n not in unavailable),
+        set(kept_reviews))
+    return replace(updated, client_asset_reviews=kept_reviews, client_asset_deferrals=kept_deferrals)
 
 
 def normalize_asset_reviews(block):
@@ -197,15 +254,19 @@ def normalize_asset_reviews(block):
     fingerprints = tuple(asset_fingerprint(block, n) for n in range(len(block.asset_hashes)))
     reviews = (fingerprints if _legacy_reviewed(block)
                else tuple(value for value in fingerprints if value in block.client_asset_reviews))
+    # A deferral names one exact occurrence; once that picture is approved,
+    # replaced or removed the deferral must not linger or block anything.
+    deferrals = _pruned_deferrals(block, fingerprints, set(reviews))
     from app.monthly_report_asset_instances import valid_instances, with_asset_instances
     if valid_instances(block):
         current = with_asset_instances(block, tuple(replace(item, references=asset_context(block, n))
                                                    for n, item in enumerate(block.asset_instances)))
-        return replace(current, client_asset_reviews=tuple(dict.fromkeys(reviews)))
+        return replace(current, client_asset_reviews=tuple(dict.fromkeys(reviews)),
+                       client_asset_deferrals=deferrals)
     provenance = tuple(dict.fromkeys((reference, asset_context(block, n))
                                     for n, reference in enumerate(block.asset_hashes)))
     return replace(block, client_asset_reviews=tuple(dict.fromkeys(reviews)), asset_provenance=provenance,
-                   asset_instances=())
+                   asset_instances=(), client_asset_deferrals=deferrals)
 
 
 def preserve_asset_reviews(original, updated):
@@ -221,9 +282,15 @@ def preserve_asset_reviews(original, updated):
         updated = reconcile_asset_instances(original, updated)
         current = normalize_asset_reviews(updated)
         reviews = set((*original.client_asset_reviews, *current.client_asset_reviews))
-        return replace(current, client_asset_reviews=tuple(dict.fromkeys(
+        kept_reviews = tuple(dict.fromkeys(
             asset_fingerprint(current, n) for n in range(len(current.asset_hashes))
-            if asset_fingerprint(current, n) in reviews)))
+            if asset_fingerprint(current, n) in reviews))
+        deferrals = _pruned_deferrals(
+            replace(current, client_asset_deferrals=tuple(dict.fromkeys(
+                (*original.client_asset_deferrals, *current.client_asset_deferrals)))),
+            tuple(asset_fingerprint(current, n) for n in range(len(current.asset_hashes))),
+            set(kept_reviews))
+        return replace(current, client_asset_reviews=kept_reviews, client_asset_deferrals=deferrals)
     original_context = dict(original.asset_provenance)
     updated_context = dict(updated.asset_provenance)
     added_references = tuple(r for r in _references(updated) if r not in _references(original))
@@ -234,19 +301,27 @@ def preserve_asset_reviews(original, updated):
                                                      for ref in dict.fromkeys(updated.asset_hashes)))
     current = normalize_asset_reviews(updated)
     reviews = set((*original.client_asset_reviews, *current.client_asset_reviews))
-    return replace(current, client_asset_reviews=tuple(dict.fromkeys(
+    kept_reviews = tuple(dict.fromkeys(
         asset_fingerprint(current, n) for n in range(len(current.asset_hashes))
-        if asset_fingerprint(current, n) in reviews)))
+        if asset_fingerprint(current, n) in reviews))
+    deferrals = _pruned_deferrals(
+        replace(current, client_asset_deferrals=tuple(dict.fromkeys(
+            (*original.client_asset_deferrals, *current.client_asset_deferrals)))),
+        tuple(asset_fingerprint(current, n) for n in range(len(current.asset_hashes))),
+        set(kept_reviews))
+    return replace(current, client_asset_reviews=kept_reviews, client_asset_deferrals=deferrals)
 
 
 def approve_asset(block, index):
     block = normalize_asset_reviews(block)
     fingerprint = asset_fingerprint(block, index)
-    return replace(block, client_asset_reviews=tuple(dict.fromkeys((*block.client_asset_reviews, fingerprint))))
+    return replace(block, client_asset_reviews=tuple(dict.fromkeys((*block.client_asset_reviews, fingerprint))),
+                   client_asset_deferrals=tuple(value for value in block.client_asset_deferrals
+                                                 if value != fingerprint))
 
 
 def approve_all_assets(block):
     block = normalize_asset_reviews(block)
     return replace(block, client_asset_reviews=tuple(dict.fromkeys(
         asset_fingerprint(block, n) for n in range(len(block.asset_hashes)))),
-        client_reviewed_fingerprint=block.fingerprint)
+        client_reviewed_fingerprint=block.fingerprint, client_asset_deferrals=())

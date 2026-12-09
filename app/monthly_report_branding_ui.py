@@ -126,7 +126,7 @@ def offer_logo(block, contract, prefix, assets, *, scope=None):
             block = replace(block, source="Replace once", pending_library_save=False,
                             asset_hashes=(logo.asset,), asset_captions=(),
                             references=picture_replacement_references(block),
-                            client_reviewed_fingerprint="", client_asset_reviews=(), asset_provenance=((logo.asset, ()),))
+                            client_reviewed_fingerprint="", client_asset_reviews=(), client_asset_deferrals=(), asset_provenance=((logo.asset, ()),))
             # Selecting verified artwork from the reviewed shared collection
             # does not require another pricing/page review in this report.
             from app.monthly_report_asset_review import approve_all_assets

@@ -101,7 +101,7 @@ def test_generation_enforces_preflight_and_content_bound_acknowledgement(draft):
 
 def test_optional_unresolved_image_caption_is_still_scanned(draft):
     draft = replace(draft, sections=(replace(draft.sections[0], blocks=(BlockSpec("optional_photo", "image_page"),)),),
-                    blocks=(ResolvedBlock("optional_photo", "Replace once", text="Insert image here"),))
+                    blocks=(ResolvedBlock("optional_photo", "Replace once", text="Vendor should include photos"),))
     assert any(c.code == "placeholder" for c in preflight(draft))
 
 

@@ -1802,11 +1802,24 @@ def remembered_expense_profile(
 
 
 def _expense_coding_scope(account, division, employee_name, employee_number, service_year):
-    fields = (_account_key(account), _account_key(division), _requester_key(employee_name),
+    # Unlike general requester/approver matching, a configured charge scope
+    # is an exact accounting identity. Never fold case or internal spaces.
+    account, division = account or "", division or ""
+    fields = (account, division, _requester_key(employee_name),
               (employee_number or "").strip(), str(service_year or ""))
     if not fields[0] or not fields[2] or not fields[3] or any(len(x) > 240 for x in fields):
         return ""
-    return hashlib.sha256(repr(fields).encode("utf-8")).hexdigest()
+    # Old draft keys normalized charge names and cannot be safely disambiguated.
+    # A catalog coding change also requires a fresh review; labels/order alone
+    # are cosmetic. Existing employee/profile tables are untouched.
+    from app.expense_coding import catalog, scope_for
+    _, malformed = catalog()
+    if malformed:
+        return ""
+    scope = scope_for(account, division)
+    revision = tuple(sorted((j.identifier, j.travel_type, j.travel_code)
+                            for j in scope.jobs)) if scope else None
+    return hashlib.sha256(repr(("expense-coding-v2", fields, revision)).encode("utf-8")).hexdigest()
 
 
 @_guarded

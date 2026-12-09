@@ -873,3 +873,20 @@ def test_malformed_catalog_cannot_fall_back_to_legacy_scope(monkeypatch):
     problems = validate_expense_report(_details(), [_item()])
     assert "ask your administrator to correct the Expense job catalog" in problems
     assert "private configure failure" not in " ".join(problems)
+
+
+def test_scoped_punctuated_identifiers_are_literal_excel_text(monkeypatch):
+    import json
+    from app.expense_coding import CATALOG_ENV
+    monkeypatch.setenv(CATALOG_ENV, json.dumps([
+        {"account": "Demo Branch", "division": "Demo",
+         "jobs": [{"id": "00-42.01", "label": "Synthetic"}]},
+    ]))
+    details = _details(account="Demo Branch", division="Demo", employee_home_bu="00-7")
+    item = _item(allocation=_job_allocation(job="00-42.01", cost_type="00-A", cost_code="01/02"))
+    assert not validate_expense_report(details, [item])
+    sheet = load_workbook(BytesIO(build_expense_workbook(details, [item]))).worksheets[0]
+    for position, value in (("K5", "00-7"), ("I24", "00-42.01"), ("J24", "00-A"), ("K24", "01/02")):
+        assert sheet[position].value == value
+        assert sheet[position].data_type == "s"
+    assert all(sheet[f"{column}24"].value is None for column in "LMNOPQ")

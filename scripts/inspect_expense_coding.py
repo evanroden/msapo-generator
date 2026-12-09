@@ -37,35 +37,58 @@ def extract(active_path, setup_path):
         active.close()
 
 
+def _require_headers(sheet, row, columns):
+    """Refuse a shifted or different template rather than export adjacent data."""
+    for col, accepted in columns.items():
+        label = _text(sheet.cell(row, col)).casefold()
+        if not any(re.fullmatch(pattern, label) for pattern in accepted):
+            raise ValueError("Unexpected lookup workbook header")
+
+
 def _candidates(active, setup):
+    active_sheet = active["Active Jobs"]
+    development_sheet = active["Development Jobs"]
+    wbs_sheet = setup["WBS"]
+    _require_headers(active_sheet, 1, {
+        2: ("project",), 3: ("site", "service site"),
+        4: ("job", "job number", "job#"), 8: (r"travel(?:\s*-\s*.+)?",),
+    })
+    _require_headers(development_sheet, 1, {
+        2: ("project",), 3: ("job", "job number", "job#"),
+    })
+    _require_headers(wbs_sheet, 5, {
+        1: ("area of work", "area"), 2: ("activity code", "activity"), 4: ("description",),
+    })
     active_rows = []
     development = []
     work = []
     rejected = Counter()
-    rows = enumerate(active["Active Jobs"].iter_rows(min_row=2, min_col=2, max_col=8), 2)
+    rows = enumerate(active_sheet.iter_rows(min_row=2, min_col=2, max_col=8), 2)
     for row, cells in rows:
-        project, site, job, _, _, _, travel = map(_text, cells)
+        project, site, job, travel = (_text(cells[i]) for i in (0, 1, 2, 6))
         if not any((project, site, job)):
             continue
-        if not project or not site or not JOB_ID.fullmatch(job):
-            rejected["active row without usable project/site/job"] += 1
+        if not project or not JOB_ID.fullmatch(job):
+            rejected["active row without usable project/job"] += 1
             continue
         entry = {"row": row, "project": project, "site": site, "job_id": job}
         if travel:
-            fields = travel.split(".")
-            if len(fields) == 3 and fields[0] == job and all(COMPONENT.fullmatch(x) for x in fields[1:]):
-                entry["travel_candidate"] = {"object_candidate": fields[1], "type_candidate": fields[2]}
+            # A dotted job identifier may itself contain dots. Remove the
+            # exact job prefix first; never guess where cost components split.
+            fields = travel[len(job) + 1:].split(".") if travel.startswith(job + ".") else []
+            if len(fields) == 2 and all(COMPONENT.fullmatch(x) for x in fields):
+                entry["travel_candidate"] = {"object_candidate": fields[0], "type_candidate": fields[1]}
             elif travel.upper() not in {"N/A", "NA", "NONE"}:
                 rejected["travel coding not safely parsed"] += 1
         active_rows.append(entry)
-    for row, cells in enumerate(active["Development Jobs"].iter_rows(min_row=2, min_col=2, max_col=3), 2):
+    for row, cells in enumerate(development_sheet.iter_rows(min_row=2, min_col=2, max_col=3), 2):
         project, job = map(_text, cells)
         if project and JOB_ID.fullmatch(job):
             development.append({"row": row, "project": project, "job_id": job})
         elif project or job:
             rejected["development row without usable project/job"] += 1
-    for row, cells in enumerate(setup["WBS"].iter_rows(min_row=6, min_col=1, max_col=4), 6):
-        area, activity, _, description = map(_text, cells)
+    for row, cells in enumerate(wbs_sheet.iter_rows(min_row=6, min_col=1, max_col=4), 6):
+        area, activity, description = (_text(cells[i]) for i in (0, 1, 3))
         if area and activity and description:
             work.append({"row": row, "area": area, "activity": activity, "description": description})
     return {
