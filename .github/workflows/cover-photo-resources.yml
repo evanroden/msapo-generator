@@ -319,7 +319,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 46c76e0c4dfc7fe7117bbb252b06796ac48170ad
+          ref: 5f0e42757ecdbe763b98a6c6261dc34aeccdec08
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
@@ -337,8 +337,8 @@ jobs:
       - name: Run synthetic smoke and selected tests
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 46c76e0c4dfc7fe7117bbb252b06796ac48170ad
-          git update-ref refs/remotes/origin/main c6afb0ba407a2d2aa9887e6a679b6c5d7bda1d98
+          test "$(git rev-parse HEAD)" = 5f0e42757ecdbe763b98a6c6261dc34aeccdec08
+          git update-ref refs/remotes/origin/main acd9c46a20558610359a7f31f31b9854523e02cb
           mkdir -p test-artifacts/standalone-starting-copy
           python -m pytest -q tests/test_ci_failure_annotations.py tests/test_docs_index.py
           python scripts/ci_select_tests.py --event pull_request --base origin/main --head HEAD --out /tmp/sel.txt
