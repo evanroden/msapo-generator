@@ -7,6 +7,7 @@ from zipfile import BadZipFile
 from uuid import uuid4
 
 import streamlit as st
+from app.monthly_report_picture_uploader import picture_uploader
 
 from app import monthly_report_library as library
 from app.monthly_report_asset_review import pending_asset_indexes, preserve_asset_reviews
@@ -613,9 +614,8 @@ def edit_contacts(draft, spec, block, prefix, assets, field, *, show_preview=Tru
                     or library.read_asset(draft.profile.contract, draft.profile.key, ref),
                     show_preview=show_preview,
                 )
-            upload = st.file_uploader(
+            upload = picture_uploader(
                 "Replacement facility contact page",
-                type=["png", "jpg", "jpeg", "heic", "heif", "webp"],
                 max_upload_size=uploader_limit_mib(image_byte_limit()),
                 key=p + "_page_upload",
             )
@@ -802,9 +802,8 @@ def edit_photos(draft, block, prefix, assets, field, *, show_preview=True):
     with st.expander("Add photos", expanded=not block.asset_hashes, key=p + "_intake_" + scope):
         from app.monthly_report_native_loading import reserve_empty_uploader
         reserve_empty_uploader(p + "_files", "Progress photos", label_visibility="collapsed")
-        uploads = st.file_uploader(
+        uploads = picture_uploader(
             "Progress photos", label_visibility="collapsed",
-            type=["jpg", "jpeg", "png", "heic", "heif", "webp"],
             accept_multiple_files=True, max_upload_size=uploader_limit_mib(image_upload_limit()), key=p + "_files")
     add_slot = st.empty()
     additions = {}
@@ -815,21 +814,12 @@ def edit_photos(draft, block, prefix, assets, field, *, show_preview=True):
             pending = {}
             try:
                 for upload in uploads:
-                    from app.monthly_report_image_upload import (
-                        compression_choice, load_original, read_photo_upload_detailed,
-                        register_original_asset)
+                    from app.monthly_report_image_upload import read_photo_upload_detailed
+                    # Owner decision on #1243 (30 Nov): compress silently and
+                    # use the copy; the original is kept internally.
                     outcome = read_photo_upload_detailed(upload)
-                    use_original = compression_choice(
-                        p + f"_use_original_{upload.name}_{upload.size}", outcome)
-                    if use_original:
-                        normalized = normalize_report_image(
-                            load_original(outcome.original_name) or outcome.data,
-                            Path(upload.name).suffix, use_original=True)
-                        reference = register_original_asset(
-                            normalized.data, normalized.extension, outcome.original_name)
-                    else:
-                        normalized = normalize_report_image(outcome.data, Path(upload.name).suffix)
-                        reference = library.asset_reference(normalized.data, normalized.extension)
+                    normalized = normalize_report_image(outcome.data, Path(upload.name).suffix)
+                    reference = library.asset_reference(normalized.data, normalized.extension)
                     if not has_human_asset(block, reference):
                         pending[reference] = normalized.data
                 additions = pending

@@ -86,12 +86,16 @@ def test_typed_total_survives_a_site_change(monkeypatch):
 
 
 def test_unmapped_rrh_cost_code_blocks_generation(monkeypatch):
+    from app import config
     _configure_smartsheet(monkeypatch)
+    # Every submission site has a letter now; remove one to model a new site
+    # that has none yet.
+    monkeypatch.delitem(config.SITE_COST_CODE_LETTERS, "st_marys")
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=20).run()
     app.button[0].click().run()
 
     site = next(field for field in app.selectbox if field.label == "Site *")
-    site.set_value("Unity Specialty").run()
+    site.set_value("St. Mary's").run()
 
     manual_cost = next(
         field for field in app.text_input if field.label == "Job cost code *"

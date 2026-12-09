@@ -42,7 +42,7 @@ def stage_upload(upload, limit: int, *, on_progress: Callable[[int], None] | Non
         raise ValueError("An upload limit must be positive.")
     advertised = getattr(upload, "size", None)
     if isinstance(advertised, int) and advertised > limit:
-        raise ValueError(f"File exceeds the {byte_limit_label(limit)} upload limit.")
+        raise ValueError(f"File exceeds the {byte_limit_label(limit)} upload limit. Save a smaller copy (or split it into parts) and add it again.")
     with ExitStack() as stack:
         if os.name == "posix" and Path("/proc/self/fd").is_dir():
             # Linux anonymous inode: a SIGKILL cannot leave a named partial.
@@ -64,7 +64,7 @@ def stage_upload(upload, limit: int, *, on_progress: Callable[[int], None] | Non
                     break
                 total += len(chunk)
                 if total > limit:
-                    raise ValueError(f"File exceeds the {byte_limit_label(limit)} upload limit.")
+                    raise ValueError(f"File exceeds the {byte_limit_label(limit)} upload limit. Save a smaller copy (or split it into parts) and add it again.")
                 hasher.update(chunk)
                 output.write(chunk)
                 if on_progress:
@@ -189,3 +189,11 @@ def publish_staged_original(path: Path, staged: StagedUpload) -> None:
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def upload_progress_text(name, copied, declared):
+    """One plain progress line: a percent while the file arrives, then a
+    reading line while it is processed. No byte counts or limits."""
+    if declared and copied < declared:
+        return f"Uploading {name}: {min(99, int(copied * 100 / declared))}%"
+    return f"Reading {name}…"

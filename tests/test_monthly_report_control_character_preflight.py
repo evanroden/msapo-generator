@@ -26,26 +26,19 @@ def test_probe_classification_and_actionable_preflight(tmp_path, mode, character
         if mode == "plain":
             return _build_docx(draft)
         return build_native_docx(draft, master_reference(tmp_path), master=mode == "master")
-    checks = [c for c in preflight(draft) if c.code == "text_character"]
-    if character in ("\x07", "\ufffe"):
-        # Bypassing the public gate retains the exact observed failing boundary.
-        with pytest.raises(ValueError, match="XML compatible"):
-            render()
-        assert len(checks) == 1
-        assert checks[0].blocking and checks[0].block_key == draft.blocks[0].key
-        assert f"U+{ord(character):04X}" in checks[0].message
-    else:
-        assert not checks
-        doc = Document(BytesIO(render()))
-        text = "\n".join(p.text for p in doc.paragraphs)
-        assert "Before\nAfter" in text
+    # Zero-warning rule (8 Dec): unsupported characters are removed quietly,
+    # so there is no check and every builder produces clean output.
+    assert not [c for c in preflight(draft) if c.code == "text_character"]
+    doc = Document(BytesIO(render()))
+    text = "\n".join(p.text for p in doc.paragraphs)
+    assert "Before\nAfter" in text or "BeforeAfter" in text
+    assert draft.blocks[0].text == "Before" + character + "After"  # the saved report is untouched
 
 
-def test_public_generation_names_the_editor_before_xml_assembly():
+def test_public_generation_cleans_unsupported_characters():
     draft = draft_with("\x07")
-    with pytest.raises(ValueError, match="U\\+0007") as error:
-        assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint)
-    assert "XML compatible" not in str(error.value)
+    output = Document(BytesIO(assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint)))
+    assert "BeforeAfter" in "\n".join(p.text for p in output.paragraphs)
 
 
 def test_omitted_content_is_recoverable_and_valid_unicode_is_allowed():
@@ -66,19 +59,14 @@ def test_generic_word_accepts_record_separators_that_splitlines_consumes(charact
 
 
 @pytest.mark.parametrize("character", ["\x00", "\x1f", "\uffff"])
-def test_additional_unsplittable_controls_block_before_raw_word_failure(character):
+def test_additional_unsplittable_controls_are_removed_before_word_assembly(character):
     draft = draft_with(character)
-    checks = [c for c in preflight(draft) if c.code == "text_character"]
-    assert len(checks) == 1 and checks[0].blocking
-    assert f"U+{ord(character):04X}" in checks[0].message
-    with pytest.raises(ValueError, match="XML compatible"):
-        _build_docx(draft)
+    assert not [c for c in preflight(draft) if c.code == "text_character"]
+    output = Document(BytesIO(_build_docx(draft)))
+    assert "BeforeAfter" in "\n".join(p.text for p in output.paragraphs)
 
 
-def test_multiple_bad_codepoints_are_named_once_each_without_editing_source():
+def test_multiple_bad_codepoints_are_removed_without_editing_the_saved_report():
     draft = draft_with("\ufffe\x07\x07")
-    bad = [c for c in preflight(draft) if c.code == "text_character"]
-    assert len(bad) == 1 and bad[0].blocking
-    assert bad[0].message.count("U+0007") == 1
-    assert bad[0].message.count("U+FFFE") == 1
+    assert not [c for c in preflight(draft) if c.code == "text_character"]
     assert draft.blocks[0].text == "Before\ufffe\x07\x07After"

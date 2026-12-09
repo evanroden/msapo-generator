@@ -65,7 +65,9 @@ from app.assets import assets_for_facility, guess_asset_id
 from app.config import (
     FACILITIES,
     FACILITY_SHORT_NAMES,
+    SUBMISSION_SITE_LABELS,
     WORK_CATEGORY_DISPLAY,
+    canonical_site_label,
     facility_key_from_name,
     lookup_cost_code,
     operator_today,
@@ -141,8 +143,8 @@ from app.workflow_review import (
 )
 
 
-SITE_LABEL_TO_KEY = {label: key for key, label in FACILITY_SHORT_NAMES.items()}
-SITE_LABELS = list(FACILITY_SHORT_NAMES.values())
+SITE_LABEL_TO_KEY = {label: key for key, label in SUBMISSION_SITE_LABELS.items()}
+SITE_LABELS = list(SUBMISSION_SITE_LABELS.values())
 # The five em-dash strings below are "the operator has not chosen yet" sentinels
 # that ride inside real option lists, because a Streamlit selectbox has no empty
 # state. Two properties are load-bearing:
@@ -915,7 +917,7 @@ def _routing_for_generation(
     if contracts.is_rrh(contract):
         facility_key = facility_key_from_name(analysis.facility_name)
         default_site = FACILITY_SHORT_NAMES.get(facility_key) if facility_key else ""
-        site = (
+        site = canonical_site_label(
             confirmed.get("site")
             or st.session_state.get(f"site_{token}")
             or default_site
@@ -988,8 +990,8 @@ def _routing_snapshot(
         default_site = (
             FACILITY_SHORT_NAMES.get(detected_site_key) if detected_site_key else ""
         )
-        stored_site = str(st.session_state.get(f"site_{token}", "") or "")
-        confirmed_site = str(confirmed.get("site", "") or "")
+        stored_site = canonical_site_label(str(st.session_state.get(f"site_{token}", "") or ""))
+        confirmed_site = canonical_site_label(str(confirmed.get("site", "") or ""))
         if stored_site == SITE_PLACEHOLDER:
             site = ""
         elif stored_site in SITE_LABELS:
@@ -1446,11 +1448,14 @@ def _render_routing_controls(
         default_site = FACILITY_SHORT_NAMES.get(facility_key) if facility_key else None
         site_options = [SITE_PLACEHOLDER] + SITE_LABELS
         site_key_name = f"site_{token}"
+        if site_key_name in st.session_state:
+            # A saved draft may hold a retired site label.
+            st.session_state[site_key_name] = canonical_site_label(st.session_state[site_key_name])
         if st.session_state.get(site_key_name) not in site_options:
             st.session_state[site_key_name] = (
-                confirmed.get("site")
+                canonical_site_label(confirmed.get("site"))
                 if confirmed.get("contract") == contract
-                and confirmed.get("site") in site_options
+                and canonical_site_label(confirmed.get("site")) in site_options
                 else default_site
                 if default_site in site_options
                 else SITE_PLACEHOLDER

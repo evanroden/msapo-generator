@@ -108,9 +108,9 @@ def review_cover_gallery(images, path, prefix, old, plan):
                 if item.id not in visible:
                     continue
                 if item.id == selected:
-                    st.success("Selected cover photo")
+                    st.success("This is the cover photo")
                 else:
-                    st.button(f"Choose picture {index}", key=prefix + "_choose_cover_" + item.id,
+                    st.button(f"Use picture {index} as the cover photo", key=prefix + "_choose_cover_" + item.id,
                               width="stretch", on_click=_cover_choice,
                               args=(key, omitted_key, item.id))
     st.button("No cover photograph", key=prefix + "_omit_cover",

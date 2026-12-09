@@ -51,7 +51,7 @@ def _button(app):
 
 def test_required_error_is_grey_and_explained_near_generate(monkeypatch, tmp_path):
     app, seen = _generate_ui(monkeypatch, tmp_path)
-    next(w for w in app.text_area if w.label == "Activity summary").set_value("Insert image here").run()
+    next(w for w in app.text_area if w.label == "Activity summary").set_value("Vendor should include photos").run()
     assert not app.exception
     assert _button(app).disabled
     assert seen[-1] == ("secondary", True)
@@ -60,8 +60,10 @@ def test_required_error_is_grey_and_explained_near_generate(monkeypatch, tmp_pat
 
 
 def test_unacknowledged_warning_is_grey_and_ack_enables_generate(monkeypatch, tmp_path):
+    from synthetic_warning_helper import always_warn
+    always_warn(monkeypatch)
     app, seen = _generate_ui(monkeypatch, tmp_path)
-    next(w for w in app.text_area if w.label == "Activity summary").set_value("August 2026 activity.").run()
+    next(w for w in app.text_area if w.label == "Activity summary").set_value("Synthetic first update.").run()
     assert not app.exception
     assert seen[-1] == ("secondary", True)
     assert _button(app).disabled
@@ -70,7 +72,7 @@ def test_unacknowledged_warning_is_grey_and_ack_enables_generate(monkeypatch, tm
     assert not app.exception
     assert seen[-1] == ("primary", False)
     assert not _button(app).disabled
-    next(w for w in app.text_area if w.label == "Activity summary").set_value("July 2026 activity.").run()
+    next(w for w in app.text_area if w.label == "Activity summary").set_value("Synthetic second update.").run()
     assert not app.exception
     assert seen[-1] == ("secondary", True)
     assert _button(app).disabled
@@ -140,8 +142,11 @@ def test_newer_shared_revision_has_navigation_at_generation_action(monkeypatch, 
     from app.monthly_report_model import ReportPeriod
     prefix = "report_guided_" + guided._signature((
         RRH_CONTRACT, "synthetic-guided", ReportPeriod(2026, 9).key))
-    library.save_snapshot(app.session_state[prefix + "_draft"], expected_revision=0,
-                          entered_editor="Synthetic Editor")
+    from dataclasses import replace
+    # Both editors changed the same field, so the newer version still needs a
+    # choice. (A newer version with no shared field combines on its own.)
+    library.save_snapshot(replace(app.session_state[prefix + "_draft"], prepared_by="Another synthetic editor"),
+                          expected_revision=0, entered_editor="Another synthetic editor")
     app.run()
     assert not app.exception and _button(app).disabled
     assert any("Before generating: Compare the newer saved version" in c.value

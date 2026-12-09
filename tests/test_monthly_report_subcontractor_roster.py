@@ -165,6 +165,54 @@ def test_contract_wide_publication_is_refused_and_legacy_entries_stay_usable(mon
     assert after.rows[0][2] == "Contract vendor"
 
 
+def test_legacy_contract_wide_roster_is_superseded_by_exact_site_set(
+        monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    north = profile("Synthetic Contract A")
+    south = profile("Synthetic Contract A", "a2", ("south",))
+    both = profile("Synthetic Contract A", "all-sites", ("north", "south"))
+
+    publish(north, rows(row(north.facilities[0].title, "North exact vendor")))
+    publish(
+        both,
+        rows(
+            row(both.facilities[0].title, "Legacy North vendor"),
+            row(both.facilities[1].title, "Legacy South vendor"),
+            row("All sites", "Legacy shared vendor"),
+        ),
+        revision=1,
+    )
+    state = legacy_state(north.contract)
+    north_entry = next(entry for entry in state.entries if entry.sites == ("north",))
+    legacy_entry = next(entry for entry in state.entries if not entry.sites)
+
+    # The legacy entry remains a migration path for site sets without an
+    # exact Tier 3 roster, with apply-time filtering keeping North rows out
+    # of South. Once North has published its own exact roster, however, the
+    # contract-wide legacy entry no longer competes with or replaces it.
+    assert eligible_rosters(state, north) == (north_entry,)
+    with pytest.raises(ValueError, match="selected contract and sites"):
+        apply_roster(
+            state,
+            legacy_entry,
+            north,
+            ResolvedBlock("subcontractor_matrix", "Omit"),
+            NATIVE_SPEC,
+        )
+    assert eligible_rosters(state, south) == (legacy_entry,)
+    south_result = apply_roster(
+        state,
+        legacy_entry,
+        south,
+        ResolvedBlock("subcontractor_matrix", "Omit"),
+        NATIVE_SPEC,
+    )
+    assert [value[2] for value in south_result.rows] == [
+        "Legacy South vendor",
+        "Legacy shared vendor",
+    ]
+
+
 def test_report_only_manual_override_and_vendor_picture_are_preserved(
         monkeypatch, tmp_path):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
