@@ -444,6 +444,20 @@ def _selection_identity(upload):
     return tuple((item.name, size(item), getattr(item, "file_id", "")) for item in (upload or ()))
 
 
+def _suggest_month(contents, period, field):
+    """Set the reporting month from the added files when they all agree and
+    the person has not chosen one. The next run applies it."""
+    from app.monthly_report_month_inference import content_files, infer_period
+    month_key = field("report_month_number", period.month)
+    if st.session_state.get(month_key + "_touched"):
+        return False
+    inferred = infer_period(content_files(contents))
+    if inferred and inferred != (period.year, period.month):
+        st.session_state[month_key + "_inferred"] = inferred
+        return True
+    return False
+
+
 def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, field, *, retain_accepted=False,
                    attached_blocks=None, included_source_ids=(), show_intake=True, selected_source_id=None,
                    visible=True, scope_draft=None, shown_source_page=None, section_page_owners=()):
@@ -505,6 +519,8 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             else:
                 st.session_state.pop(key + "_attempted_selection", None)
                 st.session_state[generation_key] = generation + 1
+            if _suggest_month(contents, period, field):
+                st.rerun()
         if upload and st.session_state.get(key + "_attempted_selection") == _selection_identity(upload):
             from app.monthly_report_source_recovery_ui import render_failed_file_retries
             picked = tuple((u.name, u.getvalue()) for u in upload)
