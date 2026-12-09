@@ -366,7 +366,7 @@ jobs:
       - name: Check out the current upload candidate
         uses: actions/checkout@v4
         with:
-          ref: bf1ed1b14ab3cd7329000e39def20b62147b5b9a
+          ref: 16d1c5e28ff6b49378386a1e650dbb8811f20fc7
           path: candidate
       - uses: actions/setup-python@v5
         with:
@@ -381,7 +381,7 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Build the app image for the synthetic service
         run: |
-          test "$(git -C candidate rev-parse HEAD)" = bf1ed1b14ab3cd7329000e39def20b62147b5b9a
+          test "$(git -C candidate rev-parse HEAD)" = 16d1c5e28ff6b49378386a1e650dbb8811f20fc7
           cp scripts/qa_85_primary_guided_app.py candidate/scripts/qa_85_primary_guided_app.py
           docker build --tag msapo-primary-85mib candidate
       - name: Create an invented report and mark disposable storage
