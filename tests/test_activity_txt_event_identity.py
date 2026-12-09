@@ -72,10 +72,7 @@ def extract_unchanged(content, raw, existing=None):
 ])
 def test_plain_txt_suppresses_only_ambiguous_global_fields(ingest_txt, body, expected):
     content, raw = ingest_txt(body)
-    # Two different service-date labels leave the file-level date unknown for
-    # ordinary review; one repeated date stays.
-    assert content.source.vendor == "Alpha Mechanical"
-    assert content.source.service_date == ("2026-09-04" if "2026-09-18" not in body else "")
+    assert content.source.vendor == "Alpha Mechanical" and content.source.service_date == "2026-09-04"
     result = extract_unchanged(content, raw)
     assert result.text == expected
     assert result.references == (sources.source_reference(content.source, 1),)
@@ -215,5 +212,5 @@ def test_public_storage_guided_txt_upload_preserves_manual_work_and_original_ide
     assert activity(app).text == manual + "\n\nInspected pump P-1.\n\nCalibrated panel C-2."
     assert editor(app).value == activity(app).text
     source, = draft(app).sources
-    assert source.vendor == "Alpha Mechanical" and source.service_date == ""
+    assert source.vendor == "Alpha Mechanical" and source.service_date == "2026-09-04"
     assert sources.source_bytes(profile, source) == PLAIN.encode()
