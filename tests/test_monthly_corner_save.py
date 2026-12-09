@@ -1,11 +1,12 @@
 from pathlib import Path
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from app import web_ui
 from app.contracts import RRH_CONTRACT
 from app.monthly_report_model import ReportPeriod, synthetic_profiles
-from app.monthly_report_active_work import load
+from app.monthly_report_active_work import ActiveWorkConflict, load, save
 from test_monthly_report_ui import monthly, choose_report
 
 SCOPE = 'a' * 32
@@ -40,6 +41,11 @@ def test_corner_save_reopens_and_clear_keeps_standing_information(monkeypatch, t
     next(b for b in fresh.button if b.label == 'Confirm Clear All' and '_corner_confirm_yes' in b.key).click().run()
     assert not fresh.exception
     assert next(w for w in fresh.text_area if w.label == 'Activity summary').value != 'Synthetic unfinished activity'
+    # An older tab cannot recreate the cleared working copy.
+    with pytest.raises(ActiveWorkConflict):
+        save(SCOPE, saved.draft, expected_revision=saved.revision,
+             expected_generation=saved.generation,
+             base_snapshot_revision=saved.base_snapshot_revision)
     from app import monthly_report_library as library
     assert library.load_profile(RRH_CONTRACT, 'synthetic-guided').block('activity_summary').text == 'Synthetic initial activity.'
 
