@@ -101,10 +101,15 @@ def runner(tmp_path):
     fake = tmp_path / "commands"
     fake.mkdir()
     script = fake / "runner"
-    script.write_text(f"#!{sys.executable}\n" + FAKE)
+    script.write_text(f"#!{sys.executable} -S\n" + FAKE)
     script.chmod(0o755)
     for name in ("az", "curl", "git", "sleep"):
         (fake / name).symlink_to(script)
+    # The helper and fake commands need only the standard library. Avoid
+    # importing the app test environment on every disposable CLI call.
+    python = fake / "python3"
+    python.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" -S "$@"\n')
+    python.chmod(0o755)
     state_path = tmp_path / "state.json"
     env = dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}", FAKE_STATE=str(state_path),
                AZURE_SUBSCRIPTION=SUB, AZURE_RESOURCE_GROUP=APP_RG, AZURE_APP=APP,
