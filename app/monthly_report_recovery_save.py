@@ -20,6 +20,18 @@ class PendingSave:
 
 
 def acknowledge(state, prefix, scope, token):
+    saved, _ = acknowledge_result(state, prefix, scope, token)
+    return saved
+
+
+def acknowledge_result(state, prefix, scope, token):
+    """acknowledge(), plus whether the replay actually wrote a revision.
+
+    A replay whose content already equals the journal takes active.save's
+    unchanged-content no-op branch and returns the existing revision; that
+    is an acknowledged no-op, not this session's commit, and callers that
+    mark own-save ownership must not treat it as one.
+    """
     """Replay the immutable request before acknowledging either local guard.
 
     Session-state access can yield to a new Streamlit run. Keep this receipt
@@ -29,15 +41,20 @@ def acknowledge(state, prefix, scope, token):
     key = prefix + "_pending_browser_save"
     request = state.get(key)
     if request is None:
-        return None
+        return None, False
     if (not isinstance(request, PendingSave) or request.scope != scope or request.token != token
             or (request.draft.profile.contract, request.draft.profile.key, request.draft.period.key) != scope[:3]
             or request.draft.fingerprint != request.fingerprint):
         raise active.ActiveWorkConflict("A pending browser save belongs to another report incarnation.")
+    # The scope's epoch becomes the journal's editor identity so a
+    # replacement session adopts the same widget identities. Only the
+    # bounded hex form is persisted; anything else derives afresh.
+    epoch = request.scope[3] if len(request.scope) > 3 else ""
     saved = active.save(token, request.draft, expected_revision=request.expected_revision,
                         expected_generation=request.expected_generation,
                         base_snapshot_revision=request.base_snapshot_revision,
-                        assets=dict(request.assets), operation_id=request.operation_id)
+                        assets=dict(request.assets), operation_id=request.operation_id,
+                        editor_epoch=active._editor_epoch(epoch))
     state[prefix + "_active_sequence"] = saved.revision
     state[prefix + "_active_generation"] = saved.generation
     # The exact acknowledged copy is the three-way ancestor for this tab.
@@ -47,7 +64,7 @@ def acknowledge(state, prefix, scope, token):
     state[prefix + "_active_base_revision"] = saved.revision
     state[prefix + "_active_base_generation"] = saved.generation
     state.pop(key, None)
-    return saved
+    return saved, saved.revision != request.expected_revision
 
 
 def save(state, prefix, scope, token, draft, assets):

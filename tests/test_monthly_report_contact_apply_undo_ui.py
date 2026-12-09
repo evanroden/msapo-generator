@@ -209,7 +209,7 @@ def test_guided_undo_keeps_note_delivered_on_the_undo_click(
                    if b.key == "contact_matrix")
     scope = guided._signature((
         prefix, state[prefix + "_rich_text_epoch"],
-        state.get("_monthly_qa_generation", "")))
+        state.get("_monthly_qa_generation", ""), state.get(prefix + "_widget_incarnation", "")))
     widget = prefix + "_edit_contact_matrix_text_" + guided._signature(scope)
     note = "Synthetic new contact note delivered with Undo."
     app.session_state[widget] = note

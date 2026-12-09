@@ -82,8 +82,9 @@ def test_old_fact_action_cannot_approve_a_new_proposal(monkeypatch, tmp_path, ch
 
 def _writing_scope(app):
     from app.monthly_report_guided import _signature
-    return _signature(('writing', app.session_state['writing_rich_text_epoch'],
-                       app.session_state.filtered_state.get('_monthly_qa_generation', '')))
+    state = app.session_state.filtered_state
+    return _signature(('writing', state['writing_rich_text_epoch'],
+                       state.get('_monthly_qa_generation', ''), state.get('writing_widget_incarnation', '')))
 
 
 def checked_suggestion(app, source, facts):
