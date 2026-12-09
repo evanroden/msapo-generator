@@ -195,11 +195,45 @@ def _stream_verified_original(profile: ReportProfile, source: ReportSource) -> N
 
 
 def _date(value: str) -> str:
-    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"):
+    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y",
+                "%B %d, %Y", "%b %d, %Y", "%B %d %Y", "%b %d %Y",
+                "%d %B %Y", "%d %b %Y"):
         try:
             return datetime.strptime(value.strip(), fmt).date().isoformat()
         except ValueError:
             pass
+    return ""
+
+
+_MONTH_WORD = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|"
+               r"Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|"
+               r"Nov(?:ember)?|Dec(?:ember)?)")
+_HEADER_DATE = re.compile(
+    r"\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})|"
+    + _MONTH_WORD + r" \d{1,2},? \d{4}|\d{1,2} " + _MONTH_WORD + r" \d{4})\b",
+    re.I)
+
+
+def _labeled_service_date(text):
+    """Use explicit native date labels, never a filename or an invented day.
+
+    A service/inspection date is stronger than the document issue date.
+    Multiple distinct or invalid values in the chosen label class stay
+    unresolved rather than silently choosing a possibly historical day.
+    """
+    for labels in ("service date|completed date|inspection date|visit date",
+                   "report date|date"):
+        values = re.findall(
+            r"(?im)^[ \t]*(?:" + labels + r")[ \t]*[:=][ \t]*([^\r\n]{1,160})", text)
+        if not values:
+            continue
+        dates = []
+        for value in values:
+            matches = _HEADER_DATE.findall(" ".join(value.split()))
+            if len(matches) != 1 or not (observed := _date(matches[0])):
+                return ""
+            dates.append(observed)
+        return dates[0] if len(set(dates)) == 1 else ""
     return ""
 
 
@@ -325,8 +359,7 @@ def suggest_facts(source: ReportSource, profile: ReportProfile) -> ReportSource:
     def labeled(label):
         match = re.search(r"(?im)^[ \t]*(?:" + label + r")[ \t]*[:=][ \t]*([^\r\n]{1,160})", metadata_text)
         return match[1].strip() if match else ""
-    raw_date = labeled("service date|report date|completed date|date")
-    date_match = re.search(r"\b(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{2,4})\b", raw_date)
+    service_date = _labeled_service_date(metadata_text)
     facility = _labeled_facility(metadata_text, profile)
     if facility is None:
         # Filenames can suggest a document type, but cannot establish which
@@ -370,7 +403,7 @@ def suggest_facts(source: ReportSource, profile: ReportProfile) -> ReportSource:
     actions = "" if labeled_pages and len(actions) > 6000 else actions[:6000]
     return replace(source, notices=notices, classification=classification, confidence="medium" if len(hits) == 1 else "low",
                    vendor=labeled("vendor|contractor|service company"), facility=facility,
-                   service_date=_date(date_match[0]) if date_match else "", work_order=labeled("job(?: number)?|wo(?: number)?|work order"),
+                   service_date=service_date, work_order=labeled("job(?: number)?|wo(?: number)?|work order"),
                    tags=tuple(v.strip() for v in re.split(r"[,;]", labeled("equipment tags?|asset tags?")) if v.strip()),
                    actions=actions, findings=lines(r"\b(findings?|observed)\b", "findings"),
                    recommendations=lines(r"\brecommend", "recommendations"), follow_ups=lines(r"\b(follow.up|pending|scheduled)\b", "follow_ups"),
@@ -1031,6 +1064,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
         # Every derived cache and parse checkpoint records these extraction
         # policies. Raising any of them invalidates both, never an original.
         policies = {"client_page_policy": 1, "native_action_policy": 1, "vendor_passage_policy": 8,
+            "native_header_policy": 1,
             **({"pdf_scan_policy": 1, "pdf_reader_policy": 1} if suffix == ".pdf" else {}),
             **({"xlsx_currency_policy": 1, "xlsx_provenance_policy": 2} if suffix == ".xlsx" else {}),
             **({"csv_unicode_policy": 1} if unicode_csv else {}),
@@ -1088,6 +1122,22 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                     # Correct only the disposable extraction view. Saved/manual
                     # sources are overlaid by restore_sources and remain unchanged.
                     source = replace(source, facility="")
+                if suffix == ".pdf" and data.get("native_header_policy") != 1:
+                    # Refresh old disposable suggestions without decoding the
+                    # original again. Saved report reviews are overlaid by the
+                    # restore path and are not rewritten here.
+                    from app.monthly_report_pre_model_routing import (
+                        SERVICE_SUMMARY_HEADING, title_source_type,
+                    )
+                    from app.monthly_report_vendor_passages import passage_notice
+                    titled, titles = title_source_type("\n".join(source.page_texts))
+                    if titled == "Vendor service" and any(
+                            SERVICE_SUMMARY_HEADING.match(line) for line in titles):
+                        source = replace(source, classification=titled, confidence="medium")
+                    metadata_text = "\n".join(value for number, value in
+                        enumerate(source.page_texts, 1)
+                        if passage_notice(number, reason="geometry") not in source.notices)
+                    source = replace(source, service_date=_labeled_service_date(metadata_text))
                 parse_manifest.qa_stage("extraction", cache_started, "hit", artifact=cache)
                 return replace(content, source=replace(source, filename=filename)), ()
             rebuild_cache = True
