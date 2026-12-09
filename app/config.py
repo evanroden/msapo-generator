@@ -156,6 +156,7 @@ PDF_BACKEND = os.getenv("PDF_BACKEND", "libreoffice")
 GOTENBERG_URL = os.getenv("GOTENBERG_URL", "http://localhost:3000")
 
 # ── Hardcoded Facilities (RRH Network) ────────────────────────────────
+# Site list: one entry per physical campus; aliases cover street, ZIP and spelled-out forms.
 FACILITIES = {
     "rochester_general": {
         "name": "Rochester General Hospital",
