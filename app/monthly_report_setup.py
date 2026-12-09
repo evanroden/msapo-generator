@@ -55,13 +55,21 @@ def month_selector(field, prefix: str, default: ReportPeriod, *, label: str = "R
         st.session_state[period_key] = kept
     elif st.session_state.get(period_key) not in options:
         st.session_state[period_key] = kept if kept in options else (default.year, default.month)
+    inferred = st.session_state.pop(month_key + "_inferred", None)
+    if inferred in options and not st.session_state.get(month_key + "_touched"):
+        st.session_state[period_key] = inferred
     reserve_period_selector(period_key, label + " month")
     year, month = st.selectbox(label + " month", options, index=options.index(st.session_state[period_key]),
                                format_func=lambda item: calendar.month_name[item[1]] + " " + str(item[0]),
-                               key=period_key)
+                               key=period_key, on_change=_mark_touched, args=(month_key,))
     st.session_state[year_key], st.session_state[month_key] = year, month
     st.session_state[mirror_key] = (year, month)
     return ReportPeriod(year, month)
+
+
+def _mark_touched(month_key):
+    import streamlit as st
+    st.session_state[month_key + "_touched"] = True
 
 
 def native_index(options, key):
