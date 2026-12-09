@@ -742,6 +742,12 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
     from app.monthly_report_correction_ui import render_inline_block_repairs
     block = render_inline_block_repairs(spec, block, prefix)
     if draft is not None:
+        from app.monthly_report_period_roll import restore_cleared, roll_placeholder
+        if (note := roll_placeholder(block, draft.period)):
+            st.caption(note)  # the editor below is the Add action
+        if restore_cleared(block, draft.period) is not None and st.button(
+                "Bring back last month's text", key=prefix + "_restore_cleared_" + spec.key):
+            return restore_cleared(block, draft.period)
         from app.monthly_report_non_narrative_recovery import edit_active_cell
         block, cell_editor_active = edit_active_cell(draft, block, prefix, field)
         if cell_editor_active:
@@ -1074,8 +1080,6 @@ def activity_from_sources(sources, existing):
         for line, pages in accepted:
             refs = tuple(source_reference(source, n) for n in pages)
             action = ": ".join(v for v in (source.vendor, line) if v)
-            action = re.sub(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b", "[contact omitted]", action)
-            action = re.sub(r"(?<!\d)(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\d)", "[contact omitted]", action)
             rendered = "- " + action.strip()
             if rendered in existing.text.splitlines() and all(r in existing.references for r in refs):
                 continue
