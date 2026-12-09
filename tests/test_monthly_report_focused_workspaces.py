@@ -146,7 +146,10 @@ def test_save_keeps_name_and_revision_gates_without_extra_confirmation(monkeypat
     next(value for value in app.text_input if value.label == "Prepared by").set_value("Synthetic Editor").run()
     assert not next(value for value in app.button if value.label == "Save shared version").disabled
     _, draft = working_state(app)
-    library.save_snapshot(draft, expected_revision=0, entered_editor="Another synthetic editor")
+    # Same field edited in both places: a real conflict keeps the gate.
+    from dataclasses import replace as _replace
+    library.save_snapshot(_replace(draft, prepared_by="Another synthetic editor"), expected_revision=0,
+                          entered_editor="Another synthetic editor")
     app.run()
     assert next(value for value in app.button if value.label == "Save shared version").disabled
     assert any("Another version was saved" in value.value for value in app.warning)
