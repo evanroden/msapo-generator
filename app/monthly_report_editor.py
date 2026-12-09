@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 
 import streamlit as st
+from app.monthly_report_picture_uploader import picture_uploader
 
 from app import contracts, monthly_report_library as library
 from app.config import operator_today
@@ -338,7 +339,7 @@ def _block_editor(spec: BlockSpec, state: library.LibraryState, previous: dict[s
         return replace(starting, source=source)
     if spec.type in ("image_page", "image_grid", "pdf_pages"):
         label = "Replace org chart" if spec.key == "org_chart" else "Replace " + spec.key.replace("_", " ")
-        uploaded = st.file_uploader(label, type=["png", "jpg", "jpeg", "webp", "heic", "heif"], key=key + "_upload",
+        uploaded = picture_uploader(label, key=key + "_upload",
                                     help="Choose Replace once for this report or Replace and save to library for future reports.")
         once_key = key + "_replacement"
         if uploaded:

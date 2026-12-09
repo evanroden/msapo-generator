@@ -7,6 +7,7 @@ from zipfile import BadZipFile
 from uuid import uuid4
 
 import streamlit as st
+from app.monthly_report_picture_uploader import picture_uploader
 
 from app import monthly_report_library as library
 from app.monthly_report_asset_review import pending_asset_indexes, preserve_asset_reviews
@@ -613,9 +614,8 @@ def edit_contacts(draft, spec, block, prefix, assets, field, *, show_preview=Tru
                     or library.read_asset(draft.profile.contract, draft.profile.key, ref),
                     show_preview=show_preview,
                 )
-            upload = st.file_uploader(
+            upload = picture_uploader(
                 "Replacement facility contact page",
-                type=["png", "jpg", "jpeg", "heic", "heif", "webp"],
                 max_upload_size=uploader_limit_mib(image_byte_limit()),
                 key=p + "_page_upload",
             )
@@ -812,9 +812,8 @@ def edit_photos(draft, block, prefix, assets, field, *, show_preview=True):
     with st.expander("Add photos", expanded=not block.asset_hashes, key=p + "_intake_" + scope):
         from app.monthly_report_native_loading import reserve_empty_uploader
         reserve_empty_uploader(p + "_files", "Progress photos", label_visibility="collapsed")
-        uploads = st.file_uploader(
+        uploads = picture_uploader(
             "Progress photos", label_visibility="collapsed",
-            type=["jpg", "jpeg", "png", "heic", "heif", "webp"],
             accept_multiple_files=True, max_upload_size=uploader_limit_mib(image_upload_limit()), key=p + "_files")
     add_slot = st.empty()
     additions = {}
