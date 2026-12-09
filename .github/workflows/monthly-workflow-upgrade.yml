@@ -83,8 +83,13 @@ jobs:
         include:
           - lane: contact
             commit: b27fccb7a644b3de1d3df98f762a1f906f27deef
+            base: 91399254b82d6dd0117eaf8d6093ab96ee5ab0b5
           - lane: upload
-            commit: aa59dcea03a73e2a7e00568eebec5ffd499cc4b6
+            commit: 58bcfe883f991b1ecfdf3012493dbea5aafe9f14
+            base: 91399254b82d6dd0117eaf8d6093ab96ee5ab0b5
+          - lane: pdf-heap-on-main
+            commit: 1e70d25f1ea8195414ebcf83c920ad8aac3a86f3
+            base: 57712f70b8c8a6ab8d167d770f75b174928d8d49
     env:
       FONTCONFIG_FILE: ${{ github.workspace }}/runtime/fonts.conf
       ANTHROPIC_API_KEY: test-key-not-used
@@ -115,7 +120,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = '${{ matrix.commit }}'
-          git update-ref refs/remotes/origin/main 91399254b82d6dd0117eaf8d6093ab96ee5ab0b5
+          git update-ref refs/remotes/origin/main '${{ matrix.base }}'
           mkdir -p test-artifacts/ci-02f-validation
           python -m pytest -q tests/test_ci_failure_annotations.py tests/test_docs_index.py
           python scripts/ci_select_tests.py --event pull_request --base origin/main --head HEAD --out /tmp/sel.txt
