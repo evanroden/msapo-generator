@@ -742,6 +742,7 @@ def inspect_docx(path: Path) -> DocxInspection:
     revision_changes = comment_changes = 0
     content_slot = ""
     note_owners = {}
+    checked_attachments = {}
     word_section, section, text_total, cell_total = 1, "", 0, 0
     primary_item_count = 0
     toc_section = 0
@@ -1234,10 +1235,18 @@ def inspect_docx(path: Path) -> DocxInspection:
                             if element.find(".//" + W + "altChunk") is not None or element.tag == W + "altChunk":
                                 add("unsupported", part, position, note="Embedded document content was not executed. Review it in the original.")
                             if element.find(".//" + W + "object") is not None or element.tag == W + "object":
-                                add("unsupported", part, position, text=drawing_text,
-                                    note="Embedded or unsupported Word object was not interpreted or executed. "
-                                         "Review the exact source region in the original; supply an explicit safe replacement.",
-                                    drawing_labels=drawing_labels)
+                                attachment_id = ""
+                                if part == "word/document.xml":
+                                    from app.monthly_report_embedded_sources import standalone_attachment
+                                    attachment_id = standalone_attachment(archive, element, relations, checked_attachments)
+                                if attachment_id:
+                                    add("source_attachment", part, position, relationship_id=attachment_id,
+                                        note="Standalone attached file, not report artwork. Reviewed through source intake.")
+                                else:
+                                    add("unsupported", part, position, text=drawing_text,
+                                        note="Embedded or unsupported Word object was not interpreted or executed. "
+                                             "Review the exact source region in the original; supply an explicit safe replacement.",
+                                        drawing_labels=drawing_labels)
                             if part == "word/document.xml":
                                 if cover_open and not page_break:
                                     for item in items[first_item:]:
@@ -1387,6 +1396,8 @@ def _map_items(path, inspection, mappings, *, source_view=None, _operation=None)
         if mapping.item_id not in items or mapping.slot not in known or mapping.item_id in mapped:
             raise ImportError("Each selected item needs one valid destination.")
         item, spec = items[mapping.item_id], known[mapping.slot]
+        if item.kind == "source_attachment":
+            raise ImportError("Attached originals must go through source-file review, not direct report mapping.")
         if item.kind == "unsupported":
             raise ImportError("Unsupported items must remain in review until replaced with supported content.")
         block = grouped.get(mapping.slot, ResolvedBlock(mapping.slot, "Library"))

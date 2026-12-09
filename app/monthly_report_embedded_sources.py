@@ -57,6 +57,47 @@ def _suffix(raw):
     return ""
 
 
+def standalone_attachment(archive, element, relations, checked):
+    """Identify a source-only package paragraph, not a drawing or an OLE wrapper.
+
+    Use the same bounded format check as recovery. Reject any extra run/body
+    structure; unresolved mixed content still needs its ordinary review.
+    """
+    from app.monthly_report_import import W
+
+    if element.tag != W + "p":
+        return ""
+    runs = [node for node in element if node.tag != W + "pPr"]
+    if len(runs) != 1 or runs[0].tag != W + "r":
+        return ""
+    objects = [node for node in runs[0] if node.tag != W + "rPr"]
+    if len(objects) != 1 or objects[0].tag != W + "object":
+        return ""
+    entries = list(objects[0])
+    if (len(entries) != 1 or entries[0].tag != "{urn:schemas-microsoft-com:office:office}OLEObject"
+            or entries[0].get("Type", "").casefold() != "embed" or len(entries[0])):
+        return ""
+    identity = entries[0].get("{" + _REL + "}id", "")
+    member, kind = relations.get(identity, ("", ""))
+    if kind != _REL + "/package" or not member.startswith("word/embeddings/"):
+        return ""
+    if member in checked:
+        return identity if checked[member] else ""
+    if len(checked) >= sources.MAX_SOURCES:
+        return ""
+    checked[member] = False
+    try:
+        info = archive.getinfo(member)
+        if not 0 < info.file_size <= sources.MAX_FILE_BYTES:
+            return ""
+        with archive.open(info) as stream:
+            raw = stream.read(sources.MAX_FILE_BYTES + 1)
+        checked[member] = len(raw) == info.file_size and bool(_suffix(raw))
+        return identity if checked[member] else ""
+    except (KeyError, ValueError, OSError, BadZipFile, RuntimeError, XMLSyntaxError, zlib.error):
+        return ""
+
+
 def _objects(archive):
     relations = importer._relations(archive, _BODY)
     with archive.open(_BODY) as stream:

@@ -48,7 +48,7 @@ def section_reviews(inspection, *, source_view=None):
     for item in source_items:
         if item.position == 0:
             continue  # Unused package assets are preserved, not visible report pages.
-        if is_formatting(item):
+        if item.kind == "source_attachment" or is_formatting(item):
             continue
         shared = item.part.startswith(("word/header", "word/footer")) or (item.kind == "image" and (item.image_digest or item.image_part) in repeated_design)
         # Repeated Word headers are one design element, not dozens of tasks.

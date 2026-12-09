@@ -5,12 +5,13 @@ from io import BytesIO
 from zipfile import ZipFile
 
 from lxml import etree
+import pytest
 from openpyxl import Workbook
 
 from app import monthly_report_library as library
 from app import monthly_report_sources as sources
 from app.monthly_report_embedded_sources import recover_embedded_sources, _suffix
-from app.monthly_report_import import inspect_docx
+from app.monthly_report_import import ImportError, ImportMapping, inspect_docx, map_items
 from app.monthly_report_start_import import analyze_starting_report
 from app.monthly_report_model import ReportPeriod
 from app.monthly_report_source_recovery import restore_sources
@@ -70,7 +71,16 @@ def test_ordinary_starting_save_recovers_workbook_as_normal_source(monkeypatch, 
     path = report_file(tmp_path, activity=("Do not publish this reference sentence.",))
     raw = workbook_bytes(34)
     attach_objects(path, (("misleading.bin", raw, False),))
-    imported = save_start(start_app(monkeypatch, tmp_path, path))
+    inspection = inspect_docx(path)
+    item, = (item for item in inspection.items if item.kind == "source_attachment")
+    with pytest.raises(ImportError, match="source-file review"):
+        map_items(path, inspection, (ImportMapping(item.id, "activity_summary"),))
+    app = start_app(monkeypatch, tmp_path, path)
+    proceed = next(w for w in app.button if w.label == "Continue to this month’s updates")
+    assert not proceed.disabled
+    imported = save_start(app)
+    assert app.session_state["report_resume_import"] == (imported.profile.contract, imported.profile.key, PERIOD.key)
+    assert imported.profile.facilities[0].key == "north"
     assert len(imported.sources) == 1
     recovered = imported.sources[0]
     assert recovered.sha256 == sha256(raw).hexdigest()
@@ -157,3 +167,26 @@ def test_pdf_and_interrupted_sibling_recovery(monkeypatch, tmp_path):
     assert {item.suffix for item in finished.sources} == {".xlsx", ".pdf"}
     assert len(finished.sources) == 2
     assert {sources.source_bytes(finished.profile, item) for item in finished.sources} == {raw_pdf, raw_book}
+
+
+def test_only_standalone_supported_package_avoids_the_artwork_gate(tmp_path):
+    path = report_file(tmp_path)
+    raw = workbook_bytes(7)
+    attach_objects(path, (("book.bin", raw, False),
+                          ("wrapped.bin", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", False),
+                          ("https://example.invalid/book.xlsx", None, True)))
+    # A paragraph mixing independent visible content and an attachment still
+    # belongs to its existing artwork review; it is not silently exempted.
+    with ZipFile(path) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    root = etree.fromstring(parts["word/document.xml"])
+    first = next(node for node in root.iter(f"{{{_W}}}object"))
+    sibling = etree.SubElement(first.getparent(), f"{{{_W}}}t")
+    sibling.text = "Keep this visible caption."
+    parts["word/document.xml"] = etree.tostring(root)
+    with ZipFile(path, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+    items = inspect_docx(path).items
+    assert not any(item.kind == "source_attachment" for item in items)
+    assert sum(item.kind == "unsupported" and item.position > 0 for item in items) == 3

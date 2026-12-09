@@ -17,18 +17,25 @@ from test_monthly_report_source_frame_logo_role import raster, source
 PERIOD = ReportPeriod(2026, 9)
 
 
-@pytest.fixture
-def prepared(tmp_path, monkeypatch):
+def prepare_source_view(tmp_path, monkeypatch, *, facilities=None):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "store"))
     path = source(tmp_path, divergent=True)
     view = derive_compatibility_view(path.read_bytes())
     profile = replace(synthetic_profiles()[0], imported_from=view.original_inspection.sha256)
+    if facilities is not None:
+        profile = replace(profile, facilities=facilities,
+                          scope_type="multi_site" if len(facilities) > 1 else "individual")
     item = next(i for i in view.original_inspection.items if i.text == "Synthetic completed inspection.")
     block = ResolvedBlock("activity_summary", "This month", text=item.text,
                           references=(f"docx:{view.original_inspection.sha256}:{item.id}",))
     draft = imported_draft(profile, PERIOD, "Synthetic Editor", MappedImport((block,), (), (), ()))
     library.save_profile(profile, expected_revision=0, actor="Synthetic Editor", confirmed=True)
     return path, view, profile, draft
+
+
+@pytest.fixture
+def prepared(tmp_path, monkeypatch):
+    return prepare_source_view(tmp_path, monkeypatch)
 
 
 def save(prepared, *, view=True, revision=1, contribution=True, **changes):
@@ -351,11 +358,10 @@ def test_legacy_artwork_approval_cannot_transfer_to_new_receipt(prepared):
 
 
 @pytest.fixture
-def owned(prepared):
-    path, view, profile, draft = prepared
-    profile = replace(profile, facilities=(Facility("source-hospital", "Synthetic Regional Community Health Hospital"),))
-    return path, view, profile, replace(draft, profile=profile)
-
+def owned(tmp_path, monkeypatch):
+    return prepare_source_view(tmp_path, monkeypatch, facilities=(
+        Facility("source-hospital", "Synthetic Regional Community Health Hospital"),
+    ))
 
 def test_render_boundary_requires_saved_same_site_and_rederives_once(owned, monkeypatch, tmp_path):
     path, view, _, draft = owned
@@ -407,12 +413,16 @@ def test_render_boundary_rejects_wrong_scope_or_original_pin(owned, change):
 def test_render_boundary_requires_content_ownership_not_manual_review(owned, ownership):
     path, view, profile, draft = owned
     if ownership == "unknown":
-        sites = (Facility("source-hospital", "Unknown synthetic facility"),)
+        sites = (Facility("unrelated-facility", "Unknown synthetic facility"),)
     elif ownership == "foreign":
         sites = (Facility("foreign", "Another Synthetic Hospital"),)
     else:
         sites = (*profile.facilities, Facility("missing-site", "Another Synthetic Hospital"))
-    profile = replace(profile, facilities=sites, scope_type="multi_site" if len(sites) > 1 else "individual")
+    profile = replace(profile, key="synthetic-" + ownership, facilities=sites,
+                      scope_type="multi_site" if len(sites) > 1 else "individual")
+    # This case tests render-time source ownership, not a membership swap in
+    # an existing project. Persist the intentionally unrelated profile first.
+    library.save_profile(profile, expected_revision=0, actor="Synthetic Editor", confirmed=True)
     draft = replace(draft, profile=profile)
     changed = path, view, profile, draft
     save(changed)
