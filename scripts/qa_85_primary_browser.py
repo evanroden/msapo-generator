@@ -60,6 +60,7 @@ with sync_playwright() as p:
             page.get_by_role('option',name='September',exact=True).click()
             idle(page)
         print('MONTH AFTER',month.input_value(),flush=True)
+        expect(page.locator('body')).to_contain_text('Target month: September 2026',timeout=120000)
         body=page.locator('body').inner_text()
         assert 'Recognized source sites: Demo North' in body
         assert 'Source month: 2026-08' in body
