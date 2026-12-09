@@ -13,6 +13,11 @@ from app.monthly_report_cover_images import MAX_COVER_PHOTO_BYTES, image_byte_li
 from app.monthly_report_size_limits import limit_bytes
 from app.monthly_report_upload_limits import byte_limit_label
 
+
+class PhotoUploadError(ValueError):
+    """A sanitized, actionable refusal from the photo intake boundary."""
+
+
 # Largest ordinary photo a person may upload. It is shrunk to print size or
 # re-encoded to fit the 30 MiB storage cap before it is kept.
 MAX_REPORT_IMAGE_UPLOAD_BYTES = limit_bytes("MSAPO_MAX_REPORT_IMAGE_MB", 100)
@@ -192,7 +197,7 @@ def _bounded_photo_bytes(upload, filename: str, *, unadvertised_cap: int) -> byt
     too_large = (f"Photo {filename}: the file exceeds the {byte_limit_label(cap)} upload limit. "
                  "Choose a smaller copy; your current artwork is unchanged.")
     if type(advertised) is int and advertised > cap:
-        raise ValueError(too_large)
+        raise PhotoUploadError(too_large)
     try:
         position = upload.tell()
         try:
@@ -201,15 +206,15 @@ def _bounded_photo_bytes(upload, filename: str, *, unadvertised_cap: int) -> byt
         finally:
             upload.seek(position)
     except (AttributeError, OSError, TypeError, ValueError) as exc:
-        raise ValueError(f"Photo {filename}: the file could not be read. "
+        raise PhotoUploadError(f"Photo {filename}: the file could not be read. "
                          "Choose it again; your current artwork is unchanged.") from exc
     if type(actual) is not int or actual < 0:
-        raise ValueError(f"Photo {filename}: the file size could not be read. "
+        raise PhotoUploadError(f"Photo {filename}: the file size could not be read. "
                          "Choose it again; your current artwork is unchanged.")
     if actual > cap:
-        raise ValueError(too_large)
+        raise PhotoUploadError(too_large)
     if type(advertised) is int and advertised != actual:
-        raise ValueError(f"Photo {filename}: the file size changed while it was being read. "
+        raise PhotoUploadError(f"Photo {filename}: the file size changed while it was being read. "
                          "Choose it again; your current artwork is unchanged.")
     try:
         try:
@@ -222,15 +227,15 @@ def _bounded_photo_bytes(upload, filename: str, *, unadvertised_cap: int) -> byt
         finally:
             upload.seek(position)
     except (AttributeError, OSError, TypeError, ValueError) as exc:
-        raise ValueError(f"Photo {filename}: the file could not be read. "
+        raise PhotoUploadError(f"Photo {filename}: the file could not be read. "
                          "Choose it again; your current artwork is unchanged.") from exc
     if not isinstance(raw, bytes) or len(raw) != actual:
-        raise ValueError(f"Photo {filename}: the file changed while it was being read. "
+        raise PhotoUploadError(f"Photo {filename}: the file changed while it was being read. "
                          "Choose it again; your current artwork is unchanged.")
     if len(raw) > cap:
-        raise ValueError(too_large)
+        raise PhotoUploadError(too_large)
     if not raw:
-        raise ValueError(f"Photo {filename} is empty. Choose another image; your current artwork is unchanged.")
+        raise PhotoUploadError(f"Photo {filename} is empty. Choose another image; your current artwork is unchanged.")
     return raw
 
 
@@ -244,12 +249,12 @@ def read_photo_upload_detailed(upload) -> PhotoUploadOutcome:
     if len(original) > limit:
         shrunk = shrink_image(original, limit)
         if shrunk is None:
-            raise ValueError(f"Photo {filename}: the image exceeds the {byte_limit_label(limit)} "
+            raise PhotoUploadError(f"Photo {filename}: the image exceeds the {byte_limit_label(limit)} "
                              "storage limit and could not be reduced safely. "
                              "Export a smaller copy; your current artwork is unchanged.")
         name = keep_original(original, used=shrunk)
         if name is None:
-            raise ValueError(f"Photo {filename}: the original could not be retained. "
+            raise PhotoUploadError(f"Photo {filename}: the original could not be retained. "
                              "Retry the upload; your current artwork is unchanged.")
         return PhotoUploadOutcome(shrunk, name, len(original), len(shrunk))
     return PhotoUploadOutcome(original, None, len(original), len(original))

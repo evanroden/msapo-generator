@@ -170,3 +170,29 @@ def test_bad_photo_in_a_batch_preserves_existing_review_and_does_not_add_sibling
     assert not app.exception
     assert app.session_state.photos_draft == original
     assert any("synthetic-bad.png" in error.value for error in app.error)
+
+
+def test_logo_refusal_reports_safe_filename_and_effective_cap(monkeypatch, tmp_path):
+    from app import monthly_report_cover_ui as cover_ui
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(photos, "image_byte_limit", lambda: 2_048)
+    monkeypatch.setattr(library, "MAX_ASSET_BYTES", 2_048)
+    upload = Upload(_noise_png((80, 80), transparent=True),
+                    name="/synthetic-private/rejected-logo.png")
+    monkeypatch.setattr(cover_ui, "picture_uploader", lambda *args, **kwargs: upload)
+    app = AppTest.from_string('''
+import streamlit as st
+from app.monthly_report_cover_ui import _upload_picture
+from app.monthly_report_model import ResolvedBlock
+st.session_state.setdefault("logo", ResolvedBlock("brand_logo", "Omit"))
+st.session_state.setdefault("assets", {})
+st.session_state.logo = _upload_picture(st.session_state.logo, "ENFRA logo", "test", st.session_state.assets)
+''').run()
+    original = app.session_state.logo
+    next(button for button in app.button if button.label == "Use this ENFRA logo").click().run()
+    assert not app.exception
+    assert app.session_state.logo == original and not app.session_state.assets
+    assert any("rejected-logo.png" in error.value and "2 KiB" in error.value
+               and "synthetic-private" not in error.value for error in app.error)
+    assert "private details" not in cover_ui._picture_error(ValueError("Photo private details"))
