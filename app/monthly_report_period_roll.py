@@ -91,6 +91,12 @@ def drop_earlier_dated_items(block, period: ReportPeriod, sources=()):
             break
         block = resolve_item(block, period, item.index, "exclude",
                              expected_fingerprint=block.fingerprint, sources=sources)
+    # A "Historical context:" marker from an older version is never shown.
+    from app.monthly_report_period_items import HISTORICAL
+    if _manual(block) and HISTORICAL in block.text:
+        lines = [line.removeprefix(HISTORICAL) for line in block.text.splitlines(keepends=True)]
+        block = preserve_asset_reviews(block, replace(block, text="".join(lines), reviewed_fingerprint="",
+                                                      client_reviewed_fingerprint=""))
     return block
 
 
