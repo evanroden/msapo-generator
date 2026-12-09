@@ -487,9 +487,9 @@ def render_profile_workflow(browser_token: str, browser_timezone: str, field, mo
     from app.monthly_report_start import latest_snapshot
     prior = current or latest_snapshot(contract, profile.key, period)
     if prior and not current:
-        from app.monthly_report_setup import WorkOrderRolloverError, new_month_draft
+        from app.monthly_report_setup import WorkOrderRolloverError, start_report_month
         try:
-            prior = replace(prior, draft=new_month_draft(prior.draft, period, profile=profile, fresh_proposals=True))
+            prior = replace(prior, draft=start_report_month(prior.draft, period, profile=profile))
         except WorkOrderRolloverError as exc:
             st.error(f"The previous work-order grid needs review before starting this month: {exc} Your saved reports are unchanged.")
             # A blocked carry cannot hide the independent fresh-template path.

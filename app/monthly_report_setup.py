@@ -509,6 +509,17 @@ def _carry_period_content(block: ResolvedBlock, period: ReportPeriod) -> Resolve
                    reviewed_fingerprint="", client_reviewed_fingerprint=""))
 
 
+def start_report_month(draft: ReportDraft, period: ReportPeriod, *, profile=None) -> ReportDraft:
+    """Seed a live submission. Raw historical rollover remains available for saved-data replay."""
+    if isinstance(period, ReportPeriod) and draft.period != period:
+        # A prior utility narrative, its charts and its report-only references
+        # belong to the saved month. Reset before resolving retained sources.
+        draft = replace(draft, blocks=tuple(
+            ResolvedBlock(block.key, "Omit" if block.source == "Omit" else "This month")
+            if block.key == "utility_analysis" else block for block in draft.blocks))
+    return new_month_draft(draft, period, profile=profile, fresh_proposals=True)
+
+
 def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, fresh_proposals: bool = False) -> ReportDraft:
     """Carry a month forward only for the *same* saved contract and site set.
 
