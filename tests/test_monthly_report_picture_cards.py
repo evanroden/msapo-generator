@@ -34,12 +34,12 @@ for error in errors:
 ''').run()
     assert not app.exception and not app.error
     assert not app.radio
-    assert len([button for button in app.button if button.label.startswith("Choose picture")]) == 6
+    assert len([button for button in app.button if button.label.startswith("Use picture")]) == 6
     assert app.session_state["plan"]["picture_choices"] == []
-    next(button for button in app.button if button.label == "Choose picture 2").click().run()
+    next(button for button in app.button if button.label == "Use picture 2 as the cover photo").click().run()
     assert app.session_state["plan"]["destinations"] == {"1": "cover_photo"}
     assert app.session_state["plan"]["selected"] == ["1"]
-    next(button for button in app.button if button.label == "Choose picture 5").click().run()
+    next(button for button in app.button if button.label == "Use picture 5 as the cover photo").click().run()
     assert app.session_state["plan"]["destinations"] == {"4": "cover_photo"}
     assert app.session_state["plan"]["selected"] == ["4"]
     next(button for button in app.button if button.label == "No cover photograph").click().run()
