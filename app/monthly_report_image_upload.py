@@ -5,11 +5,13 @@ admission rules in monthly_report_cover_images.
 """
 from __future__ import annotations
 
-from io import BytesIO
+from io import BytesIO, SEEK_END
+from pathlib import Path
 
 from app.image_open import open_image
-from app.monthly_report_cover_images import MAX_COVER_PHOTO_BYTES, image_byte_limit, read_picture_upload
+from app.monthly_report_cover_images import MAX_COVER_PHOTO_BYTES, image_byte_limit
 from app.monthly_report_size_limits import limit_bytes
+from app.monthly_report_upload_limits import byte_limit_label
 
 # Largest ordinary photo a person may upload. It is shrunk to print size or
 # re-encoded to fit the 30 MiB storage cap before it is kept.
@@ -173,22 +175,84 @@ class PhotoUploadOutcome:
                 f"for the report. Original kept.")
 
 
+def _photo_name(upload) -> str:
+    """Name the selected file without exposing a local path or control text."""
+    name = Path(str(getattr(upload, "name", "")).replace("\\", "/")).name
+    return "".join(char if char.isprintable() else " " for char in name).strip()[:160] or "selected photo"
+
+
+def _bounded_photo_bytes(upload, filename: str, *, unadvertised_cap: int) -> bytes:
+    """Read the actual file under the upload cap, restoring its original cursor."""
+    advertised = getattr(upload, "size", None)
+    # Before this path supported larger ordinary-photo uploads, a stream
+    # without size metadata was admitted only to the ordinary image cap.
+    # Keep that existing bound for streams whose metadata is unavailable.
+    cap = (MAX_REPORT_IMAGE_UPLOAD_BYTES if type(advertised) is int else
+           min(MAX_REPORT_IMAGE_UPLOAD_BYTES, unadvertised_cap))
+    too_large = (f"Photo {filename}: the file exceeds the {byte_limit_label(cap)} upload limit. "
+                 "Choose a smaller copy; your current artwork is unchanged.")
+    if type(advertised) is int and advertised > cap:
+        raise ValueError(too_large)
+    try:
+        position = upload.tell()
+        try:
+            upload.seek(0, SEEK_END)
+            actual = upload.tell()
+        finally:
+            upload.seek(position)
+    except (AttributeError, OSError, TypeError, ValueError) as exc:
+        raise ValueError(f"Photo {filename}: the file could not be read. "
+                         "Choose it again; your current artwork is unchanged.") from exc
+    if type(actual) is not int or actual < 0:
+        raise ValueError(f"Photo {filename}: the file size could not be read. "
+                         "Choose it again; your current artwork is unchanged.")
+    if actual > cap:
+        raise ValueError(too_large)
+    if type(advertised) is int and advertised != actual:
+        raise ValueError(f"Photo {filename}: the file size changed while it was being read. "
+                         "Choose it again; your current artwork is unchanged.")
+    try:
+        try:
+            upload.seek(0)
+            # Only the exact built-in and Streamlit types have the known
+            # BytesIO copy-on-write behavior. Unknown streams get a bounded read.
+            from streamlit.runtime.uploaded_file_manager import UploadedFile
+            raw = (BytesIO.getvalue(upload) if type(upload) in (BytesIO, UploadedFile)
+                   else upload.read(cap + 1))
+        finally:
+            upload.seek(position)
+    except (AttributeError, OSError, TypeError, ValueError) as exc:
+        raise ValueError(f"Photo {filename}: the file could not be read. "
+                         "Choose it again; your current artwork is unchanged.") from exc
+    if not isinstance(raw, bytes) or len(raw) != actual:
+        raise ValueError(f"Photo {filename}: the file changed while it was being read. "
+                         "Choose it again; your current artwork is unchanged.")
+    if len(raw) > cap:
+        raise ValueError(too_large)
+    if not raw:
+        raise ValueError(f"Photo {filename} is empty. Choose another image; your current artwork is unchanged.")
+    return raw
+
+
 def read_photo_upload_detailed(upload) -> PhotoUploadOutcome:
     """read_photo_upload with the compression outcome for display (#1243)."""
-    limit = image_byte_limit()
-    size = getattr(upload, "size", 0)
-    if size > limit:
-        if size > MAX_REPORT_IMAGE_UPLOAD_BYTES or not hasattr(upload, "getvalue"):
-            return PhotoUploadOutcome(read_picture_upload(upload), None, size, size)
-        original = bytes(upload.getvalue())
+    from app import monthly_report_library as library
+    photo_limit = image_byte_limit()
+    limit = min(photo_limit, library.MAX_ASSET_BYTES)
+    filename = _photo_name(upload)
+    original = _bounded_photo_bytes(upload, filename, unadvertised_cap=photo_limit)
+    if len(original) > limit:
         shrunk = shrink_image(original, limit)
-        name = keep_original(original, used=shrunk) if shrunk is not None else None
-        if shrunk is None or name is None:
-            raise ValueError("This image is over the 30 MiB storage cap and could not be reduced safely. "
+        if shrunk is None:
+            raise ValueError(f"Photo {filename}: the image exceeds the {byte_limit_label(limit)} "
+                             "storage limit and could not be reduced safely. "
                              "Export a smaller copy; your current artwork is unchanged.")
+        name = keep_original(original, used=shrunk)
+        if name is None:
+            raise ValueError(f"Photo {filename}: the original could not be retained. "
+                             "Retry the upload; your current artwork is unchanged.")
         return PhotoUploadOutcome(shrunk, name, len(original), len(shrunk))
-    data = read_picture_upload(upload)
-    return PhotoUploadOutcome(data, None, len(data), len(data))
+    return PhotoUploadOutcome(original, None, len(original), len(original))
 
 
 def read_photo_upload(upload) -> bytes:
