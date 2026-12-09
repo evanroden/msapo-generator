@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import streamlit as st
+from app.monthly_report_picture_uploader import picture_uploader
 
 from app.image_open import open_image
 from app import monthly_report_library as library
@@ -152,7 +153,7 @@ def _replacement_pictures(section, p, plan):
     pending_use = st.session_state.pop(use_key, "") if section.key == "cover" else ""
     for slot, label in labels.items():
         is_cover_photo = slot == "cover_photo"
-        upload = st.file_uploader(label, type=["png", "jpg", "jpeg", "heic", "heif", "webp"],
+        upload = picture_uploader(label,
                                   key=p + "_replacement_" + slot,
                                   max_upload_size=uploader_limit_mib(image_upload_limit(cover_photo=is_cover_photo)))
         if upload:
@@ -1616,9 +1617,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 from app.monthly_report_visual_preservation import VISUAL_SLOTS
                 slot = VISUAL_SLOTS.get(section.key)
                 if slot:
-                    upload = st.file_uploader(
+                    upload = picture_uploader(
                         "Clear replacement diagram for " + section.title,
-                        type=["png", "jpg", "jpeg", "heic", "heif", "webp"],
                         key=p + "_diagram_replacement_" + section.key,
                         max_upload_size=30,
                     )
