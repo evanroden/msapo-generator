@@ -203,6 +203,19 @@ def action_delivery(rows, start, label, text=None):
     return result
 
 
+def save_status_geometry(page, gesture):
+    """Require the save status to retain its height during a photo gesture."""
+    # Playwright's bounding_box() returns None for the intentionally hidden
+    # routine save state. Its DOM rect still has the same zero geometry that
+    # the native-event observer records, so compare like with like.
+    status = page.locator('.enfra-browser-save-status').evaluate("""node => {
+        const box = node.getBoundingClientRect();
+        return {x: box.x, y: box.y, width: box.width, height: box.height};
+    }""")
+    assert status and all(event["status"] and abs(event["status"]["height"]-status["height"]) <= 1 for event in gesture), gesture
+    return status
+
+
 def await_state(page, expected, *, after=0):
     page.wait_for_function("""wanted => {
         const nodes=document.querySelectorAll('[data-enfra-progress-receipt]');
@@ -348,8 +361,7 @@ def browser_task(engine, name, base):
         first = gesture[0]
         assert all(event["trusted"] and event["connected"] and event["target"] == first["action"] for event in gesture)
         assert all(abs(event["button"]["y"]-first["button"]["y"]) <= 1 for event in gesture), gesture
-        status = page.locator('.enfra-browser-save-status').bounding_box()
-        assert status and all(event["status"] and abs(event["status"]["height"]-status["height"]) <= 1 for event in gesture), gesture
+        status = save_status_geometry(page, gesture)
         record.setdefault("save_status_geometry", []).append({"stage":stage,"viewport":page.viewport_size,
             "acknowledged_status":status,"native_gesture":gesture})
 
