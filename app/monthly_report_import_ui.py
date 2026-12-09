@@ -80,7 +80,8 @@ def render_import(state: library.LibraryState, field, browser_timezone: str = ""
                     progress_bar = st.progress(0.0)
 
                     def on_progress(size):
-                        progress_label.caption(f"Staging DOCX: {size:,} bytes read")
+                        from app.monthly_report_streamed_upload import upload_progress_text
+                        progress_label.caption(upload_progress_text("DOCX", size, upload.size))
                         progress_bar.progress(min(1.0, size / max(1, upload.size)))
 
                     staged = _stage(upload, on_progress=on_progress)
