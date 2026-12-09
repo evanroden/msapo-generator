@@ -181,6 +181,10 @@ def review_pictures(images, section, path, prefix, scope, field, old, plan, bloc
         if "picture_roles" in old:
             selected = old["picture_roles"].get(item.id, "")
             is_restored = True
+        elif item.id in old.get("ambiguous_workflow_pictures", ()):
+            # An ambiguous outage caption is not an unlabeled org chart.
+            # Require a deliberate role or omission before approval.
+            selected = PENDING
         elif "picture_choices" in old and item.id not in old["picture_choices"]:
             selected = ""
         elif previous and item.id in old.get("selected", ()):

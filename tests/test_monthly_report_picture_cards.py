@@ -114,3 +114,42 @@ st.session_state["blocking"] = blocking
     assert not app.exception
     assert app.session_state["blocking"] == []
     assert app.session_state["plan"]["picture_roles"] == {"0": "org_chart", "1": ""}
+
+
+def test_ambiguous_workflow_caption_waits_for_explicit_picture_role(monkeypatch):
+    raw = BytesIO()
+    Image.new("RGB", (600, 400), "navy").save(raw, "PNG")
+    monkeypatch.setattr(cards, "read_import_image",
+                        lambda *a, **k: SimpleNamespace(data=raw.getvalue(), width=600))
+    app = AppTest.from_string('''
+import streamlit as st
+from app.monthly_report_picture_cards import review_pictures
+from app.monthly_report_import import ImportItem
+from app.monthly_report_ui import _field
+items = [ImportItem("chart", "image", "word/document.xml", 1, 1, "organization",
+                    suggested_slot="org_chart", image_part="word/media/chart.png",
+                    image_width=600, image_height=400),
+         ImportItem("ambiguous", "image", "word/document.xml", 3, 1, "organization",
+                    suggested_slot="", image_part="word/media/workflow.png",
+                    image_width=600, image_height=400)]
+old = st.session_state.get("old", {"ambiguous_workflow_pictures": ["ambiguous"],
+                    "selected": ["chart"], "destinations": {"chart": "org_chart"}})
+plan = {"selected": [], "destinations": {}, "image_notes": {}}
+blocking = []
+review_pictures(items, "organization", "unused", "report_cards", "synthetic",
+                _field, old, plan, blocking)
+st.session_state["old"] = {"picture_roles": dict(plan["picture_roles"]),
+                           "picture_choices": list(plan["picture_choices"])}
+st.session_state["plan"] = plan
+st.session_state["blocking"] = blocking
+''').run()
+    assert not app.exception
+    radios = [r for r in app.radio if r.label == "Use this picture"]
+    assert [r.value for r in radios] == ["org_chart", "pending_review"]
+    assert app.session_state["blocking"] == ["Choose where picture 2 belongs, or leave it out."]
+    assert app.session_state["plan"]["destinations"] == {"chart": "org_chart"}
+    radios[1].set_value("after_hours_workflow").run()
+    assert not app.exception
+    assert app.session_state["blocking"] == []
+    assert app.session_state["plan"]["destinations"] == {
+        "chart": "org_chart", "ambiguous": "after_hours_workflow"}

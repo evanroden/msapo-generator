@@ -109,6 +109,7 @@ def test_ambiguous_label_stays_unassigned_in_both_routes(tmp_path, caption):
     plan = automatic_section_plans(inspection, analysis)["organization"]
     assert image.id not in plan["selected"]
     assert image.id not in plan["destinations"]
+    assert plan["ambiguous_workflow_pictures"] == [image.id]
     assert not plan["approved"]
     assert any("Choose which outage procedure" in question for question in plan["questions"])
 

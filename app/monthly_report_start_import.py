@@ -775,6 +775,7 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
             if item.id in workflow_captions:
                 slot = workflow_captions[item.id][0]
                 if not slot:
+                    plan.setdefault("ambiguous_workflow_pictures", []).append(item.id)
                     questions.append("Choose which outage procedure this picture shows, or leave it out.")
                     continue
             if item.kind == "image":
