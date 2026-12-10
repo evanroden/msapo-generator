@@ -134,3 +134,4 @@ def test_native_journey_captures_visible_controls_at_each_synthetic_state():
     assert '"control_inventory": visible_control_inventory(page)' in source
     assert "getBoundingClientRect" in source and "by_kind" in source
     assert "Refresh synthetic observation" in source
+# CI retrigger - no functional change
