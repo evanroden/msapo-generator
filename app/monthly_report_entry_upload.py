@@ -57,6 +57,25 @@ def entry_upload_key():
     return ENTRY_UPLOAD_KEY + (f"_v{epoch}" if epoch else "")
 
 
+def entry_surface_needed(last_profile, browser_token) -> bool:
+    """Whether the first-use entry surface must mount this run.
+
+    First-use intake normally stops applying once this browser has a
+    remembered report, but it must never stop applying while an upload
+    is unprocessed: remembering the report's preferences can land in the
+    very run that delivers the picked file, and unmounting the uploader
+    then discards the file before staging ever reads it — the upload
+    vanishes silently. A picked-or-cleared file (ENTRY_CHANGED), a staged
+    review, a durable pending record, or an undismissed rejection each
+    keep the surface mounted until render_first_upload settles them.
+    """
+    return (not bool(last_profile)
+            or bool(st.session_state.get(ENTRY_STAGE))
+            or pending.pending_exists(browser_token)
+            or bool(st.session_state.get(ENTRY_CHANGED))
+            or bool(st.session_state.get("report_entry_failed_digest")))
+
+
 def inferred_contracts(inspection, contracts):
     """Only unique known cover-site membership may suggest an account."""
     matches = []

@@ -141,10 +141,7 @@ class InteriorTail:
             ),
             None,
         )
-        if (
-            next_props is not self.next_section
-            or _signature(next_props) != self.next_section_xml
-        ):
+        if next_props is None or _signature(next_props) != self.next_section_xml:
             return
         props = self.nodes[-1].find("./" + qn("w:pPr") + "/" + qn("w:sectPr"))
         if _signature(props) != self.boundary_xml:

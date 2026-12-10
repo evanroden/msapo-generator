@@ -171,22 +171,43 @@ def drop_prior_month_rows(block, period: ReportPeriod):
         block, replace(block, rows=kept, reviewed_fingerprint="", client_reviewed_fingerprint=""))
 
 
-def drop_prior_month_photos(block, period: ReportPeriod):
-    """Pictures whose caption names the prior month or only earlier dates leave the roll.
+def _references_registered_asset(caption: str, facility_keys) -> bool:
+    """True when a caption positively names registered equipment of the report's sites.
 
-    Undated captions stay. The saved originals remain in the library."""
-    from app.monthly_report_checks import stale_period_mentions
-    from app.monthly_report_period_items import historical_allowed
+    Such a photo documents the asset itself, not this month's work: it is an
+    asset reference photo and stays in its section, dated or not. A wrong or
+    invented tag resolves to nothing, so progress photos are never kept by a
+    coincidental word.
+    """
+    if not caption:
+        return False
+    from app.assets import guess_asset_id
+    return any(guess_asset_id(caption, key) for key in facility_keys)
+
+
+def drop_prior_month_photos(block, period: ReportPeriod, facility_keys=()):
+    """Progress photos and monthly attachments leave the roll; pinned and asset
+    reference photos stay.
+
+    Photos in one-month-activity sections (DATED_KEYS) are that month's work:
+    they clear whether or not their caption is dated. Pinned artwork (cover and
+    brand images, workflow and org-chart pages) and photos in every other
+    section stay, dated or not, and inside a dated section a caption that
+    positively names registered equipment marks an asset reference photo, which
+    also stays. Captions with money wording always stay for normal review. The
+    saved originals remain in the library."""
     from app.monthly_report_saved_pictures_ui import remove_saved_picture
     if block.source == "Omit" or not block.asset_captions or block.key in SKIP_KEYS:
         return block
+    if block.key not in DATED_KEYS:
+        return block
     for index in reversed(range(min(len(block.asset_captions), len(block.asset_hashes)))):
         caption = block.asset_captions[index]
-        old = caption and not contains_price(caption) and (
-            names_prior_month(caption, period)
-            or (stale_period_mentions(caption, period.year, period.month) and historical_allowed(caption, period)))
-        if old:
-            block = remove_saved_picture(block, index)
+        if not caption or contains_price(caption):
+            continue
+        if _references_registered_asset(caption, facility_keys):
+            continue
+        block = remove_saved_picture(block, index)
     return block
 
 
@@ -238,10 +259,19 @@ def _drop_line(block, period, line):
     lines = block.text.splitlines(keepends=True)
     index = next(i for i, text in enumerate(lines) if text.rstrip("\r\n") == line)
     del lines[index]
+    # A removed paragraph takes one blank separator with it; leaving the
+    # separator behind would show an empty gap in the report.
+    if index < len(lines) and not lines[index].strip():
+        del lines[index]
+    elif index > 0 and not lines[index - 1].strip():
+        del lines[index - 1]
     record = _record({"period": period.key, "action": "exclude", "text": line,
                       "remaining": sum(t.rstrip("\r\n") == line for t in lines)})
+    text = "".join(lines)
+    if not block.text.endswith("\n"):
+        text = text.rstrip("\n")
     return preserve_asset_reviews(block, replace(
-        block, text="".join(lines), references=tuple(dict.fromkeys((*block.references, record))),
+        block, text=text, references=tuple(dict.fromkeys((*block.references, record))),
         reviewed_fingerprint="", client_reviewed_fingerprint=""))
 
 
@@ -266,7 +296,8 @@ def auto_roll_period_references(draft: ReportDraft, source: ReportPeriod | None 
         rolled += new is not block
         again = drop_earlier_dated_items(new, draft.period, draft.sources)
         again = drop_prior_month_rows(clear_dated_ai_block(again, draft.period), draft.period)
-        again = drop_prior_month_photos(again, draft.period)
+        again = drop_prior_month_photos(again, draft.period,
+                                        tuple(f.key for f in draft.profile.facilities))
         dropped += again is not new
         blocks.append(again)
     return replace(draft, blocks=tuple(blocks)), RollSummary(rolled, dropped)

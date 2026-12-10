@@ -54,13 +54,14 @@ def test_emptied_dated_section_shows_new_month_placeholder():
     assert roll_placeholder(draft("").blocks[0], ReportPeriod(2026, 11)) == ""
 
 
-def test_photos_captioned_with_earlier_months_leave_and_undated_stay():
+def test_progress_photos_leave_at_roll_dated_or_not():
+    # Improvements is a one-month-activity section: its photos are this month's
+    # progress and clear at the roll whether the caption is dated or not.
     block = ResolvedBlock("improvements", "This month", asset_hashes=("a" * 64, "b" * 64, "c" * 64, "d" * 64),
                           asset_captions=("October pump repair", "Oct 15 boiler", "Chiller 11/04/2026", "Roof drain"))
     out, _ = auto_roll_period_references(replace(draft(""), blocks=(block,)))
     new = out.blocks[0]
-    assert new.asset_captions == ("Chiller 11/04/2026", "Roof drain")
-    assert new.asset_hashes == ("c" * 64, "d" * 64)
+    assert new.asset_captions == () and new.asset_hashes == ()
 
 
 def test_cleared_ai_block_can_be_brought_back_once():

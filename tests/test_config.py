@@ -13,7 +13,7 @@ def test_submission_side_treats_unity_specialty_as_st_marys():
                             canonical_facility_key)
     assert facility_key_from_name("Unity Specialty Hospital") == "st_marys"
     assert facility_key_from_name("St. Mary's Medical Campus") == "st_marys"
-    assert lookup_cost_code("st_marys", "repairs") == "01GEAR"
+    assert lookup_cost_code("st_marys", "repairs") == "02GEAR"
     assert canonical_facility_key("unity_specialty") == "st_marys"
     assert canonical_facility_key("unity") == "unity"
     assert "Unity Specialty" not in SUBMISSION_SITE_LABELS.values()

@@ -12,7 +12,7 @@ from app.monthly_report_cover_images import MAX_COVER_PHOTO_BYTES, image_byte_li
 from app.monthly_report_size_limits import limit_bytes
 
 # Largest ordinary photo a person may upload. It is shrunk to print size or
-# re-encoded to fit the 30 MiB storage cap before it is kept.
+# re-encoded to fit the storage cap (MAX_REPORT_IMAGE_BYTES) before it is kept.
 MAX_REPORT_IMAGE_UPLOAD_BYTES = limit_bytes("MSAPO_MAX_REPORT_IMAGE_MB", 100)
 _SHRINK_MIN_EDGE = 2000
 _MAX_PIXELS = 40_000_000  # keeps decode memory bounded on a 512 MB host
@@ -64,8 +64,13 @@ def shrink_image(raw: bytes, limit: int) -> bytes | None:
         return None
 
 
-def keep_original(raw: bytes, *, used: bytes | None = None) -> str | None:
-    """Keep an oversized original, content-addressed, with an index line. Returns its name."""
+def keep_original(raw: bytes, *, used: bytes | None = None,
+                  contract: str | None = None, key: str | None = None) -> str | None:
+    """Keep an oversized original, content-addressed, with an index line. Returns its name.
+
+    When the using project is already known (contract + key), the binding is
+    recorded at write time; otherwise link_original records it later (#1418).
+    """
     import hashlib, json, time
     try:
         from app.monthly_report_library import _atomic_write, _root
@@ -77,6 +82,8 @@ def keep_original(raw: bytes, *, used: bytes | None = None) -> str | None:
             if used is not None:
                 entry["used_bytes"] = len(used)
                 entry["compressed_to"] = hashlib.sha256(used).hexdigest()
+            if contract and key:
+                entry["projects"] = [_project_binding(contract, key, used=used)]
             index = _root() / "originals" / "index" / (name + ".json")
             _atomic_write(index, json.dumps(entry, sort_keys=True).encode())
         return name
@@ -149,6 +156,92 @@ def original_asset_allowed(reference: str) -> bool:
                for entry in _original_index_entries())
 
 
+def _valid_original_name(name) -> bool:
+    return isinstance(name, str) and "/" not in name and name.endswith(".orig") and name != ".orig"
+
+
+def _project_binding(contract: str, key: str, *, used: bytes | None = None,
+                     asset_reference: str | None = None) -> dict:
+    """One project/asset linkage line for an originals index entry (#1418)."""
+    import hashlib, time
+    binding = {"contract": contract, "key": key, "linked_at": int(time.time())}
+    if used is not None:
+        binding["derivative"] = hashlib.sha256(used).hexdigest()
+    if asset_reference:
+        binding["asset"] = asset_reference
+    return binding
+
+
+def _read_original_entry(name) -> dict | None:
+    """The index entry for a kept original, or None when absent, foreign or damaged."""
+    import json
+    if not _valid_original_name(name):
+        return None
+    try:
+        from app.monthly_report_library import _root
+        entry = json.loads((_root() / "originals" / "index" / (name + ".json")).read_bytes())
+    except Exception:
+        return None
+    if not isinstance(entry, dict) or entry.get("original") != name:
+        return None
+    return entry
+
+
+def link_original(name, *, contract: str, key: str, used: bytes | None = None,
+                  asset_reference: str | None = None) -> bool:
+    """Bind a kept original to the project that used it (#1418).
+
+    The binding is what later authorizes rehydration: only a project the
+    original was actually used in can read it back. Idempotent per
+    project + derivative + asset.
+    """
+    import json
+    entry = _read_original_entry(name)
+    if entry is None or not contract or not key:
+        return False
+    binding = _project_binding(contract, key, used=used, asset_reference=asset_reference)
+    projects = [b for b in entry.get("projects", ()) if isinstance(b, dict)]
+    for existing in projects:
+        if (existing.get("contract") == binding["contract"]
+                and existing.get("key") == binding["key"]
+                and existing.get("derivative") == binding.get("derivative")
+                and existing.get("asset") == binding.get("asset")):
+            return True
+    projects.append(binding)
+    entry["projects"] = projects
+    try:
+        from app.monthly_report_library import _atomic_write, _root
+        _atomic_write(_root() / "originals" / "index" / (name + ".json"),
+                      json.dumps(entry, sort_keys=True).encode())
+    except Exception:
+        return False
+    return True
+
+
+def rehydrate_original(name, *, contract: str, key: str,
+                       used: bytes | None = None) -> bytes | None:
+    """Read a kept original back for a project it was used in (#1418).
+
+    Refuses foreign hashes (no genuine index entry), cross-project reads
+    (no binding for this contract + key) and derivative mismatches when the
+    normalized copy is supplied. This is the only project-facing read path;
+    no arbitrary root/hash lookup is exposed.
+    """
+    import hashlib
+    entry = _read_original_entry(name)
+    if entry is None or not contract or not key:
+        return None
+    derivative = hashlib.sha256(used).hexdigest() if used is not None else None
+    authorized = any(
+        isinstance(b, dict)
+        and b.get("contract") == contract and b.get("key") == key
+        and (derivative is None or b.get("derivative") == derivative)
+        for b in entry.get("projects", ()))
+    if not authorized:
+        return None
+    return load_original(name)
+
+
 from dataclasses import dataclass
 
 
@@ -173,6 +266,15 @@ class PhotoUploadOutcome:
                 f"for the report. Original kept.")
 
 
+def _unshrinkable_message(upload, size: int, limit: int) -> str:
+    """Plain refusal naming the file, its size and the cap actually in force (#1418)."""
+    label = getattr(upload, "name", "") or "This image"
+    cap = limit // (1024 * 1024)
+    return (f"{label} is {size / (1024 * 1024):.1f} MB, over the {cap} MiB storage cap, "
+            "and could not be reduced safely. "
+            "Export a smaller copy; your current artwork is unchanged.")
+
+
 def read_photo_upload_detailed(upload) -> PhotoUploadOutcome:
     """read_photo_upload with the compression outcome for display (#1243)."""
     limit = image_byte_limit()
@@ -184,8 +286,7 @@ def read_photo_upload_detailed(upload) -> PhotoUploadOutcome:
         shrunk = shrink_image(original, limit)
         name = keep_original(original, used=shrunk) if shrunk is not None else None
         if shrunk is None or name is None:
-            raise ValueError("This image is over the 30 MiB storage cap and could not be reduced safely. "
-                             "Export a smaller copy; your current artwork is unchanged.")
+            raise ValueError(_unshrinkable_message(upload, len(original), limit))
         return PhotoUploadOutcome(shrunk, name, len(original), len(shrunk))
     data = read_picture_upload(upload)
     return PhotoUploadOutcome(data, None, len(data), len(data))

@@ -301,7 +301,7 @@ def test_custom_url_prefills_every_populated_live_po_field_under_exact_labels():
         "requester_name": "Test Requester",
         "job_number": "RRH-695400022-O&M",
         "site_location": "123 - Test Hospital",
-        "cost_code": "01CEABA",
+        "cost_code": "02CEABA",
         "object_account": "5511-SUBCONTRACTOR",
         "agreement_type": "03 - MSAPO (SERVICE)",
         "leave_request_completed": "",
@@ -436,14 +436,14 @@ def test_manual_rows_follow_configured_order_and_skip_empty_values():
             "site_location": "UMMC",
             "vendor": "Vendor Co",
             "total": "",
-            "cost_code": "01CEABA",
+            "cost_code": "02CEABA",
         },
         config,
     )
     assert rows == [
         ("vendor", "Supplier", "Vendor Co"),
         ("site_location", "SITE NUMBER / LOCATION", "UMMC"),
-        ("cost_code", "COST CODE", "01CEABA"),
+        ("cost_code", "COST CODE", "02CEABA"),
     ]
 
 

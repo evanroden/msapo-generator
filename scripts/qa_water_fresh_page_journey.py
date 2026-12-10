@@ -141,7 +141,7 @@ def wait_durable(page, base, order, *, source=None, reviewed=None, excluded=None
     raise AssertionError("Fresh Water durable state did not match the explicit page decisions: " + json.dumps(last))
 
 
-def select(page, name, value, *, record=None):
+def select(page, name, value, *, record=None, filter_option=False):
     from playwright.sync_api import expect
     control = page.get_by_role("combobox", name=name, exact=True)
     probe = None
@@ -196,6 +196,13 @@ def select(page, name, value, *, record=None):
                 probe["after_click"] = page.evaluate("window.__enfraFreshMonthActivation.snapshot()")
             except Exception as exc:
                 probe["after_click_error"] = str(exc)[:500]
+        if filter_option:
+            # Count the first pointer activation before typing, which could
+            # otherwise open a closed control and hide an activation problem.
+            expect(control).to_have_attribute("aria-expanded", "true", timeout=5000)
+            # Native type-to-filter can locate an option beyond the initially
+            # mounted rows without selecting a different month or injecting state.
+            control.fill(value)
         page.get_by_role("option", name=value, exact=True).click()
         expect(control).to_have_value(value)
     finally:
@@ -271,7 +278,7 @@ def exercise(browser, name, base, record):
         capture("one-native-site-action")
 
         record["phase"] = "ordinary empty design then unsaved earlier month"
-        select(page, "Reporting month", "October 2026", record=record)
+        select(page, "Reporting month", "October 2026", record=record, filter_option=True)
         require_frontend_delivery(record)
         # No choice click when the ENFRA template is the only option.
         expect(page.get_by_role("button", name="Use ENFRA template", exact=True)).to_have_count(0)
@@ -280,7 +287,7 @@ def exercise(browser, name, base, record):
         actor.press("Tab")
         page.get_by_role("button", name="Start this report", exact=True).click()
         expect(page.locator(WATER)).to_be_attached(timeout=45000)
-        select(page, "Reporting month", "September 2026", record=record)
+        select(page, "Reporting month", "September 2026", record=record, filter_option=True)
         prepared = page.get_by_role("textbox", name="Prepared by", exact=True)
         prepared.fill(ACTOR)
         prepared.press("Tab")

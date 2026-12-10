@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import os
 import re
 from dataclasses import dataclass
 from decimal import Decimal
@@ -105,6 +106,7 @@ from app.po_context import (
     account_manager_memory_context_id,
     build_po_context,
     pricing_problems,
+    reviewed_rrh_category,
     vendor_contact_memory_context_id,
 )
 from app.smartsheet import AGREEMENT_TYPE_OPTIONS, OBJECT_ACCOUNT_OPTIONS
@@ -1014,9 +1016,7 @@ def _routing_snapshot(
             if analysis.work_category in valid_categories
             else ""
         )
-        stored_category = str(
-            st.session_state.get(f"cat_{token}_{site_key}", "") or ""
-        )
+        stored_category = reviewed_rrh_category(st.session_state, token, site_key)
         if stored_category == CATEGORY_PLACEHOLDER:
             category_label = ""
         else:
@@ -1486,7 +1486,10 @@ def _render_routing_controls(
         category_options = [CATEGORY_PLACEHOLDER] + category_labels
         category_state_key = f"cat_{token}_{site_key}"
         if st.session_state.get(category_state_key) not in category_options:
-            st.session_state[category_state_key] = default_category
+            saved_category = reviewed_rrh_category(st.session_state, token, site_key)
+            st.session_state[category_state_key] = (
+                saved_category if saved_category in category_options else default_category
+            )
         category_label = st.selectbox(
             "Work category *",
             category_options,
@@ -1818,17 +1821,37 @@ def main() -> None:
     # failure was indistinguishable from "no cookie yet" -- which is how an
     # invalid height=0 silently disabled every device-scoped memory feature on
     # both workflows for the life of the deployment.
-    try:
-        browser_token = device_token(st.context.cookies)
-    except Exception:
-        browser_token = ""
+    azure_identity_required = os.environ.get("EPC_AZURE_SSO_MEMORY", "").strip() == "1"
+    if azure_identity_required:
+        from app.azure_user_identity import azure_user_scope
+        try:
+            browser_token = azure_user_scope(
+                st.context.headers, os.environ.get("EPC_AZURE_TENANT_ID", ""))
+        except Exception:
+            browser_token = ""
+        if not browser_token:
+            st.error("Your signed-in account could not be verified. Reload this page to reconnect.")
+            st.stop()
+        previous_scope = st.session_state.get("_azure_authenticated_scope")
+        if previous_scope and previous_scope != browser_token:
+            st.error("Your signed-in account changed. Open a new session to continue.")
+            st.stop()
+        st.session_state["_azure_authenticated_scope"] = browser_token
+    else:
+        try:
+            browser_token = device_token(st.context.cookies)
+        except Exception:
+            browser_token = ""
     try:
         browser_timezone = str(st.context.timezone or "").strip()
     except Exception:
         browser_timezone = ""
     # A returning browser also gets the script once per session, which only
     # renews its existing cookie's expiry (no reload).
-    render_cookie_script, reload_for_cookie = cookie_script_plan(browser_token, st.session_state)
+    render_cookie_script, reload_for_cookie = (
+        (False, False) if azure_identity_required
+        else cookie_script_plan(browser_token, st.session_state)
+    )
     if render_cookie_script:
         try:
             ensure_device_cookie(reload_parent=reload_for_cookie)
@@ -1908,12 +1931,21 @@ def main() -> None:
             del st.query_params["monthly_qa"]
         if "monthly_admin" in st.query_params:
             del st.query_params["monthly_admin"]
+    save_controls = None
+    if workflow_mode in (PURCHASE_WORKFLOW, EXPENSE_WORKFLOW):
+        from app.workspace_save_controls import begin
+        save_controls = begin(browser_token, "purchase" if workflow_mode == PURCHASE_WORKFLOW else "expense")
+        if save_controls is not None and save_controls.blocked:
+            _render_footer(workflow_mode)
+            return
     if workflow_mode == MONTHLY_REPORT_WORKFLOW:
         render_monthly_report_workflow(browser_token, browser_timezone)
         _render_footer(workflow_mode)
         return
     if workflow_mode == EXPENSE_WORKFLOW:
         render_expense_workflow(browser_token, browser_timezone)
+        from app.workspace_save_controls import end
+        end(save_controls)
         _render_footer(workflow_mode)
         return
 
@@ -1924,6 +1956,8 @@ def main() -> None:
     with workspace("purchase", identity):
         with ExitStack() as presentation:
             _render_purchase_workflow(browser_token, identity, presentation)
+    from app.workspace_save_controls import end
+    end(save_controls)
 
 
 def _render_purchase_quote_reference(identity, *, key, quote_text, quote_source,

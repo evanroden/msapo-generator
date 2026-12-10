@@ -179,6 +179,12 @@ _MAIL_LABELS = {
 # _render_job_allocation_fields, silently falls back to the placeholder, and
 # every RRH receipt starts uncoded again.
 _RRH_DEFAULT_JOB = "RRH-695400022-O&M"
+# The RRH contract's active service year: year 1 ended and year 2 is current,
+# so the proposed account/cost type is 02AMA (see _default_job_allocation).
+_RRH_SERVICE_YEAR_DEFAULT = 2
+# What the default used to be; a stored session still holding it follows the
+# roll once, while a year the operator picks afterwards (even 1 again) stays.
+_RRH_SERVICE_YEAR_PREVIOUS_DEFAULT = 1
 # Account / Cost Type is the two-digit service year plus this suffix: year 1 is
 # 01AMA, year 2 is 02AMA. The zero padding is load-bearing (JDE rejects "1AMA").
 _RRH_ACCOUNT_COST_TYPE_SUFFIX = "AMA"
@@ -691,13 +697,21 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
             # real value rather than 0 or None: _default_job_allocation formats it
             # as "%02dAMA" for RRH only, but the variable is read unconditionally
             # below and a None here becomes a TypeError on a non-RRH account.
-            service_year = 1
+            service_year = _RRH_SERVICE_YEAR_DEFAULT
             if contracts.is_rrh(account):
+                year_key = f"expense_service_year_{account_token}"
+                migrated_key = f"{year_key}_sy02_migrated"
+                if not st.session_state.get(migrated_key):
+                    if st.session_state.get(
+                        year_key, _RRH_SERVICE_YEAR_PREVIOUS_DEFAULT
+                    ) == _RRH_SERVICE_YEAR_PREVIOUS_DEFAULT:
+                        st.session_state[year_key] = _RRH_SERVICE_YEAR_DEFAULT
+                    st.session_state[migrated_key] = True
                 service_year = int(
                     field_with_help(st.selectbox, 
                         "RRH service year *",
                         tuple(range(1, 10)),
-                        key=f"expense_service_year_{account_token}",
+                        key=year_key,
                         help="Select the service year that applies to this expense. It determines the proposed cost type, which you can change.",
                     )
                 )

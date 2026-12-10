@@ -572,7 +572,7 @@ def test_expense_workflow_generates_excel_pdf_and_attached_email_draft(
     assert next(
         field for field in app.selectbox if field.label == "Job number *"
     ).value == "RRH-695400022-O&M"
-    assert text_field("Account / cost type *").value == "01AMA"
+    assert text_field("Account / cost type *").value == "02AMA"
     assert text_field("Cost code *").value == "5490"
     next(
         box for box in app.checkbox if box.label.startswith("I confirm this generated")
@@ -835,8 +835,8 @@ def test_expense_receipt_can_split_into_independently_editable_lines(
     ).run()
     text_fields("Reimbursable amount *")[1].set_value("15.00").run()
     assert [field.value for field in text_fields("Account / cost type *")] == [
-        "01AMA",
-        "01AMA",
+        "02AMA",
+        "02AMA",
     ]
     assert [field.value for field in text_fields("Cost code *")] == [
         "5490",
@@ -917,6 +917,40 @@ def test_restored_receipts_merge_new_uploads_and_remove_individually(
     assert len(
         [button for button in app.button if button.label == "Remove this receipt"]
     ) == 1
+
+
+def test_rrh_service_year_rolls_to_two_and_explicit_year_one_sticks(
+    monkeypatch, tmp_path
+):
+    _configure_smartsheet(monkeypatch)
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    image = Image.new("RGB", (120, 220), "white")
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG")
+
+    app = AppTest.from_file(ROOT / "run_web.py", default_timeout=20).run()
+    app.segmented_control[0].set_value("Expense reimbursement").run()
+    app.file_uploader[0].upload(
+        "parking.jpg", buffer.getvalue(), "image/jpeg"
+    ).run()
+
+    def year_box():
+        return next(field for field in app.selectbox if field.label == "RRH service year *")
+
+    def cost_type():
+        return next(field for field in app.text_input if field.label == "Account / cost type *")
+
+    # The service-year roll makes 02AMA the proposed coding out of the box.
+    assert year_box().value == 2
+    assert cost_type().value == "02AMA"
+
+    # A deliberate pick of year 1 (a late prior-year receipt) survives reruns:
+    # the roll migration runs once, it does not fight the operator.
+    year_box().set_value(1).run()
+    assert cost_type().value == "01AMA"
+    app.run()
+    assert year_box().value == 1
+    assert cost_type().value == "01AMA"
 
 
 def test_rrh_mileage_only_flow_uses_service_year_defaults_and_job_columns(

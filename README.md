@@ -87,9 +87,9 @@ There is no email-submission route in the active UI.
    amount and proportionally carries through receipt-level tax, tip, fees, or
    discounts; the calculated total remains editable.
    Job number, Account / Cost Type, and Cost Code appear under every receipt
-   with the confirmed RRH defaults of `695400022`, `01AMA`, and `5490`;
-   each remains editable. Service year 2 changes the Account / Cost Type default
-   to `02AMA`, year 3 to `03AMA`, and so on.
+   with the confirmed RRH defaults of `695400022`, `02AMA`, and `5490`;
+   each remains editable. The Account / Cost Type tracks the RRH service
+   year: year 2 is `02AMA`, year 3 will be `03AMA`, and so on.
 4. Add up to eight mileage entries when needed. Each trip records date, miles,
    purpose, destination, and the same editable job coding. The travel date
    selects the applicable IRS business-mileage rate.

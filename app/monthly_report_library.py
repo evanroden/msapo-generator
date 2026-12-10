@@ -876,6 +876,11 @@ def verified_render_source_view(draft: ReportDraft, original_path: Path, expecte
     return (expected_view, art_context) if with_native_art else expected_view
 
 
+def _starting_project_scope(profile: ReportProfile):
+    return (profile.contract, profile.key, profile.scope_type,
+            frozenset(facility.key for facility in profile.facilities))
+
+
 def save_report_setup(profile: ReportProfile, draft: ReportDraft, source: Path, review: dict, *,
                       assets: tuple[tuple[str, bytes], ...], expected_revision: int,
                       actor: str, confirmed: bool, snapshot_revision: int = 0,
@@ -888,11 +893,11 @@ def save_report_setup(profile: ReportProfile, draft: ReportDraft, source: Path, 
     from app.monthly_report_setup import MONTHLY_BLOCKS
     actor = _confirmation(actor, confirmed)
     _validate_profile(profile)
-    if (draft.profile.contract, draft.profile.key) != (profile.contract, profile.key):
-        raise LibraryError("Imported draft identity does not match the profile.")
+    scope = _starting_project_scope(profile)
+    if _starting_project_scope(draft.profile) != scope:
+        raise LibraryError("Imported draft does not match the selected contract and sites.")
     if source_draft is not None and (
-            source_draft.profile.contract, source_draft.profile.key, source_draft.period
-    ) != (profile.contract, profile.key, draft.period):
+            _starting_project_scope(source_draft.profile) != scope or source_draft.period != draft.period):
         raise LibraryError("Starting contribution does not match the report sites or month.")
     if source.stat().st_size > 128 * 1024 * 1024:
         raise LibraryError("Original DOCX exceeds the import limit.")
@@ -933,6 +938,13 @@ def save_report_setup(profile: ReportProfile, draft: ReportDraft, source: Path, 
         manifest = path / "manifest.json"
         value = _read(manifest) if manifest.exists() else {"schema": 1, "revision": 0, "versions": [], "current": [], "audit": []}
         _expected(value, expected_revision)
+        if "profile" in value:
+            try:
+                saved_scope = _starting_project_scope(profile_from_dict(value["profile"]))
+            except (KeyError, TypeError, ValueError) as exc:
+                raise LibraryError("The saved project identity could not be read. Existing files are unchanged.") from exc
+            if saved_scope != scope:
+                raise LibraryError("The saved project has different sites. Choose the intended report and try again.")
         if art_context is not None and art_context.receipt["visual_review"]["actor"] != actor:
             prior = value.get("source_view_art_reviews", {})
             if not isinstance(prior, dict) or prior.get(view_key) != art_context.receipt:
@@ -957,6 +969,12 @@ def save_report_setup(profile: ReportProfile, draft: ReportDraft, source: Path, 
         original = path / "imports" / (digest + ".docx")
         from app.monthly_report_objects import store_file
         store_file(original, source)
+        # Exact confirmed target and retained original, never mapped prose
+        # or a cross-period source catalog. Project lock/revision precede intake.
+        from app.monthly_report_embedded_sources import recover_embedded_sources
+        draft, recovery_messages = recover_embedded_sources(draft, original, review)
+        if recovery_messages:
+            review = dict(review, embedded_source_recovery=list(recovery_messages))
         saved_review = {"schema": 1, **review, "actor": actor, "at": _now()}
         if fresh_view is not None:
             # Verify the durable original too, not just a caller-owned path.

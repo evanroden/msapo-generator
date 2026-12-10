@@ -2,8 +2,12 @@
 
 from dataclasses import dataclass
 
+from app.monthly_report_size_limits import limit_bytes
+
 MAX_COVER_PHOTO_BYTES = 64 * 1024 * 1024
-MAX_REPORT_IMAGE_BYTES = 30 * 1024 * 1024
+# Storage cap for ordinary report photos. A deployment may raise it with
+# MSAPO_MAX_REPORT_IMAGE_STORAGE_MB (bigger caps go on Azure, never Render).
+MAX_REPORT_IMAGE_BYTES = limit_bytes("MSAPO_MAX_REPORT_IMAGE_STORAGE_MB", 30)
 _MIB = 1024 * 1024
 MEMORY_ERROR = ("This photograph needs more memory than is currently available. "
                 "Resize a copy or try again when other reports finish; your current artwork is unchanged.")

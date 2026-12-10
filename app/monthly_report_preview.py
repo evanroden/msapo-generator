@@ -268,7 +268,7 @@ def section_preview_fingerprint(draft, section_key):
     """
     from app.monthly_report_source_view_runtime import cache_identity, source_revision_identity
     scope, section = _section_scope(draft, section_key)
-    source_identity = cache_identity(draft)
+    source_identity = cache_identity(draft, allow_legacy_hint=True)
     # Ordered (id, filename, SHA-256) tuples: an immutable part of the key, so a
     # same-name replacement upload never hits a stale memoized fingerprint.
     source_revisions = source_revision_identity(scope) if scope.sources else ()
