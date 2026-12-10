@@ -426,11 +426,10 @@ export default function(component) {
         // Publish the pager's clearance (scrollport top edge to below the
         // pager, plus the reading gap) so CSS scroll-padding/scroll-margin
         // can keep native focus, anchor and scrollIntoView landings clear
-        // of the sticky pager. It lives on the scrollport because Review
-        // sits outside the workspace root but under the same pager.
+        // of the sticky pager. The workspace uses measured clearance; the
+        // outer scrollport and Review use the CSS fallback.
         const clearance = nav ? (ownsScroll ? navHeight + 12 : Math.max(0, top - sample.scrollport.y)) : 0;
         css('nav-clearance', clearance);
-        scrollport.style.setProperty?.('--epc-nav-clearance', Math.round(clearance * 100)/100 + 'px');
         const bottom = Math.min(sample.scrollport.y+sample.scrollport.height, (sample.visual?.y||0)+(sample.visual?.height||sample.layout.height));
         css('preview-height',context.mode === 'tabletop' && context.preview ? Math.max(120,context.preview.height-24) : Math.max(180,bottom-top-16));
         pairs.forEach(({reference}) => {
@@ -564,9 +563,8 @@ export default function(component) {
         resize.disconnect(); mutation.disconnect(); rootClass.disconnect(); subscriptions.forEach(remove => remove());
         if (!transfer) navigation?.dispose();
         safe.remove(); scrollport.classList.remove('epc-workspace-scroll-owner');
-        scrollport.style.removeProperty?.('--epc-nav-clearance');
         return transfer ? {nav,navigation} : null;
     };
     state.cleanup = cleanup;
     return cleanup;
-                }
+}
