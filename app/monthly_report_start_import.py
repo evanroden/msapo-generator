@@ -679,6 +679,18 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 if slot and not candidate.suggested_slot.startswith("divider_"):
                     workflow_captions[candidate.id] = (slot, caption.id)
             caption = None
+    from app.monthly_report_embedded_sources import object_gate_exempt
+    embedded_state = {"done": False, "summary": None}
+
+    def embedded_summary():
+        if not embedded_state["done"]:
+            embedded_state["done"] = True
+            if source_path is not None:
+                from app.monthly_report_embedded_sources import review_recovery_summary
+                embedded_state["summary"] = review_recovery_summary(
+                    source_path, analysis, profile, period)
+        return embedded_state["summary"]
+
     result = {}
     for section in section_reviews(inspection, source_view=source_view):
         cover_default = suggested_cover_photo(section.items, native_furniture_ids=furniture_ids) if section.key == "cover" else None
@@ -688,6 +700,12 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 "omit": False, "selected": [], "texts": {}, "tables": {}, "destinations": {},
                 "new_assets": [], "image_notes": {}, "automatic": True, "approved": True,
                 "source_sha256": inspection.sha256, "source_site_relation": analysis.site_relation}
+        unread_objects = [i for i in section.items if i.kind == "unsupported"]
+        if unread_objects and all(object_gate_exempt(i, embedded_summary()) for i in unread_objects):
+            # Every unread object here is an intact attached original the
+            # save recovers into ordinary source review, not lost artwork.
+            plan["unsupported_reviewed"] = True
+            plan["embedded_recovery_reviewed"] = True
         if section.key == "cover" and native_art_review is not None:
             plan["native_art_review"] = native_art_review
         if analysis.site_relation not in ("same", "subset"):
@@ -771,6 +789,11 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 # harmless omission. The section requires safe preservation or
                 # a named replacement. Native artwork the inspector recognizes
                 # as reusable design is filtered separately by section_reviews.
+                if object_gate_exempt(item, embedded_summary()):
+                    # An intact attached original is recovered into ordinary
+                    # source review when the report is saved; it needs no
+                    # artwork preservation question here.
+                    continue
                 from app.monthly_report_sections import monthly_unsupported_item
                 if monthly_unsupported_item(item, section.key):
                     # Monthly artwork starts fresh and is never carried
