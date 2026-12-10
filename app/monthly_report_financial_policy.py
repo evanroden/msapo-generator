@@ -28,6 +28,21 @@ RECEIVABLE_STATUS_ONLY = ('Accounts Receivable is a status-only section in month
                           'reports; amounts are never exported from it.')
 _RECEIVABLE_BLOCKS = frozenset({'accounts_receivable', 'accounts_receivable_notes'})
 
+# Owner decision for #458 (9 December 2026), superseding the status-only rule
+# for one bounded path only: the Accounts Receivable section takes client-facing
+# PDF statement uploads whose pages print as-is, amounts visible. Anything in
+# that upload field has already been reviewed by the asset manager to be shown
+# to the client (the statement covers work the client pays for directly), so
+# reviewed pages destined for this block are exempt from the no-prices gate.
+# The exemption covers only this block's uploaded pages and captions; the
+# status-only text/table rule above and every other destination are unchanged.
+AR_UPLOAD_DESTINATION = 'accounts_receivable_pdf'
+
+
+def is_ar_upload_destination(destination) -> bool:
+    """True only for the reviewed-upload AR statement block, never its text blocks."""
+    return destination == AR_UPLOAD_DESTINATION
+
 
 def _is_receivable_locator(locator: str) -> bool:
     head = locator.strip().split(':', 1)[0].strip().lower()
@@ -173,8 +188,10 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
     """
     from app.monthly_report_content_policy import page_status, page_fingerprint, page_include_overridden
 
-    if (table_pricing or _contains_output_amount(text, destination)
-            or any(_contains_output_amount(c, destination) for c in output_captions)):
+    ar_upload = is_ar_upload_destination(destination)
+    if (not ar_upload
+            and (table_pricing or _contains_output_amount(text, destination)
+                 or any(_contains_output_amount(c, destination) for c in output_captions))):
         return FinancialDecision(False, OUTPUT_PRICE_BLOCK)
     if artwork_reviewed is False:
         return FinancialDecision(False, OUTPUT_UNREADABLE_BLOCK)
@@ -191,8 +208,9 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
         return FinancialDecision(allowed, "Existing scoped financial-page review." if allowed else
                                  "Remove or renew the existing financial-page review.")
     page_text = source.page_texts[page - 1]
-    if (_contains_output_amount(page_text, destination)
-            or _contains_output_amount(dict(source.captions).get(page, ""), destination)):
+    if (not ar_upload
+            and (_contains_output_amount(page_text, destination)
+                 or _contains_output_amount(dict(source.captions).get(page, ""), destination))):
         return FinancialDecision(False, OUTPUT_PRICE_BLOCK)
     unreadable = page in source.needs_vision or not page_text.strip()
     status, _ = page_status(page_text, unreadable=page in source.needs_vision)
@@ -200,9 +218,13 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
     if not reviewed and unreadable:
         return FinancialDecision(False, OUTPUT_UNREADABLE_BLOCK)
     # Signature/legal/blank pages may be included only through a
-    # deliberate-include receipt on the exact page content (#1245);
-    # pricing never reaches this line (blocked above).
+    # deliberate-include receipt on the exact page content (#1245).
+    # Pricing never reaches this line outside the AR statement upload
+    # (blocked above); inside it, a pricing page still requires the exact
+    # current page review, and legal/blank/signature pages still require the
+    # deliberate-include receipt.
     allowed = reviewed and (status not in ("pricing", "legal", "blank", "signature")
-                            or page_include_overridden(source, page))
+                            or page_include_overridden(source, page)
+                            or (ar_upload and status == "pricing"))
     return FinancialDecision(allowed, "Current non-financial page review." if allowed else
                              "Remove or review the source page before including it.")
