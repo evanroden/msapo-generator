@@ -211,7 +211,11 @@ FACILITIES = {
 }
 
 # ── Cost Code Mappings ─────────────────────────────────────────────
-# Format: "01" + site letter + work suffix  →  e.g. "01CEABA"
+# Format: service year + site letter + work suffix  →  e.g. "02CEABA"
+# The leading two digits are the RRH contract's service year: year 1 codes
+# were 01-prefixed; the current year 2 makes them 02-prefixed (01GEAR ->
+# 02GEAR). Roll this one constant when the service year advances.
+COST_CODE_SERVICE_YEAR_PREFIX = "02"
 
 SITE_COST_CODE_LETTERS: dict[str, str] = {
     "rochester_general": "B",
@@ -412,7 +416,7 @@ def facility_key_from_name(display_name: str) -> str | None:
 
 
 def lookup_cost_code(facility_key: str | None, work_category: str | None) -> str | None:
-    """Build a code such as '01CEABA' from facility + work category.
+    """Build a code such as '02CEABA' from facility + work category.
     Returns None if either piece is missing, invalid, or deliberately unmapped."""
     if not facility_key or not work_category:
         return None
@@ -423,7 +427,7 @@ def lookup_cost_code(facility_key: str | None, work_category: str | None) -> str
     # Only build a code for categories that actually exist at this site
     if work_category not in SITE_VALID_CATEGORIES.get(facility_key, []):
         return None
-    return f"01{letter}{suffix}"
+    return f"{COST_CODE_SERVICE_YEAR_PREFIX}{letter}{suffix}"
 
 
 def valid_categories_for_site(facility_key: str | None) -> list[str]:
