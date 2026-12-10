@@ -38,11 +38,12 @@ def test_attention_leaves_room_for_section_progress_on_small_screens():
 LAYOUT_JS=(ROOT/'workspace_layout.js').read_text()
 
 
-def test_only_confined_scroll_containers_reserve_pager_clearance():
-    # Ordinary page scroll keeps the native toolbar's viewing region unchanged.
+def test_scrollports_keep_the_native_pager_viewing_region():
     assert not any('scroll-padding-top' in r for r in declarations(CSS, '[data-testid="stMain"]'))
-    confined = declarations(CSS, 'data-epc-mode="tabletop"')
-    assert any('scroll-padding-top:var(--epc-nav-clearance' in r for r in confined)
+    for selector in ('data-epc-mode="tabletop"', 'data-epc-confined="true"'):
+        rules = declarations(CSS, selector)
+        assert not any('scroll-padding-top' in r for r in rules)
+        assert any('padding-bottom:var(--epc-nav-clearance' in r for r in rules)
 
 
 def test_sections_and_review_clear_the_sticky_pager():
@@ -71,8 +72,6 @@ def test_compact_preview_clearance_is_not_applied_twice():
     rules=declarations(CSS,'st-key-epc_reference_')
     assert any('scroll-margin-top:var(--epc-preview-top,7.5rem)' in r
                for r in rules)
-    assert any('calc(var(--epc-preview-top,7.5rem) - var(--epc-nav-clearance,7.5rem))' in r
-               for r in declarations(CSS, 'data-epc-confined="true"] [class*="st-key-epc_reference_'))
 
 
 def test_layout_adapter_publishes_measured_pager_clearance():
