@@ -118,14 +118,14 @@ def test_source_metadata_correction_cannot_restore_manual_edits_or_deletions(ing
     assert extract_unchanged(corrected, raw, kept) == kept
 
 
-def test_negative_outcomes_and_contact_exclusion_remain_intact(ingest_txt):
+def test_negative_outcomes_and_contact_text_remain_intact(ingest_txt):
     body = PLAIN.replace("Inspected pump P-1.", "Inspected pump P-1. Replacement was not completed.").replace(
         "Calibrated panel C-2.", "Checked panel C-2 and it\nwould not stabilize. Contact: person@example.invalid")
     content, raw = ingest_txt(body)
     result = extract_unchanged(content, raw)
     assert "Replacement was not completed." in result.text
     assert "Checked panel C-2 and it would not stabilize." in result.text
-    assert "person@example.invalid" not in result.text
+    assert "person@example.invalid" in result.text  # contact text stays in native rows
     assert "Alpha Mechanical —" not in result.text
 
 

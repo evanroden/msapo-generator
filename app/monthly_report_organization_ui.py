@@ -278,7 +278,8 @@ def _render_contact_summary_actions(spec, block, prefix, active_key):
     tables = _contact_summary_tables(spec, block)
     if not any(table.rows for table in tables):
         return
-    signature = _signature((tuple((table.columns, table.rows) for table in tables), block.references))
+    from app.monthly_report_widget_identity import widget_references
+    signature = _signature((tuple((table.columns, table.rows) for table in tables), widget_references(block)))
     scope = _rich_text_scope(prefix)
     st.session_state[prefix + "_organization_contact_binding"] = (scope, signature)
     for table_index, table in enumerate(tables):

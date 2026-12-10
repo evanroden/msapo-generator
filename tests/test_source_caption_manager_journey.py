@@ -9,6 +9,7 @@ from app.monthly_report_asset_review import pending_asset_indexes
 from test_monthly_report_source_manager_compact import resolved_app
 from test_monthly_report_upload_ui import button, current_draft
 from test_monthly_report_ui import ROOT, choose_report
+from source_manager_open_helper import open_manager
 
 
 def page(draft):
@@ -63,7 +64,7 @@ def test_one_include_updates_attached_caption_and_review_then_persists(monkeypat
     app = prepared_app(monkeypatch, tmp_path)
     before = current_draft(app)
     raw = sources.source_bytes(before.profile, before.sources[0])
-    button(app, "Manage source files").click().run()
+    open_manager(app)
     next(widget for widget in app.text_input if widget.label == "Page caption").set_value(caption)
     button(app, "Include page").click().run()
     assert not app.exception
@@ -71,11 +72,11 @@ def test_one_include_updates_attached_caption_and_review_then_persists(monkeypat
     assert page(current).asset_captions == (caption,), "The attached report page must agree after this one Include action."
     assert page(current).asset_hashes == page(before).asset_hashes
     assert not pending_asset_indexes(page(current), current.sources)
-    button(app, "Done with source files").click().run()
+    done_with_sources(app)
     fresh, saved = save_and_reload(monkeypatch, app, 1)
     assert dict(saved.draft.sources[0].captions)[1] == caption
     assert sources.source_bytes(saved.draft.profile, saved.draft.sources[0]) == raw
-    button(fresh, "Manage source files").click().run()
+    open_manager(fresh)
     assert next(widget for widget in fresh.text_input if widget.label == "Page caption").value == caption
     assert not any("different captions" in warning.value for warning in fresh.warning)
 
@@ -93,7 +94,7 @@ def test_independent_report_caption_has_explicit_choice_review_and_reload(monkey
     # It is not injected into the active report or presented as a native edit.
     library.save_snapshot(fixture, expected_revision=0, entered_editor="Synthetic previous author")
     app = reload_report(monkeypatch, fixture, "c" * 32)
-    button(app, "Manage source files").click().run()
+    open_manager(app)
     next(widget for widget in app.text_input if widget.label == "Page caption").set_value(corrected)
     button(app, "Include page").click().run()
     assert not app.exception
@@ -111,10 +112,10 @@ def test_independent_report_caption_has_explicit_choice_review_and_reload(monkey
     button(app, "Include page").click().run()
     assert not app.exception
     assert not pending_asset_indexes(page(current_draft(app)), current_draft(app).sources)
-    button(app, "Done with source files").click().run()
+    done_with_sources(app)
     fresh, saved = save_and_reload(monkeypatch, app, 2)
     assert page(saved.draft).asset_captions == (expected,)
-    button(fresh, "Manage source files").click().run()
+    open_manager(fresh)
     assert not any("different captions" in warning.value for warning in fresh.warning)
 
 
@@ -123,7 +124,7 @@ def test_exclude_attached_page_commits_delivered_caption_and_readd_after_reload(
     app = prepared_app(monkeypatch, tmp_path)
     before = current_draft(app)
     raw = sources.source_bytes(before.profile, before.sources[0])
-    button(app, "Manage source files").click().run()
+    open_manager(app)
     next(widget for widget in app.text_input if widget.label == "Page caption").set_value("Caption retained while excluded")
     button(app, "Exclude page").click().run()
     assert not app.exception
@@ -131,10 +132,10 @@ def test_exclude_attached_page_commits_delivered_caption_and_readd_after_reload(
     assert not page(current).asset_hashes, "Exclude page must remove exactly its attached occurrence."
     assert dict(current.sources[0].captions)[1] == "Caption retained while excluded"
     assert not current.sources[0].selected_pages
-    button(app, "Done with source files").click().run()
+    done_with_sources(app)
     fresh, saved = save_and_reload(monkeypatch, app, 1)
     assert sources.source_bytes(saved.draft.profile, saved.draft.sources[0]) == raw
-    button(fresh, "Manage source files").click().run()
+    open_manager(fresh)
     button(fresh, "Include page").click().run()
     button(fresh, "Add selected pages and tables to report").click().run()
     assert not fresh.exception
@@ -142,3 +143,13 @@ def test_exclude_attached_page_commits_delivered_caption_and_readd_after_reload(
     assert page(readded).asset_hashes == page(before).asset_hashes
     assert page(readded).asset_captions == ("Caption retained while excluded",)
     assert not pending_asset_indexes(page(readded), readded.sources)
+
+
+def done_with_sources(app):
+    """Close the source manager. It closes itself once every page is resolved
+    (no extra Done tap), so a missing Done is fine when Manage is offered."""
+    done = [w for w in app.button if w.label == "Done with source files"]
+    if done:
+        done[0].click().run()
+    else:
+        assert any(w.label == "Manage source files" for w in app.button), "source manager is neither open nor closed"

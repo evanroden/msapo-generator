@@ -1,5 +1,6 @@
 """Explicit source metadata corrections; original bytes and page decisions stay intact."""
 from dataclasses import replace
+import re
 from datetime import date
 
 KEEP_FACILITY = "__keep_source_facility__"
@@ -10,6 +11,48 @@ def source_date(value):
         return date.fromisoformat(value) if value else None
     except ValueError:
         return None
+
+
+_TITLE_MONTH = re.compile(
+    r"\b(January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"(?:\s+\d{1,2},?)?\s+(20\d{2})\b", re.IGNORECASE)
+
+
+def source_month(source):
+    """(year, month) of the source: its full date, else its recorded title-page month."""
+    when = source_date(source.service_date)
+    if when:
+        return when.year, when.month
+    value = getattr(source, "service_month", "")
+    try:
+        year, month = value.split("-")
+        return (int(year), int(month)) if 1 <= int(month) <= 12 else None
+    except ValueError:
+        return None
+
+
+def date_in_period(source, period):
+    """True/False when the date or month is known; None when nothing is established."""
+    when = source_date(source.service_date)
+    if when:
+        return period.start <= when <= period.end
+    if source.service_date:
+        return None  # an unreadable typed date still needs a person
+    month = source_month(source)
+    return None if month is None else month == (period.year, period.month)
+
+
+def title_page_month(source):
+    """(year, month) from the document's own title page or header, only when unambiguous.
+
+    A file carrying one month name and year in its first lines is that month's report.
+    Several different months there (a range, a comparison) establish nothing."""
+    import calendar
+    pages = getattr(source, "page_texts", ()) or ()
+    head = (pages[0] if pages else "")[:1500]
+    found = {(int(m[2]), [n.lower() for n in calendar.month_name].index(m[1].lower()))
+             for m in _TITLE_MONTH.finditer(head)}
+    return next(iter(found)) if len(found) == 1 else None
 
 
 def facility_choice(source, profile):
@@ -34,10 +77,10 @@ def detail_problems(source, profile, period, *, in_report=False, draft=None):
     if not in_report and (source.classification == "Reference only" or not source.selected_pages):
         return ()
     problems = []
-    when = source_date(source.service_date)
-    if when is None:
+    in_period = date_in_period(source, period)
+    if in_period is None:
         problems.append("date unreadable" if source.service_date else "date unknown")
-    elif not period.start <= when <= period.end:
+    elif not in_period:
         problems.append("date outside this report month")
     site = facility_choice(source, profile)
     if not site:
@@ -76,3 +119,131 @@ def correct_source_details(source, profile, chosen_date, chosen_facility, *, cho
     updated = replace(source, service_date=chosen_date.isoformat() if chosen_date else "",
                       facility=facility, scope_review="")
     return correct_scope(updated, profile, (chosen_facility,)) if chosen_facility in sites else updated
+
+
+def inherit_report_site(source, profile, blocks):
+    """A file that IS the report's own starting report belongs to the report's sites.
+
+    It is recognised only by its exact bytes: the report already holds content
+    cited to this file's SHA-256 (docx:<sha>:item). Any other file keeps its own
+    site decision. One report site is set directly; several are recorded as the
+    report's multi-site scope. Never overrides a site that is already set."""
+    if source.facility or source.scope_review or not source.sha256 or not profile.facilities:
+        return source
+    marker = "docx:" + source.sha256 + ":"
+    if not any(ref.startswith(marker) for block in blocks for ref in block.references):
+        return source
+    keys = tuple(site.key for site in profile.facilities)
+    from app.monthly_report_source_scope import MULTIPLE_FACILITIES
+    try:
+        return correct_source_details(
+            source, profile, source_date(source.service_date),
+            keys[0] if len(keys) == 1 else MULTIPLE_FACILITIES,
+            chosen_facilities=keys if len(keys) > 1 else ())
+    except ValueError:
+        return source
+
+
+def _words(value):
+    import re
+    return " ".join(re.findall(r"[a-z0-9]+", (value or "").casefold()))
+
+
+def suggest_sites(source, facilities):
+    """Sites a source's file name or text names, as a pre-ticked suggestion.
+
+    Matches whole saved names, keys and aliases ignoring case and punctuation,
+    plus the initials of a multi-word site name (USH for Unity Specialty
+    Hospital): in the file name in any case, in the text only in capitals.
+    A suggestion is never saved; the person still confirms it.
+    """
+    import re
+    known = {_words(n) for f in facilities for n in (f.title, f.key, *f.aliases)} - {""}
+    labeled = re.finditer(r"(?im)^[ \t]*(?:site|facility|location|property|campus|hospital)[ \t]*[:=][ \t]*([^\r\n]{1,160})",
+                          "\n".join(source.page_texts))
+    # A labeled site this report does not have means conflicting evidence:
+    # suggest nothing and keep the site decision required.
+    if any(_words(match[1]) not in known for match in labeled):
+        return ()
+    name_words = " " + _words(source.filename.rsplit(".", 1)[0]) + " "
+    text = "\n".join(source.page_texts)[:30_000]
+    text_words = " " + _words(text) + " "
+    hits = []
+    for site in facilities:
+        terms = {_words(n) for n in (site.title, site.key, *site.aliases)} - {""}
+        found = [t for t in terms if " " + t + " " in name_words or " " + t + " " in text_words]
+        words = [w for w in re.findall(r"[A-Za-z0-9]+", site.title) if w[0].isalpha()]
+        initials = "".join(w[0] for w in words).upper() if len(words) >= 3 else ""
+        if initials and (" " + initials.casefold() + " " in name_words
+                         or re.search(r"(?<![A-Za-z0-9])" + initials + r"(?![A-Za-z0-9])", text)):
+            found.append(initials.casefold())
+        hits.extend((site, t) for t in found)
+    # A short alias inside another matched site's longer name does not count.
+    return tuple({site.key: site for site, term in hits
+                  if not any(other.key != site.key and term != longer
+                             and " " + term + " " in " " + longer + " "
+                             for other, longer in hits)}.values())
+
+
+_MONTH_NAMES = {name: number for number, name in enumerate(
+    ("january", "february", "march", "april", "may", "june", "july", "august",
+     "september", "october", "november", "december"), 1)}
+
+
+def body_dates(text, period):
+    """Dates a source's own text writes, as real dates.
+
+    Full dates (2026-11-30, 11/30/2026, 11/30/26, "November 30, 2026") count as
+    written. A date with no year (11/30, "Nov 30") takes the report's year.
+    Numbers that are not clearly dates (1/2 inside a longer figure) are skipped.
+    """
+    import re
+    found = set()
+
+    def add(year, month, day):
+        try:
+            found.add(date(year, month, day))
+        except ValueError:
+            pass
+    text = text[:30_000]
+    for y, m, d in re.findall(r"(?<![\d/.-])(\d{4})-(\d{1,2})-(\d{1,2})(?![\d/-])", text):
+        add(int(y), int(m), int(d))
+    for m, d, y in re.findall(r"(?<![\d/.-])(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})(?![\d/])", text):
+        add(int(y) + (2000 if len(y) == 2 else 0), int(m), int(d))
+    for m, d in re.findall(r"(?<![\d/.,$-])(\d{1,2})/(\d{1,2})(?!\d|/|%|[.,]\d|\s*(?:of|per)\b)", text):
+        add(period.year, int(m), int(d))
+    names = "|".join(sorted(_MONTH_NAMES, key=len, reverse=True))
+    short = {name[:3]: number for name, number in _MONTH_NAMES.items()}
+    for word, d, y in re.findall(rf"(?i)\b({names}|{'|'.join(short)})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?\b", text):
+        month = _MONTH_NAMES.get(word.casefold()) or short.get(word.casefold()[:3])
+        if month:
+            add(int(y) if y else period.year, month, int(d))
+    return found
+
+
+def establish_from_body(source, profile, period):
+    """Fill a blank source date and site from the source's own text.
+
+    Only blanks are filled, only from unambiguous evidence, and nothing the
+    person already chose is replaced:
+    - site: exactly one report site named by the file name or text (the same
+      alias matching the site suggestion uses);
+    - date: the dates written in the text that fall inside the report month;
+      one such date is used, several give the latest (all are in the month,
+      which is all this field decides). Dates outside the month never fill it.
+    Returns the same object when nothing is established.
+    """
+    when = source_date(source.service_date)
+    current_site = facility_choice(source, profile)
+    new_date = when
+    if when is None and not source.service_date:
+        in_month = sorted(d for d in body_dates("\n".join(source.page_texts), period)
+                          if period.start <= d <= period.end)
+        new_date = in_month[-1] if in_month else None
+    site_key = current_site
+    if not current_site:
+        suggested = suggest_sites(source, profile.facilities)
+        site_key = suggested[0].key if len(suggested) == 1 else ""
+    if new_date == when and site_key == current_site:
+        return source
+    return correct_source_details(source, profile, new_date, site_key)

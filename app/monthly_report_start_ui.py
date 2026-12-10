@@ -340,7 +340,8 @@ def starting_choice(profile, profiles, period, prepared, field, *,
         st.caption("Reuses the section layout, table headings and saved contract logos. You’ll supply this site's org chart, contacts, photos and current work.")
     else:
         st.caption("The available ENFRA and client logos are filled in. Check your org chart, contacts and site information; the tool remembers the design for next time.")
-    st.caption("All report sections are included. Add the information available now and continue unfinished sections later.")
+    st.caption("All report sections are included. Add the information available now and continue unfinished sections later. "
+               "Next step: enter your name, then press Start this report.")
     actor = st.text_input("Your name", key=field("report_start_actor_" + profile.key, prepared))
     pending_key = "report_start_pending_" + profile.key
     if st.button("Start this report", key="report_start_save_" + profile.key,

@@ -12,6 +12,7 @@ from app.monthly_report_source_details import correct_source_details
 from app.monthly_report_source_scope import CONTRACT_ARTWORK, included_scope_valid
 from test_monthly_report_ui import ROOT, choose_report, monthly
 from test_monthly_report_upload_ui import current_draft
+from source_manager_open_helper import open_manager
 
 
 def saved_source(monkeypatch, tmp_path, *, artwork=False, unavailable=False, operational=False):
@@ -60,7 +61,7 @@ def test_existing_contract_artwork_can_correct_date_in_generic_manager(monkeypat
     original, source, raw, token = saved_source(monkeypatch, tmp_path, artwork=True)
     assert included_scope_valid(original, source)
     app = reopen(original.profile)
-    next(b for b in app.button if b.label == "Manage source files").click().run()
+    open_manager(app)
     assert sum(w.label == "Source date" for w in app.date_input) == 1
     next(w for w in app.date_input if w.label == "Source date").set_value(date(2026, 9, 18))
     next(b for b in app.button if b.label == "Use these source details").click().run()
@@ -76,7 +77,7 @@ def test_existing_contract_artwork_can_correct_date_in_generic_manager(monkeypat
 def test_missing_original_metadata_correction_survives_retention_and_reload(monkeypatch, tmp_path):
     original, source, raw, token = saved_source(monkeypatch, tmp_path, unavailable=True)
     app = reopen(original.profile)
-    next(b for b in app.button if b.label == "Manage source files").click().run()
+    open_manager(app)
     next(w for w in app.date_input if w.label == "Source date").set_value(date(2026, 9, 18))
     next(w for w in app.selectbox if w.label == "Source facility").set_value(original.profile.facilities[0].key)
     next(b for b in app.button if b.label == "Use these source details").click().run()
@@ -103,7 +104,7 @@ def test_shared_artwork_choice_cannot_approve_a_source_also_used_for_activity(mo
     original, source, raw, _ = saved_source(monkeypatch, tmp_path, artwork=True, operational=True)
     assert not included_scope_valid(original, source)
     app = reopen(original.profile)
-    next(b for b in app.button if b.label == "Manage source files").click().run()
+    open_manager(app)
     next(w for w in app.date_input if w.label == "Source date").set_value(date(2026, 9, 18))
     next(b for b in app.button if b.label == "Use these source details").click().run()
     assert not app.exception

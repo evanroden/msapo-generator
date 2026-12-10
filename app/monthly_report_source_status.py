@@ -177,8 +177,8 @@ def source_manager_status(draft, contents, *, unavailable=(), pending=False):
                 # preflight's existing applicability so reference-only and
                 # explicitly unselected historical sources stay available.
                 if not reading.period_bound and selected and source.classification != "Reference only":
-                    when = source_date(source.service_date)
-                    if when is None or not draft.period.start <= when <= draft.period.end:
+                    from app.monthly_report_source_details import date_in_period
+                    if not date_in_period(source, draft.period):
                         return result("Check the source reporting date.")
                 # Plain native text is described as included, not reviewed.
                 return result(resolved=reading.accepted, needs_correction=False)
@@ -190,8 +190,8 @@ def source_manager_status(draft, contents, *, unavailable=(), pending=False):
         if (len(numbers) != len(set(numbers))
                 or any(type(number) is not int or not 1 <= number <= len(source.page_texts) for number in numbers)):
             return result("Resolve the original-page identities.")
-        when = source_date(source.service_date)
-        if when is None or not draft.period.start <= when <= draft.period.end:
+        from app.monthly_report_source_details import date_in_period
+        if not date_in_period(source, draft.period):
             return result("Check the source reporting date.")
         if (facility_choice(source, draft.profile) in ("", KEEP_FACILITY)
                 or source.scope_review and (reviewed_scope(source, draft.profile) is None

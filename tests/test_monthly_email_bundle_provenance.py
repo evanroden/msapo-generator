@@ -158,7 +158,7 @@ def test_legacy_fingerprint_excludes_absent_attachment_fields(profile):
     # absent/empty must be excluded, including the #1245 include overrides.
     for name in ("scope_review", "pdf_text_blocks", "financial_source_review",
                  "financial_page_reviews", "attachment_parent_sha256", "attachment_index",
-                 "client_page_include_overrides"):
+                 "client_page_include_overrides", "service_month"):
         if not record.get(name):
             record.pop(name, None)
     expected = sha256(json.dumps(record, sort_keys=True, ensure_ascii=False).encode()).hexdigest()

@@ -25,16 +25,11 @@ def test_streamlit_still_fades_stale_elements_the_way_the_override_expects():
     assert '"data-stale":' in text
 
 
-def test_monthly_editor_stays_solid_through_ordinary_reruns():
+def test_monthly_editor_stays_solid_through_every_rerun():
     container = _rule(STALE)
     assert container["opacity"] == "1"
-    delay = float(re.search(r"ease-in([\d.]+)s", container["transition"]).group(1))
-    assert delay >= 3, "Only a long-running update may dim the editor"
-
-
-def test_long_updates_dim_each_field_once_and_lightly():
-    leaf = _rule(STALE + ':not(:has([data-testid="stElementContainer"]))')
-    assert 0.6 <= float(leaf["opacity"]) < 1
+    assert container["transition"] == "none"
+    assert "opacity:.75" not in CSS.replace(" ", "")
     assert _rule('.st-key-epc_workspace_monthly [data-testid="stExpander"] summary')["opacity"] == "1"
 
 

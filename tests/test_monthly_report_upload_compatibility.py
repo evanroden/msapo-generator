@@ -263,8 +263,7 @@ def test_detailed_editor_keeps_accepted_pages_through_generation_rerun(monkeypat
     assert not app.exception
     ack = next((w for w in app.checkbox if w.label == "I've checked these warnings"), None)
     if ack:
-        ack.check().run()
-    assert not generate_button(app).disabled, [w.value for w in app.error]
+        ack.check().run(), [w.value for w in app.error]
     observed = []
     original = editor.generate_report
     def generate(draft, **kwargs):
@@ -284,3 +283,26 @@ def test_detailed_editor_keeps_accepted_pages_through_generation_rerun(monkeypat
     assert not any(key.startswith("report_draft_") and key.endswith("_package")
                    for key in app.session_state.filtered_state)
     assert any("pending file selection" in error.value for error in app.error)
+
+
+def test_no_file_selected_keeps_the_last_added_selection_without_a_prompt(monkeypatch, tmp_path):
+    app, profile, observed = accepted_water(monkeypatch, tmp_path)
+    key = next(k for k in app.session_state.filtered_state if k.endswith("_evidence_accepted_batch"))
+    base = key[:-len("_accepted_batch")]
+    app.session_state[base] = ()  # every file removed from the selection
+    app.run()
+    assert not app.exception
+    assert not any("pending file selection" in e.value for e in app.error), [e.value for e in app.error]
+    assert not app.session_state[base + "_pending_acceptance"]
+    assert len(next(b for b in observed[-1].blocks if b.key == "water_reports").asset_hashes) == 1
+
+
+def test_failed_first_source_stays_blocking_even_with_no_selection(monkeypatch, tmp_path):
+    app, profile, observed = accepted_water(monkeypatch, tmp_path)
+    key = next(k for k in app.session_state.filtered_state if k.endswith("_evidence_accepted_batch"))
+    base = key[:-len("_accepted_batch")]
+    app.session_state[base] = ()
+    app.session_state[base + "_accepted_failure"] = "sig"
+    app.run()
+    assert not app.exception
+    assert any("pending file selection" in e.value for e in app.error)

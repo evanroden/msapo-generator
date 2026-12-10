@@ -2,7 +2,6 @@
 from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
-from uuid import uuid4
 
 import streamlit as st
 
@@ -67,18 +66,34 @@ def _retire_replaced_save(prefix, token, draft, request):
         st.session_state.pop(key, None)
 
 
-def _use_newer(prefix, newer):
+def _use_newer(prefix, newer, preserve_recovery=False):
     # A deliberate whole-copy choice replaces this report's widgets together.
     # Keeping old widget deltas would immediately overwrite the chosen copy.
     # Retire the CURRENT finished-PDF owner before removing the old report's
     # epoch. The new browser copy may have the same site/month but new bytes;
     # otherwise an old preview fragment remains authorized after replacement.
-    if st.session_state.get(prefix + "_rich_text_epoch"):
+    if prefix + "_rich_text_epoch" in st.session_state:
         from app.monthly_report_guided import _rich_text_scope
         from app.monthly_report_output_ui import discard_current_session_pdf_preview
         discard_current_session_pdf_preview(prefix, _rich_text_scope(prefix))
     from app.monthly_report_review_preview_ui import discard_review_preview
     discard_review_preview(prefix)
+    # Parked interrupted edits are not widget deltas: they are operator
+    # input awaiting an explicit choice, and a merge adoption must not
+    # silently retire them (Codex P1 on #1424). A deliberate whole-copy
+    # choice still discards them with the rest of this page's edits.
+    preserved = {}
+    if preserve_recovery:
+        for key, value in list(st.session_state.items()):
+            if key.startswith(prefix) and key.endswith("_explicitly_edited_recovery") \
+                    and isinstance(value, dict) and isinstance(value.get("text"), str):
+                preserved[key] = value
+    # Merge adoptions keep the widget incarnation so preserved receipts
+    # stay bound to their editors; a deliberate whole-copy replacement
+    # rotates it below so the discarded draft's native widget keys retire
+    # with it and delayed events from its browser tree cannot stamp stale
+    # wording with the adopted baseline.
+    incarnation = st.session_state.get(prefix + "_widget_incarnation", "")
     for key in list(st.session_state):
         if key.startswith(prefix):
             del st.session_state[key]
@@ -87,7 +102,20 @@ def _use_newer(prefix, newer):
         if not key.startswith(prefix)
     }
     st.session_state[prefix + "_draft"] = newer.draft
-    st.session_state[prefix + "_rich_text_epoch"] = uuid4().hex
+    # Adopt the chosen copy's editor epoch verbatim so widget identities
+    # stay the journal's: rotating here would make the next journal save
+    # differ only by epoch and write a spurious revision for a pure
+    # adoption. An empty epoch is the identity of a journal predating
+    # recorded epochs; every session addressing it adopts the same empty
+    # identity, so identities stay stable without minting one. The
+    # explicit choice retires this page's edits, so suppress parking of
+    # any stale delivered input on the redraw that follows.
+    st.session_state[prefix + "_rich_text_epoch"] = active_work._editor_epoch(
+        getattr(newer, "editor_epoch", ""))
+    from uuid import uuid4
+    st.session_state[prefix + "_widget_incarnation"] = (
+        incarnation if preserve_recovery else uuid4().hex)
+    st.session_state[prefix + "_discard_input_suppress"] = True
     st.session_state[prefix + "_assets"] = dict(newer.assets)
     st.session_state[prefix + "_revision"] = newer.base_snapshot_revision
     st.session_state[prefix + "_active_sequence"] = newer.revision
@@ -98,6 +126,27 @@ def _use_newer(prefix, newer):
     st.session_state[prefix + "_active_base_revision"] = newer.revision
     st.session_state[prefix + "_active_base_generation"] = newer.generation
     st.session_state[prefix + "_directory_defaults_attempted"] = True
+    if preserved:
+        # Reconcile each parked edit against the adopted draft: rebind it
+        # to the adopted editor identity and baseline so the recovery
+        # choice renders beside its editor; drop it only when the adopted
+        # wording already equals the parked text (nothing left to choose).
+        from app.monthly_report_guided import (
+            _edited_rich_text, _rich_text_editor_key, _rich_text_scope)
+        scope = _rich_text_scope(prefix)
+        by_editor = {_rich_text_editor_key(prefix, block): block
+                     for block in newer.draft.blocks}
+        for key, receipt in preserved.items():
+            editor_key = key[:-len("_explicitly_edited_recovery")]
+            block = by_editor.get(editor_key)
+            if block is None or receipt["text"] == block.text:
+                continue
+            st.session_state[key] = {
+                **receipt,
+                "baseline": block.fingerprint,
+                "result": _edited_rich_text(block, receipt["text"]).fingerprint,
+                "scope": scope,
+            }
 
 
 def _active_identity(copy):
@@ -165,7 +214,8 @@ def render_older_draft_conflict(active, snapshot, token, prefix):
             chosen = refresh_profile_identity(chosen, current_profile)
             kept = active_work.save(token, chosen, expected_revision=active.revision,
                 expected_generation=active.generation, base_snapshot_revision=snapshot.revision if snapshot else 0,
-                assets=chosen_assets)
+                assets=chosen_assets,
+                editor_epoch=active_work._editor_epoch(st.session_state.get(prefix + "_rich_text_epoch", "")))
     except active_work.ActiveWorkConflict:
         st.error("A version changed again. Nothing was replaced; review the latest differences before choosing.")
         return None
@@ -174,6 +224,7 @@ def render_older_draft_conflict(active, snapshot, token, prefix):
         return None
     st.session_state.pop(open_key, None)
     st.session_state.pop(identity_key, None)
+    st.session_state[prefix + "_own_save_revision"] = kept.revision
     st.session_state[prefix + "_recovery_choice_notice"] = (
         "Your unfinished draft is saved in this browser. The completed report is unchanged."
         if keep_draft else f"Opened saved report version {snapshot.revision}. Your browser copy now matches that version.")
@@ -240,7 +291,8 @@ def render_browser_conflict(draft, token, prefix, assets, base_revision):
                 chosen = refresh_profile_identity(draft, current_profile)
                 kept = active_work.save(token, chosen,
                     expected_revision=newer.revision if newer else 0,
-                    expected_generation=generation, base_snapshot_revision=base_revision, assets=assets)
+                    expected_generation=generation, base_snapshot_revision=base_revision, assets=assets,
+                    editor_epoch=active_work._editor_epoch(st.session_state.get(prefix + "_rich_text_epoch", "")))
         except active_work.ActiveWorkConflict:
             st.error("The recovery copy changed again. Nothing was replaced; compare the latest copies before choosing.")
         except (library.LibraryError, OSError):
@@ -249,6 +301,7 @@ def render_browser_conflict(draft, token, prefix, assets, base_revision):
             st.session_state[prefix + "_active_sequence"] = kept.revision
             st.session_state[prefix + "_active_generation"] = kept.generation
             st.session_state[prefix + "_active_updated_at"] = kept.updated_at
+            st.session_state[prefix + "_own_save_revision"] = kept.revision
             st.session_state[prefix + "_draft"] = kept.draft
             _retire_replaced_save(prefix, token, draft, pending_save)
             st.session_state.pop(open_key, None)
@@ -264,7 +317,8 @@ def render_browser_conflict(draft, token, prefix, assets, base_revision):
                 if chosen != current.draft:
                     kept = active_work.save(token, chosen,
                         expected_revision=current.revision, expected_generation=current.generation,
-                        base_snapshot_revision=current.base_snapshot_revision, assets=dict(current.assets))
+                        base_snapshot_revision=current.base_snapshot_revision, assets=dict(current.assets),
+                        editor_epoch=current.editor_epoch)
                     current = replace(kept, assets=current.assets)
         except active_work.ActiveWorkConflict:
             st.error("The recovery copy changed again. This page is unchanged; compare the latest copies before choosing.")
