@@ -1793,7 +1793,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     # Always use the same container/label. Remembering this report after its
     # first acknowledged edit must not move existing native editors.
     st.markdown('<span id="report-profile-details"></span>', unsafe_allow_html=True)
-    site_box = st.expander("Change report sites", expanded=initial_sites_open)
+    site_box = st.expander("Change report sites", expanded=initial_sites_open,
+        key="report_sites_box_" + _signature(contract))
     with site_box:
         candidate, existing = select_sites(contract, profiles, remembered, field, completed_setup,
             render_details_action=lambda candidate, existing: _render_report_details_action(
@@ -2892,3 +2893,4 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     step_spine.markdown(_monthly_step_markup(st.session_state[draft_key], prefix),
                         unsafe_allow_html=True)
     _refresh_period_editors_after_commit(prefix)
+
