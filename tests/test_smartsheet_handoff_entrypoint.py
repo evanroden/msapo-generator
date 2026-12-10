@@ -119,7 +119,12 @@ def test_quote_source_and_retry_flow_fail_closed_without_stale_analysis():
     assert "analysis_error_signature" in source
     assert "Try analyzing this quote again" in source
     assert "st.tabs(" not in source
-    assert "st.stop()" not in source
+    workflow = _functions(ast.parse(source))["_render_purchase_workflow"]
+    workflow_source = ast.get_source_segment(source, workflow)
+    assert workflow_source is not None
+    # Retry and validation should not terminate this editor. The earlier
+    # account gate must still stop rendering if identity cannot be verified.
+    assert "st.stop()" not in workflow_source
 
 
 def test_inline_handoff_shows_two_downloads_link_and_only_hidden_copy_fallback():
