@@ -6,6 +6,7 @@ from app.monthly_report_model import ReportPeriod, default_sections
 from app.monthly_report_section_help import editor_section_title
 from test_monthly_report_ui import monthly, choose_report, ROOT
 from streamlit.testing.v1 import AppTest
+from source_manager_open_helper import open_manager
 
 
 def test_activity_writing_precedes_sources_and_keeps_one_native_editor(monkeypatch, tmp_path):
@@ -16,7 +17,7 @@ def test_activity_writing_precedes_sources_and_keeps_one_native_editor(monkeypat
     editor = next(item for item in app.text_area if item.label == "Activity summary")
     text = "Direct writing remains first when source management opens."
     editor.set_value(text).run()
-    next(item for item in app.button if item.label == "Manage source files").click().run()
+    open_manager(app)
     assert not app.exception
     editors = [item for item in app.text_area if item.label == "Activity summary"]
     assert len(editors) == 1 and editors[0].id == native_id and editors[0].value == text

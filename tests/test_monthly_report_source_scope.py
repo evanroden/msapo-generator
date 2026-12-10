@@ -23,6 +23,7 @@ from app.monthly_report_source_scope import (
     correct_scope, included_scope_valid, reviewed_scope,
 )
 from app.monthly_report_sources import ingest, source_bytes, source_reference
+from source_manager_open_helper import open_manager
 
 PERIOD = ReportPeriod(2026, 9)
 
@@ -115,6 +116,7 @@ def test_absent_scope_record_preserves_legacy_source_and_report_fingerprints(sam
         return sha256(json.dumps(record, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     source_record = asdict(draft.sources[0]); source_record.pop("scope_review")
     source_record.pop("pdf_text_blocks")  # Absent in the historical schema too.
+    assert source_record.pop("service_month") == ""
     source_record.pop("financial_source_review")
     source_record.pop("financial_page_reviews")
     assert source_record.pop("attachment_parent_sha256") == ""
@@ -136,6 +138,7 @@ def test_absent_scope_record_preserves_legacy_source_and_report_fingerprints(sam
     for source in draft_record["sources"]:
         source.pop("scope_review")
         source.pop("pdf_text_blocks")
+        assert source.pop("service_month") == ""
         source.pop("financial_source_review")
         source.pop("financial_page_reviews")
         assert source.pop("attachment_parent_sha256") == ""
@@ -415,7 +418,7 @@ def test_isolated_replay_scope_correction_has_exact_durable_report_ack(monkeypat
     assert site_blockers(saved.draft)
     original = next(source for source in saved.draft.sources if source.filename == "synthetic-activity.txt")
     # A30 mounts a source's detail form only once the source is visited.
-    next(button for button in app.button if button.label == "Manage source files").click().run()
+    open_manager(app)
     files = next(widget for widget in app.selectbox if widget.label == "File to review")
     if files.value != original.id:
         files.set_value(original.id).run()

@@ -197,7 +197,7 @@ def _acknowledge_managed_page_edit(before, after, editor_prefix):
 
 
 def render_source_details(source, profile, prefix, field, *, applied_caption="Corrected details applied to this draft.",
-                          compact_problems=(), artwork_keys=(), manager_owner=False, source_preview=None):
+                          compact_problems=(), artwork_keys=(), manager_owner=False, source_preview=None, period=None):
     """One explicit date/site correction form for native text and image sources.
 
     Pending form values are separate from canonical evidence. Opening the form
@@ -209,6 +209,10 @@ def render_source_details(source, profile, prefix, field, *, applied_caption="Co
     from app.monthly_report_source_scope import (
         CONTRACT_ARTWORK, MULTIPLE_FACILITIES, reviewed_scope, source_review,
     )
+    if period is not None:
+        # Blank date/site the file's own text settles are filled quietly.
+        from app.monthly_report_source_details import establish_from_body
+        source = establish_from_body(source, profile, period)
     p = prefix + "_source_details"
     # A restored source can be reviewed both by its section and by the saved-
     # source panel. One canonical form per source prevents duplicate widget keys
@@ -606,7 +610,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     artwork_keys = (artwork_scope_keys(scope_draft, source.id)
                     if scope_draft is not None and scope_draft.profile == profile
                     and scope_draft.period == period else ())
-    source = render_source_details(source, profile, p, field, artwork_keys=artwork_keys,
+    source = render_source_details(source, profile, p, field, period=period, artwork_keys=artwork_keys,
         applied_caption=("Corrected details are kept in this file selection. Add the selection below to update the report."
                          if retain_accepted else "Corrected details applied to this draft."))
     pending = st.session_state.pop(p + "_page_action", None)
@@ -1254,7 +1258,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
     from app.monthly_report_source_details import detail_problems
     problems = detail_problems(source, profile, period) if compact else ()
     if not compact or problems:
-        source = render_source_details(source, profile, p, field, compact_problems=problems)
+        source = render_source_details(source, profile, p, field, compact_problems=problems, period=period)
     # A submitted correction can invalidate page review in this same event.
     compact = compact and source == canonical_source
     content = replace(content, source=source)
@@ -2283,7 +2287,7 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
         for content in contents:
             if content.source.id in owned:
                 source = render_source_details(
-                    content.source, profile, local_key + "_" + content.source.id, field)
+                    content.source, profile, local_key + "_" + content.source.id, field, period=period)
                 content = replace(content, source=source)
             updated.append(content)
         contents = tuple(updated)

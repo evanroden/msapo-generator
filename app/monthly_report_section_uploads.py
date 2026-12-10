@@ -117,10 +117,10 @@ def automatic_water_upload(profile, period, content, blocks):
             "The file type is not confirmed as Water treatment; use page review to select its destination.",))
     if blocks.get("water_reports") is not None and blocks["water_reports"].source == "Omit":
         return AutomaticWaterUpload(content, (), ("Water treatment is left out of this report; its retained pages were not changed.",))
-    when = source_date(source.service_date)
+    from app.monthly_report_source_details import source_month
     site = facility_choice(source, profile)
     allowed_sites = {facility.key for facility in profile.facilities}
-    if (when is None or (when.year, when.month) != (period.year, period.month)
+    if (source_month(source) != (period.year, period.month)
             or site not in allowed_sites
             or source.scope_review and reviewed_scope(source, profile) is None):
         return AutomaticWaterUpload(content, (), (
