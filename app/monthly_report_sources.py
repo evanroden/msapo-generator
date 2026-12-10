@@ -401,10 +401,22 @@ def suggest_facts(source: ReportSource, profile: ReportProfile) -> ReportSource:
         return "\n".join(line.strip() for line in text.splitlines() if re.search(term, line, re.I))[:6000]
     actions = "\n".join(line for line, _ in native_action_lines(source, passage_pages=passage_pages))
     actions = "" if labeled_pages and len(actions) > 6000 else actions[:6000]
-    from app.monthly_report_source_details import title_page_month
-    title_month = None if service_date else title_page_month(source)
+    from app.monthly_report_source_details import consistent_month, labeled_service_dates, title_page_month
+    labeled_service, labeled_values, labels_clean = labeled_service_dates(metadata_text)
+    if labeled_service:
+        # An ambiguous service label cannot be replaced by a generic timestamp
+        # or a title month. Several labeled rows that agree on one month still
+        # establish that month; each row keeps its own date.
+        if not service_date:  # the strict labeled reader above already accepted any day-first form
+            service_date = next(iter(labeled_values)).isoformat() if labels_clean and len(labeled_values) == 1 else ""
+        label_month = consistent_month(labeled_values) if labels_clean else None
+        title_month = None
+    else:
+        label_month = None
+        title_month = None if service_date or 1 in uncertain_pdf_pages else title_page_month(source)
+    evidence_month = title_month or label_month
     return replace(source, notices=notices, classification=classification, confidence="medium" if len(hits) == 1 else "low",
-                   service_month=f"{title_month[0]:04d}-{title_month[1]:02d}" if title_month else "",
+                   service_month=f"{evidence_month[0]:04d}-{evidence_month[1]:02d}" if evidence_month else "",
                    vendor=labeled("vendor|contractor|service company"), facility=facility,
                    service_date=service_date, work_order=labeled("job(?: number)?|wo(?: number)?|work order"),
                    tags=tuple(v.strip() for v in re.split(r"[,;]", labeled("equipment tags?|asset tags?")) if v.strip()),
