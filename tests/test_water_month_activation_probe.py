@@ -11,12 +11,17 @@ import pytest
 SOURCE = Path(__file__).parents[1] / "scripts/qa_water_fresh_page_journey.py"
 
 
-def select_function(monkeypatch, calls):
+def select_function(monkeypatch, calls, *, fail_to_open=False):
     tree = ast.parse(SOURCE.read_text())
     node = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "select")
     sync = ModuleType("playwright.sync_api")
 
     class Expect:
+        def to_have_attribute(self, name, value, *, timeout):
+            calls.append(("expect attribute", name, value, timeout))
+            if fail_to_open:
+                raise AssertionError("First click did not open")
+
         def to_have_value(self, value):
             calls.append(("expect value", value))
 
@@ -42,6 +47,10 @@ class Page:
                 assert role == "combobox" and "new MutationObserver" in script
                 page.calls.append(("install passive probe", name))
                 return {"id": "original", "connected": True, "expanded": "false"}
+
+            def fill(self, value):
+                assert role == "combobox"
+                page.calls.append(("type filter", value))
 
             def click(self):
                 page.calls.append(("click", role, name))
@@ -90,6 +99,29 @@ def test_other_select_controls_keep_the_existing_action_sequence_without_probe(m
     assert calls == [("locate", "combobox", "Reporting year"), ("click", "combobox", "Reporting year"),
                      ("locate", "option", "2026"), ("click", "option", "2026"), ("expect value", "2026")]
     assert record == {}
+
+
+def test_virtualized_month_filter_requires_first_pointer_open_before_typing(monkeypatch):
+    calls, record = [], {}
+    select_function(monkeypatch, calls)(Page(calls), "Reporting month", "October 2026",
+                                       record=record, filter_option=True)
+    assert calls == [
+        ("locate", "combobox", "Reporting month"), ("install passive probe", "Reporting month"),
+        ("click", "combobox", "Reporting month"), ("read passive probe",),
+        ("expect attribute", "aria-expanded", "true", 5000), ("type filter", "October 2026"),
+        ("locate", "option", "October 2026"), ("click", "option", "October 2026"),
+        ("expect value", "October 2026"), ("finish passive probe",),
+    ]
+
+
+def test_virtualized_month_filter_does_not_hide_a_pointer_activation_failure(monkeypatch):
+    calls, record = [], {}
+    select = select_function(monkeypatch, calls, fail_to_open=True)
+    with pytest.raises(AssertionError, match="First click did not open"):
+        select(Page(calls), "Reporting month", "October 2026", record=record, filter_option=True)
+    assert not any(call[0] == "type filter" or call[1:2] == ("option",) for call in calls)
+    assert calls.count(("click", "combobox", "Reporting month")) == 1
+    assert calls[-1] == ("finish passive probe",)
 
 
 def test_actual_passive_javascript_retains_batched_open_close_and_bounds_without_native_writes():
