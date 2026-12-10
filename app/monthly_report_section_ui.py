@@ -1535,15 +1535,25 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
     if state is None and source_view is None and cover_review is not None:
         from app.monthly_report_start_import import unresolved_cover_artwork
         from app.monthly_report_template_fallback import verified_master_template
-        if (any(item.kind == "unsupported" for item in cover_review.items)
-                or unresolved_cover_artwork(cover_review.items)):
+        cover_needs_template = (any(item.kind == "unsupported" for item in cover_review.items)
+                                or unresolved_cover_artwork(cover_review.items))
+        has_source_attachments = any(item.kind == "source_attachment" for item in inspection.items)
+        if cover_needs_template or has_source_attachments:
+            if has_source_attachments:
+                st.caption("The original report stays available as a reference. Use the verified ENFRA "
+                           "template to create Word and PDF without carrying over the embedded objects.")
             try:
                 available_template = verified_master_template(candidate, template_choice.get("template", ""))
                 if template_choice:
                     fallback_template = available_template
             except (ValueError, OSError) as exc:
-                available_template, fallback_error = "", str(exc)
-                st.error(fallback_error)
+                available_template = ""
+                if cover_needs_template or template_choice:
+                    fallback_error = str(exc)
+                    st.error(fallback_error)
+                elif has_source_attachments:
+                    st.caption("No verified ENFRA template is available yet. You can still save the "
+                               "source files and review, but this upload’s design cannot be used to create the report.")
             if available_template:
                 st.caption("Use the ENFRA template for the whole report, not just its cover. "
                            "The uploaded report’s original formatting will not be reproduced. "
