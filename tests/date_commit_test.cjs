@@ -50,6 +50,15 @@ function setup(opts = {}) {
   c.fire('input', {target: c.input});
   await Promise.resolve();
   assert.deepEqual(c.calls, [], 'no open calendar keeps focus');
+  c = setup(); globalThis.ENFRADateCommit.install(c.doc);
+  const mk = (button) => { const cell = {tagName: 'DIV', closest: s => s.includes('gridcell') ? cell : s.includes('baseweb="calendar"') ? cell : null}; return {target: cell, button, prevented: false, preventDefault() { this.prevented = true; }}; };
+  let ev = mk(0); c.fire('mousedown', ev);
+  assert.equal(ev.prevented, true, 'mouse day pick never moves focus off the date input');
+  ev = mk(2); c.fire('mousedown', ev);
+  assert.equal(ev.prevented, false, 'non-primary buttons are untouched');
+  c = setup(); globalThis.ENFRADateCommit.install(c.doc); c.doc.activeElement = null;
+  ev = mk(0); c.fire('mousedown', ev);
+  assert.equal(ev.prevented, false, 'no focused date input leaves mousedown alone');
   const d = setup(); const off = globalThis.ENFRADateCommit.install(d.doc); off();
   d.fire('pointerdown', {target: d.button});
   assert.deepEqual(d.calls, [], 'dispose removes the listeners');
