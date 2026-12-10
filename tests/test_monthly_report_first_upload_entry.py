@@ -215,6 +215,46 @@ def test_select_sites_suggests_entry_sites_but_remembered_profile_wins_as_seed()
     assert all(box.value is True for box in site_boxes)
     assert remembered_app.session_state["candidate_sites"] == ("north", "south")
 
+def test_same_screen_offers_copilot_prompt_before_a_saved_report(monkeypatch, tmp_path):
+    from app import monthly_report_ai as ai, monthly_report_library as library
+    from app import monthly_report_start_ui as start
+    from app.monthly_report_model import ReportPeriod, ReportProfile
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    east = Facility("east", "Synthetic East")
+    west = Facility("west", "Synthetic West")
+    profile = ReportProfile("Synthetic Contract", "east", east.title, (east,))
+
+    def no_reader(*args, **kwargs):
+        raise AssertionError("Displaying the clipboard tool must not contact any reader.")
+
+    def sites(contract, profiles):
+        assert contract == profile.contract
+        return (east, west)
+
+    monkeypatch.setattr(ai, "request_json", no_reader)
+    monkeypatch.setattr(library, "list_profiles", lambda contract: ())
+    monkeypatch.setattr(library, "latest_saved_profile", lambda contract: None)
+    monkeypatch.setattr(start, "choose_contract", lambda *a: profile.contract)
+    monkeypatch.setattr(start, "select_sites", lambda *a, **kw: (profile, None))
+    monkeypatch.setattr(start, "site_choices", sites)
+    monkeypatch.setattr(start, "starting_choice", lambda *a, **kw: None)
+    from app import monthly_report_guided as guided
+    monkeypatch.setattr(guided, "month_selector", lambda *a: ReportPeriod(2026, 11))
+
+    app = AppTest.from_string("""
+from app.monthly_report_guided import render_guided_workflow
+from app.monthly_report_ui import _field
+render_guided_workflow("", "America/New_York", _field, lambda *args: None)
+""", default_timeout=20).run()
+    assert not app.exception
+    text = next(w.value for w in app.text_area if w.label == "Prompt to copy manually if needed")
+    monthly, thermal = text.split("9. STANDING THERMAL SERVICES (REFERENCE ONLY)")
+    assert "2026-11-01 to 2026-11-30" in monthly
+    assert "Synthetic East" in monthly and "Synthetic West" not in monthly
+    assert "Synthetic East; Synthetic West" in thermal
+
+
 
 def test_primary_publication_failure_then_corrected_same_name_reopens(monkeypatch, tmp_path):
     """Keep the previous review through publication failure; a corrected
@@ -322,42 +362,3 @@ st.write(str(entry_surface_needed(st.session_state.get("profile", ""), "tok")))
     app.session_state["report_entry_failed_digest"] = "abc"
     app.run()
     assert app.markdown[0].value == "True"  # an undismissed rejection stays visible
-
-def test_same_screen_offers_copilot_prompt_before_a_saved_report(monkeypatch, tmp_path):
-    from app import monthly_report_ai as ai, monthly_report_library as library
-    from app import monthly_report_start_ui as start
-    from app.monthly_report_model import ReportPeriod, ReportProfile
-
-    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
-    east = Facility("east", "Synthetic East")
-    west = Facility("west", "Synthetic West")
-    profile = ReportProfile("Synthetic Contract", "east", east.title, (east,))
-
-    def no_reader(*args, **kwargs):
-        raise AssertionError("Displaying the clipboard tool must not contact any reader.")
-
-    def sites(contract, profiles):
-        assert contract == profile.contract
-        return (east, west)
-
-    monkeypatch.setattr(ai, "request_json", no_reader)
-    monkeypatch.setattr(library, "list_profiles", lambda contract: ())
-    monkeypatch.setattr(library, "latest_saved_profile", lambda contract: None)
-    monkeypatch.setattr(start, "choose_contract", lambda *a: profile.contract)
-    monkeypatch.setattr(start, "select_sites", lambda *a, **kw: (profile, None))
-    monkeypatch.setattr(start, "site_choices", sites)
-    monkeypatch.setattr(start, "starting_choice", lambda *a, **kw: None)
-    from app import monthly_report_guided as guided
-    monkeypatch.setattr(guided, "month_selector", lambda *a: ReportPeriod(2026, 11))
-
-    app = AppTest.from_string("""
-from app.monthly_report_guided import render_guided_workflow
-from app.monthly_report_ui import _field
-render_guided_workflow("", "America/New_York", _field, lambda *args: None)
-""", default_timeout=20).run()
-    assert not app.exception
-    text = next(w.value for w in app.text_area if w.label == "Prompt to copy manually if needed")
-    monthly, thermal = text.split("9. STANDING THERMAL SERVICES (REFERENCE ONLY)")
-    assert "2026-11-01 to 2026-11-30" in monthly
-    assert "Synthetic East" in monthly and "Synthetic West" not in monthly
-    assert "Synthetic East; Synthetic West" in thermal
