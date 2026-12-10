@@ -8,6 +8,7 @@ from app.monthly_report_page_controls import revise_included_page
 from test_monthly_report_sources import pdf_bytes
 from test_monthly_report_ui import monthly
 from test_monthly_report_upload_ui import current_draft
+from source_manager_open_helper import open_manager
 
 
 @pytest.mark.parametrize('scenario',['single','shared','source_switch'])
@@ -125,7 +126,7 @@ def test_same_page_warning_caption_remains_unapproved_through_saved_version_and_
     from test_monthly_report_upload_ui import button
     monkeypatch.setattr(web_ui,'device_token',lambda cookies:'a'*32)
     app=prepared_app(monkeypatch,tmp_path)
-    button(app,'Manage source files').click().run()
+    open_manager(app)
     next(w for w in app.text_input if w.label=='Page caption').set_value('Initial unreviewed caption').run()
     old=current_draft(app)
     next(w for w in app.text_input if w.label=='Page caption').set_value('Unblurred same-page caption retained')
@@ -139,5 +140,5 @@ def test_same_page_warning_caption_remains_unapproved_through_saved_version_and_
     fresh,saved=save_and_reload(monkeypatch,app,1)
     assert page(saved.draft).asset_captions==('Unblurred same-page caption retained',)
     assert pending_asset_indexes(page(current_draft(fresh)),current_draft(fresh).sources)
-    button(fresh,'Manage source files').click().run()
+    open_manager(fresh)
     assert next(w for w in fresh.text_input if w.label=='Page caption').value=='Unblurred same-page caption retained'
