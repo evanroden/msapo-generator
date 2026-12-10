@@ -157,3 +157,11 @@ def test_pdf_and_interrupted_sibling_recovery(monkeypatch, tmp_path):
     assert {item.suffix for item in finished.sources} == {".xlsx", ".pdf"}
     assert len(finished.sources) == 2
     assert {sources.source_bytes(finished.profile, item) for item in finished.sources} == {raw_pdf, raw_book}
+
+
+def test_unrecoverable_embedded_object_keeps_preservation_gate(monkeypatch, tmp_path):
+    path = report_file(tmp_path, activity=("Do not publish this reference sentence.",))
+    attach_objects(path, (("legacy.bin", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", False),))
+    app = start_app(monkeypatch, tmp_path, path)
+    button = next(b for b in app.button if b.label == "Continue to this month’s updates")
+    assert button.disabled
