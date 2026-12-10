@@ -26,9 +26,17 @@ def water_state(draft):
                 "excluded": [n for n, digest in s.client_page_exclusions
                              if digest == page_fingerprint(s, n)]}
                for s in draft.sources if s.classification == "Water treatment"]
-    unrelated = [(b.key, b.fingerprint) for b in draft.blocks if b.key != "water_reports"]
+    update = next((b for b in draft.blocks if b.key == "water_monthly_update"), None)
+    # The monthly Water update moves on its own (operator wording or the
+    # automatic fill from the uploaded vendor report), so it is reported
+    # separately instead of inside the untouched-everything-else hash.
+    unrelated = [(b.key, b.fingerprint) for b in draft.blocks
+                 if b.key not in ("water_reports", "water_monthly_update")]
     return {"pages": pages, "sources": sources,
             "pending": list(pending_asset_indexes(block)) if block else [],
+            "water_update": ({"source": update.source,
+                              "text_sha256": sha256(update.text.encode()).hexdigest()}
+                             if update is not None else None),
             "unrelated_sha256": sha256(json.dumps(unrelated).encode()).hexdigest()}
 
 
