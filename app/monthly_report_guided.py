@@ -1707,14 +1707,14 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             st.session_state.setdefault("report_year", _last_year)
     # First-use intake belongs ahead of the account and site forms. Returning
     # editors retain their optional replace-report control inside the editor.
-    from app.monthly_report_entry_upload import render_first_upload, ENTRY_STAGE
-    from app.monthly_report_entry_pending import pending_exists
+    from app.monthly_report_entry_upload import entry_surface_needed, render_first_upload
     from app.monthly_report_directory_ui import contract_choices
     # A durable pending first-use review mounts the entry surface even when
     # this browser already has a remembered report, so a lost session
-    # re-offers the review instead of discarding the upload silently.
-    entry_active = (not bool(last_profile) or bool(st.session_state.get(ENTRY_STAGE))
-                    or pending_exists(browser_token))
+    # re-offers the review instead of discarding the upload silently; an
+    # unprocessed pick keeps it mounted for the same reason (see
+    # entry_surface_needed).
+    entry_active = entry_surface_needed(last_profile, browser_token)
     entry_upload = entry_stage = None
     inferred_accounts = ()
     # One keyed slot on every run, filled only while the entry upload applies.
