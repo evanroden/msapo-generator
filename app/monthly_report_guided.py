@@ -2474,7 +2474,33 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         forget = st.checkbox("Discard my unfinished changes for this report", key=prefix + "_discard_work_confirm")
         if st.button("Start this report over", key=prefix + "_discard_work", disabled=not forget):
             try:
-                discard_unfinished_report()
+                from app.monthly_report_output_ui import discard_current_session_pdf_preview
+                discard_current_session_pdf_preview(prefix, _rich_text_scope(prefix))
+                restart_epoch = uuid4().hex
+                if recovery_available:
+                    active_work.discard(browser_token, contract, selected, period,
+                        expected_revision=st.session_state.get(prefix + "_active_sequence", 0),
+                        expected_generation=st.session_state.get(prefix + "_active_generation", ""),
+                        editor_epoch=restart_epoch)
+                from app.monthly_report_review_preview_ui import discard_review_preview
+                discard_review_preview(prefix)
+                for key in list(st.session_state):
+                    if key.startswith(prefix):
+                        del st.session_state[key]
+                st.session_state["report_draft_mirror"] = {
+                    key: val for key, val in st.session_state.get("report_draft_mirror", {}).items()
+                    if not key.startswith(prefix)
+                }
+                # This restart deliberately retires the browser's delivered
+                # editor input along with the draft: the next render resets
+                # divergent widget wording without parking it as an
+                # interrupted edit. The fresh epoch (also recorded on the
+                # discard tombstone) retires the old widget identities, so
+                # a stale native event from the discarded tree cannot reach
+                # the recreated report's controls.
+                st.session_state[prefix + "_rich_text_epoch"] = restart_epoch
+                st.session_state[prefix + "_discard_input_suppress"] = True
+                st.rerun()
             except (library.LibraryError, OSError):
                 st.error("Unfinished work could not be discarded. Your current edits remain on this page.")
     from app.monthly_report_output_ui import take_retries
