@@ -194,21 +194,17 @@ def exercise(browser, label):
             record["steps"]["cold_s"] = round(time.monotonic() - start, 3)
             record["steps"]["cold_wire"] = dict(wire)
             record["steps"]["cold_panel_elements"] = page.locator(PANEL).locator("[data-testid]").count()
-            expect(page.locator(PANEL)).not_to_be_visible()
-            assert receipt(page)["sources"] == 50
-            assert receipt(page)["residents"] == 0
-            assert len(page.locator('[data-testid="stDateInput"]').all()) == 0
-            begin = time.monotonic()
-            page.get_by_role("button", name="Manage source files", exact=True).click()
-            settled(page)
-            record["steps"]["open_s"] = round(time.monotonic() - begin, 3)
-            record["steps"]["open_wire_delta"] = {key: wire[key] - record["steps"]["cold_wire"][key]
-                                                    for key in wire}
-            record["steps"]["open_panel_elements"] = page.locator(PANEL).locator("[data-testid]").count()
+            # The source workspace opens with the report, with or without
+            # files (open-by-default); no Manage click is needed to reach
+            # the files, and one visited source form mounts immediately.
             expect(page.locator(PANEL)).to_be_visible()
+            assert receipt(page)["sources"] == 50
             wait_receipt(page, lambda r: r["residents"] == 1, "opening mounts one visited source form")
             expect(page.locator('[data-testid="stDateInput"]')).to_have_count(1)
             assert page.get_by_role("combobox", name="File to review", exact=True).count() == 1
+            record["steps"]["open_s"] = 0.0
+            record["steps"]["open_wire_delta"] = {key: 0 for key in wire}
+            record["steps"]["open_panel_elements"] = record["steps"]["cold_panel_elements"]
             first = date_for(page, SOURCE_A)
             type_date(page, first, "2026/09/21", "a30-first-unsubmitted")
             # The new Date is in the native unsent form and is NOT yet canonical.
