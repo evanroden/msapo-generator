@@ -348,10 +348,27 @@ def browser_task(engine, name, base):
         first = gesture[0]
         assert all(event["trusted"] and event["connected"] and event["target"] == first["action"] for event in gesture)
         assert all(abs(event["button"]["y"]-first["button"]["y"]) <= 1 for event in gesture), gesture
-        status = page.locator('.enfra-browser-save-status').bounding_box()
-        assert status and all(event["status"] and abs(event["status"]["height"]-status["height"]) <= 1 for event in gesture), gesture
+        marker = page.locator('.enfra-browser-save-status')
+        assert marker.count() == 1, "The save-state marker must stay mounted."
+        state = marker.get_attribute("data-save-state")
+        status = marker.bounding_box()
+        quiet_states = {"pending", "saved", "shared"}
+        visible_states = {"failed", "recovered", "unavailable"}
+        if state in quiet_states:
+            assert status is None, "Routine saves must not show a badge."
+        else:
+            assert state in visible_states and status and status["height"] > 0, (state, status)
+        for event in gesture:
+            observed = event["status"]
+            assert observed is not None, gesture
+            if event["saveState"] in quiet_states:
+                assert observed["width"] == observed["height"] == 0, gesture
+            else:
+                assert event["saveState"] in visible_states and observed["height"] > 0, gesture
+                if status and event["saveState"] == state:
+                    assert abs(observed["height"] - status["height"]) <= 1, gesture
         record.setdefault("save_status_geometry", []).append({"stage":stage,"viewport":page.viewport_size,
-            "acknowledged_status":status,"native_gesture":gesture})
+            "acknowledged_status":status,"acknowledged_save_state":state,"native_gesture":gesture})
 
     def photo_disclosure(number):
         item = page.locator(PAIR).get_by_test_id("stExpander").filter(has=page.locator("summary").get_by_text("Photo " + str(number), exact=True))
