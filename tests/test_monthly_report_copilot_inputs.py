@@ -170,3 +170,158 @@ def test_both_prompt_paths_minimize_custom_and_extra_tables_without_mutating_the
                    "EXTRA-PERSON-CANARY", "STATUS-CANARY"):
         assert canary not in prompt and canary not in content[0]["text"]
     assert asdict(draft) == before
+
+
+def test_copilot_prompt_separates_report_sites_from_contract_thermal_lookup():
+    from app.monthly_report_model import Facility, ReportPeriod
+
+    thermal_only = Facility("synthetic-other", "Synthetic Other Thermal Site")
+    prompt = copilot_prompt(PROFILE, ReportPeriod(2028, 2),
+                            contract_facilities=(*PROFILE.facilities, thermal_only))
+    monthly, standing = prompt.split("9. STANDING THERMAL SERVICES (REFERENCE ONLY)", 1)
+    assert "2028-02-01 to 2028-02-29" in monthly
+    assert "Outlook" in monthly and "calendar" in monthly and "SharePoint" in monthly
+    assert "not proof that work happened" in monthly
+    assert PROFILE.facilities[0].title in monthly
+    assert thermal_only.title not in monthly
+    assert PROFILE.facilities[0].title in standing
+    assert standing.count(thermal_only.title) == 1 and "2028-02-29" in standing
+    assert "Do not include cost totals" in standing
+
+
+def test_copilot_thermal_appendix_stays_out_of_monthly_facts():
+    answer = (
+        "8. UPCOMING / FOLLOW-UPS\n"
+        "09/25 Confirm pump repair scope [email: plan]\n"
+        "## 9. Standing Thermal Services (Reference Only)\n"
+        "08/11 Other Site | boiler | 800 kW [SharePoint: equipment register]\n"
+        "| Other Site | chilled water | 100 tons | [SharePoint: service schedule] |"
+    )
+    source, unmatched, priced = copilot_source(answer, PROFILE, PERIOD)
+    assert priced == 0
+    assert len(source.facts) == 1 and source.facts[0].kind == "follow_up"
+    assert (4, "08/11 Other Site | boiler | 800 kW [SharePoint: equipment register]") in unmatched
+    assert any("100 tons" in row for _, row in unmatched)
+
+
+@pytest.mark.parametrize("period, dates", [
+    (ReportPeriod(2028, 2), "2028-02-01 to 2028-02-29"),
+    (ReportPeriod(2026, 12), "2026-12-01 to 2026-12-31"),
+    (ReportPeriod(2027, 1), "2027-01-01 to 2027-01-31"),
+])
+def test_copy_scope_uses_current_period_not_report_title_or_storage_ids(period, dates):
+    profile = replace(PROFILE, title="REPORT-PROSE-CANARY", key="ACCOUNT-KEY-CANARY")
+    text = copilot_prompt(profile, period)
+    assert dates in text and "inclusive" in text
+    assert "Contract facility catalog unavailable" in text
+    assert "no activity" in text and "None found" in text
+    assert "Capacity | Units | Source date" in text
+    assert "REPORT-PROSE-CANARY" not in text and "ACCOUNT-KEY-CANARY" not in text
+
+
+def test_copilot_catalog_alias_conflict_is_visible_and_not_sent_as_search_term():
+    from app.monthly_report_model import Facility
+    north = Facility("north-key", "Synthetic North", ("SHARED-ALIAS",))
+    south = Facility("south-key", "Synthetic South", ("SHARED-ALIAS",))
+    profile = replace(PROFILE, facilities=(north,))
+    text = copilot_prompt(profile, PERIOD, contract_facilities=(north, south))
+    monthly, standing = text.split("9. STANDING THERMAL SERVICES (REFERENCE ONLY)")
+    assert "Synthetic North" in monthly and "Synthetic South" not in monthly
+    assert "Synthetic North; Synthetic South" in standing
+    assert "Some facility names overlap" in standing
+    assert "SHARED-ALIAS" not in text and "north-key" not in text and "south-key" not in text
+
+
+def test_saved_copilot_path_uses_only_selected_contract_catalog(monkeypatch):
+    from app import monthly_report_ai_ui as ui, monthly_report_library as library
+    from app import monthly_report_start_ui as start
+    from app.monthly_report_model import Facility
+    other = Facility("other", "Synthetic Contract Sibling")
+    foreign = replace(PROFILE, contract="FOREIGN-CONTRACT-CANARY")
+    def choices(contract, profiles):
+        assert contract == PROFILE.contract
+        assert profiles == (PROFILE,)
+        return (*PROFILE.facilities, other)
+    monkeypatch.setattr(library, "list_profiles", lambda contract: (PROFILE, foreign))
+    monkeypatch.setattr(start, "site_choices", choices)
+    draft = synthetic_draft(PROFILE, PERIOD)
+    text = ui.saved_copilot_prompt(draft)
+    monthly, standing = text.split("9. STANDING THERMAL SERVICES (REFERENCE ONLY)")
+    assert other.title not in monthly and other.title in standing
+    assert "FOREIGN-CONTRACT-CANARY" not in text
+
+
+@pytest.mark.parametrize("heading", [
+    "9. Standing Thermal Services (Reference Only)",
+    "**9) Standing thermal services — reference only**",
+    "9. STANDING THERMAL SERVICES",
+    "9. Standing thermal services (all contract sites)",
+    "### 9. Contract-wide thermal services: all sites",
+    "**Standing thermal services — all contract facilities (reference only)**",
+])
+def test_thermal_appendix_cannot_restart_monthly_fact_routing(heading):
+    notes = ("1. WORK COMPLETED\n09/03 Inspected pump [email: service]\n"
+             + heading + "\n8. UPCOMING / FOLLOW-UPS\n"
+             "09/06 Other Site | boiler | 800 kW [file: capacity]")
+    source, unmatched, excluded = copilot_source(notes, PROFILE, PERIOD)
+    assert len(source.facts) == 1 and excluded == 0
+    assert any("800 kW" in text for _, text in unmatched)
+    assert all("800 kW" not in text for text in source.page_texts)
+
+
+def test_clipboard_component_payload_and_accessible_feedback(monkeypatch):
+    from app import monthly_report_ai_ui as ui
+    import re
+    captured = []
+    monkeypatch.setattr(ui.st, "iframe", lambda html, **kwargs: captured.append(html))
+    text = copilot_prompt(PROFILE, PERIOD) + '\nSynthetic "quotes" & </script>'
+    ui.copy_prompt(text)
+    html = captured[0]
+    payload = re.search(r"const text=(.*?);const button=", html).group(1)
+    assert json.loads(payload) == text
+    assert html.count("</script>") == 1
+    assert 'role="status"' in html and 'aria-live="polite"' in html
+    assert "Open View prompt text below to copy manually" in html
+
+
+def test_monthly_thermal_sentence_cannot_switch_off_monthly_evidence():
+    notes = ("8. UPCOMING / FOLLOW-UPS\n"
+             "09/06 Standing thermal services at a selected site will be reviewed [email: follow-up]\n"
+             "09/08 Check pump again [email: work]")
+    source, unmatched, _ = copilot_source(notes, PROFILE, PERIOD)
+    assert len(source.facts) == 2
+    assert not unmatched
+
+
+def test_conversational_thermal_heading_stops_open_followup_section():
+    notes = ("8. UPCOMING / FOLLOW-UPS\n"
+             "09/08 Check pump again [email: work]\n"
+             "9. Standing thermal services (all contract sites)\n"
+             "Other Site | boiler | 800 kW [file: capacity]")
+    source, unmatched, _ = copilot_source(notes, PROFILE, PERIOD)
+    assert len(source.facts) == 1
+    assert any("800 kW" in text for _, text in unmatched)
+    assert all("800 kW" not in text for text in source.page_texts)
+
+
+def test_prompt_searches_late_documentation_without_redating_actual_work():
+    period = ReportPeriod(2026, 11)
+    text = copilot_prompt(PROFILE, period)
+    monthly, _ = text.split("9. STANDING THERMAL SERVICES (REFERENCE ONLY)", 1)
+    assert "one week at a time" in monthly
+    assert "2026-10-25 through 2026-12-07" in monthly
+    assert "another facility on the same contract" in monthly
+    assert "service/event date first" in monthly
+    assert "document or message date in the source citation" in monthly
+
+
+def test_citation_only_and_date_only_notes_stay_visible_but_are_not_facts():
+    citation_only = "[email: service evidence, 09/03]"
+    date_only = "09/03 [email: service evidence, 09/03]"
+    notes = ("1. WORK COMPLETED\n" + citation_only + "\n" + date_only +
+             "\n09/04 Inspected the pump [report, 09/08]")
+    source, unmatched, excluded = copilot_source(notes, PROFILE, PERIOD)
+    assert unmatched == ((2, citation_only), (3, date_only))
+    assert [fact.text for fact in source.facts] == ["09/04 Inspected the pump"]
+    assert source.page_texts == ("09/04 Inspected the pump [report, 09/08]",)
+    assert excluded == 0
