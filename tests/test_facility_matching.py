@@ -9,8 +9,8 @@ Unity Hospital, and the damage went well past the label:
 
     site        Newark-Wayne Community Hospital  ->  Unity Hospital
     address     1200 Driving Park Ave, Newark    ->  1555 Long Pond Rd, Rochester
-    cost code   01DEAR                           ->  01FEAR
-    repair_cap  01DEARC                          ->  None
+    cost code   02DEAR                           ->  02FEAR
+    repair_cap  02DEARC                          ->  None
 
 That last line is the worst of it. repair_cap exists ONLY at Newark-Wayne, so
 after the swap the category is not merely miscoded -- it disappears from the
@@ -54,9 +54,9 @@ def test_newark_wayne_survives_the_full_resolution_chain():
 
     key = facility_key_from_name(name)
     assert key == "newark_wayne"
-    assert lookup_cost_code(key, "repairs") == "01DEAR"
+    assert lookup_cost_code(key, "repairs") == "02DEAR"
     # repair_cap is a Newark-Wayne-only category; the swap made it vanish.
-    assert lookup_cost_code(key, "repair_cap") == "01DEARC"
+    assert lookup_cost_code(key, "repair_cap") == "02DEARC"
 
 
 @pytest.mark.parametrize("key", sorted(FACILITIES))
@@ -232,7 +232,7 @@ def test_saint_spelling_and_street_address_find_st_marys(text):
     assert name == "St. Mary's Medical Campus"
     assert address.startswith("89 Genesee St")
     assert facility_key_from_name(text) == "st_marys"
-    assert lookup_cost_code("st_marys", "repairs") == "01GEAR"
+    assert lookup_cost_code("st_marys", "repairs") == "02GEAR"
 
 
 @pytest.mark.parametrize("key", sorted(set(FACILITIES) - {"unity_specialty"}))
