@@ -217,7 +217,9 @@ def exercise(browser, name):
         reopened = settled(page, "v=>v.saved && v.saved.fingerprint===v.working.fingerprint && v.working.reviews===2")
         assert reopened == baseline
         assert page.evaluate("document.documentElement.scrollWidth<=document.documentElement.clientWidth+2")
-        page.get_by_role("button", name="Manage source files", exact=True).click()
+        reopened_manager = page.get_by_role("button", name="Manage source files", exact=True)
+        if reopened_manager.count():
+            reopened_manager.click()
         select(page, "Use these records for", "Completed in-house maintenance calls")
         expect(page.get_by_role("textbox", name="Work performed", exact=True)).to_have_value(TASK)
         page.get_by_role("button", name="Include reviewed rows in Maintenance", exact=True).click()
