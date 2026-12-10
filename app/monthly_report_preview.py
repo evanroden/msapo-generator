@@ -168,6 +168,13 @@ def _preview_verified_report(draft, asset_loader=None, *, source_view=None, fing
                         raise ValueError(
                             "Preview is limited to 150 pages. Preview fewer sections or reduce page selections."
                         )
+                    # A preview that already fits keeps its real pages (and
+                    # their text layer) under the watermark; rasterizing is
+                    # only the size fallback (#1243, #1413).
+                    if actual.stat().st_size <= MAX_PREVIEW_BYTES:
+                        native = watermarked_native_pdf(pdf)
+                        if len(native) <= MAX_PREVIEW_BYTES:
+                            return ReportPreview(native, pdf.page_count, fingerprint, draft.period.label)
                     # Downsample the raster until it fits instead of
                     # refusing the preview outright (#1243).
                     result = downsampled_preview_pdf(pdf, MAX_PREVIEW_BYTES, watermark=True)
@@ -184,6 +191,34 @@ def _preview_verified_report(draft, asset_loader=None, *, source_view=None, fing
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def _watermark_page(page):
+    point = fitz.Point(page.rect.width * 0.18, page.rect.height * 0.63)
+    page.insert_text(point, "DRAFT - REVIEW ONLY", fontsize=32,
+                     color=(0.7, 0.08, 0.08), fill_opacity=0.4,
+                     morph=(point, fitz.Matrix(35)))
+    page.insert_text((25, 22), "DRAFT PREVIEW - NOT A FINISHED CLIENT REPORT",
+                     fontsize=9, color=(0.65, 0.05, 0.05))
+
+
+def watermarked_native_pdf(pdf):
+    """Watermark the converted PDF while keeping its real pages.
+
+    Reviewers search, select and copy draft text while they check a
+    report; that only works when the preview keeps the text layer.
+    Rasterizing is the size fallback for inputs over the byte budget,
+    never the default treatment for a preview that already fits (#1413).
+    """]
+    output = fitz.open()
+    try:
+        for source in pdf:
+            page = output.new_page(width=source.rect.width, height=source.rect.height)
+            page.show_pdf_page(page.rect, pdf, source.number)
+            _watermark_page(page)
+        return output.tobytes(garbage=3, deflate=True)
+    finally:
+        output.close()
 
 
 def downsampled_preview_pdf(pdf, max_bytes, *, watermark=False):
@@ -208,12 +243,7 @@ def downsampled_preview_pdf(pdf, max_bytes, *, watermark=False):
                 page = output.new_page(width=source.rect.width, height=source.rect.height)
                 page.insert_image(page.rect, stream=buffer.getvalue())
                 if watermark:
-                    point = fitz.Point(page.rect.width * 0.18, page.rect.height * 0.63)
-                    page.insert_text(point, "DRAFT - REVIEW ONLY", fontsize=32,
-                                     color=(0.7, 0.08, 0.08), fill_opacity=0.4,
-                                     morph=(point, fitz.Matrix(35)))
-                    page.insert_text((25, 22), "DRAFT PREVIEW - NOT A FINISHED CLIENT REPORT",
-                                     fontsize=9, color=(0.65, 0.05, 0.05))
+                    _watermark_page(page)
             else:
                 result = output.tobytes(garbage=3, deflate=True)
                 if len(result) <= max_bytes:
