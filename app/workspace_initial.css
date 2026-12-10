@@ -49,3 +49,9 @@
    headers (expander summaries) carry no stale attribute, so they stay solid. */
 .st-key-epc_workspace_monthly [data-testid="stElementContainer"][data-stale="true"] {opacity:1;transition:none;}
 .st-key-epc_workspace_monthly [data-testid="stExpander"] summary {opacity:1;}
+
+/* The purchase and expense editors use the same Streamlit stale elements. */
+.st-key-epc_workspace_purchase [data-testid="stElementContainer"][data-stale="true"] {opacity:1;transition:none;}
+.st-key-epc_workspace_expense [data-testid="stElementContainer"][data-stale="true"] {opacity:1;transition:none;}
+.st-key-epc_workspace_purchase [data-testid="stExpander"] summary {opacity:1;}
+.st-key-epc_workspace_expense [data-testid="stExpander"] summary {opacity:1;}
