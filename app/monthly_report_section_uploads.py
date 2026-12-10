@@ -13,6 +13,7 @@ SECTION_UPLOADS = {
     "water_reports": ("Water-treatment reports", "Water-treatment files"),
     "mbcx_report": ("System performance reports", "MBCx report files"),
     "utility_analysis": ("Monthly Scorecards", "Scorecard files"),
+    "accounts_receivable_pdf": ("Accounts Receivable statement", "Accounts Receivable statement PDF"),
 }
 CLASSIFICATION_DESTINATIONS = {
     "Vendor service": "improvements", "Water treatment": "water_reports",
