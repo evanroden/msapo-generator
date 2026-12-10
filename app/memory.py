@@ -199,6 +199,14 @@ CREATE TABLE IF NOT EXISTS device_expense_employees (
     last_used      REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (device_hash, account_key, employee_key)
 );
+CREATE TABLE IF NOT EXISTS device_expense_coding (
+    device_hash TEXT NOT NULL,
+    scope_hash TEXT NOT NULL,
+    job_number TEXT NOT NULL,
+    account_cost_type TEXT NOT NULL,
+    cost_code TEXT NOT NULL,
+    PRIMARY KEY (device_hash, scope_hash)
+);
 CREATE TABLE IF NOT EXISTS expense_approvers (
     account_key    TEXT NOT NULL,
     approver_key   TEXT NOT NULL,
@@ -1789,6 +1797,80 @@ def remembered_expense_profile(
     except Exception as error:
         _note_failure("remembered_expense_profile", error)
         return {}
+    finally:
+        conn.close()
+
+
+def _expense_coding_scope(account, division, employee_name, employee_number, service_year):
+    # Unlike general requester/approver matching, a configured charge scope
+    # is an exact accounting identity. Never fold case or internal spaces.
+    account, division = account or "", division or ""
+    fields = (account, division, _requester_key(employee_name),
+              (employee_number or "").strip(), str(service_year or ""))
+    if not fields[0] or not fields[2] or not fields[3] or any(len(x) > 240 for x in fields):
+        return ""
+    # Old draft keys normalized charge names and cannot be safely disambiguated.
+    # A catalog coding change also requires a fresh review; labels/order alone
+    # are cosmetic. Existing employee/profile tables are untouched.
+    from app.expense_coding import catalog, scope_for
+    _, malformed = catalog()
+    if malformed:
+        return ""
+    scope = scope_for(account, division)
+    revision = tuple(sorted((j.identifier, j.travel_type, j.travel_code)
+                            for j in scope.jobs)) if scope else None
+    return hashlib.sha256(repr(("expense-coding-v2", fields, revision)).encode("utf-8")).hexdigest()
+
+
+@_guarded
+def record_expense_coding(device_token, account, division, employee_name,
+                          employee_number, service_year, coding):
+    """Remember one explicitly approved three-field default, never receipt data."""
+    device = _device_hash(device_token)
+    scope = _expense_coding_scope(account, division, employee_name, employee_number, service_year)
+    if (not device or not scope or len(coding) != 3
+            or any(not isinstance(x, str) or not x.strip() or len(x) > 120
+                   or any(not c.isprintable() for c in x) for x in coding)):
+        return False
+    conn = _connect()
+    if conn is None:
+        return False
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO device_expense_coding VALUES (?,?,?,?,?) "
+                "ON CONFLICT(device_hash,scope_hash) DO UPDATE SET "
+                "job_number=excluded.job_number,account_cost_type=excluded.account_cost_type,"
+                "cost_code=excluded.cost_code",
+                (device, scope, *coding),
+            )
+        return True
+    except sqlite3.Error as error:
+        _note_failure("record_expense_coding", error)
+        return False
+    finally:
+        conn.close()
+
+
+@_guarded
+def remembered_expense_coding(device_token, account, division, employee_name,
+                              employee_number, service_year):
+    device = _device_hash(device_token)
+    scope = _expense_coding_scope(account, division, employee_name, employee_number, service_year)
+    if not device or not scope:
+        return ()
+    conn = _connect()
+    if conn is None:
+        return ()
+    try:
+        row = conn.execute(
+            "SELECT job_number,account_cost_type,cost_code FROM device_expense_coding "
+            "WHERE device_hash=? AND scope_hash=?", (device, scope),
+        ).fetchone()
+        return tuple(row) if row else ()
+    except sqlite3.Error as error:
+        _note_failure("remembered_expense_coding", error)
+        return ()
     finally:
         conn.close()
 
