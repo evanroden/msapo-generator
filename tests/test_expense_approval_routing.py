@@ -465,6 +465,8 @@ LEGACY = {
     "manager_email": "",
 }
 CONFIRMED = {
+    "employee_name": "Synthetic Employee",
+    "employee_number": "00042",
     "approver_name": "Remembered Director",
     "approver_email": "remembered.director@example.invalid",
     "approver_role": "director",

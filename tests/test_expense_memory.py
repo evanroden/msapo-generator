@@ -341,3 +341,104 @@ def test_legacy_name_only_approver_schema_is_migrated_in_place(
         ).fetchone()[0]
     assert primary_key == ("account_key", "approver_key", "email")
     assert event_email == "alex@example.invalid"
+
+
+def test_confirmed_expense_coding_persists_and_is_isolated(monkeypatch, tmp_path):
+    from app import memory
+    for mount in ("render-local", "azure-volume"):
+        storage = tmp_path / mount
+        monkeypatch.setenv("EPC_DATA_DIR", str(storage))
+        key = ("browser-a", "Demo Contract", "Facilities", "Demo Employee", "007", None)
+        saved = ("00420001", "01DEM", "0004")
+        assert memory.record_expense_coding(*key, saved)
+        assert memory.remembered_expense_coding(*key) == saved
+        for index, changed in enumerate(("browser-b", "Demo Two", "Development",
+                                         "Different Employee", "008", 2)):
+            other = (*key[:index], changed, *key[index + 1:])
+            assert memory.remembered_expense_coding(*other) == ()
+        assert not memory.record_expense_coding(*key, ("00420001", "", "0004"))
+        with sqlite3.connect(storage / "epc_memory.db") as conn:
+            row = conn.execute("SELECT * FROM device_expense_coding").fetchone()
+        assert row[2:] == saved
+        assert len(row[0]) == len(row[1]) == 64
+
+
+def test_coding_recall_exact_scope_and_catalog_revision(monkeypatch, tmp_path):
+    import json
+    from app import memory
+    from app.expense_coding import CATALOG_ENV
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    job = {"id": "00-42.01", "label": "Synthetic", "travel_type": "00-A", "travel_code": "01/02"}
+    scopes = [{"account": name, "division": "Demo", "jobs": [dict(job)]}
+              for name in ("Demo Branch", "Demo  Branch")]
+    monkeypatch.setenv(CATALOG_ENV, json.dumps(scopes))
+    key = ("personal-browser", "Demo Branch", "Demo", "Demo Employee", "007", None)
+    saved = ("00-42.01", "00-A", "01/02")
+    assert memory.record_expense_coding(*key, saved)
+    assert memory.remembered_expense_coding(*key) == saved
+    assert memory.remembered_expense_coding(key[0], "Demo  Branch", *key[2:]) == ()
+    scopes[0]["jobs"][0]["travel_code"] = "03/04"
+    monkeypatch.setenv(CATALOG_ENV, json.dumps(scopes))
+    assert memory.remembered_expense_coding(*key) == ()
+    assert memory.remembered_expense_coding(key[0], "Demo  Branch", *key[2:]) == ()
+
+
+def test_coding_persists_across_process_restart_but_not_between_roots(monkeypatch, tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    from app.expense_coding import CATALOG_ENV
+    script = """
+import sys
+from app import memory
+key = ("personal-browser", "Demo Branch", "Facilities", "Demo Employee", "007", None)
+mode, expected = sys.argv[1:]
+if mode == "save":
+    assert memory.record_expense_coding(*key, ("00-42.01", "00-A", expected))
+else:
+    assert memory.remembered_expense_coding(*key) == (("00-42.01", "00-A", expected) if expected else ())
+    assert memory.remembered_expense_coding(key[0], key[1], "Development", *key[3:]) == ()
+    assert memory.remembered_expense_coding(key[0], key[1], key[2], "Other Employee", "008", None) == ()
+"""
+    root = Path(__file__).resolve().parents[1]
+    def run(host, mode, expected):
+        env = dict(os.environ, EPC_DATA_DIR=str(tmp_path / host))
+        env.pop(CATALOG_ENV, None)
+        subprocess.run([sys.executable, "-c", script, mode, expected],
+                       cwd=root, env=env, check=True, capture_output=True, text=True, timeout=30)
+    for host, code in (("render-isolated", "01/02"), ("azure-isolated", "03/04")):
+        run(host, "read", "")
+        run(host, "save", code)
+        run(host, "read", code)
+    run("render-isolated", "read", "01/02")
+    run("azure-isolated", "read", "03/04")
+
+
+def test_legacy_profile_survives_additive_coding_table_and_old_draft_keys_are_not_reused(monkeypatch, tmp_path):
+    import hashlib
+    from app import memory
+    from app.expense_coding import CATALOG_ENV
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv(CATALOG_ENV, raising=False)
+    device, account, name = "personal-browser", "Rochester Regional Health", "Synthetic Employee"
+    profile = _profile(name)
+    assert record_expense_profile(device_token=device, account=account, values=profile)
+    # Model a deployed pre-feature database, not a reset or a replacement.
+    with sqlite3.connect(tmp_path / "epc_memory.db") as conn:
+        conn.execute("DROP TABLE device_expense_coding")
+    key = (device, account, "", name, profile["employee_number"], 1)
+    assert memory.remembered_expense_coding(*key) == ()
+    assert remembered_expense_profile(device, account)["employee_number"] == profile["employee_number"]
+    old_fields = (memory._account_key(account), "", memory._requester_key(name),
+                  profile["employee_number"], "1")
+    old_scope = hashlib.sha256(repr(old_fields).encode("utf-8")).hexdigest()
+    old_coding = ("00420001", "00-A", "01/02")
+    with sqlite3.connect(tmp_path / "epc_memory.db") as conn:
+        conn.execute("INSERT INTO device_expense_coding VALUES (?,?,?,?,?)",
+                     (memory._device_hash(device), old_scope, *old_coding))
+    assert memory.remembered_expense_coding(*key) == ()
+    reviewed = ("00420002", "00-B", "03/04")
+    assert memory.record_expense_coding(*key, reviewed)
+    assert memory.remembered_expense_coding(*key) == reviewed
+    assert remembered_expense_profile(device, account)["employee_number"] == profile["employee_number"]

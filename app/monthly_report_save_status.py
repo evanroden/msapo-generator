@@ -106,4 +106,3 @@ class SaveStatus:
         # here so a stale or interrupted render never shows a bare failure.
         message = ("Save failed · " + cause) if cause else "Save failed · see error below"
         self._update(message, state="failed")
-

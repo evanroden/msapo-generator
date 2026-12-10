@@ -94,12 +94,14 @@ from app.expense_report import (
     validate_expense_report,
     usd_review_signature,
 )
-from app.job_numbers import job_numbers_for_contract
+from app.expense_coding import HOME_BU, catalog, divisions_for, expense_jobs, scope_for
 from app.memory import (
     _norm_email as _memory_norm_email,
     _requester_key as _memory_requester_key,
     expense_approvers,
     record_expense_profile,
+    record_expense_coding,
+    remembered_expense_coding,
     record_expense_approver,
     remembered_device_account_manager,
     remembered_expense_employee_number,
@@ -405,13 +407,30 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
         # below (see the 2026-08-13 disclosure notes, section 2.3) -- hiding a
         # scoping control that defaults without saying so is the unknown-facility
         # hazard already fixed on the purchase-order side.
-        accounts = tuple(contracts.contract_names())
+        configured_scopes, catalog_error = catalog()
+        accounts = tuple(dict.fromkeys((*contracts.contract_names(),
+                                       *(entry.account for entry in configured_scopes))))
         account = field_with_help(st.selectbox, 
             "Account / contract *",
             accounts,
             key="expense_account",
             help="Select the account for the expense report. This determines available job numbers and the approval route.",
         )
+        divisions = divisions_for(account)
+        division = ""
+        if divisions:
+            division_key = "expense_division_" + hashlib.sha256(account.encode()).hexdigest()[:10]
+            if st.session_state.get(division_key) not in ("", *divisions):
+                st.session_state[division_key] = ""
+            division = st.selectbox(
+                "Division to charge *", ("", *divisions), key=division_key,
+                format_func=lambda value: value or "Choose a division",
+            )
+        if catalog_error:
+            st.error("The Expense job catalog could not be loaded. Ask your administrator to correct it.")
+        elif not expense_jobs(account, division):
+            st.caption("Select the division to see its approved job numbers." if divisions and not division
+                    else "No job numbers are mapped to this contract. Ask your administrator to confirm its Expense coding.")
         # Must run after the account selectbox (it needs the chosen account) and
         # before any detail widget below is instantiated, for the same
         # post-render-write reason given in this function's docstring.
@@ -440,9 +459,13 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
         # the seeds land on keys no widget reads and the fields render blank with no
         # error. tests/test_expense_disclosure.py hardcodes this derivation too.
         account_token = hashlib.sha256(account.encode("utf-8")).hexdigest()[:10]
+        home_bu_key = f"expense_employee_home_bu_code_{account_token}"
         # After _seed_profile (a remembered name always wins) and before the name
         # widget renders (a post-render write is discarded).
         _apply_receipt_name_guess(account_token, analyses.values())
+        st.session_state[f"expense_employee_scope_name_{account_token}"] = _employee_name_key(
+            st.session_state.get(f"expense_employee_name_{account_token}", "")
+        )
         name_guess = str(
             st.session_state.get(f"expense_employee_name_guess_{account_token}", "") or ""
         )
@@ -473,6 +496,8 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
                 ).strip()
                 == name_guess,
                 _detail_unset(f"expense_employee_number_{account_token}"),
+                (not contracts.is_rrh(account) or bool(divisions)) and not HOME_BU.fullmatch(
+                    str(st.session_state.get(home_bu_key, "") or "").strip()),
                 _detail_unset(f"expense_approver_name_{account_token}"),
                 _detail_unset(f"expense_approver_email_{account_token}"),
                 _detail_unset(f"expense_manager_name_{account_token}"),
@@ -568,20 +593,20 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
                     st.caption(
                         "Confirm the Employee number recalled from this employee's last confirmed report."
                     )
-                employee_home_bu = _employee_home_business_unit(account)
-                home_bu_display_key = f"expense_employee_home_bu_display_{account_token}"
-                # Derived, not entered: the value is recomputed and written back on
-                # every rerun so the disabled field cannot go stale after an account
-                # change. A disabled widget still needs a session value -- rendering
-                # it without one shows an empty box and the operator has no way to
-                # correct it, because the field is (correctly) not editable.
-                st.session_state[home_bu_display_key] = employee_home_bu
-                field_with_help(st.text_input, 
-                    "Employee Home Business Unit",
-                    disabled=True,
-                    key=home_bu_display_key,
-                    help="This business unit is determined by the selected account. Review it to confirm the report uses the right account.",
-                )
+                if contracts.is_rrh(account) and not divisions:
+                    employee_home_bu = _employee_home_business_unit(account)
+                    home_bu_display_key = f"expense_employee_home_bu_display_{account_token}"
+                    st.session_state[home_bu_display_key] = employee_home_bu
+                    field_with_help(st.text_input, "Employee Home Business Unit",
+                                    disabled=True, key=home_bu_display_key,
+                                    help="The current RRH workflow uses this established code.")
+                else:
+                    employee_home_bu = st.text_input(
+                        "Employee Home Business Unit *", key=home_bu_key, max_chars=12,
+                    ).strip()
+                    st.caption("Enter your employee JDE business unit, not the job or division this expense charges.")
+                    if employee_home_bu and not HOME_BU.fullmatch(employee_home_bu):
+                        st.warning("Use the JDE business unit code, without spaces or punctuation.")
             with detail_columns[1]:
                 report_date = st.date_input(
                     "Report date *",
@@ -698,7 +723,7 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
             # as "%02dAMA" for RRH only, but the variable is read unconditionally
             # below and a None here becomes a TypeError on a non-RRH account.
             service_year = _RRH_SERVICE_YEAR_DEFAULT
-            if contracts.is_rrh(account):
+            if contracts.is_rrh(account) and not divisions:
                 year_key = f"expense_service_year_{account_token}"
                 migrated_key = f"{year_key}_sy02_migrated"
                 if not st.session_state.get(migrated_key):
@@ -723,7 +748,20 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
         # mileage rows, which render further down regardless of whether the details
         # block collapsed. It is a seed, not a value: _seed_job_allocation only
         # applies it where the operator has not overridden the field.
-        allocation_seed = _default_job_allocation(account, service_year)
+        allocation_seed = _default_job_allocation(account, service_year, division=division)
+        coding_scope = (browser_token, account, division, employee_name, employee_number,
+                        service_year if contracts.is_rrh(account) and not divisions else None)
+        if not name_guess or employee_name != name_guess:
+            remembered_coding = remembered_expense_coding(*coding_scope)
+        else:
+            remembered_coding = ()
+        if remembered_coding and remembered_coding[0] in expense_jobs(account, division):
+            allocation_seed = ExpenseAllocation(
+                kind=ALLOCATION_JOB, job_number=remembered_coding[0],
+                account_cost_type=remembered_coding[1], cost_code_or_wo_type=remembered_coding[2],
+            )
+            st.caption("Review the coding remembered on this browser for this employee and charge context.")
+
 
         # employee_signature_confirmed is deliberately False here and replaced below
         # via dataclasses.replace once the checkbox has rendered. The details object
@@ -744,6 +782,7 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
             employee_signature_confirmed=False,
             manager_name=manager_name,
             manager_email=manager_email,
+            division=division,
         )
 
         st.markdown(
@@ -757,7 +796,7 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
         )
         st.caption(
             "Review each receipt or mileage entry separately. Job number, Account / Cost Type, "
-            "and Cost Code are prefilled but editable."
+            "and Cost Code can vary by line. Review any suggested coding before generating."
         )
         items: list[ExpenseItem] = []
         for index, (receipt_id, filename, file_bytes) in enumerate(unique_uploads, 1):
@@ -770,6 +809,7 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
                     analysis=analyses[receipt_id],
                     account=account,
                     allocation_seed=allocation_seed,
+                    division=division,
                 )
                 items.extend(receipt_items)
 
@@ -781,6 +821,7 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
                     account_token=account_token,
                     report_date=report_date,
                     allocation_seed=allocation_seed,
+                    division=division,
                 )
             with mileage_reference:
                 from app.expense_report import mileage_reimbursement
@@ -884,6 +925,16 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
                 "Generate again to refresh the files and email draft after your change."
             )
 
+        reviewed_allocations = {row.allocation for row in (*items, *mileage_items)}
+        remember_coding = False
+        if browser_token and not problems and len(reviewed_allocations) == 1:
+            remember_key = "expense_remember_job_coding_" + hashlib.sha256(
+                repr(coding_scope[1:]).encode()).hexdigest()[:16]
+            remember_coding = field_with_help(st.checkbox,
+                "Remember this job and cost coding on this personal browser",
+                key=remember_key,
+                help="Do not enable this on a shared device. This is browser memory, not signed-in identity; it does not follow you to another browser or host.",
+            )
         if st.button(
             "Generate expense report and email draft",
             type="primary",
@@ -939,6 +990,13 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
                     # approver or a mis-selected job number never reaches the store,
                     # so the next report's prefill can only ever be a combination
                     # the operator actually carried through to a finished package.
+                    if remember_coding:
+                        reviewed = next(iter(reviewed_allocations))
+                        if record_expense_coding(*coding_scope, (
+                                reviewed.job_number, reviewed.account_cost_type, reviewed.cost_code_or_wo_type)):
+                            st.caption("Saved this coding for the next report on this browser.")
+                        else:
+                            st.warning("The report was generated, but coding could not be remembered.")
                     _remember_profile(
                         browser_token=browser_token,
                         details=details,
@@ -977,6 +1035,7 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
         package = st.session_state.get("expense_generated_package")
         if (
             isinstance(package, ExpensePackage)
+            and not problems
             and st.session_state.get("expense_generated_signature") == signature
         ):
             with workspace_section('expense_packet', 'Generated expense packet'):
@@ -1083,6 +1142,7 @@ def _render_receipt(
     analysis: ReceiptAnalysis,
     account: str,
     allocation_seed: ExpenseAllocation,
+    division: str = "",
 ) -> list[ExpenseItem]:
     """Render one receipt card and return its reimbursement lines.
 
@@ -1185,7 +1245,7 @@ def _render_receipt(
         )
         if _tax_split_amounts(analysis) is not None:
             if st.button("Split out tax", key=f"expense_tax_split_{token}"):
-                _apply_receipt_tax_split(token, analysis)
+                _apply_receipt_tax_split(token, analysis, account, division)
         split_receipt = field_with_help(st.toggle, 
             "Split this receipt into multiple reimbursement lines",
             key=f"expense_split_{token}",
@@ -1274,9 +1334,10 @@ def _render_receipt(
 
             st.markdown("**JDE coding for this reimbursement line**")
             allocation = _render_job_allocation_fields(
-                prefix=f"expense_receipt_allocation_{line_token}",
+                prefix=_receipt_coding_prefix(line_token, account, division),
                 account=account,
                 seed=allocation_seed,
+                division=division,
             )
             items.append(
                 ExpenseItem(
@@ -1313,7 +1374,7 @@ def _render_receipt(
                          f"The receipt currency appears to be {analysis.currency}.")
 
     for line_index, item in enumerate(items, 1):
-        receipt_problems = _receipt_visible_problems(index, item)
+        receipt_problems = _receipt_visible_problems(index, item, expense_jobs(account, division))
         if receipt_problems:
             line_label = (
                 f"Receipt {index}, line {line_index}"
@@ -1510,7 +1571,7 @@ def _tax_split_amounts(analysis: ReceiptAnalysis) -> tuple[Decimal, Decimal] | N
     return total - tax, tax
 
 
-def _apply_receipt_tax_split(token: str, analysis: ReceiptAnalysis) -> bool:
+def _apply_receipt_tax_split(token: str, analysis: ReceiptAnalysis, account: str = "", division: str = "") -> bool:
     """One click fills the existing two-line split with exact, editable amounts.
 
     Reuses the first line's reviewed section and JDE coding on the new tax line;
@@ -1542,8 +1603,8 @@ def _apply_receipt_tax_split(token: str, analysis: ReceiptAnalysis) -> bool:
         f"expense_contact_{token}", ""
     )
     st.session_state[f"expense_section_edited_{second}"] = True
-    first_prefix = f"expense_receipt_allocation_{token}"
-    second_prefix = f"expense_receipt_allocation_{second}"
+    first_prefix = _receipt_coding_prefix(token, account, division)
+    second_prefix = _receipt_coding_prefix(second, account, division)
     for suffix in (
         "job_number", "account_cost_type", "cost_code",
         "prior_default_job_number", "prior_default_account_cost_type",
@@ -1677,11 +1738,32 @@ def _render_detected_receipt_items(
         )
 
 
+def _coding_scope(account, division):
+    return hashlib.sha256(repr((account, division)).encode()).hexdigest()[:12]
+
+
+def _receipt_coding_prefix(token, account, division):
+    base = f"expense_receipt_allocation_{token}"
+    if not account or (contracts.is_rrh(account) and not division):
+        return base
+    return base + "_scope_" + _coding_scope(account, division)
+
+
+def _set_travel_coding(prefix, kind, code):
+    st.session_state[prefix + "_account_cost_type"] = kind
+    st.session_state[prefix + "_cost_code"] = code
+
+
+def _clear_job_specific_codes(prefix):
+    _set_travel_coding(prefix, "", "")
+
+
 def _render_job_allocation_fields(
     *,
     prefix: str,
     account: str,
     seed: ExpenseAllocation,
+    division: str = "",
 ) -> ExpenseAllocation:
     """Render the three JDE coding fields for one line and return them.
 
@@ -1694,7 +1776,9 @@ def _render_job_allocation_fields(
     guessed job number.
     """
     _seed_job_allocation(prefix, seed)
-    options = tuple(job_numbers_for_contract(account))
+    options = expense_jobs(account, division)
+    scope = scope_for(account, division)
+    labels = {job.identifier: job for job in scope.jobs} if scope else {}
     selectable = (_JOB_PLACEHOLDER, *options)
     # Membership guard, not defensive noise. The job catalog is filtered by
     # ACCOUNT while these keys are namespaced by receipt, so switching the
@@ -1705,6 +1789,7 @@ def _render_job_allocation_fields(
     # previous facility must not silently ride along on the new account.
     if st.session_state.get(f"{prefix}_job_number") not in selectable:
         st.session_state[f"{prefix}_job_number"] = _JOB_PLACEHOLDER
+        _clear_job_specific_codes(prefix)
 
     coding_columns = st.columns(3)
     with coding_columns[0]:
@@ -1712,8 +1797,18 @@ def _render_job_allocation_fields(
             "Job number *",
             selectable,
             key=f"{prefix}_job_number",
-            help="Choose the job number to charge for this expense. Its numeric identifier is entered on the reimbursement form.",
+            format_func=lambda option: f"{option} · {labels[option].label}" if option in labels else option,
+            on_change=_clear_job_specific_codes if scope else None,
+            args=(prefix,) if scope else None,
+            help="Choose the job number to charge for this expense. The exact identifier goes on the reimbursement form.",
         )
+    approved_job = labels.get(selected)
+    if approved_job and approved_job.travel_code:
+        st.caption("Use this only if the line is eligible for this job’s travel coding.")
+        st.button("Use approved travel coding",
+                  key=prefix + "_use_travel",
+                  on_click=_set_travel_coding,
+                  args=(prefix, approved_job.travel_type, approved_job.travel_code))
     with coding_columns[1]:
         account_cost_type = st.text_input(
             "Account / cost type *",
@@ -1738,6 +1833,7 @@ def _render_mileage_entries(
     account_token: str,
     report_date: date,
     allocation_seed: ExpenseAllocation,
+    division: str = "",
 ) -> list[MileageItem]:
     """Render the optional mileage block and return its rows.
 
@@ -1839,9 +1935,10 @@ def _render_mileage_entries(
                 f"Calculated reimbursement: ${reimbursement:,.2f}"
             )
         allocation = _render_job_allocation_fields(
-            prefix=f"{prefix}_allocation",
+            prefix=f"{prefix}_allocation" + ("_" + _coding_scope(account, division) if division else ""),
             account=account,
             seed=allocation_seed,
+            division=division,
         )
         entry = MileageItem(
             entry_id=f"{account_token}-{index}",
@@ -1851,14 +1948,14 @@ def _render_mileage_entries(
             miles=miles,
             allocation=allocation,
         )
-        visible = _mileage_visible_problems(index, entry)
+        visible = _mileage_visible_problems(index, entry, expense_jobs(account, division))
         if visible:
             st.warning("Complete this mileage entry: " + "; ".join(visible) + ".")
         entries.append(entry)
     return entries
 
 
-def _default_job_allocation(account: str, service_year: int) -> ExpenseAllocation:
+def _default_job_allocation(account: str, service_year: int, *, division: str = "") -> ExpenseAllocation:
     """Return the starting JDE coding for one account, never a guess.
 
     RRH gets the full verified triple. Every other account gets a job number
@@ -1868,7 +1965,7 @@ def _default_job_allocation(account: str, service_year: int) -> ExpenseAllocatio
     means blank on purpose: allocation_problems blocks generation until it is
     answered.
     """
-    if contracts.is_rrh(account):
+    if contracts.is_rrh(account) and not divisions_for(account):
         return ExpenseAllocation(
             kind=ALLOCATION_JOB,
             job_number=_RRH_DEFAULT_JOB,
@@ -1877,7 +1974,7 @@ def _default_job_allocation(account: str, service_year: int) -> ExpenseAllocatio
             ),
             cost_code_or_wo_type=_RRH_DEFAULT_COST_CODE,
         )
-    options = tuple(job_numbers_for_contract(account))
+    options = expense_jobs(account, division)
     return ExpenseAllocation(
         kind=ALLOCATION_JOB,
         job_number=options[0] if len(options) == 1 else "",
@@ -1887,7 +1984,7 @@ def _default_job_allocation(account: str, service_year: int) -> ExpenseAllocatio
 def _employee_home_business_unit(account: str) -> str:
     # The approved Dane RRH report is authoritative: RRH employees use home
     # business unit 695 even though the user-facing account name is RRH.
-    return "695" if contracts.is_rrh(account) else account.strip()
+    return "695" if contracts.is_rrh(account) else ""
 
 
 def _employee_name_key(name: object) -> str:
@@ -1902,6 +1999,43 @@ def _employee_name_key(name: object) -> str:
     # employee number or approver email pairs with the field only when both
     # sides normalize identically (Unicode form, invisible characters, spacing).
     return _memory_requester_key(str(name or ""))
+
+
+def _employee_detail_defaults(profile):
+    home_bu = profile.get("employee_home_bu", "").strip()
+    destination = profile.get("mail_destination")
+    return {
+        "employee_home_bu_code": home_bu if HOME_BU.fullmatch(home_bu) else "",
+        "manager_name": profile.get("manager_name", ""),
+        "manager_email": profile.get("manager_email", ""),
+        "mail_destination": destination if destination in _MAIL_LABELS else "home",
+        "satellite_office": profile.get("satellite_office", ""),
+    }
+
+
+def _reset_employee_coding(account_token, identity=""):
+    """Discard the old filer's coding from live widgets and the draft mirror.
+
+    A signature confirmation for the incoming identity survives: the filer
+    attested to their own signature, and the render's name comparison
+    already revokes a confirmation made for anyone else. Revoking it here
+    too would silently unconfirm a filer whose name merely settled after
+    they ticked the box (the keyboard journey's Generate stayed disabled).
+    """
+    snapshot = dict(st.session_state.get("expense_draft_snapshot", {}) or {})
+    mileage = f"expense_mileage_{account_token}_"
+    confirmed_name = st.session_state.get(
+        f"expense_signature_confirmed_name_{account_token}", "")
+    signature = set() if identity and _employee_name_key(confirmed_name) == identity else {
+        f"expense_signature_confirmed_{account_token}",
+        f"expense_signature_confirmed_name_{account_token}"}
+    for key in set(st.session_state.keys()) | set(snapshot):
+        if (key.startswith(("expense_receipt_allocation_", "expense_remember_job_coding_"))
+                or (key.startswith(mileage) and "_allocation" in key)
+                or key in signature):
+            st.session_state.pop(key, None)
+            snapshot.pop(key, None)
+    st.session_state["expense_draft_snapshot"] = snapshot
 
 
 def _recall_employee_number_for_name(
@@ -1919,11 +2053,20 @@ def _recall_employee_number_for_name(
     post-render write and would be discarded.
     """
     employee_name = str(st.session_state.get(employee_name_key, "") or "")
-    remembered = remembered_expense_employee_number(
-        browser_token,
-        account,
-        employee_name,
-    )
+    account_token = hashlib.sha256(account.encode("utf-8")).hexdigest()[:10]
+    identity = _employee_name_key(employee_name)
+    previous = st.session_state.get(f"expense_employee_scope_name_{account_token}", "")
+    if previous == identity:
+        return
+    remembered = remembered_expense_employee_number(browser_token, account, employee_name)
+    profile = remembered_expense_profile(browser_token, account)
+    if (not identity or _employee_name_key(profile.get("employee_name")) != identity
+            or not remembered or profile.get("employee_number") != remembered):
+        profile = {}
+    if previous:
+        _reset_employee_coding(account_token, identity)
+    for field, value in _employee_detail_defaults(profile).items():
+        st.session_state[f"expense_{field}_{account_token}"] = value
     # A number belongs to one employee. Leaving the prior employee's value in
     # place when the name changes is a more dangerous default than a blank.
     st.session_state[employee_number_key] = remembered
@@ -2108,31 +2251,28 @@ def _seed_profile(
             # more the right one is a choice, so the list offers them instead.
             learned = expense_approvers(account)
             seeded_approver = learned[0] if len(learned) == 1 else ("", "")
+        actual_name = st.session_state.get(f"expense_employee_name_{account_token}", employee_name)
+        matches_name = bool(_employee_name_key(actual_name)) and (
+            _employee_name_key(actual_name) == _employee_name_key(profile.get("employee_name"))
+        )
+        profile_number = profile.get("employee_number", "") if matches_name else ""
+        actual_number = st.session_state.get(f"expense_employee_number_{account_token}", profile_number)
+        employee_profile = profile if profile_number and actual_number == profile_number else {}
         defaults = {
             f"expense_employee_name_{account_token}": employee_name,
-            f"expense_employee_number_{account_token}": profile.get("employee_number", ""),
+            f"expense_employee_number_{account_token}": profile_number,
             f"expense_report_date_{account_token}": operator_today(browser_timezone),
             f"expense_approver_name_{account_token}": seeded_approver[0],
             f"expense_approver_email_{account_token}": seeded_approver[1],
-            # The filer's manager is per EMPLOYEE, so it is remembered with the
-            # rest of this device's profile rather than configured per account.
-            f"expense_manager_name_{account_token}": profile.get("manager_name", ""),
-            f"expense_manager_email_{account_token}": profile.get("manager_email", ""),
-            f"expense_mail_destination_{account_token}": (
-                profile.get("mail_destination")
-                if profile.get("mail_destination") in _MAIL_LABELS
-                else "home"
-            ),
-            f"expense_satellite_office_{account_token}": profile.get(
-                "satellite_office", ""
-            ),
+            **{f"expense_{field}_{account_token}": value
+               for field, value in _employee_detail_defaults(employee_profile).items()},
         }
         for key, value in defaults.items():
             st.session_state.setdefault(key, value)
-        if employee_name and profile.get("employee_number"):
+        if employee_profile:
             st.session_state.setdefault(
                 f"expense_employee_number_recalled_for_{account_token}",
-                _employee_name_key(employee_name),
+                _employee_name_key(actual_name),
             )
         st.session_state[seed_key] = True
     return profile
@@ -2239,6 +2379,13 @@ def _seed_job_allocation(prefix: str, seed: ExpenseAllocation) -> None:
         "account_cost_type": seed.account_cost_type,
         "cost_code": seed.cost_code_or_wo_type,
     }
+    previous_job = st.session_state.get(f"{prefix}_job_number")
+    if (previous_job not in (None, "", _JOB_PLACEHOLDER)
+            and previous_job == st.session_state.get(f"{prefix}_prior_default_job_number")
+            and previous_job != defaults["job_number"]):
+        # A replacement default job is not approval to retain the old job's
+        # manually entered cost components.
+        _clear_job_specific_codes(prefix)
     for suffix, value in defaults.items():
         key = f"{prefix}_{suffix}"
         prior_key = f"{prefix}_prior_default_{suffix}"
@@ -2960,6 +3107,7 @@ def preserve_expense_draft_state() -> None:
         "active_receipt_ids",
         "clear_report",
         "generate_expense_package",
+        "_use_travel",
         "remove_receipt",
         "retry_receipt",
         # Transient, handler-popped state — never operator input:
@@ -3047,7 +3195,7 @@ def _reset_expense_report() -> None:
     st.session_state["expense_uploader_nonce"] = next_nonce
 
 
-def _receipt_visible_problems(index: int, item: ExpenseItem) -> list[str]:
+def _receipt_visible_problems(index: int, item: ExpenseItem, allowed_jobs=None) -> list[str]:
     """Return this receipt line's outstanding fields, phrased for its own card.
 
     A subset of what ``validate_expense_report`` blocks on, rendered beside the
@@ -3074,12 +3222,12 @@ def _receipt_visible_problems(index: int, item: ExpenseItem) -> list[str]:
     # distinct faults.
     problems.extend(
         problem.split(": ", 1)[-1]
-        for problem in allocation_problems(item.allocation, prefix=f"Receipt {index}")
+        for problem in allocation_problems(item.allocation, prefix=f"Receipt {index}", allowed_job_numbers=allowed_jobs)
     )
     return list(dict.fromkeys(problems))
 
 
-def _mileage_visible_problems(index: int, item: MileageItem) -> list[str]:
+def _mileage_visible_problems(index: int, item: MileageItem, allowed_jobs=None) -> list[str]:
     """Return this mileage row's outstanding fields, phrased for its own card.
 
     Same display-only contract as ``_receipt_visible_problems``. It also reports
@@ -3100,6 +3248,6 @@ def _mileage_visible_problems(index: int, item: MileageItem) -> list[str]:
         problems.append("configured IRS mileage rate")
     problems.extend(
         problem.split(": ", 1)[-1]
-        for problem in allocation_problems(item.allocation, prefix=f"Mileage {index}")
+        for problem in allocation_problems(item.allocation, prefix=f"Mileage {index}", allowed_job_numbers=allowed_jobs)
     )
     return list(dict.fromkeys(problems))

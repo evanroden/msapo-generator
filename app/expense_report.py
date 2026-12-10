@@ -53,11 +53,9 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from app.image_open import open_image, image_formats_for_suffix
 from app.config import GOTENBERG_URL, PDF_BACKEND
 from app.content_cache import ContentDigests
-from app.job_numbers import (
-    JOB_NUMBER_OPTIONS,
-    job_number_identifier,
-    job_numbers_for_contract,
-)
+from app.contracts import is_rrh
+from app.expense_coding import HOME_BU, catalog, divisions_for, expense_job_identifier, expense_jobs
+from app.job_numbers import JOB_NUMBER_OPTIONS
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -274,6 +272,7 @@ class ExpenseReportDetails:
     # still requires both.
     manager_name: str = ""
     manager_email: str = ""
+    division: str = ""
 
 
 @dataclass(frozen=True)
@@ -459,12 +458,10 @@ def allocation_problems(
     problems: list[str] = []
     if allocation.kind != ALLOCATION_JOB:
         return [f"{label}use job coding; work orders and Other Expenses are not used"]
-    if allocation.job_number not in JOB_NUMBER_OPTIONS:
+    options = JOB_NUMBER_OPTIONS if allowed_job_numbers is None else allowed_job_numbers
+    if not allocation.job_number:
         problems.append(f"{label}choose the job number")
-    elif (
-        allowed_job_numbers is not None
-        and allocation.job_number not in allowed_job_numbers
-    ):
+    elif allocation.job_number not in options or not expense_job_identifier(allocation.job_number):
         problems.append(f"{label}choose a job number for the selected account")
     if not allocation.account_cost_type.strip():
         problems.append(f"{label}enter the account / cost type")
@@ -512,6 +509,16 @@ def validate_expense_report(
     ):
         if not str(value or "").strip():
             problems.append(field)
+    _, malformed_catalog = catalog()
+    if malformed_catalog:
+        problems.append("ask your administrator to correct the Expense job catalog")
+    available_divisions = divisions_for(details.account)
+    if (available_divisions and details.division not in available_divisions) or (
+            details.division and not available_divisions):
+        problems.append("select the division to charge")
+    if ((not is_rrh(details.account) or available_divisions) and details.employee_home_bu.strip()
+            and not HOME_BU.fullmatch(details.employee_home_bu.strip())):
+        problems.append("enter the employee's JDE Home Business Unit code, not the contract name")
     if not _looks_like_email(details.approver_email):
         problems.append("enter a valid account director email")
     if str(details.manager_email or "").strip() and not _looks_like_email(
@@ -542,7 +549,7 @@ def validate_expense_report(
     # next to it. Hashing rather than keeping the bytes avoids a second full
     # copy of every receipt in memory.
     source_fingerprints: dict[str, tuple[str, bytes]] = {}
-    allowed_job_numbers = job_numbers_for_contract(details.account)
+    allowed_job_numbers = expense_jobs(details.account, details.division)
     misc_count = 0
     entertainment_count = 0
     total = Decimal("0")
@@ -1723,7 +1730,7 @@ def _fill_allocation(sheet, row: int, allocation: ExpenseAllocation) -> None:
     # takes only the numeric 695.../VI... identifier inside it. Writing the
     # whole label would put a human-readable string where JDE expects a job
     # number, and it would look deliberate on the printed form.
-    job_identifier = job_number_identifier(allocation.job_number)
+    job_identifier = expense_job_identifier(allocation.job_number)
     if not job_identifier:
         raise ExpenseReportError("The selected job number has no usable identifier.")
     _write_code(sheet, row, 9, job_identifier)
