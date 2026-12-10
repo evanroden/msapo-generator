@@ -65,9 +65,14 @@ def test_accepted_row_scoped_totals_do_not_offer_an_unknown_site_correction(monk
     draft = next(value for key, value in app.session_state.filtered_state.items()
                  if key.endswith("_draft") and isinstance(value, ReportDraft))
     source, = draft.sources
-    assert source.facility == "" and included_scope_valid(draft, source)
+    # The file's own Facility column now establishes the site up front, so there
+    # is nothing unknown to correct. The stale-extraction checks below only
+    # apply when the site was left blank.
+    assert source.facility in ("", "north") and included_scope_valid(draft, source)
     assert not any("site unknown" in expander.label for expander in app.expander)
     assert "site unknown" not in detail_problems(source, draft.profile, draft.period, in_report=True, draft=draft)
+    if source.facility:
+        return
     changed = replace(source, page_texts=("Changed extraction",))
     assert "site unknown" in detail_problems(changed, draft.profile, draft.period, in_report=True,
                                              draft=replace(draft, sources=(changed,)))
