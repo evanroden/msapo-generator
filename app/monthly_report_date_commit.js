@@ -13,7 +13,9 @@ globalThis.ENFRADateCommit = {
         const inPopover = node => !!node?.closest?.('[data-baseweb="calendar"],[data-baseweb="popover"]');
         const onPointerDown = event => {
             const target = event.target;
-            if (!target?.closest || inPopover(target)) return;
+            // The date field's own controls (Clear value) act on the field; blurring
+            // first would reopen its calendar and swallow the next click.
+            if (!target?.closest || inPopover(target) || target.closest('[data-testid="stDateInput"]')) return;
             if (!target.closest('button,[role="button"]')) return;
             const input = focusedDate();
             if (input && input !== target) input.blur();
