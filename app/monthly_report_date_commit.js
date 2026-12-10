@@ -29,6 +29,16 @@ globalThis.ENFRADateCommit = {
             const day = event.target?.closest?.('[role="gridcell"]');
             if (day?.closest?.('[data-baseweb="calendar"]')) event.preventDefault();
         };
+        const onInputClick = event => {
+            // With focus retained after a mouse day pick, a plain click no
+            // longer fires focus, and the native calendar opens only on focus.
+            // Re-fire focus so a click still opens the calendar.
+            const input = dateInput(event.target);
+            if (!input || input.tagName !== 'INPUT') return;
+            if (doc.activeElement !== input || doc.querySelector?.('[data-baseweb="calendar"]')) return;
+            input.blur();
+            input.focus();
+        };
         const onKeyDown = event => {
             if (event.key !== 'Enter' || event.isComposing) return;
             const input = dateInput(event.target);
@@ -52,12 +62,14 @@ globalThis.ENFRADateCommit = {
         doc.addEventListener('pointerdown', onPointerDown, options);
         doc.addEventListener('mousedown', onPointerDown, options);
         doc.addEventListener('mousedown', onCalendarMouseDown, true);
+        doc.addEventListener('click', onInputClick, true);
         doc.addEventListener('keydown', onKeyDown, options);
         doc.addEventListener('input', onInput, options);
         return () => {
             doc.removeEventListener('pointerdown', onPointerDown, options);
             doc.removeEventListener('mousedown', onPointerDown, options);
             doc.removeEventListener('mousedown', onCalendarMouseDown, true);
+            doc.removeEventListener('click', onInputClick, true);
             doc.removeEventListener('keydown', onKeyDown, options);
             doc.removeEventListener('input', onInput, options);
         };
