@@ -12,6 +12,21 @@ from hashlib import sha256
 import re
 
 
+# Narrow native document titles shared by file and page routing. Do not
+# match "VFD inspection proposal" or arbitrary body mentions.
+SERVICE_SUMMARY_HEADING = re.compile(
+    r"^(?:(?:preventive|preventative) maintenance(?: job)? summary|"
+    r"pm job summary|(?:vfd|variable[ -]frequency[ -]drive) inspection"
+    r"(?: data| report| summary)?)\s*:?\s*$", re.I)
+_PRICE_FIELD_HEADING = re.compile(
+    r"^(?:proposal|quotation|quote)\s+(?:amount|total|price|cost|fees?|budget)\s*[:=]",
+    re.I)
+
+
+def is_price_field_heading(line):
+    return bool(_PRICE_FIELD_HEADING.match(line))
+
+
 # Anchored evidence only. Mentioning a quote, water sample or commissioning in
 # the body of a technical service report does not change the report destination.
 _HEADINGS = (
@@ -19,6 +34,7 @@ _HEADINGS = (
         r"^(?:vendor (?:service|technical) report|service (?:report|visit)|"
         r"maintenance (?:service )?report|technical service report|"
         r"monthly activity(?: summary)?)(?:\b|\s*[:\-])", re.I)),
+    ("activity_summary", SERVICE_SUMMARY_HEADING),
     ("water_reports", re.compile(
         r"^(?:water[ -]treatment(?:\s+(?:report|log|results?|analysis))?|"
         r"water[ -]analysis|chemical[ -]treatment(?:\s+(?:report|log))?)(?:\b|\s*[:\-])", re.I)),
@@ -31,7 +47,7 @@ _HEADINGS = (
         r"monthly (?:energy|utility) (?:scorecard|results?|report|analysis))\b", re.I)),
     ("work_orders", re.compile(
         r"^(?:work[ -]orders?(?:\s+(?:summary|status|report|log|export))?|"
-        r"cmms (?:export|report))\b", re.I)),
+        r"cmms (?:export|report))\b(?!\s*[:#=]|\s+(?:number|id)\b)", re.I)),
     ("training", re.compile(
         r"^(?:training (?:attendance|records?|log|summary|roster)|"
         r"completed training|safety training roster)\b", re.I)),
@@ -67,7 +83,7 @@ def title_source_type(text: str) -> tuple[str, tuple[str, ...]]:
     lines = [line.strip() for line in str(text).splitlines() if line.strip()][:6]
     found, titles = set(), []
     for line in lines:
-        if re.match(r"^(?:proposal|quotation|quote)\s+(?:amount|total|price|cost|fees?|budget)\s*[:=]", line, re.I):
+        if is_price_field_heading(line):
             continue
         if len(line) <= 150:
             hits = {destination for destination, pattern in _HEADINGS if pattern.match(line)}
@@ -123,7 +139,7 @@ def classify_page(content, number: int) -> PageRole:
     for line in (line.strip() for line in value.splitlines()[:6]):
         # A price field is not a Proposal/Quote section heading. Assigning
         # the whole mixed page to Proposals would discard independent work.
-        if re.match(r"^(?:proposal|quotation|quote)\s+(?:amount|total|price|cost|fees?|budget)\s*[:=]", line, re.I):
+        if is_price_field_heading(line):
             continue
         if 0 < len(line) <= 150:
             found.update(destination for destination, pattern in _HEADINGS if pattern.match(line))

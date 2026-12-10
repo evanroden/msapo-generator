@@ -1,0 +1,22 @@
+# Shared setup for pytest and browser jobs. No service connection or secrets.
+steps:
+- task: UsePythonVersion@0
+  inputs:
+    versionSpec: '3.12'
+- task: Cache@2
+  inputs:
+    key: '"pip" | "$(Agent.OS)" | requirements.lock | requirements-dev.lock'
+    path: $(Pipeline.Workspace)/pip
+- bash: |
+    set -euo pipefail
+    sudo python3 scripts/ci_ubuntu_mirror_priority.py
+    time sudo apt-get update
+    time sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc fontconfig fonts-dejavu-core fonts-dejavu-extra fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea fonts-texgyre fonts-opensymbol fonts-urw-base35
+    time python -m pip install -r requirements-dev.lock
+    python -m pip check
+    python runtime/check_renderer.py
+    python -m compileall -q app pages scripts run_web.py
+  displayName: Locked dependencies and renderer
+  env:
+    PIP_CACHE_DIR: $(Pipeline.Workspace)/pip
+    FONTCONFIG_FILE: $(Build.SourcesDirectory)/runtime/fonts.conf

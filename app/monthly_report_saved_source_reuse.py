@@ -111,3 +111,32 @@ def reuse_saved_source(profile: ReportProfile, choice: SavedSourceChoice):
     if missing or len(available) != 1 or available[0].source != source:
         raise ValueError("The saved original is unavailable or failed verification. Re-upload a valid copy.")
     return available[0]
+
+def starting_recovery_messages(draft) -> tuple[str, ...]:
+    """Read the latest recovery receipt only for this exact report identity.
+
+    This is a status read, not permission to read another project's originals.
+    The app's existing confirmed editor/QA boundary still governs saves.
+    """
+    digest = draft.profile.imported_from
+    if not re.fullmatch(r"[0-9a-f]{64}", digest or ""):
+        return ()
+    path = library._profile_path(draft.profile.contract, draft.profile.key)
+    manifest = path / "manifest.json"
+    if not manifest.exists():
+        return ()
+    value = library._read(manifest)
+    if value.get("import_review") != digest or "profile" not in value:
+        return ()
+    if not _same_owner(library.profile_from_dict(value["profile"]), draft.profile):
+        return ()
+    if "import_source_view" in value:
+        review = value.get("import_source_view_review", {})
+    else:
+        review = library._read(path / "imports" / (digest + ".json"))
+    if not isinstance(review, dict) or review.get("sha256") != digest or review.get("period") != draft.period.key:
+        return ()
+    messages = review.get("embedded_source_recovery", ())
+    if not isinstance(messages, (list, tuple)) or any(type(message) is not str for message in messages):
+        return ()
+    return tuple(messages)

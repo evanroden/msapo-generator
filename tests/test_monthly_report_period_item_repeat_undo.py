@@ -35,7 +35,11 @@ def restore(block, *, text=OLD):
 
 
 def receipts(block):
-    return tuple(ref for ref in block.references if ref.startswith(PREFIX))
+    """Removal receipts only; a restore marker is bookkeeping, not a removal."""
+    import json
+    from base64 import urlsafe_b64decode
+    return tuple(ref for ref in block.references if ref.startswith(PREFIX)
+                 and json.loads(urlsafe_b64decode(ref[len(PREFIX):])).get("action") == "exclude")
 
 
 def repeatedly_excluded(count=2):
@@ -138,20 +142,49 @@ st.session_state["block"] = render_period_items(
 """
 
 
-def test_actual_period_cards_offer_two_separate_restore_actions():
+def test_earlier_dated_lines_leave_on_their_own_and_each_restore_sticks():
     app = AppTest.from_string(UI, default_timeout=30)
     app.session_state["block"] = block_with(OLD + "\n" + OLD)
     app.run()
+    app.run()
     assert not app.exception
-    for n in (1, 2):
-        next(button for button in app.button if button.label == "Leave out").click().run()
-        app.run()
-        assert not app.exception
-        assert app.session_state["block"].text.count(OLD) == 2 - n
+    # Dropped with no prompt, one receipt per occurrence.
+    assert app.session_state["block"].text.count(OLD) == 0
     assert len(receipts(app.session_state["block"])) == 2
+    assert not any(button.label == "Leave out" for button in app.button)
     for n in (1, 2):
         next(button for button in app.button if button.label == "Restore this wording").click().run()
         app.run()
+        app.run()
         assert not app.exception
+        # The restore sticks across later renders instead of being dropped again.
         assert app.session_state["block"].text.count(OLD) == n
         assert len(receipts(app.session_state["block"])) == 2 - n
+    # A restored line can still be left out again by hand.
+    next(button for button in app.button if button.label == "Leave out").click().run()
+    app.run()
+    assert app.session_state["block"].text.count(OLD) == 1
+
+
+def test_restore_is_remembered_across_later_renders():
+    from app.monthly_report_period_items import restored_texts
+    from app.monthly_report_period_roll import drop_earlier_dated_items
+    start = block_with(OLD)
+    dropped = drop_earlier_dated_items(start, PERIOD)
+    assert dropped.text == ""
+    restored = restore_excluded(dropped, PERIOD, OLD, expected_fingerprint=dropped.fingerprint)
+    assert OLD in restored_texts(restored, PERIOD)
+    assert drop_earlier_dated_items(restored, PERIOD) is restored
+    # Leaving out one restored copy by hand keeps the other restored copy in place.
+    twice = restore_excluded(
+        drop_earlier_dated_items(block_with(OLD + "\n" + OLD), PERIOD), PERIOD, OLD,
+        expected_fingerprint=drop_earlier_dated_items(block_with(OLD + "\n" + OLD), PERIOD).fingerprint)
+    assert drop_earlier_dated_items(twice, PERIOD) is twice
+
+
+def test_text_is_only_replaced_when_a_history_prefix_was_removed():
+    from app.monthly_report_period_roll import drop_earlier_dated_items
+    mid = block_with("Notes: see Historical context: appendix for " + CURRENT)
+    assert drop_earlier_dated_items(mid, PERIOD) is mid
+    marked = block_with("Historical context: " + CURRENT)
+    assert drop_earlier_dated_items(marked, PERIOD).text == CURRENT

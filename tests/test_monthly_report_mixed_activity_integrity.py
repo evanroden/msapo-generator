@@ -90,7 +90,7 @@ def test_unrouted_csv_is_removed_before_reader_payload_or_image_reservation(monk
     'Phone: (202) 555-0176; Email: service.person@example.invalid',
     'call Synthetic Technician at 2025550176',
 ])
-def test_extracted_contacts_are_excluded_without_losing_work_or_negative_tails(monkeypatch, tmp_path, pass_kind, detail):
+def test_extracted_contacts_follow_the_path_rule_without_losing_work_or_negative_tails(monkeypatch, tmp_path, pass_kind, detail):
     monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
     text = 'Technician inspected the tower basin; ' + detail + '; the fan did not start.'
     content, _ = sources.ingest(synthetic_profiles()[0], 'synthetic-contact-service.pdf', pdf_bytes(text))
@@ -99,10 +99,15 @@ def test_extracted_contacts_are_excluded_without_losing_work_or_negative_tails(m
     else:
         result, _ = reader_update((content,), 'activity_summary', {'items': [
             {'source': content.source.id, 'page': 1, 'text': text, 'row': []}]})
-    assert '202-555-0176' not in result.text
-    assert '(202) 555-0176' not in result.text
-    assert '2025550176' not in result.text
-    assert 'service.person@example.invalid' not in result.text
+    if pass_kind == 'native':
+        # Contact details stay in the shared report text (owner decision, 9 Dec).
+        assert ' '.join(detail.split()) in ' '.join(result.text.split())
+    else:
+        # The AI reader path still masks them.
+        assert '202-555-0176' not in result.text
+        assert '(202) 555-0176' not in result.text
+        assert '2025550176' not in result.text
+        assert 'service.person@example.invalid' not in result.text
     assert 'Technician inspected the tower basin' in result.text
     assert 'the fan did not start.' in result.text
 
@@ -199,7 +204,7 @@ def test_guided_mixed_upload_is_processed_and_reading_cannot_retry_an_unrouted_c
 
 
 @requires_libreoffice
-def test_contact_filtered_activity_persists_and_prints_without_contact_values(monkeypatch, tmp_path):
+def test_contact_bearing_activity_persists_and_prints_with_contact_values(monkeypatch, tmp_path):
     from app import monthly_report_library as library
     from app.monthly_report_docx import generate_report
     from app.monthly_report_model import BlockSpec, ReportDraft, ReportPeriod, SectionSpec
@@ -238,10 +243,10 @@ def test_contact_filtered_activity_persists_and_prints_without_contact_values(mo
     with ZipFile(BytesIO(package.docx)) as package_parts:
         parts = b'\n'.join(package_parts.read(name) for name in package_parts.namelist()
                            if name.endswith(('.xml', '.rels')))
-    assert b'202-555-0176' not in parts and b'service.person@example.invalid' not in parts
+    assert b'202-555-0176' in parts and b'service.person@example.invalid' in parts
     with fitz.open(stream=package.pdf, filetype='pdf') as pdf:
         text = ' '.join(' '.join(page.get_text().split()) for page in pdf)
         for index, page in enumerate(pdf, 1):
             page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5)).save(output / f'contact_filtered_activity_page_{index}.png')
     assert 'inspected fan EF-73' in text and text.count('the fan did not start.') == 1
-    assert '202-555-0176' not in text and 'service.person@example.invalid' not in text
+    assert '202-555-0176' in text and 'service.person@example.invalid' in text

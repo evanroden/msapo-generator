@@ -17,11 +17,18 @@ def _saved_time(value):
         return "Time unavailable"
 
 
+QUIET_STATES = frozenset({"pending", "saved", "shared"})
+
+
 def _markup(message, *, timestamp="", state="pending"):
+    # Owner decision (8 Dec 2026): no visual cue for routine saving. Failures
+    # and unavailable recovery stay visible; the text and state hook stay in
+    # the DOM (hidden) so assistive checks and tests can still read them.
+    hidden = ";display:none" if state in QUIET_STATES else ""
     # Owner decision (25 Nov 2026): one short line, no "Browser draft" label.
     return ('<p class="enfra-browser-save-status" role="status" aria-live="polite" '
             f'data-save-state="{escape(state)}" title="{escape(timestamp, quote=True)}" '
-            'style="font-size:.875rem;line-height:1.5;margin:0">'
+            f'style="font-size:.875rem;line-height:1.5;margin:0{hidden}">'
             + escape(message) + '</p>')
 
 
@@ -66,7 +73,8 @@ class SaveStatus:
                          state="pending" if recovery_available else "unavailable")
 
     def _update(self, message, *, timestamp="", state="pending"):
-        _reserve_status(self.key, message)
+        if state not in QUIET_STATES:
+            _reserve_status(self.key, message)
         target = self.slot if self.slot is not None else st
         self.slot = target.markdown(_markup(message, timestamp=timestamp, state=state),
                                     unsafe_allow_html=True)
@@ -79,6 +87,17 @@ class SaveStatus:
         self._update("Saved" if shown == "Time unavailable" else "Saved " + shown,
                      timestamp=timestamp, state="saved")
 
+    def recovered(self, timestamp):
+        # This session adopted the journal's current copy; it did not
+        # commit that save. Name it as recovered, never as this session's
+        # "Saved", so a discarded or parked edit cannot hide behind
+        # another copy's timestamp (#1240 cycle 3).
+        timestamp = timestamp if isinstance(timestamp, str) else ""
+        shown = _saved_time(timestamp)
+        self._update("Recovered" if shown == "Time unavailable"
+                     else "Recovered · saved " + shown,
+                     timestamp=timestamp, state="recovered")
+
     def shared_saved(self, revision):
         self._update(f"Version {revision} is saved", state="shared")
 
@@ -87,4 +106,3 @@ class SaveStatus:
         # here so a stale or interrupted render never shows a bare failure.
         message = ("Save failed · " + cause) if cause else "Save failed · see error below"
         self._update(message, state="failed")
-

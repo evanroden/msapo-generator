@@ -6,6 +6,7 @@ import re
 from uuid import uuid4
 
 import streamlit as st
+from app.monthly_report_picture_uploader import picture_uploader
 
 from app import monthly_report_library as library
 from app import monthly_report_active_work as active_work
@@ -18,7 +19,7 @@ from app.monthly_report_docx import estimate_bytes, estimated_output_ranges, gen
 from app.monthly_report_editor import _grid, _key, _signature, _typed_table
 from app.monthly_report_model import (ReportDraft, ResolvedBlock,
                                      layout_blocks, profile_sections, picture_replacement_references)
-from app.monthly_report_setup import MONTHLY_BLOCKS, WorkOrderRolloverError, merge_blocks, month_selector, new_month_draft, suggested_period
+from app.monthly_report_setup import MONTHLY_BLOCKS, WorkOrderRolloverError, merge_blocks, month_selector, start_report_month, suggested_period
 from app.monthly_report_section_help import editor_section_guidance, editor_section_heading_help
 
 # UI location is separate from next-month clearing: issues and renewal plans carry forward.
@@ -54,21 +55,58 @@ def _standing_specs(section):
 
 
 def _rich_text_scope(prefix):
-    """Bind callbacks to this report incarnation, including isolated resets."""
-    epoch = st.session_state.setdefault(prefix + "_rich_text_epoch", uuid4().hex)
+    """Bind callbacks to this report incarnation, including isolated resets.
+
+    The epoch is stable across Streamlit sessions for one storage
+    incarnation (live, or one QA generation): a replacement session must
+    receive the browser's delivered widget input under the same editor
+    identity. A per-session epoch orphaned that input at the framework
+    layer, silently discarding edits typed across a session replacement
+    (#1240 cycle 3). Entry adopts the journal's recorded epoch verbatim
+    (the empty identity for journals predating recorded epochs); the
+    derivation below is only a fallback for a session that reaches an
+    editor before entry adoption. Deliberate incarnation changes still
+    retire the identity: import/setup rotates the epoch, a QA reset
+    changes the generation below, and every receipt binds its edit to the
+    exact block fingerprint it was made against, so input delivered
+    across an incarnation change parks for an explicit choice instead of
+    applying.
+    """
+    epoch = st.session_state.setdefault(
+        prefix + "_rich_text_epoch",
+        _signature(("rich-text-epoch", st.session_state.get("_monthly_qa_generation", ""))))
     # The durable journal receives its first generation *after* widgets render,
     # and a successful export can rotate that journal while keeping this editor.
-    # Its save generation is therefore not an editor incarnation. The local
-    # epoch rotates on import/restart, and a QA reset also clears that epoch.
-    return _signature((prefix, epoch, st.session_state.get("_monthly_qa_generation", "")))
+    # Its save generation is therefore not an editor incarnation.
+    # A deliberate whole-copy replacement rotates the widget incarnation
+    # below (see _use_newer): two tabs sharing the journal epoch would
+    # otherwise recreate editors under the discarded draft's native keys,
+    # letting a delayed event from the old browser tree stamp stale
+    # wording with the adopted baseline. Merge adoptions keep the
+    # incarnation so parked receipts stay bound to their editors.
+    return _signature((prefix, epoch, st.session_state.get("_monthly_qa_generation", ""),
+                       st.session_state.get(prefix + "_widget_incarnation", "")))
 
 
 def _rotate_rich_text_epoch(prefix):
     """Retire the OLD PDF owner before an import/restart changes its scope."""
-    if st.session_state.get(prefix + "_rich_text_epoch"):
+    if prefix + "_rich_text_epoch" in st.session_state:
         from app.monthly_report_output_ui import discard_current_session_pdf_preview
         discard_current_session_pdf_preview(prefix, _rich_text_scope(prefix))
     st.session_state[prefix + "_rich_text_epoch"] = uuid4().hex
+
+
+def _retire_rich_text_preview(prefix):
+    """Retire the previous session's PDF owner without rotating identity.
+
+    A replacement session re-enters the same report incarnation; only the
+    finished-PDF preview bound to the previous session's draft is stale.
+    The editor identity stays stable so delivered widget input reaches
+    this session (see _rich_text_scope).
+    """
+    if prefix + "_rich_text_epoch" in st.session_state:
+        from app.monthly_report_output_ui import discard_current_session_pdf_preview
+        discard_current_session_pdf_preview(prefix, _rich_text_scope(prefix))
 
 
 def _edited_rich_text(block, text):
@@ -741,6 +779,12 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
     from app.monthly_report_correction_ui import render_inline_block_repairs
     block = render_inline_block_repairs(spec, block, prefix)
     if draft is not None:
+        from app.monthly_report_period_roll import restore_cleared, roll_placeholder
+        if (note := roll_placeholder(block, draft.period)):
+            st.caption(note)  # the editor below is the Add action
+        if restore_cleared(block, draft.period) is not None and st.button(
+                "Bring back last month's text", key=prefix + "_restore_cleared_" + spec.key):
+            return restore_cleared(block, draft.period)
         from app.monthly_report_non_narrative_recovery import edit_active_cell
         block, cell_editor_active = edit_active_cell(draft, block, prefix, field)
         if cell_editor_active:
@@ -773,7 +817,8 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
         # existing native grid; an empty editor slot is never report content.
         # Reset/import/source replacement receives different native IDs while
         # ordinary row edits keep the same mounted editor and input seed.
-        key += "_" + _signature((_rich_text_scope(prefix), block.references,
+        from app.monthly_report_widget_identity import widget_references
+        key += "_" + _signature((_rich_text_scope(prefix), widget_references(block),
                                  tuple(table.reference for table in block.extra_tables)))
         request_notice = st.empty()
         edit_tables = entry_open(block, key)
@@ -878,11 +923,17 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
         changed_marker = editor_key + "_explicitly_edited"
         scope = _rich_text_scope(prefix)
         displayed = st.session_state.get(editor_key, block.text)
+        seeded_key = changed_marker + "_seeded_text"
+        seeded_before = st.session_state.get(seeded_key)
         receipt = st.session_state.get(changed_marker)
         valid = (isinstance(receipt, dict) and isinstance(receipt.get("text"), str)
                  and receipt.get("scope") == scope)
+        consumed_text = None
         if valid and receipt.get("result") == block.fingerprint:
             # Acknowledge the exact resulting block, not merely equal wording.
+            # Its delivered text stays explained even when a later merge
+            # moved canonical wording past it.
+            consumed_text = receipt["text"]
             st.session_state.pop(changed_marker, None)
             receipt = None
             valid = False
@@ -893,10 +944,38 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
             # input. Recovery is report-scoped and requires an explicit choice.
             st.session_state[changed_marker + "_recovery"] = receipt
         if displayed != block.text and not submitted:
-            # A rerun after generation, preview or browser hydration can mount
-            # obsolete text. Only an unacknowledged exact on_change receipt
-            # permits changing canonical text. A genuine clear has a receipt
-            # and therefore remains a valid edit.
+            # Only an unacknowledged exact on_change receipt permits changing
+            # canonical text. Divergent wording that nothing explains is
+            # delivered operator input whose callback context was lost (a
+            # replacement session, an interrupted rerun): park it for the
+            # same explicit choice instead of silently resetting it away
+            # (#1240 cycle 3). Wording is explained when a consumed receipt
+            # already accounted for it, when it is exactly what this editor
+            # last seeded (canonical wording moved programmatically, e.g.
+            # totals appended or a merge applied, and the widget lags), or
+            # when it is already parked; input retired by a deliberate
+            # report restart also resets without parking. A blank parks
+            # only when this session had seeded non-empty wording (a
+            # delivered clear whose callback was lost); a blank first mount
+            # is a hydration artifact, not input.
+            parked = st.session_state.get(changed_marker + "_recovery")
+            explained = displayed == consumed_text or displayed == seeded_before or (
+                isinstance(parked, dict) and parked.get("text") == displayed)
+            # A blank first mount was classified as a hydration artifact
+            # and redrawn; that classification survives the redraw so the
+            # still-blank widget is not re-read as a delivered clear. The
+            # marker is consumed below once the widget shows canonical
+            # wording, so a later genuine lost-callback clear still parks.
+            hydration_blank = (displayed == "" and st.session_state.get(
+                changed_marker + "_hydration_blank") == block.fingerprint)
+            if (not explained and not hydration_blank
+                    and (displayed != "" or (isinstance(seeded_before, str) and seeded_before != ""))
+                    and not st.session_state.get(prefix + "_discard_input_suppress")):
+                st.session_state[changed_marker + "_recovery"] = {
+                    "text": displayed, "baseline": block.fingerprint,
+                    "result": _edited_rich_text(block, displayed).fingerprint,
+                    "scope": scope,
+                }
             st.session_state[editor_key] = block.text
         if submitted:
             # Bind every control below to the wording actually being shown.
@@ -920,6 +999,14 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
         else:
             # A mismatched/old receipt never authorizes a later overwrite.
             st.session_state.pop(changed_marker, None)
+        # The widget now shows block.text (seeded, reset, or just edited):
+        # remember it so a later programmatic change to canonical wording
+        # reads as the widget lagging, not as lost operator input.
+        st.session_state[seeded_key] = block.text
+        if displayed == block.text:
+            # Canonical wording reached the widget: any first-mount
+            # hydration classification is spent.
+            st.session_state.pop(changed_marker + "_hydration_blank", None)
         editor_anchor = "report-editor-" + spec.key
         if draft is not None:
             from html import escape
@@ -931,6 +1018,15 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
                         unsafe_allow_html=True)
         from app.monthly_report_native_loading import reserve_text_area
         reserve_text_area(editor_key, text_height)
+        # Register the editor for draft mirroring WITHOUT pre-seeding its
+        # value. A replacement session's first render must let the framework
+        # apply the browser's delivered widget state at instantiation,
+        # where the guard below can park it; pre-seeding canonical text
+        # would clobber that delivered input before it is ever seen.
+        registered = set(st.session_state.get("report_widget_keys", ()))
+        if editor_key not in registered:
+            registered.add(editor_key)
+            st.session_state["report_widget_keys"] = tuple(sorted(registered))
         st.text_area(
             text_label or spec.key.replace("_", " ").capitalize(),
             # The native protocol default must agree with the actual draft.
@@ -940,9 +1036,32 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
             # text area's ID excludes value (only max_chars is whitelisted),
             # so changing this default does not remount or reset current input.
             value=block.text,
-            key=field(editor_key, block.text), height=text_height,
+            key=editor_key, height=text_height,
             on_change=_mark_explicit_rich_text_edit,
             args=(changed_marker, editor_key, block, scope))
+        applied = st.session_state.get(editor_key)
+        if isinstance(applied, str) and applied != block.text:
+            # Instantiation applied delivered input this render had not
+            # seen (a replacement session's first frame). Park it and
+            # redraw so the explicit choice renders beside the editor; the
+            # redraw's reconciliation resets the widget to canonical
+            # wording with the parked text preserved for that choice. A
+            # blank parks only when this session had seeded non-empty
+            # wording (a delivered clear); a blank first mount is a
+            # hydration artifact: redraw to re-seed canonical wording
+            # without parking it as an edit.
+            if ((applied != "" or (isinstance(seeded_before, str) and seeded_before != ""))
+                    and not st.session_state.get(prefix + "_discard_input_suppress")):
+                st.session_state[changed_marker + "_recovery"] = {
+                    "text": applied, "baseline": block.fingerprint,
+                    "result": _edited_rich_text(block, applied).fingerprint,
+                    "scope": scope,
+                }
+            elif applied == "":
+                # Hydration artifact: remember the classification across
+                # the redraw so the blank is not re-read as a clear.
+                st.session_state[changed_marker + "_hydration_blank"] = block.fingerprint
+            st.rerun()
         if spec.key == "activity_summary":
             st.button(
                 "Clear Activity for this report",
@@ -1003,7 +1122,7 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
     if spec.type in ("rich_text", "stock_text", "table", "work_order_grid"):
         if spec.key in ("training_summary", "equipment_issues"):
             with nullcontext() if inline_photo_intake else st.expander("Add a supporting photo (optional)"):
-                photo = st.file_uploader("Photo to add to this section", type=["png", "jpg", "jpeg", "heic", "heif", "webp"], key=key + "_add_photo")
+                photo = picture_uploader("Photo to add to this section", key=key + "_add_photo")
                 if photo and st.button("Add this photo", key=key + "_add_photo_save"):
                     from pathlib import Path
                     try:
@@ -1028,9 +1147,9 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
             with st.expander("Replace this section’s attached pages" if replacing_pages else "Add report pages"):
                 if replacing_pages:
                     st.caption(f"Replaces {len(block.asset_hashes)} attached {'page' if len(block.asset_hashes) == 1 else 'pages'} in {readable_label(spec.key)} with one image. Other sections and saved originals stay unchanged.")
-                upload = st.file_uploader(("Replacement image for " if replacing_pages else "Image page for ") + readable_label(spec.key), type=["png", "jpg", "jpeg", "heic", "heif", "webp"], key=key + "_image")
+                upload = picture_uploader(("Replacement image for " if replacing_pages else "Image page for ") + readable_label(spec.key), key=key + "_image")
         else:
-            upload = st.file_uploader("Upload a new " + readable_label(spec.key).lower(), type=["png", "jpg", "jpeg", "heic", "heif", "webp"], key=key + "_image")
+            upload = picture_uploader("Upload a new " + readable_label(spec.key).lower(), key=key + "_image")
         adding_page = spec.type == "pdf_pages" and not block.asset_hashes
         if upload and st.button("Add page to this report" if adding_page else "Use this replacement in this report", key=key + "_replace"):
             from pathlib import Path
@@ -1073,8 +1192,6 @@ def activity_from_sources(sources, existing):
         for line, pages in accepted:
             refs = tuple(source_reference(source, n) for n in pages)
             action = ": ".join(v for v in (source.vendor, line) if v)
-            action = re.sub(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b", "[contact omitted]", action)
-            action = re.sub(r"(?<!\d)(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\d)", "[contact omitted]", action)
             rendered = "- " + action.strip()
             if rendered in existing.text.splitlines() and all(r in existing.references for r in refs):
                 continue
@@ -1102,6 +1219,15 @@ def client_table_draft(draft):
 
 def _render_section_editor_body(draft, section, blocks, specs, state, prefix, assets, field,
                                 *, capture_baselines, prepared):
+    from app.monthly_rerun_timing import timed
+    with timed("section:" + section.key):
+        return _render_section_editor_body_timed(
+            draft, section, blocks, specs, state, prefix, assets, field,
+            capture_baselines=capture_baselines, prepared=prepared)
+
+
+def _render_section_editor_body_timed(draft, section, blocks, specs, state, prefix, assets, field,
+                                      *, capture_baselines, prepared):
     """Render one included section's guidance, editor and preview columns."""
     from app.monthly_report_section_preview_ui import render_section_preview
     from app.workspace_layout import workspace_columns
@@ -1387,6 +1513,16 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                              key=f"{prefix}_proposal_review_{identity}_{position}"):
                     block = clear_proposal_row_review(block, identity, row)
         blocks[spec.key] = block
+    from app.monthly_report_clear_section import CLEARABLE, render_clear_buttons
+    if section.key in CLEARABLE:
+        before, original = blocks, draft
+        draft, blocks = render_clear_buttons(draft, blocks, section.key, prefix, _rich_text_scope(prefix))
+        changed = {key for key in CLEARABLE[section.key] if before.get(key) != blocks.get(key)}
+        for key in changed:
+            _advance_rich_text_receipt(prefix, before[key], blocks[key])
+        if changed or draft != original:
+            _forget_block_widgets(prefix, changed)
+            st.session_state[prefix + "_period_editor_refresh"] = True
     return draft, blocks
 
 
@@ -1543,6 +1679,12 @@ def _finish_review_section(prefix):
 
 @recover_render_busy
 def render_guided_workflow(browser_token, browser_timezone, field, move):
+    from app.monthly_rerun_timing import timed_page_run
+    with timed_page_run("total_run"):
+        return _render_guided_workflow(browser_token, browser_timezone, field, move)
+
+
+def _render_guided_workflow(browser_token, browser_timezone, field, move):
     from app.monthly_report_step_spine import monthly_step_spine, monthly_step_states
     # Stable first-screen slot: later updates never move the native editors.
     step_spine = st.empty()
@@ -1565,9 +1707,14 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             st.session_state.setdefault("report_year", _last_year)
     # First-use intake belongs ahead of the account and site forms. Returning
     # editors retain their optional replace-report control inside the editor.
-    from app.monthly_report_entry_upload import render_first_upload, ENTRY_STAGE
+    from app.monthly_report_entry_upload import entry_surface_needed, render_first_upload
     from app.monthly_report_directory_ui import contract_choices
-    entry_active = not bool(last_profile) or bool(st.session_state.get(ENTRY_STAGE))
+    # A durable pending first-use review mounts the entry surface even when
+    # this browser already has a remembered report, so a lost session
+    # re-offers the review instead of discarding the upload silently; an
+    # unprocessed pick keeps it mounted for the same reason (see
+    # entry_surface_needed).
+    entry_active = entry_surface_needed(last_profile, browser_token)
     entry_upload = entry_stage = None
     inferred_accounts = ()
     # One keyed slot on every run, filled only while the entry upload applies.
@@ -1577,7 +1724,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     # show the old and new copies of the editor together.
     with st.container(key="monthly_entry_upload_slot"):
         if entry_active:
-            entry_upload, entry_stage, inferred_accounts = render_first_upload(field, contract_choices())
+            entry_upload, entry_stage, inferred_accounts = render_first_upload(field, contract_choices(), browser_token)
             if len(inferred_accounts) == 1 and not last_contract:
                 contract_key = field("report_contract", "")
                 if not st.session_state.get(contract_key) and not st.session_state.get("report_change_contract"):
@@ -1660,6 +1807,16 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     identity_slot.caption(identity_summary(existing or candidate) if candidate else "Select report sites.")
     if not candidate:
         return
+    from app.monthly_report_ai_ui import render_copilot_copy
+    from app.monthly_report_prompts import copilot_prompt
+    active_profile = existing or candidate
+    with st.container(key="monthly_copilot_source_intake"):
+        st.caption("Copy the prompt into Microsoft 365 Copilot with your work account. No data is sent by this button.")
+        render_copilot_copy(
+            copilot_prompt(active_profile, period, tags=active_profile.asset_tags,
+                           contract_facilities=site_choices(contract, profiles)),
+            "monthly_start",
+        )
     if not existing:
         starting_choice(candidate, profiles, period, "", field,
                         entry_upload=entry_upload, entry_stage=entry_stage,
@@ -1671,7 +1828,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     prefix = "report_guided_" + _signature((contract, selected, period.key))
     assets = st.session_state.setdefault(prefix + "_assets", {})
     snapshot = library.load_snapshot(contract, selected, period)
-    from app.monthly_report_start import read_starting_state, refresh_profile_identity
+    from app.monthly_report_start import refresh_profile_identity, rollover_prior_draft
     from app.monthly_report_read_wait import read_with_capacity_wait
     draft_key = prefix + "_draft"
     resume = st.session_state.get("report_resume_import") == (contract, selected, period.key)
@@ -1687,7 +1844,7 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         # original/source-view proof; cancellation cannot publish stale work.
         try:
             return read_with_capacity_wait(
-                lambda: read_starting_state(contract, selected, period),
+                lambda: rollover_prior_draft(contract, selected, period, browser_token),
                 read_checkpoint.empty,
                 lambda: read_status.info("Waiting for report capacity… Your edits are kept."),
             )
@@ -1698,13 +1855,14 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         # Fresh entry/resume rechecks the original and candidate snapshots.
         # Do NOT cache the source proof: each independent reader invocation
         # retains its own before/after immutable-source verification.
-        imported, prior, prior_draft = read_checked_start()
+        imported, prior, prior_draft, prior_assets = read_checked_start()
         # A warm editor needs only this label, not another imported DOCX
         # digest or a retained multi-megabyte previous-month draft.
         st.session_state[prefix + "_prior_display_period"] = (
             prior_draft.period.label if prior_draft else "")
     else:
         imported = prior = prior_draft = None
+        prior_assets = {}
     if completed_setup == selected:
         # The editor replaces the setup review but keeps its scroll offset.
         # Start this deliberate entry at monthly work, once.
@@ -1718,8 +1876,18 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     # editors on the first edit, even when their widget keys and text agree.
     recovery_notice = st.empty()
     if draft_key not in st.session_state or resume:
-        # Retire the old viewer before the imported draft rotates the epoch.
-        _rotate_rich_text_epoch(prefix)
+        if resume or completed_setup == selected:
+            # A deliberate import/setup replaces the draft incarnation:
+            # retire the old viewer and rotate the epoch so input delivered
+            # against the previous draft cannot apply to the imported one.
+            _rotate_rich_text_epoch(prefix)
+        else:
+            # A replacement session re-enters the same incarnation and
+            # adopts the journal. Keep the editor identity stable so the
+            # browser's delivered widget input reaches this session and
+            # parks for an explicit choice instead of being orphaned by
+            # the adoption rerun (#1240 cycle 3).
+            _retire_rich_text_preview(prefix)
         st.session_state.pop(prefix + "_pending_browser_save", None)
         active = None
         active_generation = ""
@@ -1731,12 +1899,38 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             except (library.LibraryError, OSError):
                 st.warning("Unfinished browser work could not be restored. Your saved reports are unchanged.")
         active_sequence = active.revision if active else 0
+        if not (resume or completed_setup == selected):
+            # Adopt the journal incarnation's editor identity (recorded on
+            # its saves and on its discard tombstone) so this session's
+            # editors keep the widget identities the browser delivered
+            # input under. Adopt it verbatim, including the empty identity
+            # of a journal predating recorded epochs: every session
+            # addressing that journal adopts the same identity, so widget
+            # identities stay stable without minting a per-session one.
+            # Only a session with no identity yet adopts: a warm session
+            # re-entering after a deliberate restart already carries the
+            # fresh identity that restart retired the old widgets into,
+            # and adoption must not resurrect the retired one.
+            # The epoch read stays inside the recovery error boundary: an
+            # unreadable journal already warned above, and re-reading it
+            # here must not abort the workflow — the saved report stays
+            # usable with an unknown (empty) journal identity.
+            try:
+                journal_epoch = (active.editor_epoch if active else
+                                 active_work.current_editor_epoch(browser_token, contract, selected, period)
+                                 if recovery_available else "")
+            except (library.LibraryError, OSError):
+                journal_epoch = ""
+            if prefix + "_rich_text_epoch" not in st.session_state:
+                st.session_state[prefix + "_rich_text_epoch"] = journal_epoch
+        _rich_text_scope(prefix)
         current_head_revision = snapshot.revision if snapshot else 0
         if active and active.base_snapshot_revision != current_head_revision and not (resume or completed_setup == selected):
             if snapshot and _same_recoverable_draft(snapshot.draft, active.draft):
                 # Already published as a completed version; no stale recovery.
                 active_generation = active_work.discard(browser_token, contract, selected, period,
-                    expected_revision=active.revision, expected_generation=active_generation)
+                    expected_revision=active.revision, expected_generation=active_generation,
+                    editor_epoch=active.editor_epoch)
                 active = None
                 active_sequence = 0
             else:
@@ -1772,10 +1966,11 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             from app.monthly_report_designs import pin
             pinned_profile = pin(profile, latest_master=True)
             try:
-                draft = new_month_draft(prior_draft, period, profile=pinned_profile, fresh_proposals=True)
+                draft = start_report_month(prior_draft, period, profile=pinned_profile)
             except WorkOrderRolloverError as exc:
                 st.error(f"The previous work-order grid needs review before starting this month: {exc} Your saved reports are unchanged.")
                 return
+            assets.update(prior_assets)
             preserve_saved_defaults = True
         else:
             draft = _initial_draft(state, period, prepared, assets=assets)
@@ -1788,10 +1983,16 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         draft = replace(draft, profile=pin(draft.profile,
             latest_master=not bool(snapshot) and not recovered_work,
             preserve_legacy=bool(snapshot) or recovered_work))
+        # Capacity adoption is standing-content resolution, not a saved
+        # default: an included capacity block with no values of its own
+        # shows the contract's reusable rows on every seeding path
+        # (reopen, rollover, site-set change), while pinned copies,
+        # manual values and explicit omissions stay exactly as saved.
+        from app.monthly_report_capacity import resolve_capacity
+        draft = resolve_capacity(draft)
         if not preserve_saved_defaults:
-            from app.monthly_report_capacity import resolve_capacity
             from app.monthly_report_workflow_standards import apply_defaults as apply_workflow_defaults
-            draft = apply_workflow_defaults(resolve_capacity(draft), assets)
+            draft = apply_workflow_defaults(draft, assets)
             from app.monthly_report_capital_master import apply_capital_defaults
             draft = apply_capital_defaults(draft)
             from app.monthly_report_org_chart_defaults import apply_defaults as apply_chart_defaults
@@ -1818,9 +2019,11 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                       st.session_state.get("_monthly_qa_generation", ""))
     recovery_ack_error = None
     recovery_acknowledged = None
+    recovery_ack_wrote = False
     if recovery_available:
         try:
-            recovery_acknowledged = recovery_save.acknowledge(st.session_state, prefix, recovery_scope, browser_token)
+            recovery_acknowledged, recovery_ack_wrote = recovery_save.acknowledge_result(
+                st.session_state, prefix, recovery_scope, browser_token)
         except (library.LibraryError, OSError) as exc:
             # Keep rendering delivered edits; the ordinary save-status branch
             # below reports this exact failure without adopting a newer head.
@@ -2151,6 +2354,9 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
     from app.monthly_report_issues import apply_issue_action, acknowledge_issue_controls
     draft = apply_issue_action(draft, prefix)
     st.session_state[draft_key] = draft
+    # Every editor has rendered for this pass: a deliberate restart's
+    # input suppression ends here, so later delivered input parks again.
+    st.session_state.pop(prefix + "_discard_input_suppress", None)
     # The editor's current working draft, for tools that export what the
     # operator is looking at (QA generation) rather than a fixed identity.
     st.session_state["monthly_current_draft_key"] = draft_key
@@ -2169,10 +2375,15 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
         # A deliberate publication, unlike a keystroke, must recheck the
         # starting original and read the latest prior-month carryover. Never
         # substitute a warm session label for verified source or saved issues.
-        _, latest_prior, _ = read_checked_start()
+        _, latest_prior, _, _ = read_checked_start()
         ancestor = snapshot or latest_prior
         return (ancestor.open_issues if ancestor else (),
                 ancestor.pending_proposals if ancestor else ())
+    if conflict:
+        from app.monthly_report_shared_conflict_ui import combines_automatically, render_shared_merge_choice
+        if combines_automatically(draft, snapshot, prefix, profile):
+            # Nothing to decide: combine before any warning is drawn.
+            render_shared_merge_choice(draft, snapshot, prefix, assets, profile)
     if conflict:
         st.markdown('<span id="monthly-conflict-review"></span>', unsafe_allow_html=True)
         st.warning("Another version was saved. Your working draft is preserved. "
@@ -2213,7 +2424,9 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                         st.session_state[prefix + "_active_generation"] = active_work.discard(
                             browser_token, contract, selected, period,
                             expected_revision=st.session_state.get(prefix + "_active_sequence", 0),
-                            expected_generation=st.session_state.get(prefix + "_active_generation", ""))
+                            expected_generation=st.session_state.get(prefix + "_active_generation", ""),
+                            editor_epoch=active_work._editor_epoch(
+                                st.session_state.get(prefix + "_rich_text_epoch", "")))
                         st.session_state[prefix + "_active_sequence"] = 0
                     except (library.LibraryError, OSError):
                         st.warning("The report version was saved, but its older browser copy still needs review.")
@@ -2236,10 +2449,12 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
             try:
                 from app.monthly_report_output_ui import discard_current_session_pdf_preview
                 discard_current_session_pdf_preview(prefix, _rich_text_scope(prefix))
+                restart_epoch = uuid4().hex
                 if recovery_available:
                     active_work.discard(browser_token, contract, selected, period,
                         expected_revision=st.session_state.get(prefix + "_active_sequence", 0),
-                        expected_generation=st.session_state.get(prefix + "_active_generation", ""))
+                        expected_generation=st.session_state.get(prefix + "_active_generation", ""),
+                        editor_epoch=restart_epoch)
                 from app.monthly_report_review_preview_ui import discard_review_preview
                 discard_review_preview(prefix)
                 for key in list(st.session_state):
@@ -2249,6 +2464,15 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                     key: val for key, val in st.session_state.get("report_draft_mirror", {}).items()
                     if not key.startswith(prefix)
                 }
+                # This restart deliberately retires the browser's delivered
+                # editor input along with the draft: the next render resets
+                # divergent widget wording without parking it as an
+                # interrupted edit. The fresh epoch (also recorded on the
+                # discard tombstone) retires the old widget identities, so
+                # a stale native event from the discarded tree cannot reach
+                # the recreated report's controls.
+                st.session_state[prefix + "_rich_text_epoch"] = restart_epoch
+                st.session_state[prefix + "_discard_input_suppress"] = True
                 st.rerun()
             except (library.LibraryError, OSError):
                 st.error("Unfinished work could not be discarded. Your current edits remain on this page.")
@@ -2292,8 +2516,22 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                 recovered = recovery_save.save(st.session_state, prefix, recovery_scope,
                                                browser_token, draft, assets)
                 st.session_state[prefix + "_active_updated_at"] = recovered.updated_at
-                save_status.browser_saved(recovered.updated_at)
-                if recovered.revision != previous_sequence or recovery_acknowledged is not None:
+                # "Saved" may only name a revision this session committed:
+                # a fresh commit now, this session's interrupted save
+                # acknowledged at render start, or the revision this
+                # session committed earlier. A no-op save over a copy this
+                # session merely adopted is recovery, not a save (#1240) —
+                # and an acknowledged replay that wrote nothing (the
+                # unchanged-content no-op) is not a commit either.
+                committed = (recovered.revision != previous_sequence
+                             or recovery_ack_wrote)
+                if committed:
+                    st.session_state[prefix + "_own_save_revision"] = recovered.revision
+                if committed or st.session_state.get(prefix + "_own_save_revision") == recovered.revision:
+                    save_status.browser_saved(recovered.updated_at)
+                else:
+                    save_status.recovered(recovered.updated_at)
+                if recovered.revision != previous_sequence or recovery_ack_wrote:
                     record_report_preferences(browser_token, contract, selected)
                     record_report_period(browser_token, contract, selected, period.key)
                     if prepared.strip():
@@ -2532,7 +2770,9 @@ def render_guided_workflow(browser_token, browser_timezone, field, move):
                         st.session_state[prefix + "_active_generation"] = active_work.discard(
                             browser_token, contract, selected, period,
                             expected_revision=st.session_state.get(prefix + "_active_sequence", 0),
-                            expected_generation=st.session_state.get(prefix + "_active_generation", ""))
+                            expected_generation=st.session_state.get(prefix + "_active_generation", ""),
+                            editor_epoch=active_work._editor_epoch(
+                                st.session_state.get(prefix + "_rich_text_epoch", "")))
                         st.session_state[prefix + "_active_sequence"] = 0
                     except (library.LibraryError, OSError):
                         st.warning("Your finished report was saved, but a browser working copy could not be cleared.")

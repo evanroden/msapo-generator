@@ -322,6 +322,21 @@ def _members(archive_path: Path, write_into: Path | None = None) -> dict:
     return manifest
 
 
+
+def _move_into_place(source: Path, destination: Path) -> None:
+    """Place source at destination, merging into an existing directory.
+
+    os.replace refuses to replace a non-empty directory. An archive can carry
+    a .pre-restore-<time> backup whose timestamp matches the stash this very
+    restore just created, so restores must merge rather than fail there.
+    """
+    if source.is_dir() and destination.is_dir():
+        for child in sorted(source.iterdir()):
+            _move_into_place(child, destination / child.name)
+        source.rmdir()
+    else:
+        os.replace(source, destination)
+
 def verify(archive_path: Path) -> dict:
     return _members(archive_path)
 
@@ -365,7 +380,7 @@ def restore(archive_path: Path, target: Path, *, replace_existing: bool = False)
         for name in existing:
             os.replace(target / name, stash / name)
     for entry in sorted(staging.iterdir()):
-        os.replace(entry, target / entry.name)
+        _move_into_place(entry, target / entry.name)
     staging.rmdir()
     manifest["moved_aside"] = str(stash) if stash else ""
     return manifest

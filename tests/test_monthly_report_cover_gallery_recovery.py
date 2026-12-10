@@ -84,7 +84,7 @@ def test_chosen_photo_survives_recovery_edit_and_gallery_close_reopen(monkeypatc
     omit = next(b for b in app.button if b.label == "No cover photograph")
     native_id = omit.proto.id
     original = cover_plan(app)["cover_picture_id"]
-    next(b for b in app.button if b.label == "Choose picture 2").click().run()
+    next(b for b in app.button if b.label == "Use picture 2 as the cover photo").click().run()
     chosen = cover_plan(app)["cover_picture_id"]
     assert chosen and chosen != original
     assert list(cover_plan(app)["destinations"].values()).count("cover_photo") == 1
@@ -129,7 +129,7 @@ def test_later_contents_artwork_is_not_promoted_to_a_second_cover_gallery(monkey
 def test_gallery_choice_does_not_approve_imported_photo_for_client_export(monkeypatch, tmp_path):
     path = photo_report(tmp_path)
     app = start_app(monkeypatch, tmp_path, path)
-    next(b for b in app.button if b.label == "Choose picture 2").click().run()
+    next(b for b in app.button if b.label == "Use picture 2 as the cover photo").click().run()
     assert not app.exception
     assert not continue_button(app).disabled
     plans = next(value for key, value in app.session_state.filtered_state.items()

@@ -42,7 +42,8 @@ def prepare_scenario(name):
     old=ingest('synthetic-old-warning-owner.pdf',_pdf('Demo North\n2026-09-03\nInspected the old synthetic pump.'),
                'MBCx' if name=='financial' else 'Vendor service')
     if name=='source':
-        target=ingest('synthetic-details-warning.pdf',_pdf('Demo North\nService date: 2026-09-03\nSynthetic inspection record. Saved historical metadata was not filled.'))
+        target=ingest('synthetic-details-warning.pdf',_pdf('Synthetic inspection record. Saved historical metadata was not filled; '
+                                       +'its own text names no site and no service date, so the warnings stay with a person.'))
         target=replace(target,source=replace(target.source,facility='',service_date='',scope_review=''))
     elif name=='shared':
         from app.monthly_report_content_policy import page_fingerprint

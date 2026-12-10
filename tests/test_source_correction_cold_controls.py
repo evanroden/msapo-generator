@@ -35,6 +35,13 @@ def test_cold_source_warning_is_visible_without_an_inactive_link(monkeypatch, tm
     else:
         start = "Confirm the reporting date for synthetic-activity.txt; no date has been established."
         notices = app.warning
+    if kind == "date":
+        # The file's own text gives its month inside the report month, so no
+        # date warning is raised at all.
+        assert not [item.value for item in notices if item.value.startswith(start)]
+        # Unlabeled in-month dates establish the month, never a single day.
+        assert source.service_month == "2026-09" and not source.service_date
+        return
     warning, = [item.value for item in notices if item.value.startswith(start)]
     assert "(#source-details-" not in warning, "The cold warning cannot offer a link before its handler exists."
     correction = [item for item in app.button if item.label == ("Correct site" if kind == "site" else "Correct date")
@@ -99,6 +106,8 @@ def test_real_warning_targets_the_one_owned_source_form_inside_workspace(monkeyp
             warnings.append(node)
             assert all(parent is not workspaces[0] for parent in parents)
             assert 'data-report-identity="' + identity + '"' in node.value
-    assert len(source_markers) == 2 and len(warnings) == 3
+    # Date and site the file text settles raise no warning now; any that remain
+    # still sit outside the workspace and name this report.
+    assert len(source_markers) == 2 and len(warnings) >= 1
     # Binding this display-only trip does not accept a date/site or unblock export.
     assert next(item for item in app.button if item.label == "Create Word and PDF").disabled

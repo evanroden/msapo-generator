@@ -12,7 +12,7 @@ from app import monthly_report_sources as sources
 from app.monthly_report_cmms import CMMSMapping, map_cmms, month_window
 from app.monthly_report_model import ReportPeriod, ReportProfile
 from app.monthly_report_content_policy import page_status, page_fingerprint, page_allowed, contains_price
-from app.monthly_report_upload_guidance import evidence_limits_summary, evidence_upload_options
+from app.monthly_report_upload_guidance import evidence_upload_options
 
 
 # The default destination control value: each page by its own heading, else
@@ -197,7 +197,7 @@ def _acknowledge_managed_page_edit(before, after, editor_prefix):
 
 
 def render_source_details(source, profile, prefix, field, *, applied_caption="Corrected details applied to this draft.",
-                          compact_problems=(), artwork_keys=(), manager_owner=False, source_preview=None):
+                          compact_problems=(), artwork_keys=(), manager_owner=False, source_preview=None, period=None):
     """One explicit date/site correction form for native text and image sources.
 
     Pending form values are separate from canonical evidence. Opening the form
@@ -209,6 +209,10 @@ def render_source_details(source, profile, prefix, field, *, applied_caption="Co
     from app.monthly_report_source_scope import (
         CONTRACT_ARTWORK, MULTIPLE_FACILITIES, reviewed_scope, source_review,
     )
+    if period is not None:
+        # Blank date/site the file's own text settles are filled quietly.
+        from app.monthly_report_source_details import establish_from_body
+        source = establish_from_body(source, profile, period)
     p = prefix + "_source_details"
     # A restored source can be reviewed both by its section and by the saved-
     # source panel. One canonical form per source prevents duplicate widget keys
@@ -236,10 +240,15 @@ def render_source_details(source, profile, prefix, field, *, applied_caption="Co
         initial_date = source_date(source.service_date)
         initial_facility = facility_choice(source, profile)
         date_key = field(p + "_date", initial_date)
-        site_key = field(p + "_site", initial_facility)
+        # Sites named in the file name or text start ticked; saving them still
+        # takes the person's "Use these source details" tap.
+        from app.monthly_report_source_details import suggest_sites
+        suggested = tuple(site.key for site in suggest_sites(source, profile.facilities)) if not initial_facility else ()
+        shown_facility = initial_facility or (suggested[0] if len(suggested) == 1 else "")
+        site_key = field(p + "_site", shown_facility)
         stored_scope = source_review(source)
         initial_sites = (list(stored_scope.get("facilities", ())) if initial_facility == MULTIPLE_FACILITIES
-                         else [initial_facility] if initial_facility else [])
+                         else [initial_facility] if initial_facility else list(suggested))
         # Let the native widget own its first initialization. Pre-seeding
         # its state as well as its default produces a duplicate-default warning.
         sites_key = p + "_sites"
@@ -248,7 +257,7 @@ def render_source_details(source, profile, prefix, field, *, applied_caption="Co
         if changed_elsewhere:
             # Never apply a stale form over another source view's newer correction.
             st.session_state[date_key] = initial_date
-            st.session_state[site_key] = initial_facility
+            st.session_state[site_key] = shown_facility
             st.session_state[sites_key] = initial_sites
             pending_sites = initial_sites
         # Native calendar limits extend ten years on either side. Extreme
@@ -276,7 +285,7 @@ def render_source_details(source, profile, prefix, field, *, applied_caption="Co
                 st.info("This source was corrected elsewhere. Check the updated details before saving.")
             if source.service_date and initial_date is None:
                 st.warning("The source date could not be read: " + source.service_date)
-            st.caption("Use the date and site shown in the source. Leave unknown details blank; the filename does not establish them.")
+            st.caption("Use the date and site shown in the source. Sites named in the file name or text are ticked for you to confirm; leave unknown details blank.")
             if source.selected_pages:
                 st.caption("Selected source pages/items: " + ", ".join(map(str, source.selected_pages)))
             sites = {site.key: site.title for site in profile.facilities}
@@ -292,7 +301,7 @@ def render_source_details(source, profile, prefix, field, *, applied_caption="Co
                 # artwork exception; show its current choice but reject resubmission.
                 options.append(CONTRACT_ARTWORK)
             if st.session_state[site_key] not in options:
-                st.session_state[site_key] = initial_facility
+                st.session_state[site_key] = shown_facility
             labels = {"": "Not established", KEEP_FACILITY: "Keep unresolved: " + source.facility,
                       MULTIPLE_FACILITIES: "Review previously selected sites",
                       CONTRACT_ARTWORK: "Shared contract artwork — no site activity", **sites}
@@ -439,6 +448,17 @@ def _selection_identity(upload):
     return tuple((item.name, size(item), getattr(item, "file_id", "")) for item in (upload or ()))
 
 
+def _source_month_notice(contents, period):
+    """Report differing evidence without moving files or switching reports."""
+    from app.monthly_report_month_inference import content_files, infer_period
+    inferred = infer_period(content_files(contents))
+    if not inferred or inferred == (period.year, period.month):
+        return ""
+    suggested = ReportPeriod(*inferred)
+    return (f"These files point to {suggested.label}. "
+            f"This report remains set to {period.label}; no files were moved.")
+
+
 def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, field, *, retain_accepted=False,
                    attached_blocks=None, included_source_ids=(), show_intake=True, selected_source_id=None,
                    visible=True, scope_draft=None, shown_source_page=None, section_page_owners=()):
@@ -446,7 +466,6 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     st.caption("PDF, Word, Excel, photos and email files. Uploaded emails are read, not sent.")
     with st.expander("File formats and limits"):
         st.caption("Supported: PDF, DOCX, XLSX, CSV, EML, MSG, TXT, and image files including HEIC.")
-        st.caption(evidence_limits_summary())
     key = prefix + "_evidence"
     decision_key = key + "_page_decision"
     # Only this render's submitted native action can review an attached page.
@@ -455,25 +474,28 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     accepted_key = key + "_accepted_batch"
     pending_key = key + "_pending_acceptance"
     failure_key = key + "_accepted_failure"
+    month_notice_key = key + "_month_notice"
     retired_key = key + "_retired_contributions"
     accepted = st.session_state.get(accepted_key) if retain_accepted else None
     if show_intake:
         # The native chooser has a single maximum; the real per-type limits
         # are enforced before parsing and stated directly beside the chooser.
-        st.caption(evidence_limits_summary())
         generation_key = prefix + "_source_upload_generation"
         generation = st.session_state.get(generation_key, 0)
         upload_key = prefix + "_source_upload" + (f"_{generation}" if generation else "")
+        st.caption("Next step: choose this month's files, then press Read monthly files.")
         upload = st.file_uploader("Monthly source files", type=sorted(s.lstrip(".") for s in sources.SUPPORTED),
                                  accept_multiple_files=True, key=upload_key, **evidence_upload_options())
         if st.button("Read monthly files", disabled=not upload, key=prefix + "_read_sources"):
+            before = {content.source.sha256 for content in contents}
             from app.monthly_report_streamed_upload import ingest_uploaded_selection
             with st.status("Processing selected source files…", expanded=True) as status:
                 progress_text = st.empty()
                 progress_bar = st.progress(0.0)
 
                 def on_progress(name, copied, declared):
-                    progress_text.caption(f"Staging {name}: {copied:,} bytes read and hashed")
+                    from app.monthly_report_streamed_upload import upload_progress_text
+                    progress_text.caption(upload_progress_text(name, copied, declared))
                     progress_bar.progress(min(1.0, copied / max(1, declared or copied)))
 
                 def checkpoint(updated):
@@ -500,6 +522,14 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             else:
                 st.session_state.pop(key + "_attempted_selection", None)
                 st.session_state[generation_key] = generation + 1
+            # An inferred month is evidence to review, not permission to
+            # change the period-scoped draft after receiving its files.
+            st.session_state[month_notice_key] = (
+                _source_month_notice(tuple(content for content in contents if content.source.sha256 not in before),
+                                     period)
+                if receipts and all(result in _READ_RESULTS for _, result, _ in receipts)
+                else ""
+            )
         if upload and st.session_state.get(key + "_attempted_selection") == _selection_identity(upload):
             from app.monthly_report_source_recovery_ui import render_failed_file_retries
             picked = tuple((u.name, u.getvalue()) for u in upload)
@@ -529,10 +559,14 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     for message in st.session_state.get(key + "_messages", ()):
         if message not in receipt_messages and not message.startswith(("Duplicate skipped:", "Saved source restored:")):
             st.warning(message)
+    if contents and st.session_state.get(month_notice_key):
+        st.info(st.session_state[month_notice_key])
     if not contents:
         if accepted:
-            st.session_state[pending_key] = True
-            st.info("No source files are selected. This report keeps its last added selection until you explicitly remove it.")
+            # With no file selected the last added selection is simply kept,
+            # so nothing waits on the person. Removing it stays one tap.
+            st.session_state[pending_key] = bool(st.session_state.get(failure_key))
+            st.caption("No new source files are selected. This report keeps its last added pages and tables.")
             if st.button("Remove last added pages and tables from this report",
                          key=key + "_remove_accepted_" + accepted[0][:16]):
                 from app.monthly_report_source_retirement import record_retired_contributions
@@ -583,7 +617,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     artwork_keys = (artwork_scope_keys(scope_draft, source.id)
                     if scope_draft is not None and scope_draft.profile == profile
                     and scope_draft.period == period else ())
-    source = render_source_details(source, profile, p, field, artwork_keys=artwork_keys,
+    source = render_source_details(source, profile, p, field, period=period, artwork_keys=artwork_keys,
         applied_caption=("Corrected details are kept in this file selection. Add the selection below to update the report."
                          if retain_accepted else "Corrected details applied to this draft."))
     pending = st.session_state.pop(p + "_page_action", None)
@@ -1231,7 +1265,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
     from app.monthly_report_source_details import detail_problems
     problems = detail_problems(source, profile, period) if compact else ()
     if not compact or problems:
-        source = render_source_details(source, profile, p, field, compact_problems=problems)
+        source = render_source_details(source, profile, p, field, compact_problems=problems, period=period)
     # A submitted correction can invalidate page review in this same event.
     compact = compact and source == canonical_source
     content = replace(content, source=source)
@@ -1939,6 +1973,25 @@ def render_workorder_metrics(profile, period, prefix, contents, blocks, *, addit
                   on_click=accept_workorders, disabled=not confirmed)
 
 
+def _notice_month_switch_upload(picker_key, notice_key, mounted_period, previous_ids):
+    """A native delivery can arrive with the month selector in the same rerun."""
+    # The single month control holds the delivered choice before it renders in
+    # this rerun; the plain year/month keys are mirrored only after it runs.
+    chosen = st.session_state.get("report_period")
+    selected = (tuple(chosen) if isinstance(chosen, tuple) and len(chosen) == 2 else
+                (st.session_state.get("report_year"), st.session_state.get("report_month_number")))
+    if None in selected:
+        return
+    files = st.session_state.get(picker_key) or ()
+    if not any(file.file_id not in previous_ids for file in files):
+        return
+    if selected == (mounted_period.year, mounted_period.month):
+        st.session_state.pop(notice_key, None)
+    else:
+        # Leave bytes on their original widget; the new report cannot claim them.
+        st.session_state[notice_key] = (selected, mounted_period.label)
+
+
 def render_structured_uploads(profile, period, prefix, field, destination, *, blocks=None, assets=None, table_columns=None,
                               managed=False):
     """Keep native extraction free; read externally only on an exact user request."""
@@ -1967,10 +2020,21 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
         # their destinations rather than asking for a separate file-type step.
         st.caption("Work-order export (CSV/XLSX): review rows and totals. "
                    "Vendor service report (PDF/DOCX): review Activity text and evidence.")
-    reserve_empty_uploader(local_key + "_upload_" + context, intake_label)
+    picker_key = local_key + "_upload_" + context
+    reserve_empty_uploader(picker_key, intake_label)
+    callback_options = {}
+    if managed:
+        notice_key = "report_upload_month_change_" + _signature((profile.contract, profile.key))
+        notice = st.session_state.get(notice_key)
+        if notice and notice[0] == (period.year, period.month):
+            st.info(f"The upload reached the {notice[1]} file picker while you were switching months. "
+                    f"Add the file again here to include it in {period.label}.")
+        previous_ids = tuple(file.file_id for file in st.session_state.get(picker_key) or ())
+        callback_options = dict(on_change=_notice_month_switch_upload,
+                                args=(picker_key, notice_key, period, previous_ids))
     uploaded = st.file_uploader(intake_label, type=sorted(s.lstrip(".") for s in sources.SUPPORTED),
-                                accept_multiple_files=True, key=local_key + "_upload_" + context,
-                                **evidence_upload_options())
+                                accept_multiple_files=True, key=picker_key,
+                                **callback_options, **evidence_upload_options())
     picked = tuple((u.name, u.getvalue()) for u in (uploaded or ()))
     selected_ids = {hashlib.sha256(raw).hexdigest() for _, raw in picked}
     # A native uploader retains removed bytes. Other uploads must not undo
@@ -2230,7 +2294,7 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
         for content in contents:
             if content.source.id in owned:
                 source = render_source_details(
-                    content.source, profile, local_key + "_" + content.source.id, field)
+                    content.source, profile, local_key + "_" + content.source.id, field, period=period)
                 content = replace(content, source=source)
             updated.append(content)
         contents = tuple(updated)

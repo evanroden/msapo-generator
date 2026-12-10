@@ -108,6 +108,7 @@ def test_legacy_fingerprints_and_serialization(monkeypatch,tmp_path):
     assert old.pop('attachment_parent_sha256') == ''
     assert old.pop('attachment_index') == 0
     assert old.pop('client_page_include_overrides') == ()
+    assert old.pop('service_month') == ''
     # Independently reproduced on pre-financial/recovery tree780690056a9f.
     assert s.fingerprint == '02c3e5d6abfd9d9eb6e64f68b675ed06c3d3e87a9c33c81caf6840a6f6fdcffe'
     assert s.fingerprint == sha256(json.dumps(old,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
@@ -208,6 +209,7 @@ def test_legacy_draft_fingerprint_and_saved_source_stay_unchanged(monkeypatch,tm
         assert source.pop('attachment_parent_sha256') == ''
         assert source.pop('attachment_index') == 0
         assert source.pop('client_page_include_overrides') == ()
+        assert source.pop('service_month') == ''
     for block in old['blocks']:
         block.pop('asset_instances')
         assert block.pop('cover_original') is None

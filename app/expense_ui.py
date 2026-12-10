@@ -181,6 +181,12 @@ _MAIL_LABELS = {
 # _render_job_allocation_fields, silently falls back to the placeholder, and
 # every RRH receipt starts uncoded again.
 _RRH_DEFAULT_JOB = "RRH-695400022-O&M"
+# The RRH contract's active service year: year 1 ended and year 2 is current,
+# so the proposed account/cost type is 02AMA (see _default_job_allocation).
+_RRH_SERVICE_YEAR_DEFAULT = 2
+# What the default used to be; a stored session still holding it follows the
+# roll once, while a year the operator picks afterwards (even 1 again) stays.
+_RRH_SERVICE_YEAR_PREVIOUS_DEFAULT = 1
 # Account / Cost Type is the two-digit service year plus this suffix: year 1 is
 # 01AMA, year 2 is 02AMA. The zero padding is load-bearing (JDE rejects "1AMA").
 _RRH_ACCOUNT_COST_TYPE_SUFFIX = "AMA"
@@ -716,13 +722,21 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
             # real value rather than 0 or None: _default_job_allocation formats it
             # as "%02dAMA" for RRH only, but the variable is read unconditionally
             # below and a None here becomes a TypeError on a non-RRH account.
-            service_year = 1
+            service_year = _RRH_SERVICE_YEAR_DEFAULT
             if contracts.is_rrh(account) and not divisions:
+                year_key = f"expense_service_year_{account_token}"
+                migrated_key = f"{year_key}_sy02_migrated"
+                if not st.session_state.get(migrated_key):
+                    if st.session_state.get(
+                        year_key, _RRH_SERVICE_YEAR_PREVIOUS_DEFAULT
+                    ) == _RRH_SERVICE_YEAR_PREVIOUS_DEFAULT:
+                        st.session_state[year_key] = _RRH_SERVICE_YEAR_DEFAULT
+                    st.session_state[migrated_key] = True
                 service_year = int(
                     field_with_help(st.selectbox, 
                         "RRH service year *",
                         tuple(range(1, 10)),
-                        key=f"expense_service_year_{account_token}",
+                        key=year_key,
                         help="Select the service year that applies to this expense. It determines the proposed cost type, which you can change.",
                     )
                 )
@@ -1999,12 +2013,22 @@ def _employee_detail_defaults(profile):
     }
 
 
-def _reset_employee_coding(account_token):
-    """Discard the old filer's coding from live widgets and the draft mirror."""
+def _reset_employee_coding(account_token, identity=""):
+    """Discard the old filer's coding from live widgets and the draft mirror.
+
+    A signature confirmation for the incoming identity survives: the filer
+    attested to their own signature, and the render's name comparison
+    already revokes a confirmation made for anyone else. Revoking it here
+    too would silently unconfirm a filer whose name merely settled after
+    they ticked the box (the keyboard journey's Generate stayed disabled).
+    """
     snapshot = dict(st.session_state.get("expense_draft_snapshot", {}) or {})
     mileage = f"expense_mileage_{account_token}_"
-    signature = {f"expense_signature_confirmed_{account_token}",
-                 f"expense_signature_confirmed_name_{account_token}"}
+    confirmed_name = st.session_state.get(
+        f"expense_signature_confirmed_name_{account_token}", "")
+    signature = set() if identity and _employee_name_key(confirmed_name) == identity else {
+        f"expense_signature_confirmed_{account_token}",
+        f"expense_signature_confirmed_name_{account_token}"}
     for key in set(st.session_state.keys()) | set(snapshot):
         if (key.startswith(("expense_receipt_allocation_", "expense_remember_job_coding_"))
                 or (key.startswith(mileage) and "_allocation" in key)
@@ -2040,7 +2064,7 @@ def _recall_employee_number_for_name(
             or not remembered or profile.get("employee_number") != remembered):
         profile = {}
     if previous:
-        _reset_employee_coding(account_token)
+        _reset_employee_coding(account_token, identity)
     for field, value in _employee_detail_defaults(profile).items():
         st.session_state[f"expense_{field}_{account_token}"] = value
     # A number belongs to one employee. Leaving the prior employee's value in

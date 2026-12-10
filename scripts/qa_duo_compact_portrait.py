@@ -89,9 +89,15 @@ def main():
                     page.evaluate('() => new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
 
                 def inspect(name, mode, width, height):
+                    runs = receipt.inner_text()
                     page.set_viewport_size({'width': width, 'height': height})
                     settle(mode)
                     assert notes.input_value() == VALUE, name
+                    # Layout-only changes never rerun the app (#305): no
+                    # rerun means no assembly, model call or saved write.
+                    page.wait_for_timeout(300)
+                    expect(page.get_by_test_id('stApp')).to_have_attribute('data-test-script-state', 'notRunning')
+                    assert receipt.inner_text() == runs, (name, runs, receipt.inner_text())
                     observed = page.evaluate('''() => {
                       const box=n=>n.getBoundingClientRect().toJSON();
                       return {mode:document.querySelector('.epc-workspace').dataset.epcMode,

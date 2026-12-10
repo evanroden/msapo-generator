@@ -8,7 +8,6 @@ from dataclasses import dataclass, replace
 from datetime import date
 
 from app.monthly_report_content_policy import (
-    contains_private_contact,
     schema_price_columns,
     table_has_pricing,
 )
@@ -75,6 +74,11 @@ def _clearly_future_follow_up(text: str, start: int, end: int, *, source_year: i
         r"\b(?:future|follow[- ]?up|next\s+month|plan(?:ned)?|schedul\w*|"
         r"expected|upcoming|to\s+be\s+done|will\s+(?:check|inspect|return))\b",
         context, re.I))
+
+
+STANDING_PERIOD_KEYS = frozenset({
+    "proposals", "capital_renewal", "end_of_life", "accounts_receivable", "accounts_receivable_notes",
+    "rfi_matrix", "thermal_capacity", "contact_matrix", "subcontractor_matrix"})
 
 
 def stale_period_mentions(text: str, year: int, month: int) -> tuple[str, ...]:
@@ -153,6 +157,8 @@ def _annual_work_order_month_cells(key, table):
 def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck, ...]:
     from app.monthly_report_text_cleanup import clean_draft
     draft, _ = clean_draft(draft)  # template leftovers and bad characters never warn
+    from app.monthly_report_asset_site_scope import scope_asset_tables_to_report
+    draft = scope_asset_tables_to_report(draft)  # other campuses' asset rows never warn either
     checks = []
     from app.monthly_report_receivable_intake import check_review_binding
     receivable_problem = check_review_binding(draft)
@@ -446,20 +452,14 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
         # The destination lets the gate read bare AR amounts as money (#458).
         if not financial_output_gate(text=text, destination=key).allowed:
             checks.append(ReportCheck("pricing", f"Remove pricing from {key.replace('_', ' ')}. Client reports cannot contain prices.", True, key, correction_targets))
-        # Preserve deliberate human edits for correction rather than silently
-        # deleting them. Official contact/contract identity sections have their
-        # own client-facing purpose; private contact data cannot enter ordinary
-        # technical narratives, captions or work-order/proposal rows.
-        if (key not in {"report_identity", "footer", "footer_text",
-                        "contact_matrix", "subcontractor_matrix"}
-                and contains_private_contact(text)):
-            checks.append(ReportCheck("private_contact",
-                f"Remove private contact details from {key.replace('_', ' ')} before client export.",
-                True, key, correction_targets))
+        # Phone numbers and emails in report text are allowed everywhere: the
+        # report is shared between the contractor and the client and needs them.
         phrases = placeholder_matches(text)
         if phrases:
             checks.append(ReportCheck("placeholder", f"Remove template instructions from {key}: {', '.join(phrases)}.", True, key, correction_targets))
-        if key != "report_identity" and not structural_month:
+        # Standing lists (proposals, capital, receivables, RFIs) carry across months with
+        # their own dates; those dates are not period mistakes and never warn.
+        if key != "report_identity" and key not in STANDING_PERIOD_KEYS and not structural_month:
             if narrative is not None:
                 from app.monthly_report_period_items import apply_exclusions, unresolved_mentions
                 stale = unresolved_mentions(narrative, draft.period, draft.sources)
@@ -527,7 +527,10 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
         # Verified row/totals dates already bind every included use to this
         # report. Only the file-date ritual is redundant; keep all site gates.
         if not contribution_dates_bound(draft, source):
-            if source.service_date:
+            from app.monthly_report_source_details import date_in_period
+            if not source.service_date and date_in_period(source, draft.period) is True:
+                pass  # the title page names this report's month
+            elif source.service_date:
                 try:
                     value = date.fromisoformat(source.service_date)
                     valid_period = draft.period.start <= value <= draft.period.end

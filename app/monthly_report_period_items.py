@@ -89,11 +89,9 @@ def historical_allowed(text, period):
 
 
 def is_historical(block, text, period, sources=()):
-    if not _manual(block) or not text.startswith(HISTORICAL) or not historical_allowed(text, period):
-        return False
-    evidence = _evidence(block, sources)
-    return any(value.get("action") == "historical" and value.get("text") == _digest(text)
-               and value.get("evidence") == evidence for value in decisions(block, period))
+    """Nothing in a report is kept as history: a line marked from an older
+    version is treated like any other earlier-dated line and leaves silently."""
+    return False
 
 
 @dataclass(frozen=True)
@@ -134,6 +132,12 @@ def item_sources(block, item, sources):
     return tuple(labels)
 
 
+def restored_texts(block, period):
+    """Exact wordings the person deliberately restored; automatic removal skips them."""
+    return {value["text"] for value in decisions(block, period)
+            if value.get("action") == "restored" and isinstance(value.get("text"), str)}
+
+
 def resolve_item(block, period, index, action, *, expected_fingerprint, sources=()):
     if block.fingerprint != expected_fingerprint:
         raise ValueError("This wording changed. Check the current item before choosing again.")
@@ -142,22 +146,24 @@ def resolve_item(block, period, index, action, *, expected_fingerprint, sources=
         raise ValueError("This item is no longer awaiting a period decision.")
     lines = block.text.splitlines(keepends=True)
     record = {"period": period.key, "action": action}
-    if action == "historical":
-        if not item.historical_allowed:
-            raise ValueError("Correct invalid, future or priced wording before retaining historical context.")
-        exported = HISTORICAL + item.text.removeprefix(HISTORICAL)
-        ending = lines[index][len(item.text):]
-        lines[index] = exported + ending
-        record.update(text=_digest(exported), evidence=_evidence(block, sources))
-    elif action == "exclude":
+    if action == "exclude":
         del lines[index]
+        # A removed paragraph takes one blank separator with it; leaving the
+        # separator behind would show an empty gap in the report.
+        if index < len(lines) and not lines[index].strip():
+            del lines[index]
+        elif index > 0 and not lines[index - 1].strip():
+            del lines[index - 1]
         # Retain the exact removed wording only in this draft's receipt so a
         # repeated upload cannot silently restore it and an explicit Undo works.
         record.update(text=item.text, remaining=sum(line.rstrip("\r\n") == item.text for line in lines))
     else:
         raise ValueError("Choose a supported item operation.")
     reference = _record(record)
-    updated = replace(block, text="".join(lines), references=tuple(dict.fromkeys((*block.references, reference))),
+    text = "".join(lines)
+    if not block.text.endswith("\n"):
+        text = text.rstrip("\n")
+    updated = replace(block, text=text, references=tuple(dict.fromkeys((*block.references, reference))),
                       reviewed_fingerprint="", client_reviewed_fingerprint="")
     return preserve_asset_reviews(block, updated)
 
@@ -203,6 +209,9 @@ def restore_excluded(block, period, text, *, expected_fingerprint):
     restored = block.text
     if current_count <= allowed:
         restored = "\n".join(filter(None, (block.text.rstrip("\r\n"), text)))
+    # Remember the restore so earlier-dated wording is not removed again
+    # automatically on the next render; the person chose to keep it.
+    marker = _record({"period": period.key, "action": "restored", "text": text})
     return preserve_asset_reviews(block, replace(block, text=restored,
-        references=tuple(ref for ref in block.references if ref != removed),
+        references=tuple(dict.fromkeys((*(ref for ref in block.references if ref != removed), marker))),
         reviewed_fingerprint="", client_reviewed_fingerprint=""))

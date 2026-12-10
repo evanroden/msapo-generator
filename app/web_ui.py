@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import os
 import re
 from dataclasses import dataclass
 from decimal import Decimal
@@ -65,7 +66,9 @@ from app.assets import assets_for_facility, guess_asset_id
 from app.config import (
     FACILITIES,
     FACILITY_SHORT_NAMES,
+    SUBMISSION_SITE_LABELS,
     WORK_CATEGORY_DISPLAY,
+    canonical_site_label,
     facility_key_from_name,
     lookup_cost_code,
     operator_today,
@@ -141,8 +144,8 @@ from app.workflow_review import (
 )
 
 
-SITE_LABEL_TO_KEY = {label: key for key, label in FACILITY_SHORT_NAMES.items()}
-SITE_LABELS = list(FACILITY_SHORT_NAMES.values())
+SITE_LABEL_TO_KEY = {label: key for key, label in SUBMISSION_SITE_LABELS.items()}
+SITE_LABELS = list(SUBMISSION_SITE_LABELS.values())
 # The five em-dash strings below are "the operator has not chosen yet" sentinels
 # that ride inside real option lists, because a Streamlit selectbox has no empty
 # state. Two properties are load-bearing:
@@ -915,7 +918,7 @@ def _routing_for_generation(
     if contracts.is_rrh(contract):
         facility_key = facility_key_from_name(analysis.facility_name)
         default_site = FACILITY_SHORT_NAMES.get(facility_key) if facility_key else ""
-        site = (
+        site = canonical_site_label(
             confirmed.get("site")
             or st.session_state.get(f"site_{token}")
             or default_site
@@ -988,8 +991,8 @@ def _routing_snapshot(
         default_site = (
             FACILITY_SHORT_NAMES.get(detected_site_key) if detected_site_key else ""
         )
-        stored_site = str(st.session_state.get(f"site_{token}", "") or "")
-        confirmed_site = str(confirmed.get("site", "") or "")
+        stored_site = canonical_site_label(str(st.session_state.get(f"site_{token}", "") or ""))
+        confirmed_site = canonical_site_label(str(confirmed.get("site", "") or ""))
         if stored_site == SITE_PLACEHOLDER:
             site = ""
         elif stored_site in SITE_LABELS:
@@ -1446,11 +1449,14 @@ def _render_routing_controls(
         default_site = FACILITY_SHORT_NAMES.get(facility_key) if facility_key else None
         site_options = [SITE_PLACEHOLDER] + SITE_LABELS
         site_key_name = f"site_{token}"
+        if site_key_name in st.session_state:
+            # A saved draft may hold a retired site label.
+            st.session_state[site_key_name] = canonical_site_label(st.session_state[site_key_name])
         if st.session_state.get(site_key_name) not in site_options:
             st.session_state[site_key_name] = (
-                confirmed.get("site")
+                canonical_site_label(confirmed.get("site"))
                 if confirmed.get("contract") == contract
-                and confirmed.get("site") in site_options
+                and canonical_site_label(confirmed.get("site")) in site_options
                 else default_site
                 if default_site in site_options
                 else SITE_PLACEHOLDER
@@ -1813,17 +1819,37 @@ def main() -> None:
     # failure was indistinguishable from "no cookie yet" -- which is how an
     # invalid height=0 silently disabled every device-scoped memory feature on
     # both workflows for the life of the deployment.
-    try:
-        browser_token = device_token(st.context.cookies)
-    except Exception:
-        browser_token = ""
+    azure_identity_required = os.environ.get("EPC_AZURE_SSO_MEMORY", "").strip() == "1"
+    if azure_identity_required:
+        from app.azure_user_identity import azure_user_scope
+        try:
+            browser_token = azure_user_scope(
+                st.context.headers, os.environ.get("EPC_AZURE_TENANT_ID", ""))
+        except Exception:
+            browser_token = ""
+        if not browser_token:
+            st.error("Your signed-in account could not be verified. Reload this page to reconnect.")
+            st.stop()
+        previous_scope = st.session_state.get("_azure_authenticated_scope")
+        if previous_scope and previous_scope != browser_token:
+            st.error("Your signed-in account changed. Open a new session to continue.")
+            st.stop()
+        st.session_state["_azure_authenticated_scope"] = browser_token
+    else:
+        try:
+            browser_token = device_token(st.context.cookies)
+        except Exception:
+            browser_token = ""
     try:
         browser_timezone = str(st.context.timezone or "").strip()
     except Exception:
         browser_timezone = ""
     # A returning browser also gets the script once per session, which only
     # renews its existing cookie's expiry (no reload).
-    render_cookie_script, reload_for_cookie = cookie_script_plan(browser_token, st.session_state)
+    render_cookie_script, reload_for_cookie = (
+        (False, False) if azure_identity_required
+        else cookie_script_plan(browser_token, st.session_state)
+    )
     if render_cookie_script:
         try:
             ensure_device_cookie(reload_parent=reload_for_cookie)

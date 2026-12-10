@@ -871,6 +871,32 @@ def _data_row(element, continuation):
     return _plain_row(header)
 
 
+def _set_cell_shading(cell, fill):
+    """Set or clear a cell's explicit shading fill.
+
+    Emphasized capacity rows carry a clear tint plus bold text; the other
+    data rows have any prototype banding cleared so alternating design
+    shading can never be mistaken for report-site emphasis.
+    """
+    props = cell.find(qn("w:tcPr"))
+    if props is None:
+        if fill is None:
+            return
+        props = OxmlElement("w:tcPr")
+        cell.insert(0, props)
+    for existing in props.findall(qn("w:shd")):
+        props.remove(existing)
+    if fill is not None:
+        shading = OxmlElement("w:shd")
+        shading.set(qn("w:val"), "clear")
+        shading.set(qn("w:color"), "auto")
+        shading.set(qn("w:fill"), fill)
+        props.append(shading)
+
+
+EMPHASIS_FILL = "D9E2F3"
+
+
 def _emphasize_preserved_capacity(element, item, table, removed=()):
     """Style exact, unmerged source rows without rebuilding their geometry."""
     selected = {index for index, cells in table.bold_rows
@@ -917,6 +943,7 @@ def _emphasize_preserved_capacity(element, item, table, removed=()):
     from docx.text.run import Run
     for index, cells in planned:
         for cell in cells:
+            _set_cell_shading(cell, EMPHASIS_FILL if index in selected else None)
             for run in cell.iter(qn("w:r")):
                 Run(run, None).bold = index in selected
 
@@ -1026,6 +1053,7 @@ def _table(element, columns, rows, *, physical_indices=(), continuation=False, k
             if data_index >= 0:
                 from docx.text.run import Run
                 for cell in row.findall(qn("w:tc")):
+                    _set_cell_shading(cell, EMPHASIS_FILL if data_index in emphasized else None)
                     for run in cell.iter(qn("w:r")):
                         Run(run, None).bold = data_index in emphasized
         # Source fixed row heights cannot clip the user's longer current text.
@@ -1867,7 +1895,9 @@ def build_native_docx(draft, source_path, *, asset_loader=None, section_key=None
     """Discover saved source authority; every public operation revalidates it."""
     from app.monthly_report_source_view_runtime import render_operation
     from app.monthly_report_text_cleanup import clean_draft
+    from app.monthly_report_asset_site_scope import scope_asset_tables_to_report
     draft, _ = clean_draft(draft)
+    draft = scope_asset_tables_to_report(draft)
     with render_operation(draft, source_view, source_path=source_path, section_key=section_key) as operation:
         return _build_verified_native_docx(draft, source_path, asset_loader=asset_loader,
                                            section_key=section_key, master=master, operation=operation)

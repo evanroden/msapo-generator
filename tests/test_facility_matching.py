@@ -9,8 +9,8 @@ Unity Hospital, and the damage went well past the label:
 
     site        Newark-Wayne Community Hospital  ->  Unity Hospital
     address     1200 Driving Park Ave, Newark    ->  1555 Long Pond Rd, Rochester
-    cost code   01DEAR                           ->  01FEAR
-    repair_cap  01DEARC                          ->  None
+    cost code   02DEAR                           ->  02FEAR
+    repair_cap  02DEARC                          ->  None
 
 That last line is the worst of it. repair_cap exists ONLY at Newark-Wayne, so
 after the swap the category is not merely miscoded -- it disappears from the
@@ -54,19 +54,21 @@ def test_newark_wayne_survives_the_full_resolution_chain():
 
     key = facility_key_from_name(name)
     assert key == "newark_wayne"
-    assert lookup_cost_code(key, "repairs") == "01DEAR"
+    assert lookup_cost_code(key, "repairs") == "02DEAR"
     # repair_cap is a Newark-Wayne-only category; the swap made it vanish.
-    assert lookup_cost_code(key, "repair_cap") == "01DEARC"
+    assert lookup_cost_code(key, "repair_cap") == "02DEARC"
 
 
 @pytest.mark.parametrize("key", sorted(FACILITIES))
 def test_every_configured_site_resolves_to_itself(key):
     """The matcher is checked against its own configuration. Any site that does
     not round-trip is being silently reassigned to another one."""
+    from app.config import canonical_facility_key
     facility = FACILITIES[key]
+    expected = FACILITIES[canonical_facility_key(key)]
     assert _match_facility(facility["name"], facility["address"]) == (
-        facility["name"],
-        facility["address"],
+        expected["name"],
+        expected["address"],
     )
 
 
@@ -74,9 +76,10 @@ def test_the_two_unity_sites_are_never_confused():
     """They share a name stem, so an alias-only match would let dict order pick.
     The exact-name pass has to run over every site before any alias is tried."""
     assert facility_key_from_name("Unity Hospital") == "unity"
-    assert facility_key_from_name("Unity Specialty Hospital") == "unity_specialty"
+    # Submission side: Unity Specialty Hospital is the St. Mary's site.
+    assert facility_key_from_name("Unity Specialty Hospital") == "st_marys"
     assert _match_facility("Unity Specialty Hospital", None)[0] == (
-        "Unity Specialty Hospital"
+        "St. Mary's Medical Campus"
     )
 
 
@@ -198,3 +201,57 @@ def test_a_real_site_further_along_the_haystack_still_wins():
         "Rochester Regional Health",
         "Newark Wayne",
     )
+
+
+def test_unity_specialty_quote_text_resolves_to_st_marys():
+    name, address = _match_facility("Unity Specialty campus", "89 Genesee Street")
+    assert name == "St. Mary's Medical Campus"
+    assert facility_key_from_name("Unity Specialty Hospital, 89 Genesee St") == "st_marys"
+
+
+def test_retired_site_label_maps_to_st_marys():
+    from app.config import canonical_site_label
+    assert canonical_site_label("Unity Specialty") == "St. Mary's"
+    assert canonical_site_label("Unity") == "Unity"
+    assert canonical_site_label("") == ""
+
+
+def test_routing_registry_sends_unity_specialty_text_to_st_marys():
+    from app import contracts
+    assert contracts.match_facility("Unity Specialty Hospital")[1] == "St. Mary's"
+
+
+@pytest.mark.parametrize("text", [
+    "Saint Mary's Campus, 89 Genesee Street",
+    "St. Mary's Medical Campus 89 Genesee St Rochester NY 14611",
+    "Saint Marys",
+    "89 Genesee Street",
+])
+def test_saint_spelling_and_street_address_find_st_marys(text):
+    name, address = _match_facility(text, None)
+    assert name == "St. Mary's Medical Campus"
+    assert address.startswith("89 Genesee St")
+    assert facility_key_from_name(text) == "st_marys"
+    assert lookup_cost_code("st_marys", "repairs") == "02GEAR"
+
+
+@pytest.mark.parametrize("key", sorted(set(FACILITIES) - {"unity_specialty"}))
+def test_every_site_matches_by_street_address_and_zip(key):
+    facility = FACILITIES[key]
+    street = facility["address"].split(",")[0]
+    zip_code = facility["address"].split()[-1]
+    assert facility_key_from_name(f"Hospital campus, {street}") == key
+    assert facility_key_from_name(f"Somewhere, NY {zip_code}") == key
+
+
+def test_shared_address_belongs_to_the_site_with_a_cost_code_letter():
+    assert "14611" in FACILITIES["st_marys"]["aliases"]
+    assert not any(a[0].isdigit() for a in FACILITIES["unity_specialty"]["aliases"])
+
+
+def test_spelled_out_street_suffix_and_whole_word_rules():
+    assert facility_key_from_name("1555 Long Pond Road") == "unity"
+    assert facility_key_from_name("77 West Barney Street") == "gouverneur"
+    assert not alias_matches("14611", "114611")
+    assert not alias_matches("89 genesee", "189 genesee st")
+    assert not alias_matches("saint mary", "saint maryland")

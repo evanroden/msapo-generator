@@ -52,6 +52,8 @@ export default function(component) {
         document.addEventListener(type,cancelFocusClear,{capture:true,passive:true});
         subscriptions.push(() => document.removeEventListener(type,cancelFocusClear,{capture:true}));
     }
+    if (globalThis.ENFRADateCommit)
+        subscriptions.push(globalThis.ENFRADateCommit.install(document));
     const controlsOwner = {};
     if (data.workflow === 'monthly' && globalThis.ENFRASourceReviewNavigation)
         subscriptions.push(globalThis.ENFRASourceReviewNavigation.install(app, state));
@@ -418,8 +420,17 @@ export default function(component) {
         css('nav-left',sample.app.x); css('nav-width',sample.app.width);
         css('nav-space',nav ? nav.getBoundingClientRect().height : 0);
         const navTop = navStyle?.position === 'sticky' ? parseFloat(navStyle.top)||0 : 0;
-        const top = Math.max(sample.visual?.y || 0, sample.scrollport.y, sample.chromeBottom, navTop) + (navigation?.height() || (nav ? nav.getBoundingClientRect().height : 0)) + 12;
+        const navHeight = navigation?.height() || (nav ? nav.getBoundingClientRect().height : 0);
+        const top = Math.max(sample.visual?.y || 0, sample.scrollport.y, sample.chromeBottom, navTop) + navHeight + 12;
         css('preview-top',top);
+        // Publish the pager's clearance (scrollport top edge to below the
+        // pager, plus the reading gap) so CSS scroll-padding/scroll-margin
+        // can keep native focus, anchor and scrollIntoView landings clear
+        // of the sticky pager. It lives on the scrollport because Review
+        // sits outside the workspace root but under the same pager.
+        const clearance = nav ? (ownsScroll ? navHeight + 12 : Math.max(0, top - sample.scrollport.y)) : 0;
+        css('nav-clearance', clearance);
+        scrollport.style.setProperty?.('--epc-nav-clearance', Math.round(clearance * 100)/100 + 'px');
         const bottom = Math.min(sample.scrollport.y+sample.scrollport.height, (sample.visual?.y||0)+(sample.visual?.height||sample.layout.height));
         css('preview-height',context.mode === 'tabletop' && context.preview ? Math.max(120,context.preview.height-24) : Math.max(180,bottom-top-16));
         pairs.forEach(({reference}) => {
@@ -486,7 +497,31 @@ export default function(component) {
         }
         // Diagnostic DOM attributes contain only layout, never report content.
     }
-    function schedule() {if (!disposed && frame === null) frame = requestAnimationFrame(measure);}
+    // While Streamlit streams a rerun, DOM changes arrive for seconds. Measuring
+    // the whole workspace on every frame of that stream blocks the browser; one
+    // measurement per interval is enough, and the final one runs as soon as the
+    // script stops. No timers: skipped
+    // frames simply wait for the next animation frame.
+    const STREAM_MEASURE_INTERVAL = 600;
+    let lastMeasure = -Infinity;
+    const now = () => globalThis.performance?.now?.() ?? 0;
+    const scriptRunning = () => {
+        try {return document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state') === 'running';}
+        catch (_) {return false;}
+    };
+    function tick() {
+        frame = null;
+        if (disposed) return;
+        if (scriptRunning()) {
+            if (now() - lastMeasure < STREAM_MEASURE_INTERVAL) {
+                frame = requestAnimationFrame(tick);
+                return;
+            }
+        }
+        lastMeasure = now();
+        measure();
+    }
+    function schedule() {if (!disposed && frame === null) frame = requestAnimationFrame(tick);}
     const resize = new ResizeObserver(schedule);
     resize.observe(app); resize.observe(scrollport);
     if (nav) resize.observe(nav);
@@ -529,8 +564,9 @@ export default function(component) {
         resize.disconnect(); mutation.disconnect(); rootClass.disconnect(); subscriptions.forEach(remove => remove());
         if (!transfer) navigation?.dispose();
         safe.remove(); scrollport.classList.remove('epc-workspace-scroll-owner');
+        scrollport.style.removeProperty?.('--epc-nav-clearance');
         return transfer ? {nav,navigation} : null;
     };
     state.cleanup = cleanup;
     return cleanup;
-}
+                }

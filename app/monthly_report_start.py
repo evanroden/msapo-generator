@@ -5,7 +5,7 @@ import hashlib
 
 from app import monthly_report_library as library
 from app.monthly_report_model import BandedWorkOrderTable, ReportDraft, ReportPeriod, ReportTable, ResolvedBlock, profile_sections, layout_blocks
-from app.monthly_report_setup import new_month_draft
+from app.monthly_report_setup import start_report_month
 
 
 def membership_key(facilities):
@@ -82,6 +82,64 @@ def read_starting_state(contract, key, period):
         prior_draft = _select_saved_draft(saved, imported, contract, key, period,
                                         before=True, import_revision=import_revision)
     return imported, prior, prior_draft
+
+
+def rollover_prior_draft(contract, key, period, browser_token=None):
+    """The newest prior-month state a rollover may seed from.
+
+    Saved snapshots and imports are the shared truth. This browser's
+    recovery journal for a prior month is newer than the snapshot it was
+    based on — standing choices made there (section selection, capacity
+    inclusion) are the operator's latest decisions and must carry into
+    the next month even before that month is saved. A journal based on a
+    superseded snapshot head is stale and never wins. Returns
+    (imported, prior, prior_draft, prior_assets) like read_starting_state
+    plus any journal pictures the seeded draft still references.
+    """
+    imported, prior, prior_draft = read_starting_state(contract, key, period)
+    assets = {}
+    if not browser_token:
+        return imported, prior, prior_draft, assets
+    from app import monthly_report_active_work as active_work
+    if not active_work.enabled(browser_token):
+        return imported, prior, prior_draft, assets
+    # Search back a full year: reporting months can be skipped, and the
+    # operator's latest standing choices may live in an earlier journal.
+    candidates = set()
+    year, month = period.year, period.month
+    for _ in range(12):
+        month -= 1
+        if month == 0:
+            year, month = year - 1, 12
+        candidates.add(ReportPeriod(year, month))
+    if prior_draft is not None:
+        candidates.add(prior_draft.period)
+    if imported is not None:
+        candidates.add(imported.period)
+    # Search newest first; loading a journal validates and opens its picture
+    # bytes. No earlier journal can beat the first eligible winner, or a
+    # newer shared draft that we already have.
+    for candidate in sorted(candidates, key=lambda item: item.key, reverse=True):
+        if candidate.key >= period.key:
+            continue
+        if prior_draft is not None and candidate.key < prior_draft.period.key:
+            break
+        try:
+            active = active_work.load(browser_token, contract, key, candidate)
+        except (library.LibraryError, OSError):
+            continue
+        if active is None:
+            continue
+        snapshot = library.load_snapshot(contract, key, candidate)
+        if snapshot is not None:
+            head = snapshot.revision
+        elif imported is not None and imported.period == candidate:
+            head = library.imported_snapshot_revision(contract, key)
+        else:
+            head = 0
+        if active.base_snapshot_revision == head:
+            return imported, prior, active.draft, dict(active.assets)
+    return imported, prior, prior_draft, assets
 
 
 def recommended_designs(profile, profiles, period):
@@ -217,5 +275,5 @@ def save_design_start(draft, assets, *, actor, confirmed):
 def returning_draft(state, period, actor):
     prior = latest_snapshot(state.profile.contract, state.profile.key, period)
     if prior:
-        return replace(new_month_draft(prior.draft, period, profile=state.profile, fresh_proposals=True), prepared_by=actor), prior
+        return replace(start_report_month(prior.draft, period, profile=state.profile), prepared_by=actor), prior
     return None, None

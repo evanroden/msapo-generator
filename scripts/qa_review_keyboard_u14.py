@@ -142,7 +142,17 @@ def expense_keyboard(browser, url):
         page.keyboard.press("Space")
         expect(confirmation).to_be_checked(timeout=60000)
         generate = page.get_by_role("button", name="Generate expense report and email draft", exact=True)
-        expect(generate).to_be_enabled(timeout=60000)
+        try:
+            expect(generate).to_be_enabled(timeout=60000)
+        except AssertionError:
+            # Diagnostics only: name the outstanding problems the app shows,
+            # so a disabled Generate is debuggable from the artifact alone.
+            page.screenshot(path=str(OUT / "expense-keyboard-blocked.png"), full_page=True)
+            warning = page.get_by_text("Complete these details before generating", exact=False)
+            detail = warning.first.inner_text(timeout=10000) if warning.count() else "(no problems warning found)"
+            raise AssertionError(
+                f"Generate stayed disabled; signature checked={confirmation.is_checked()}; "
+                f"app problems: {detail}")
         tab_to(page, generate)
         page.keyboard.press("Enter")
         expect(page.get_by_text("Synthetic expense generation count: 1", exact=True)).to_be_visible(timeout=150000)
