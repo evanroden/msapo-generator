@@ -118,7 +118,7 @@ def test_existing_adaptive_task_still_dismisses_and_reopens_native_source_tools(
 
 def test_separate_training_task_begins_after_source_close_receipt():
     source = HARNESS.read_text()
-    branch = source[source.index('capture("accepted-cmms-reopened")'):source.index('expected, source_baseline =')]
+    branch = source[source.index('capture("accepted-cmms-stays-open")'):source.index('expected, source_baseline =')]
     assert branch.count('name="Done with source files"') == 1
     assert branch.index('before_close = receipt(page)') < branch.index('name="Done with source files"')
     assert branch.index('name="Done with source files"') < branch.index('wait_render(page, before_close["render_id"])')
