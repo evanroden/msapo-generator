@@ -13,6 +13,7 @@ upload silently.
 """
 import hashlib
 import shutil
+from pathlib import Path
 
 import streamlit as st
 
@@ -129,6 +130,21 @@ def _file_digest(path):
     return digest.hexdigest()
 
 
+def _record_references(token, source) -> bool:
+    """Whether the durable record still points at this staged original."""
+    record = pending.read_pending(token)
+    if record is None or not record.get("source"):
+        return False
+    directory = pending.pending_directory(token)
+    if directory is None:
+        return False
+    try:
+        relative = Path(source).relative_to(directory).as_posix()
+    except ValueError:
+        return False
+    return record["source"] == relative
+
+
 def _restore_pending(token):
     """Re-offer a durable pending review/rejection this session has not seen.
 
@@ -162,10 +178,36 @@ def _restore_pending(token):
         # session reviews its own copy and owns only that copy's directory.
         copy = pending.adopt_copy(token, record)
         if copy is None or _file_digest(copy) != record["digest"]:
-            raise ValueError("staged original unavailable")
+            raise OSError("staged original unavailable")
         from app.monthly_report_import import inspect_docx
         inspection = inspect_docx(copy)
-    except (ValueError, OSError):
+    except ValueError as exc:
+        # The staged original is intact but the report itself is rejected
+        # (for example it expands past the size limit): the named rejection
+        # becomes the durable record, exactly as a live rejection would, so
+        # it survives reloads instead of vanishing with the lost session.
+        notice = starting_docx_failure_notice(exc)
+        attempt = None
+        if copy is not None:
+            try:
+                attempt = pending.record_rejected(token, digest=record["digest"],
+                                                  filename=record["filename"], notice=notice, source=copy)
+            except OSError:
+                # Publication failed; keep the bytes only while the record
+                # still references them, so a later session can retry the
+                # recovery. If another tab superseded this attempt, the
+                # record points elsewhere and the copy is orphaned: drop it.
+                if not _record_references(token, copy):
+                    shutil.rmtree(copy.parent, ignore_errors=True)
+            else:
+                shutil.rmtree(copy.parent, ignore_errors=True)
+        st.session_state["report_entry_failed_digest"] = record["digest"]
+        st.session_state["report_entry_failed_notice"] = notice
+        st.session_state[FAILED_ATTEMPT] = attempt
+        st.session_state[ENTRY_FILENAME] = record["filename"]
+        st.warning(notice)
+        return False
+    except OSError:
         if copy is not None:
             shutil.rmtree(copy.parent, ignore_errors=True)
             pending.retire_record(token, record["digest"], source=copy)
@@ -264,15 +306,36 @@ def render_first_upload(field, contracts, browser_token=""):
             key="report_entry_retry")
         if failed != digest or retry:
             filename = getattr(upload, "name", "Uploaded Word report")
+            directory, published = None, None
+            before = pending.read_pending(token) if token else None
             try:
-                directory = None
                 with st.spinner("Reading the report and identifying its sites…"):
                     directory = pending.stage_directory(token)
-                    staged = (_stage(upload, directory=directory) if directory is not None
-                              else _stage(upload))
+                    if directory is not None:
+                        # Publish the durable record before the heavy read:
+                        # a run lost during inspection (a restart, a dropped
+                        # session) then still leaves a recoverable upload
+                        # instead of a silent disappearance. The inspection
+                        # runs after publication; its failure replaces the
+                        # staged record with the named rejection below.
+                        handle, path, _ = _stage(upload, directory=directory,
+                                                 inspect=False)
+                        try:
+                            pending.record_staged(token, digest=digest,
+                                                  filename=filename, source=path)
+                        except (OSError, ValueError):
+                            handle.cleanup()
+                            st.session_state["report_entry_failed_digest"] = digest
+                            st.session_state["report_entry_failed_notice"] = PUBLISH_FAILED
+                            st.session_state[FAILED_ATTEMPT] = None
+                            st.session_state[ENTRY_FILENAME] = filename
+                            st.rerun()
+                        published = path
+                        from app.monthly_report_import import inspect_docx
+                        staged = (handle, path, inspect_docx(path))
+                    else:
+                        staged = _stage(upload)
             except (ValueError, OSError) as exc:
-                if directory is not None:
-                    shutil.rmtree(directory, ignore_errors=True)
                 notice = starting_docx_failure_notice(exc)
                 st.session_state["report_entry_failed_digest"] = digest
                 st.session_state["report_entry_failed_notice"] = notice
@@ -281,25 +344,20 @@ def render_first_upload(field, contracts, browser_token=""):
                 if token:
                     try:
                         attempt = pending.record_rejected(token, digest=digest,
-                                                          filename=filename, notice=notice)
+                                                          filename=filename, notice=notice,
+                                                          source=published, expected=before)
                     except OSError:
-                        pass  # the named rejection still shows in this session
+                        # Publication failed; preserve the stage only while
+                        # the record still references it, so another session
+                        # can retry. A superseded stage is orphaned: drop it.
+                        if (directory is not None and published is not None
+                                and not _record_references(token, published)):
+                            shutil.rmtree(directory, ignore_errors=True)
+                    else:
+                        if directory is not None:
+                            shutil.rmtree(directory, ignore_errors=True)
                 st.session_state[FAILED_ATTEMPT] = attempt
             else:
-                # Publish the durable record before this session adopts the
-                # stage, so a failed publication leaves the earlier stage and
-                # its record intact and names a retryable refusal.
-                try:
-                    if token:
-                        pending.record_staged(token, digest=digest, filename=filename,
-                                              source=staged[1])
-                except (OSError, ValueError):
-                    staged[0].cleanup()
-                    st.session_state["report_entry_failed_digest"] = digest
-                    st.session_state["report_entry_failed_notice"] = PUBLISH_FAILED
-                    st.session_state[FAILED_ATTEMPT] = None
-                    st.session_state[ENTRY_FILENAME] = filename
-                    st.rerun()
                 st.session_state[ENTRY_STAGE] = staged
                 st.session_state[ENTRY_FILENAME] = filename
                 st.session_state.pop(ENTRY_COMMITTED, None)
