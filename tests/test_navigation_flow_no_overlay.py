@@ -38,24 +38,20 @@ def test_attention_leaves_room_for_section_progress_on_small_screens():
 LAYOUT_JS=(ROOT/'workspace_layout.js').read_text()
 
 
-def test_scroll_containers_reserve_pager_clearance():
-    # Browser-driven scrolls (Tab focus, anchor jumps, scrollIntoView) must
-    # land below the sticky pager, not underneath it.
-    rules=declarations(CSS,'[data-testid="stMain"]:has(.epc-workspace)')
-    assert any('scroll-padding-top:var(--epc-nav-clearance' in r for r in rules)
-    confined=declarations(CSS,'data-epc-mode="tabletop"')
+def test_only_confined_scroll_containers_reserve_pager_clearance():
+    # Ordinary page scroll keeps the native toolbar's viewing region unchanged.
+    assert not any('scroll-padding-top' in r for r in declarations(CSS, '[data-testid="stMain"]'))
+    confined = declarations(CSS, 'data-epc-mode="tabletop"')
     assert any('scroll-padding-top:var(--epc-nav-clearance' in r for r in confined)
 
 
 def test_sections_and_review_clear_the_sticky_pager():
-    # Container scroll-padding covers every target inside it; a matching
-    # scroll-margin on the targets would double-count the clearance.
-    assert not any('scroll-margin-top:var(--epc-nav-clearance' in r
-                   for r in declarations(CSS,'st-key-epc_pair_'))
-    assert not any('scroll-margin-top:var(--epc-nav-clearance' in r
-                   for r in declarations(CSS,'report-section-'))
-    review=declarations(CSS,'#report-review')
-    assert not any('scroll-margin-top' in r for r in review)
+    page_anchor = declarations(CSS, '[id^="report-section-"]')
+    assert any('scroll-margin-top:var(--epc-nav-clearance' in r for r in page_anchor)
+    focus = declarations(CSS, '.epc-workspace-editor :focus')
+    assert any('scroll-margin-top:var(--epc-nav-clearance' in r for r in focus)
+    review = declarations(CSS, '#report-review')
+    assert any('scroll-margin-top:var(--epc-nav-clearance' in r for r in review)
     # No padding on the subheader itself: that would open a gap under the
     # heading instead of trailing room after the Review content.
     assert not any('padding-bottom' in r for r in review)
@@ -71,12 +67,12 @@ def test_sections_and_review_clear_the_sticky_pager():
 
 
 def test_compact_preview_clearance_is_not_applied_twice():
-    # --epc-preview-top already includes the pager height, and the scroll
-    # container now adds --epc-nav-clearance of padding; the reference
-    # margin must subtract the padding so the total stays preview-top.
+    # The compact preview supplies the offset itself, with no outer padding.
     rules=declarations(CSS,'st-key-epc_reference_')
-    assert any('calc(var(--epc-preview-top,7.5rem) - var(--epc-nav-clearance,7.5rem))' in r
+    assert any('scroll-margin-top:var(--epc-preview-top,7.5rem)' in r
                for r in rules)
+    assert any('calc(var(--epc-preview-top,7.5rem) - var(--epc-nav-clearance,7.5rem))' in r
+               for r in declarations(CSS, 'data-epc-confined="true"] [class*="st-key-epc_reference_'))
 
 
 def test_layout_adapter_publishes_measured_pager_clearance():
