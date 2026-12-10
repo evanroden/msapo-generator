@@ -10,7 +10,7 @@ import re
 
 CLEARABLE = {
     "proposals": ("proposals",),
-    "accounts_receivable": ("accounts_receivable", "accounts_receivable_notes"),
+    "accounts_receivable": ("accounts_receivable", "accounts_receivable_notes", "accounts_receivable_pdf"),
     "capital": ("capital_renewal", "end_of_life"),
 }
 
