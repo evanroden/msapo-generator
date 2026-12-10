@@ -1895,7 +1895,9 @@ def build_native_docx(draft, source_path, *, asset_loader=None, section_key=None
     """Discover saved source authority; every public operation revalidates it."""
     from app.monthly_report_source_view_runtime import render_operation
     from app.monthly_report_text_cleanup import clean_draft
+    from app.monthly_report_asset_site_scope import scope_asset_tables_to_report
     draft, _ = clean_draft(draft)
+    draft = scope_asset_tables_to_report(draft)
     with render_operation(draft, source_view, source_path=source_path, section_key=section_key) as operation:
         return _build_verified_native_docx(draft, source_path, asset_loader=asset_loader,
                                            section_key=section_key, master=master, operation=operation)
