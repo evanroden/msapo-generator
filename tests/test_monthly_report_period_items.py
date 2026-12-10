@@ -198,3 +198,14 @@ def test_unsafe_wording_stays_with_one_leave_out_action_and_no_history_choice(te
     assert not any(button.label == "Keep as history" for button in app.button)
     assert not next(button for button in app.button if button.label == "Leave out").disabled
     assert app.session_state["block"] == draft.blocks[0]
+
+
+def test_retired_historical_action_is_rejected():
+    """#1358/#1427: earlier-dated wording is excluded or restored, never
+    relabeled historical; resolve_item rejects the retired action."""
+    draft = sample()
+    with pytest.raises(ValueError, match="Choose a supported item operation"):
+        resolve(draft, action="historical")
+    # The rejection leaves the wording untouched and still reviewable.
+    assert draft.blocks[0].text == OLD
+    assert pending_items(draft.blocks[0], OCTOBER, draft.sources)

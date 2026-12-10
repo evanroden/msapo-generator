@@ -190,21 +190,9 @@ def resolve_item(block, period, index, action, *, expected_fingerprint, sources=
         raise ValueError("This item is no longer awaiting a period decision.")
     if action == "exclude":
         return exclude_line(block, period, index)
-    lines = block.text.splitlines(keepends=True)
-    record = {"period": period.key, "action": action}
-    if action == "historical":
-        if not item.historical_allowed:
-            raise ValueError("Correct invalid, future or priced wording before retaining historical context.")
-        exported = HISTORICAL + item.text.removeprefix(HISTORICAL)
-        ending = lines[index][len(item.text):]
-        lines[index] = exported + ending
-        record.update(text=_digest(exported), evidence=_evidence(block, sources))
-    else:
-        raise ValueError("Choose a supported item operation.")
-    reference = _record(record)
-    updated = replace(block, text="".join(lines), references=tuple(dict.fromkeys((*block.references, reference))),
-                      reviewed_fingerprint="", client_reviewed_fingerprint="")
-    return preserve_asset_reviews(block, updated)
+    # The retired "historical" action stays retired (main #1427): earlier-
+    # dated wording is excluded or restored explicitly, never relabeled.
+    raise ValueError("Choose a supported item operation.")
 
 
 def exclusions(block, period):
