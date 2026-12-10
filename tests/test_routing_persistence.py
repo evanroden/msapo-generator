@@ -158,3 +158,46 @@ def test_explicit_category_placeholder_stays_unresolved(monkeypatch):
     )
     assert snapshot.category_label == ""
     assert snapshot.cost_code == ""
+
+
+def test_retired_unity_specialty_category_survives_and_current_selection_wins(monkeypatch):
+    state = {
+        "contract_quote123": "Rochester Regional Health",
+        "site_quote123": "Unity Specialty",
+        "cat_quote123_unity_specialty": "Electrical PM",
+    }
+    monkeypatch.setattr(web_ui, "st", SimpleNamespace(session_state=state))
+    analysis = _analysis(work_category="repairs")
+    result = web_ui._routing_snapshot(analysis, "Synthetic quote", "quote123")
+    assert result.site == "St. Mary's"
+    assert result.category_label == "Electrical PM"
+    state["cat_quote123_st_marys"] = web_ui.CATEGORY_PLACEHOLDER
+    result = web_ui._routing_snapshot(analysis, "Synthetic quote", "quote123")
+    assert result.category_label == ""
+    state["site_quote123"] = "Unity"
+    result = web_ui._routing_snapshot(analysis, "Synthetic quote", "quote123")
+    assert result.site == "Unity"
+    assert result.category_label == "Repairs"
+
+
+def test_po_routing_controls_reopen_retired_facility_with_reviewed_category():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+from types import SimpleNamespace
+import streamlit as st
+from app.web_ui import _render_routing_controls
+st.session_state.setdefault("contract_quote123", "Rochester Regional Health")
+st.session_state.setdefault("site_quote123", "Unity Specialty")
+st.session_state.setdefault("cat_quote123_unity_specialty", "Electrical PM")
+_render_routing_controls(
+    SimpleNamespace(facility_name="Unity Specialty Hospital", work_category="repairs"),
+    "Synthetic Unity Specialty quote", "quote123"
+)
+""").run()
+    assert not app.exception
+    assert next(field for field in app.selectbox if field.label == "Site *").value == "St. Mary's"
+    assert next(field for field in app.selectbox if field.label == "Work category *").value == "Electrical PM"
+    app.session_state["cat_quote123_st_marys"] = web_ui.CATEGORY_PLACEHOLDER
+    app.run()
+    assert next(field for field in app.selectbox if field.label == "Work category *").value == web_ui.CATEGORY_PLACEHOLDER
