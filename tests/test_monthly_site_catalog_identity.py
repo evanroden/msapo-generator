@@ -90,3 +90,12 @@ def test_rrh_owner_confirmed_keys_and_aliases_are_not_rebuilt(monkeypatch):
     assert by_key["rochester_general"].aliases == ("RGH",)
     assert by_key["unity_specialty"].aliases == ("Synthetic St. Mary's",)
     assert len(calls) == 1 and calls[0][1] is sentinel
+
+
+def test_rrh_report_still_lists_unity_specialty_and_unity_separately(monkeypatch):
+    setup_catalog(monkeypatch, ())
+    results = catalog.site_options(catalog.contracts.RRH_CONTRACT)
+    titles = {site.key: site.title for site in results}
+    assert titles["unity_specialty"] == "Unity Specialty Hospital"
+    assert titles["unity"] == "Unity Hospital"
+    assert "st_marys" not in titles

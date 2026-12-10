@@ -44,11 +44,15 @@ class _DirectoryHandle:
         shutil.rmtree(self.name, ignore_errors=True)
 
 
-def _stage(upload, *, on_progress=None, directory=None):
+def _stage(upload, *, on_progress=None, directory=None, inspect=True):
     # A session-owned TemporaryDirectory is cleaned when discarded. It never
     # becomes a library asset, and live UploadedFile objects are not mirrored.
     # A caller-owned directory (the durable first-use stage) keeps the same
     # write/inspect contract; its handle retires the directory on cleanup.
+    # With inspect=False the bytes are staged and returned uninspected (the
+    # inspection slot is None) so the caller can publish its durable record
+    # before the heavy read: a run lost during inspection then still leaves
+    # a recoverable upload instead of a silent disappearance.
     if upload.size > MAX_DOCX_BYTES:
         raise ValueError(docx_size_error(MAX_DOCX_BYTES))
     if directory is None:
@@ -73,7 +77,7 @@ def _stage(upload, *, on_progress=None, directory=None):
                 output.write(chunk)
                 if on_progress is not None:
                     on_progress(size)
-        return handle, path, inspect_docx(path)
+        return handle, path, inspect_docx(path) if inspect else None
     except Exception:
         handle.cleanup()
         raise

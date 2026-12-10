@@ -26,6 +26,7 @@ from app.monthly_report_active_work import enabled
 _PENDING_FILE = "pending.json"
 _SOURCE_FILE = "source.docx"
 _VERSION = 1
+_UNCONDITIONAL = object()
 # Each stage owns its own subdirectory, so staging a replacement never
 # writes into (or is deleted with) the stage it replaces.
 _STAGED_SOURCE = re.compile(r"stage-[0-9a-f]{32}/source\.docx")
@@ -106,11 +107,15 @@ def record_staged(token: str, *, digest: str, filename: str, source: Path) -> No
         })
 
 
-def record_rejected(token: str, *, digest: str, filename: str, notice: str) -> str | None:
+def record_rejected(token: str, *, digest: str, filename: str, notice: str,
+                    source: Path | None = None, expected=_UNCONDITIONAL) -> str | None:
     """Persist a named rejection so it survives the session that produced it.
 
     Returns the rejection's attempt id: equal bytes rejected in two tabs are
     still two records, and only the attempt's own session may retire it.
+    For an inspection failure, pass the exact published stage. For a failure
+    before staging, pass the record observed before the attempt (including
+    None). Compare and publish under the same lock.
     """
     # A rejection leaves any earlier stage alone: this session may still be
     # reviewing it, and it is retired with the picker or the whole record.
@@ -119,6 +124,16 @@ def record_rejected(token: str, *, digest: str, filename: str, notice: str) -> s
         return None
     attempt = uuid.uuid4().hex
     with _record_lock(directory):
+        if source is not None:
+            relative = Path(source).relative_to(directory).as_posix()
+            if not _valid_source(relative):
+                return None
+            record = read_pending(token)
+            if (record is None or record.get("notice") is not None
+                    or record["digest"] != digest or record["source"] != relative):
+                return None
+        elif expected is not _UNCONDITIONAL and read_pending(token) != expected:
+            return None
         _write_record(directory, {
             "version": _VERSION, "digest": digest, "filename": filename,
             "source": None, "notice": notice, "attempt": attempt,

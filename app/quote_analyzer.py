@@ -27,7 +27,9 @@ from app.api_retry import (
     request_with_retry,
 )
 from app.ai_client import make_client
-from app.config import ANTHROPIC_API_KEY, ANTHROPIC_MODEL, FACILITIES, alias_matches
+from app.config import (
+    ANTHROPIC_API_KEY, ANTHROPIC_MODEL, FACILITIES, alias_matches, canonical_facility_key,
+)
 from app.equipment_policy import GROUP_A_PROMPT_LIST
 from app.job_numbers import UNITY_DISAMBIGUATION_GUIDANCE
 
@@ -268,14 +270,16 @@ def _match_facility(name: Optional[str], address: Optional[str]) -> tuple[Option
         return None, None
 
     if name:
-        for fac in FACILITIES.values():
+        for key, fac in FACILITIES.items():
             if fac["name"].lower() == name.strip().lower():
+                fac = FACILITIES[canonical_facility_key(key)]
                 return fac["name"], fac["address"]
 
     combined = f"{name or ''} {address or ''}"
 
-    for _key, fac in FACILITIES.items():
+    for key, fac in FACILITIES.items():
         if any(alias_matches(alias, combined) for alias in fac.get("aliases", [])):
+            fac = FACILITIES[canonical_facility_key(key)]
             return fac["name"], fac["address"]
 
     return name, address
