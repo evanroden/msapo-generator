@@ -665,6 +665,20 @@ def _activity_text(text):
     return _ACTIVITY_PHONE.sub(phone, text).strip()
 
 
+def _native_activity_text(text):
+    """Native report rows keep phone and email text as written.
+
+    Contact details stay in the report, which is shared with the client. The
+    stricter _activity_text still decides what an AI reader or page image may
+    receive.
+    """
+    return text.strip()
+
+
+# Contact details are allowed in the shared report, so they no longer hold back an original page.
+CONTACT_PAGES_BLOCK_IMAGES = False
+
+
 def _activity_contact_pages(contents, value):
     """Text redaction cannot make the unchanged source image safe to embed.
 
@@ -689,7 +703,7 @@ def _activity_contact_pages(contents, value):
 
 
 def reader_page_notices(contents, destination, value):
-    if destination != "activity_summary":
+    if destination != "activity_summary" or not CONTACT_PAGES_BLOCK_IMAGES:
         return ()
     blocked = _activity_contact_pages(contents, value)
     requested = {(item.get("source"), item.get("page")) for item in value["items"]
@@ -830,8 +844,8 @@ def _activity_source_pages(content):
             # A priced page remains ineligible as unchanged source artwork,
             # but independently safe source-authored lines may still become
             # cited technical Activity. This changes no source or review.
-            if contains_price(text) or contains_private_contact(text):
-                text = technical_source_text(text)
+            if contains_price(text):
+                text = technical_source_text(text, allow_contact=True)
             yield number, text
         return
     for number, table in enumerate(content.tables, 1):
@@ -879,13 +893,13 @@ def _csv_activity_entries(content):
             def cell(index):
                 return str(row[index]).strip() if index is not None and index < len(row) else ""
             action_text = cell(action)
-            narrative = _activity_text(technical_source_text(action_text)
-                                       if contains_price(action_text) else action_text)
+            narrative = _native_activity_text(technical_source_text(action_text, allow_contact=True)
+                                              if contains_price(action_text) else action_text)
             if _date_only_source_label(narrative) or not useful_activity(narrative) or contains_price(narrative):
                 continue
             if contains_price(cell(status)):
                 continue  # Omitting this qualifier could falsely report completed work.
-            status_text = _activity_text(cell(status))
+            status_text = _native_activity_text(cell(status))
             if status_text:
                 narrative += " (Status: " + status_text + ")"
             date_text = cell(dated) if dated is not None else content.source.service_date
@@ -1111,9 +1125,9 @@ def native_update(contents, destination, existing=None, *, table_columns=None):
                     activity_lines = _activity_lines(
                         text, content.source.suffix, with_dates=True)
                 for line, header_date in activity_lines:
-                    line = _activity_text(line)
-                    if contains_price(line) or contains_private_contact(line):
-                        line = technical_source_text(line)
+                    line = _native_activity_text(line)
+                    if contains_price(line):
+                        line = technical_source_text(line, allow_contact=True)
                     if _date_only_source_label(line):
                         continue
                     if useful_activity(line) and not contains_price(line):
@@ -1271,7 +1285,9 @@ def reader_update(contents, destination, value, existing=None, *, table_columns=
         if profile is not None else None)
     # Hidden worksheets are excluded even when no admission profile is given.
     hidden_pages = hidden_worksheet_pages(contents)
-    contact_pages = _activity_contact_pages(contents, value) if destination == "activity_summary" else set()
+    # Contact details may appear in the report, so they no longer keep an
+    # original vendor page out. The AI reader image gate above is unchanged.
+    contact_pages = set()
     block = existing or ResolvedBlock(destination, "This month")
     texts, rows, refs, pages, blocked_notices = [], [], [], {}, []
     normal = lambda text: " ".join(text.casefold().split())

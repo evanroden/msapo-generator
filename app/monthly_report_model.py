@@ -391,6 +391,8 @@ class ReportSource:
     @property
     def fingerprint(self) -> str:
         return _digest(self)
+    # Month-only date ("YYYY-MM") from the document's own title page when it names no day.
+    service_month: str = ""
 
 
 @dataclass(frozen=True)
@@ -489,6 +491,12 @@ def _digest(value: object) -> str:
     # source/page/report fingerprints merely because the schema acquired it.
     if isinstance(value, ReportSource) and not value.scope_review:
         record.pop("scope_review", None)
+    if isinstance(value, ReportSource) and not value.service_month:
+        record.pop("service_month", None)
+    if isinstance(value, ReportDraft):
+        for source in record["sources"]:
+            if not source.get("service_month"):
+                source.pop("service_month", None)
     if isinstance(value, ReportSource) and not value.pdf_text_blocks:
         record.pop("pdf_text_blocks", None)
     if isinstance(value, ReportSource):

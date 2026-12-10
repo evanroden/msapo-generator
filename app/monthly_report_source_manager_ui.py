@@ -170,9 +170,10 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
     active_key = prefix + "_source_active_selected"
     pending = _pending_source_selection(prefix)
     states = _statuses(draft, blocks, prefix)
-    # First-file intake is immediately available. Seed only once so an explicit
-    # Done remains respected, including on empty reports and interrupted work.
-    manager_key = field(prefix + "_batch_files_open", not states)
+    # The source workspace (with Add source files) is open whenever the report
+    # opens, with or without files. Seed only once so an explicit Done is
+    # remembered for the session; completing sources never closes it.
+    manager_key = field(prefix + "_batch_files_open", True)
     status_key = prefix + "_source_manager_resolution"
     previous = st.session_state.get(status_key)
     open_requested = st.session_state.pop(manager_key + "_open_request", False)
@@ -182,10 +183,6 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
     # An explicit native open (including a warning link) takes precedence,
     # even when resolution changed in the same render. The request is consumed
     # once so later independent acceptance can still close the workspace.
-    if (not open_requested and not pending and isinstance(previous, dict)
-            and previous.keys() == resolution.keys()
-            and not all(previous.values()) and resolution and all(resolution.values())):
-        st.session_state[manager_key] = False
     opened = bool(st.session_state[manager_key])
     st.markdown('<span id="monthly-step-sources" class="po-step-anchor" aria-hidden="true"></span>',
                 unsafe_allow_html=True)
@@ -322,10 +319,16 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
                             shown_page.append(shown)
                     corrected[source.id] = render_source_details(
                         source, draft.profile, prefix + "_evidence_" + source.id, field,
-                        artwork_keys=artwork_scope_keys(current, source.id), manager_owner=True,
+                        artwork_keys=artwork_scope_keys(current, source.id), manager_owner=True, period=draft.period,
                         source_preview=source_preview,
                         compact_problems=problems[source.id])
                     _remember_delivered_source_edit(prefix, source, corrected[source.id])
+                    if corrected[source.id].fingerprint != source.fingerprint:
+                        # A saved correction finishes the navigation request. Left in place, the
+                        # focus marker would be emitted again for the new revision and pull the
+                        # page back into this source's editor instead of staying on review.
+                        st.session_state.pop(prefix + "_source_review_target", None)
+                        st.session_state.pop(prefix + "_source_detail_navigation_open", None)
                     from app.monthly_report_source_detail_navigation import render_marker
                     from app.monthly_report_guided import _rich_text_scope
                     render_marker(prefix,corrected[source.id],_rich_text_scope(prefix))
@@ -363,6 +366,14 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
             shown_source_page=shown_page[0] if shown_page else None, section_page_owners=section_page_owners)
         from app.monthly_report_page_captions import synchronize_source_captions
         current_sources = keep_missing(prefix, sources)
+        from app.monthly_report_source_details import inherit_report_site
+        inherited = tuple(inherit_report_site(item, draft.profile, tuple(blocks.values())) for item in current_sources)
+        if inherited != tuple(current_sources):
+            changed = {new.id: new for old, new in zip(current_sources, inherited) if new != old}
+            current_sources = inherited
+            st.session_state[prefix + "_evidence"] = tuple(
+                replace(c, source=changed.get(c.source.id, c.source))
+                for c in st.session_state.get(prefix + "_evidence", ()))
         # Compare with the sources this render opened with: caption corrections
         # above and page decisions in the intake both reach included pages.
         blocks, conflicts = synchronize_source_captions(blocks, entry_sources, current_sources,
@@ -408,7 +419,6 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
             draft, blocks = apply_prepared(draft, blocks, additions, incoming_specs, prefix)
             updated = _statuses(draft, blocks, prefix)
             if blocks is not previous_blocks and updated and all(item.resolved for item in updated):
-                st.session_state[manager_key] = False
                 st.session_state[prefix + "_period_editor_refresh"] = True
         if selected and has_activity:
             render_workorder_metrics(draft.profile, draft.period, prefix,
@@ -447,17 +457,6 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
     with manifest_slot.container():
         render_source_manifest_audit(replace(draft, blocks=tuple(blocks.values())),
             st.session_state.get(prefix + "_evidence", ()), prefix)
-    # Resolution can complete inside this render (a delivered correction or
-    # page decision), not only before it. Close the workspace on that same
-    # transition so completion never needs an extra Done click.
-    final_resolution = {item.source_id: item.resolved for item in final_states}
-    if (not open_requested and not _pending_source_selection(prefix)
-            and resolution.keys() == final_resolution.keys()
-            and not all(resolution.values()) and final_resolution
-            and all(final_resolution.values())
-            and st.session_state.get(manager_key)):
-        st.session_state[manager_key] = False
-        st.session_state[prefix + "_period_editor_refresh"] = True
     st.session_state[status_key] = {item.source_id: item.resolved
                                     for item in _statuses(draft, blocks, prefix)}
     return draft, blocks

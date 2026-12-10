@@ -33,7 +33,7 @@ def test_native_activity_recovers_independent_technical_siblings_without_approvi
     before = asdict(original)
     result = structured.native_update((SourceContent(original, ()),), "activity_summary")
     assert TECH in result.text and SECOND in result.text
-    assert not any(value in result.text for value in ("18,675.50", "4,000", "6,000", "29,450", "sample@example.invalid"))
+    assert not any(value in result.text for value in ("18,675.50", "4,000", "6,000", "29,450"))
     assert not contains_price(result.text)
     assert result.references
     assert asdict(original) == before
@@ -192,7 +192,7 @@ def test_actual_saved_word_and_pdf_contain_technical_siblings_only(monkeypatch, 
         assert TECH in text and SECOND in text
     for text in (package_xml, word_text, pdf_text):
         assert not any(value in text for value in (
-            "18,675.50", "4,000", "6,000", "29,450", "sample@example.invalid", "Sample Person"))
+            "18,675.50", "4,000", "6,000", "29,450"))
     output = Path(os.environ.get("INDEPENDENT_OUTPUT", str(tmp_path)))
     output.mkdir(parents=True, exist_ok=True)
     (output / "a57-price-safe-activity.json").write_text(json.dumps({
@@ -336,8 +336,7 @@ def test_raster_only_reader_requires_local_review_before_model_transmission(
                                   (content,), "activity_summary")
 
 
-
-def test_preflight_does_not_delete_human_work_but_blocks_private_technical_contact():
+def test_phone_and_email_in_report_text_never_block_export():
     from app.monthly_report_checks import preflight
     from app.monthly_report_model import (
         ReportDraft, ReportPeriod, ResolvedBlock, default_sections,
@@ -351,12 +350,12 @@ def test_preflight_does_not_delete_human_work_but_blocks_private_technical_conta
     draft = ReportDraft(synthetic_profiles()[0], ReportPeriod(2026, 11),
                         "Synthetic preparer", sections, (original,))
     problems = preflight(draft)
-    assert any(item.code == "private_contact" and item.blocking
-               for item in problems)
-    assert original.text.endswith("(202) 555-0176"), "Human edit retained for correction."
-    corrected = replace(original, text=TECH)
-    clean = replace(draft, blocks=(corrected,))
-    assert not any(item.code == "private_contact" for item in preflight(clean))
+    assert not any(item.code == "private_contact" for item in problems)
+    assert not any(item.blocking and "contact" in item.message.casefold() for item in problems)
+    assert original.text.endswith("(202) 555-0176"), "Contact details stay in the report text."
+    with_email = replace(original, text=TECH + "\nEmail sample.person@example.invalid")
+    assert not any(item.code == "private_contact"
+                   for item in preflight(replace(draft, blocks=(with_email,))))
 
 
 
@@ -379,3 +378,14 @@ def test_labeled_vendor_work_survives_separate_quote_but_status_ambiguity_holds(
     withheld = structured.native_update((SourceContent(unsure, ()),),
                                         "activity_summary")
     assert not withheld.text
+
+
+def test_contact_text_stays_in_native_rows_but_never_reaches_the_ai_payload():
+    from app.monthly_report_content_policy import technical_source_text
+    line = "Inspected pump P-1; call Sample Person at (202) 555-0176 or sample@example.invalid; Invoice $1,700"
+    assert "555-0176" not in technical_source_text(line)
+    kept = technical_source_text(line, allow_contact=True)
+    assert "555-0176" in kept and "sample@example.invalid" in kept and "1,700" not in kept
+    original = source("\n".join((PRICE, "Replaced seals on P-2; contact sample@example.invalid for the schedule.")))
+    result = structured.native_update((SourceContent(original, ()),), "activity_summary")
+    assert "sample@example.invalid" in result.text and "18,675.50" not in result.text

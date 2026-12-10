@@ -4,7 +4,8 @@ from dataclasses import replace
 from app.monthly_report_checks import preflight
 from app.monthly_report_model import BlockSpec, ReportDraft, ReportPeriod, ResolvedBlock, SectionSpec, synthetic_profiles
 from app.monthly_report_period_roll import (
-    auto_roll_period_references, merge_period_checked_import, roll_period_labels,
+    auto_roll_imported_blocks, auto_roll_period_references, merge_period_checked_import,
+    roll_period_labels,
 )
 
 OCT, NOV = ReportPeriod(2026, 10), ReportPeriod(2026, 11)
@@ -69,7 +70,7 @@ def test_future_dates_prices_and_invalid_dates_still_need_review():
 
 
 def test_ai_text_identity_and_omitted_blocks_are_not_edited():
-    ai = replace(draft("October 2026 summary").blocks[0], ai_written=True)
+    ai = replace(draft("October 2026 summary", key="proposals_notes").blocks[0], ai_written=True)
     omitted = replace(ai, ai_written=False, source="Omit")
     for block in (ai, omitted):
         out, summary = auto_roll_period_references(replace(draft(""), blocks=(block,)))
@@ -272,3 +273,12 @@ def test_mixed_quarter_deadlines_are_preserved_even_without_a_second_month_name(
     for deadline in ("Q1 2027", "Q4 2026", "next May"):
         line = f"Inspected October 2026; next check due {deadline}."
         assert merge(None, draft(line)).blocks[0].text == line
+
+
+def test_only_imported_blocks_are_touched():
+    d = draft("Summary for October 2026.", key="proposals_notes")
+    other = ResolvedBlock("other_notes", "This month", text="October 2026 note by hand")
+    d = replace(d, blocks=(*d.blocks, other))
+    out = auto_roll_imported_blocks(d, {"proposals_notes"})
+    assert out.blocks[0].text == "Summary for November 2026."
+    assert out.blocks[1].text == "October 2026 note by hand"

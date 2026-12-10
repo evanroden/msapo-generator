@@ -143,12 +143,14 @@ def test_invalid_cached_suggestion_is_not_saved_and_retry_bypasses_cache(monkeyp
     app=app_for_text(monkeypatch,tmp_path,ai_key='synthetic-test-token')
     app.run()
     assert not app.exception and 'Completed strainer cleaning' in activity(app)
-    assert counts['cache']==1 and counts['save']==0
+    # A quiet source fill may settle in a second script pass, so count lookups, not passes.
+    first_lookups=counts['cache']
+    assert first_lookups>=1 and counts['save']==0
     assert any('invalid section details' in w.value for w in app.warning)
     next(b for b in app.button if b.label=='Retry reading uploaded files').click().run()
     assert not app.exception
     assert counts['network']==1 and counts['save']==1
-    assert counts['cache']==1, 'retry must ignore a poison cached response'
+    assert counts['cache']==first_lookups, 'retry must ignore a poison cached response'
     app.run()
     assert 'Completed strainer cleaning' in activity(app)
     assert not any('invalid section details' in w.value for w in app.warning)
