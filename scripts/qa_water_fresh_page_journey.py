@@ -327,6 +327,9 @@ def exercise(browser, name, base, record):
         first = wait_durable(page, base, [], source="Omit", reviewed=[1])
         assert first["water_fingerprint"] == initial["water_fingerprint"]
         assert first["state"]["unrelated_sha256"] == baseline
+        # The uploaded vendor report fills the monthly Water update.
+        update = first["state"]["water_update"]
+        assert update is not None and update["source"] == "This month"
         assert first["originals"] == [{"id": digest, "size": len(raw), "sha256": digest}]
         capture("first-page-approved-nothing-included-yet", first)
 
