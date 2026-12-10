@@ -87,3 +87,69 @@ def test_uncertain_pdf_geometry_cannot_establish_service_date():
     source = make(profile, "Service Date: 11/17/2026", suffix=".pdf",
                   notices=(passage_notice(1, reason="geometry"),))
     assert establish_from_body(source, profile, PERIOD).service_date == ""
+
+
+def test_labeled_rows_in_one_month_establish_that_month_not_a_date():
+    from app.monthly_report_source_details import date_in_period, detail_problems
+    profile = synthetic_profiles()[0]
+    source = establish_from_body(
+        make(profile, "Service Date: 11/02/2026\nInspection Date: 11/12/2026"),
+        profile, PERIOD)
+    assert source.service_date == ""
+    assert source.service_month == "2026-11"
+    assert date_in_period(source, PERIOD) is True
+    assert "date unknown" not in detail_problems(source, profile, PERIOD, in_report=True)
+
+
+def test_labeled_rows_in_another_month_record_that_month():
+    from app.monthly_report_source_details import date_in_period
+    profile = synthetic_profiles()[0]
+    source = establish_from_body(
+        make(profile, "Service Date: 10/17/2026\nInspection Date: 10/24/2026"),
+        profile, PERIOD)
+    assert source.service_date == ""
+    assert source.service_month == "2026-10"
+    assert date_in_period(source, PERIOD) is False
+
+
+def test_garbled_or_cross_month_labels_establish_nothing():
+    from app.monthly_report_source_details import date_in_period
+    profile = synthetic_profiles()[0]
+    for text in ("Service Date: 11/02/2026\nInspection Date: next week",
+                 "Service Date: 10/17/2026\nInspection Date: 11/12/2026"):
+        source = establish_from_body(make(profile, text), profile, PERIOD)
+        assert source.service_date == ""
+        assert source.service_month == ""
+        assert date_in_period(source, PERIOD) is None
+
+
+def test_unlabelled_dates_all_in_the_report_month_establish_it():
+    from app.monthly_report_source_details import date_in_period, detail_problems
+    profile = synthetic_profiles()[0]
+    source = establish_from_body(
+        make(profile, "Walked the roof 11/03. Follow-up visit 11/12. Punch items closed November 24, 2026."),
+        profile, PERIOD)
+    assert source.service_date == ""
+    assert source.service_month == "2026-11"
+    assert date_in_period(source, PERIOD) is True
+    assert "date unknown" not in detail_problems(source, profile, PERIOD, in_report=True)
+
+
+def test_unlabelled_dates_spanning_months_establish_nothing():
+    from app.monthly_report_source_details import date_in_period
+    profile = synthetic_profiles()[0]
+    source = establish_from_body(
+        make(profile, "Inspected 10/17/2026.\nReport issued 11/03/2026.\nDue 11/30/2026."),
+        profile, PERIOD)
+    assert source.service_date == ""
+    assert source.service_month == ""
+    assert date_in_period(source, PERIOD) is None
+
+
+def test_measurements_do_not_establish_a_month():
+    profile = synthetic_profiles()[0]
+    source = establish_from_body(
+        make(profile, "Replaced 11/16-inch bolts and set 3/4-inch anchors."),
+        profile, PERIOD)
+    assert source.service_date == ""
+    assert source.service_month == ""
