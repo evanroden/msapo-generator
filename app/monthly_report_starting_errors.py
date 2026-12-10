@@ -39,6 +39,14 @@ def starting_docx_failure_notice(exc: Exception) -> str:
         )
 
     if not isinstance(exc, importer.ImportError):
+        # A capacity refusal is not a bad file: name it honestly so the
+        # operator retries instead of replacing a valid report.
+        from app.monthly_report_render_jobs import RenderBusy
+        if isinstance(exc, (RenderBusy, MemoryError)):
+            return (
+                "The report could not be analyzed because the converter is busy. "
+                f"Your file is unchanged; retry in a moment. {_PRESERVED}"
+            )
         return _GENERIC
 
     # Current ZIP parser reports exact runtime-sized limits. Keep legacy
