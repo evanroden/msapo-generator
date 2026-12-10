@@ -403,10 +403,15 @@ def exercise(page, name, qa):
         qa.scroll_pair(page, WATER)
         initial = wait_pages(page, [])
         baseline = initial["working"]["unrelated_sha256"]
+        baseline_update = initial["working"]["water_update"]
         record("before-upload", initial)
         upload(page, raw)
         state = wait_pages(page, [1, 2], pending=[])
         unchanged(state)
+        # The uploaded vendor report fills the monthly Water update.
+        update = state["working"]["water_update"]
+        assert update is not None and update["source"] == "This month"
+        assert baseline_update is None or update["text_sha256"] != baseline_update["text_sha256"]
         assert len(state["working"]["sources"]) == 1
         record("desktop-auto-included", state)
         expect(water.get_by_role("button", name="Add reviewed pages", exact=True)).to_have_count(0)

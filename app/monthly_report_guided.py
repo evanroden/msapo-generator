@@ -2068,6 +2068,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             st.error("Unfinished work could not be discarded. Your current edits remain on this page.")
     from app.monthly_report_setup import normalize_mbcx
     draft, removed_prices = client_table_draft(complete_guided_sections(normalize_mbcx(refresh_profile_identity(st.session_state[draft_key], profile))))
+    from app.monthly_report_water_update import auto_water_update
+    draft = auto_water_update(draft)
     step_spine.markdown(_monthly_step_markup(draft, prefix), unsafe_allow_html=True)
     if removed_prices:
         st.info("Price columns were left out of this working report: " + ", ".join(removed_prices) + ". The saved original remains available. Check the remaining wording and images for prices before download.")
@@ -2930,4 +2932,3 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     step_spine.markdown(_monthly_step_markup(st.session_state[draft_key], prefix),
                         unsafe_allow_html=True)
     _refresh_period_editors_after_commit(prefix)
-

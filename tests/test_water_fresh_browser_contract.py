@@ -71,8 +71,14 @@ def test_ordinary_earlier_unsaved_month_has_empty_omitted_water_without_hydrated
     assert water.source != "Omit" and len(water.asset_hashes) == 1
     assert current.sources[0].selected_pages == (1,)
     assert 2 in dict(current.sources[0].client_page_exclusions)
-    assert [b for b in current.blocks if b.key != "water_reports"] == [
-        b for b in draft.blocks if b.key != "water_reports"]
+    assert [b for b in current.blocks if b.key not in ("water_reports", "water_monthly_update")] == [
+        b for b in draft.blocks if b.key not in ("water_reports", "water_monthly_update")]
+    # The uploaded September water-treatment report fills the monthly Water update.
+    from app.monthly_report_water_update import compose_water_update
+    update = next(b for b in current.blocks if b.key == "water_monthly_update")
+    expected = compose_water_update(current.sources, current.period)
+    assert expected and update.text == expected
+    assert "Synthetic Chemical Vendor" in update.text
 
 
 def test_disposable_entry_does_not_seed_or_fall_back_when_marker_is_absent(monkeypatch, tmp_path):

@@ -56,3 +56,17 @@ def test_unrelated_block_correction_changes_receipt_without_changing_water():
     a, b = water_state(first), water_state(second)
     assert a["unrelated_sha256"] != b["unrelated_sha256"]
     assert a["pages"] == b["pages"] == []
+
+
+def test_monthly_update_moves_outside_the_unrelated_hash():
+    draft = synthetic_draft(synthetic_profiles()[0], ReportPeriod(2026, 9))
+    water = ResolvedBlock("water_reports", "This month")
+    update = ResolvedBlock("water_monthly_update", "This month", text="first wording")
+    activity = ResolvedBlock("activity_summary", "This month", text="kept")
+    first = replace(draft, blocks=(water, update, activity))
+    second = replace(first, blocks=(water, replace(update, text="automatic refill"), activity))
+    a, b = water_state(first), water_state(second)
+    assert a["unrelated_sha256"] == b["unrelated_sha256"]
+    assert a["water_update"]["text_sha256"] != b["water_update"]["text_sha256"]
+    assert b["water_update"]["text_sha256"] == sha256(b"automatic refill").hexdigest()
+    assert "automatic refill" not in json.dumps(b)
