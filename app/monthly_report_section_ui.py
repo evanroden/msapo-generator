@@ -1016,9 +1016,9 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
         original = library.imported_original(contract, state.profile.key)
         if original and st.button("Open the saved original for section review",
                                   key=prefix + "_original", disabled=not prepared.strip()):
-            from app.monthly_report_import import inspect_docx
+            from app.monthly_report_import import inspect_docx_recovering
             try:
-                inspection = inspect_docx(original)
+                inspection = inspect_docx_recovering(original)
             except (ValueError, OSError) as exc:
                 from app.monthly_report_starting_errors import starting_docx_failure_notice
                 st.warning(starting_docx_failure_notice(exc))

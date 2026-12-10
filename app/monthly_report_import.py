@@ -1420,6 +1420,27 @@ def inspect_docx(path: Path) -> DocxInspection:
                           word_section, version, tuple(cover_titles[:12]))
 
 
+def inspect_docx_recovering(path: Path) -> DocxInspection:
+    """Inspect, reclaiming retained heap once if the container is out of memory.
+
+    A large supported report can fail inspection purely because earlier work
+    retained heap (PDF store, glibc arenas) in a capped container. That is a
+    capacity event, not a bad file: reclaim and retry once before giving up.
+    """
+    try:
+        return inspect_docx(path)
+    except MemoryError:
+        import gc
+        gc.collect()
+        try:
+            from app.monthly_report_render_jobs import _reclaim_preview_heap, release_pdf_store
+            release_pdf_store()
+            _reclaim_preview_heap()
+        except Exception:
+            pass
+        return inspect_docx(path)
+
+
 def read_import_image(path: Path, item: ImportItem, *, line_art: bool = True, preview: bool = False,
                       preserve_transparency: bool | None = None, source_view=None):
     """Public byte-read boundary: independently verify every explicit view."""
