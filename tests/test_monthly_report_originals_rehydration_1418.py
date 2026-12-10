@@ -1,5 +1,5 @@
 """#1418: project-scoped originals index and authorized rehydration.
-404: Not Found
+
 Oversized photo originals are kept content-addressed at root
 originals/<digest>.orig. The index binds each original to the project and
 normalized derivative that used it; only that project can read the bytes
