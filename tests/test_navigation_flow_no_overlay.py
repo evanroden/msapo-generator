@@ -79,6 +79,6 @@ def test_compact_preview_clearance_is_not_applied_twice():
                for r in rules)
 
 
-def test_layout_adapter_publishes_measured_pager_clearance():
-    assert "scrollport.style.setProperty?.('--epc-nav-clearance'" in LAYOUT_JS
-    assert "removeProperty?.('--epc-nav-clearance')" in LAYOUT_JS
+def test_layout_adapter_scopes_measured_pager_clearance_to_workspace():
+    assert "css('nav-clearance', clearance)" in LAYOUT_JS
+    assert "scrollport.style.setProperty?.('--epc-nav-clearance'" not in LAYOUT_JS
