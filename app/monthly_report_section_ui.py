@@ -326,6 +326,9 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 # Monthly work is never carried over; the review card
                 # itself stays reachable after approval.
                 "monthly_not_carried": list(old.get("monthly_not_carried", ())),
+                # Intact attached originals recovered as sources at save are
+                # not lost artwork; keep their exemption across card reruns.
+                "embedded_recovery_reviewed": bool(old.get("embedded_recovery_reviewed")),
                 "review_required": bool(old.get("review_required"))}
         from app.monthly_report_native_art_review import native_cover_furniture_ids
         furniture_ids = native_cover_furniture_ids(inspection.items) if source_view is not None else ()
@@ -641,9 +644,10 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 # after removing the old generic "continue without" radio.
                 # It must be rendered into the original section or have an
                 # explicit clear replacement before this section is accepted.
-                preserved = section.key != "cover" and bool(plan.get("page_layout") and plan.get("preserved_assets")
+                preserved = (plan.get("embedded_recovery_reviewed")
+                             or section.key != "cover" and bool(plan.get("page_layout") and plan.get("preserved_assets")
                                  or plan.get("auto_native_diagrams") and plan.get("preserved_assets")
-                                 or plan.get("new_assets"))
+                                 or plan.get("new_assets")))
                 plan["unsupported_reviewed"] = preserved
                 if not preserved:
                     if section.key == "cover" and content_only:
@@ -1473,6 +1477,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
     if analysis.site_relation == "same":
         from app.monthly_report_content_policy import contains_price
         from app.monthly_report_visual_preservation import VISUAL_SLOTS
+        from app.monthly_report_embedded_sources import object_gate_exempt, review_recovery_summary
+        embedded_summary = review_recovery_summary(path, analysis, candidate, period)
         for section in sections:
             if section.key in ("cover", "other", "proposals", "accounts_receivable"):
                 # Cover art can contain another site's logo and proposals can
@@ -1484,6 +1490,12 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 # Artwork resolving to a standing slot keeps preservation.
                 continue
             if not any(i.kind == "unsupported" for i in section.items):
+                continue
+            if all(object_gate_exempt(i, embedded_summary) for i in section.items
+                   if i.kind == "unsupported"):
+                # Every unread object in this section is an intact attached
+                # original the save recovers into ordinary source review;
+                # it is not lost artwork and needs no preservation gate.
                 continue
             plan = plans.get(section.key, {})
             if plan.get("auto_native_diagrams") or plan.get("new_assets"):
