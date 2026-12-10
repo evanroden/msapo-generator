@@ -19,6 +19,8 @@ def test_historical_fixture_retains_unresolved_identity_bound_warnings(monkeypat
         if scenario=='source':
             assert {'source_facility','source_date_unknown'}<=codes
             assert not draft.sources[1].facility and not draft.sources[1].service_date
+            from app.monthly_report_source_details import suggest_sites
+            assert suggest_sites(draft.sources[1], draft.profile.facilities) == ()
         elif scenario=='shared':
             assert 'client_source_page' in codes
             from app.monthly_report_content_policy import page_allowed

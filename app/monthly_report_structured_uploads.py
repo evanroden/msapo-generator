@@ -329,7 +329,24 @@ def _activity_lines(text, suffix, *, with_dates=False):
         return ()
     if suffix != ".txt" or not any(_EVENT_START.match(line) for line in text.splitlines()):
         lines = _logical_activity_lines(text.splitlines())
-        return tuple((line, "") for line in lines) if with_dates else lines
+        if not with_dates:
+            return lines
+        if suffix != ".txt":
+            return tuple((line, "") for line in lines)
+        # A TXT with its own labeled section dates keeps each passage on that
+        # section's date even when no file-level date can be verified. An
+        # undated or multiply dated section stays unresolved and never
+        # borrows a neighboring section's date.
+        sections = re.split(r"\n[ \t]*\n", text)
+        if not any(_VENDOR_DATE_LABEL.search(section) for section in sections):
+            return tuple((line, "") for line in lines)
+        result = []
+        for section in sections:
+            dated = _section_labeled_dates(section)
+            section_date = dated.pop() if len(dated) == 1 else ""
+            result.extend((passage, section_date)
+                          for passage in _logical_activity_lines(section.splitlines()))
+        return tuple(result)
     from datetime import date
     current_is_activity = False
     event_date = ""
@@ -357,6 +374,24 @@ def _activity_lines(text, suffix, *, with_dates=False):
                       for passage in _logical_activity_lines(event_lines))
     return tuple(result)
 
+
+
+def _section_labeled_dates(section):
+    """Distinct valid dates a section labels for its own work, if any."""
+    from datetime import datetime
+    dated = set()
+    for match in _VENDOR_DATE_LABEL.finditer(section):
+        token = _DOC_DATE_TOKEN.search(match.group(1))
+        if not token:
+            continue
+        value = token.group(0)
+        for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"):
+            try:
+                dated.add(datetime.strptime(value, fmt).date().isoformat())
+                break
+            except ValueError:
+                continue
+    return dated
 
 def _activity_identity(line, source, event_date):
     """Prefix only verified source-authored vendor/date, never file/report dates."""
@@ -1135,7 +1170,8 @@ def native_update(contents, destination, existing=None, *, table_columns=None):
                             content.source, number, output_identity,
                             has_date_labels=printed_page_dates,
                             has_vendor_labels=printed_page_vendors)
-                        dated = header_date if tagged_txt else identity.service_date
+                        dated = (header_date if tagged_txt
+                                 else header_date or identity.service_date)
                         grounded = _activity_identity(line, identity, dated)
                         if not contains_price(grounded):
                             paragraphs.append(grounded)

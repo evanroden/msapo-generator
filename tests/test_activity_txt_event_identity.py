@@ -63,16 +63,16 @@ def extract_unchanged(content, raw, existing=None):
     return result
 
 
-@pytest.mark.parametrize("body, expected", [
-    (PLAIN, "Inspected pump P-1.\n\nCalibrated panel C-2."),
+@pytest.mark.parametrize("body, expected, file_date", [
+    (PLAIN, "2026-09-04 — Inspected pump P-1.\n\n2026-09-18 — Calibrated panel C-2.", ""),
     (PLAIN.replace("Beta Controls", "Alpha Mechanical"),
-     "Alpha Mechanical — Inspected pump P-1.\n\nAlpha Mechanical — Calibrated panel C-2."),
+     "2026-09-04 · Alpha Mechanical — Inspected pump P-1.\n\n2026-09-18 · Alpha Mechanical — Calibrated panel C-2.", ""),
     (PLAIN.replace("2026-09-18", "2026-09-04"),
-     "2026-09-04 — Inspected pump P-1.\n\n2026-09-04 — Calibrated panel C-2."),
+     "2026-09-04 — Inspected pump P-1.\n\n2026-09-04 — Calibrated panel C-2.", "2026-09-04"),
 ])
-def test_plain_txt_suppresses_only_ambiguous_global_fields(ingest_txt, body, expected):
+def test_plain_txt_suppresses_only_ambiguous_global_fields(ingest_txt, body, expected, file_date):
     content, raw = ingest_txt(body)
-    assert content.source.vendor == "Alpha Mechanical" and content.source.service_date == "2026-09-04"
+    assert content.source.vendor == "Alpha Mechanical" and content.source.service_date == file_date
     result = extract_unchanged(content, raw)
     assert result.text == expected
     assert result.references == (sources.source_reference(content.source, 1),)
@@ -103,7 +103,8 @@ def test_user_corrected_source_metadata_remains_saved_without_blanket_attributio
     content, raw = ingest_txt(PLAIN)
     content = replace(content, source=replace(content.source, vendor="Operator corrected company",
         service_date="2026-09-22", actions="Operator retained source note", facility=PROFILE.facilities[0].key))
-    assert extract_unchanged(content, raw).text == "Inspected pump P-1.\n\nCalibrated panel C-2."
+    assert extract_unchanged(content, raw).text == ("2026-09-04 — Inspected pump P-1."
+                                                    "\n\n2026-09-18 — Calibrated panel C-2.")
     assert content.source.vendor == "Operator corrected company"
     assert content.source.service_date == "2026-09-22"
     assert content.source.actions == "Operator retained source note"
@@ -178,7 +179,8 @@ def test_public_storage_saved_metadata_history_and_word_remain_intact(monkeypatc
     saved = library.save_snapshot(draft_for(content, previous), expected_revision=0, entered_editor="Synthetic Editor")
     reopened = library.load_snapshot(PROFILE.contract, PROFILE.key, PERIOD).draft
     result = structured.native_update((content,), "activity_summary", reopened.blocks[0])
-    assert result.text == previous.text + "\n\nInspected pump P-1.\n\nCalibrated panel C-2."
+    assert result.text == previous.text + ("\n\n2026-09-04 — Inspected pump P-1."
+                                           "\n\n2026-09-18 — Calibrated panel C-2.")
     next_draft = replace(reopened, blocks=(result,))
     library.save_snapshot(next_draft, expected_revision=saved.revision, entered_editor="Synthetic Editor")
     assert library.load_snapshot_version(PROFILE.contract, PROFILE.key, PERIOD, saved.revision) == saved
@@ -209,8 +211,10 @@ def test_public_storage_guided_txt_upload_preserves_manual_work_and_original_ide
     monkeypatch.setattr(st, "file_uploader", uploaded)
     app.run()
     assert not app.exception
-    assert activity(app).text == manual + "\n\nInspected pump P-1.\n\nCalibrated panel C-2."
+    # The rows keep their own September dates, so the earlier-dated-items
+    # rule moves them out of this later report (restorable under Excluded).
+    assert activity(app).text == manual
     assert editor(app).value == activity(app).text
     source, = draft(app).sources
-    assert source.vendor == "Alpha Mechanical" and source.service_date == "2026-09-04"
+    assert source.vendor == "Alpha Mechanical" and source.service_date == ""
     assert sources.source_bytes(profile, source) == PLAIN.encode()

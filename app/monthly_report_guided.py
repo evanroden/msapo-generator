@@ -1807,6 +1807,16 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     identity_slot.caption(identity_summary(existing or candidate) if candidate else "Select report sites.")
     if not candidate:
         return
+    from app.monthly_report_ai_ui import render_copilot_copy
+    from app.monthly_report_prompts import copilot_prompt
+    active_profile = existing or candidate
+    with st.container(key="monthly_copilot_source_intake"):
+        st.caption("Copy the prompt into Microsoft 365 Copilot with your work account. No data is sent by this button.")
+        render_copilot_copy(
+            copilot_prompt(active_profile, period, tags=active_profile.asset_tags,
+                           contract_facilities=site_choices(contract, profiles)),
+            "monthly_start",
+        )
     if not existing:
         starting_choice(candidate, profiles, period, "", field,
                         entry_upload=entry_upload, entry_stage=entry_stage,
@@ -2018,6 +2028,43 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             # Keep rendering delivered edits; the ordinary save-status branch
             # below reports this exact failure without adopting a newer head.
             recovery_ack_error = exc
+
+    def discard_unfinished_report():
+        # The same scoped discard and generation fence back both entry points.
+        from app.monthly_report_output_ui import discard_current_session_pdf_preview
+        discard_current_session_pdf_preview(prefix, _rich_text_scope(prefix))
+        restart_epoch = uuid4().hex
+        if recovery_available:
+            active_work.discard(browser_token, contract, selected, period,
+                expected_revision=st.session_state.get(prefix + "_active_sequence", 0),
+                expected_generation=st.session_state.get(prefix + "_active_generation", ""),
+                editor_epoch=restart_epoch)
+        from app.monthly_report_review_preview_ui import discard_review_preview
+        discard_review_preview(prefix)
+        for key in list(st.session_state):
+            if key.startswith(prefix):
+                del st.session_state[key]
+        st.session_state["report_draft_mirror"] = {
+            key: val for key, val in st.session_state.get("report_draft_mirror", {}).items()
+            if not key.startswith(prefix)
+        }
+        # This restart deliberately retires the browser's delivered
+        # editor input along with the draft: the next render resets
+        # divergent widget wording without parking it as an
+        # interrupted edit. The fresh epoch (also recorded on the
+        # discard tombstone) retires the old widget identities, so
+        # a stale native event from the discarded tree cannot reach
+        # the recreated report's controls.
+        st.session_state[prefix + "_rich_text_epoch"] = restart_epoch
+        st.session_state[prefix + "_discard_input_suppress"] = True
+        st.rerun()
+
+    from app.monthly_report_corner_save import render as render_corner_save
+    if render_corner_save(browser_token, prefix, available=recovery_available):
+        try:
+            discard_unfinished_report()
+        except (library.LibraryError, OSError):
+            st.error("Unfinished work could not be discarded. Your current edits remain on this page.")
     from app.monthly_report_setup import normalize_mbcx
     draft, removed_prices = client_table_draft(complete_guided_sections(normalize_mbcx(refresh_profile_identity(st.session_state[draft_key], profile))))
     step_spine.markdown(_monthly_step_markup(draft, prefix), unsafe_allow_html=True)

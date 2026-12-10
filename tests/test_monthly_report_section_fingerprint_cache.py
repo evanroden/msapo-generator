@@ -25,7 +25,7 @@ from app.monthly_report_model import (
 
 @pytest.fixture
 def report(monkeypatch):
-    monkeypatch.setattr(source_runtime, "cache_identity", lambda draft: "")
+    monkeypatch.setattr(source_runtime, "cache_identity", lambda draft, **kwargs: "")
     base = synthetic_draft(synthetic_profiles()[0], ReportPeriod(2026, 9))
     return replace(base, sections=default_sections(), blocks=(
         ResolvedBlock("activity_summary", "This month", text="Synthetic activity"),
@@ -129,7 +129,7 @@ def test_shared_logo_changes_both_and_source_refresh_invalidates(report, monkeyp
     assert preview.section_preview_fingerprint(new, "cover") == _legacy_fingerprint(new, "cover")
     assert preview.section_preview_fingerprint(new, "training") == _legacy_fingerprint(new, "training")
     state = {"value": "source-manifest-first"}
-    monkeypatch.setattr(source_runtime, "cache_identity", lambda draft: state["value"])
+    monkeypatch.setattr(source_runtime, "cache_identity", lambda draft, **kwargs: state["value"])
     before = preview.section_preview_fingerprint(report, "training")
     assert before == _legacy_fingerprint(report, "training", state["value"])
     state["value"] = "source-manifest-replaced"
@@ -195,7 +195,7 @@ def test_unhashable_legacy_metadata_falls_back_without_poisoning_cache(report):
 def test_unavailable_source_identity_cannot_be_hidden_by_warm_cache(report, monkeypatch):
     preview.section_preview_fingerprint(report, "training")
 
-    def vanished(draft):
+    def vanished(draft, **kwargs):
         raise ValueError("Synthetic source receipt missing")
 
     monkeypatch.setattr(source_runtime, "cache_identity", vanished)

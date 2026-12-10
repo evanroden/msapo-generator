@@ -512,3 +512,17 @@ def test_operator_can_be_requester_but_not_vendor_representative():
     corrected = build_po_context(state, {})
     assert not any("requester field" in message for message in corrected.warnings)
     assert corrected.fields["requester_name"] == "Evan Roden"
+
+
+def test_retired_unity_specialty_draft_keeps_reviewed_category_in_handoff():
+    state = _state(route=ONSITE_LABOR)
+    token = state["analysis_token"]
+    state[f"contract_{token}"] = "Rochester Regional Health"
+    state[f"site_{token}"] = "Unity Specialty"
+    state[f"cat_{token}_unity_specialty"] = "Electrical PM"
+    state[f"manualcost_{token}_unity_specialty"] = "OLD-MANUAL-CODE"
+    context = build_po_context(state, {})
+    assert context.fields["site"] == "St. Mary's"
+    assert context.fields["work_category"] == "Electrical PM"
+    assert context.fields["cost_code"] == po_context.lookup_cost_code("st_marys", "electrical_pm")
+    assert context.fields["cost_code"] != "OLD-MANUAL-CODE"
