@@ -415,12 +415,8 @@ def test_accepted_totals_summary_is_quiet_and_reopens_in_the_one_manager(monkeyp
     app.run()
     next(button for button in app.button if button.label == "Add totals to summary").click().run()
     assert not app.exception
-    # The selected-file summary and its native form stay mounted inside the
-    # closed workspace, so closing does not discard browser-only form input.
-    assert any("_source_manager_panel{display:none" in item.value for item in app.markdown)
-    managers = [button for button in app.button if button.label == "Manage source files"]
-    assert len(managers) == 1
-    managers[0].click().run()
+    # The workspace stays open after totals are accepted; the summary is quiet.
+    assert [button.label for button in app.button if button.label == "Done with source files"] == ["Done with source files"]
     assert not app.exception
     assert sum("work_orders.csv · Totals accepted" in item.value for item in app.caption) == 1
     assert any("_source_manager_panel{display:block" in item.value for item in app.markdown)

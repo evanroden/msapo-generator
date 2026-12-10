@@ -50,7 +50,9 @@ from app import contracts
 from app.config import (
     FACILITIES,
     FACILITY_SHORT_NAMES,
+    SUBMISSION_SITE_LABELS,
     WORK_CATEGORY_DISPLAY,
+    canonical_site_label,
     lookup_cost_code,
     operator_today,
 )
@@ -78,7 +80,7 @@ _CATEGORY_PLACEHOLDER = "— Select a work category —"
 # that today. Adding a second facility abbreviated "UMMC", or a second category
 # displayed "Repairs", would silently drop one of them from this map, and the
 # affected site would then export a blank cost code with no error.
-_SITE_LABEL_TO_KEY = {label: key for key, label in FACILITY_SHORT_NAMES.items()}
+_SITE_LABEL_TO_KEY = {label: key for key, label in SUBMISSION_SITE_LABELS.items()}
 _CATEGORY_LABEL_TO_KEY = {label: key for key, label in WORK_CATEGORY_DISPLAY.items()}
 # Declared as the fields the handoff page is expected to present read-only, so
 # the reviewed package cannot be edited after the fact. Carried on POContext and
@@ -288,7 +290,7 @@ def _routing_fields(
     """
     rrh = contracts.is_rrh(contract)
     if rrh:
-        site_key = _SITE_LABEL_TO_KEY.get(site)
+        site_key = _SITE_LABEL_TO_KEY.get(canonical_site_label(site))
         category_label = _state_text(state, f"cat_{token}_{site_key}") if site_key else ""
         if category_label == _CATEGORY_PLACEHOLDER:
             category_label = ""

@@ -110,7 +110,15 @@ def test_only_starting_read_is_wrapped_not_save_or_generate():
     assert len(wrappers) == 1
     read = wrappers[0].args[0]
     assert isinstance(read, ast.Lambda) and isinstance(read.body, ast.Call)
-    assert isinstance(read.body.func, ast.Name) and read.body.func.id == 'read_starting_state'
+    assert isinstance(read.body.func, ast.Name) and read.body.func.id == 'rollover_prior_draft'
+    start = ast.parse((Path(__file__).parents[1] / 'app/monthly_report_start.py').read_text())
+    rollover = next(node for node in start.body
+                    if isinstance(node, ast.FunctionDef) and node.name == 'rollover_prior_draft')
+    calls = {node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+             for node in ast.walk(rollover) if isinstance(node, ast.Call)
+             and isinstance(node.func, (ast.Name, ast.Attribute))}
+    assert 'read_starting_state' in calls
+    assert not {'save', 'save_snapshot', 'generate_report', 'assemble_docx'} & calls
 
 
 def test_script_wait_recovers_without_retry_and_preserves_edit():

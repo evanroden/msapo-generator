@@ -19,6 +19,7 @@ from test_monthly_report_source_workspace_ui import uploads
 from test_monthly_report_upload_ui import button, current_draft, select
 from test_monthly_report_sources import pdf_bytes
 from test_monthly_report_utility_uploads import utility_pdf
+from source_manager_open_helper import open_manager
 
 
 def _card_button(app, source_id):
@@ -120,7 +121,7 @@ def test_direct_edit_keeps_captions_and_metadata_buffers_across_done_reopen(monk
     assert next(item for item in app.date_input if first.id in item.key).id == original_id
     assert next(item for item in app.date_input if first.id in item.key).value == date(2026, 9, 27)
     button(app, "Done with source files").click().run()
-    button(app, "Manage source files").click().run()
+    open_manager(app)
     assert next(item for item in app.date_input if first.id in item.key).value == date(2026, 9, 27)
     next(item for item in app.button if item.label == "Use these source details" and first.id in item.key).click().run()
     assert current_draft(app).sources[0].service_date == "2026-09-27"
