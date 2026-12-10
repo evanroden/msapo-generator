@@ -1607,7 +1607,7 @@ def _current_source_detail(source, contents):
     return source
 
 
-def _monthly_step_markup(draft, prefix):
+def _monthly_step_markup(draft, prefix, *, checks=None):
     """Presentation only, derived from the generation gate's own checks.
 
     The step states must never contradict the review panel in the same
@@ -1624,15 +1624,12 @@ def _monthly_step_markup(draft, prefix):
     statuses = _statuses(draft, {block.key: block for block in draft.blocks}, prefix)
     package = st.session_state.get(prefix + "_package")
     generated = bool(package and package.fingerprint == draft.fingerprint and package.docx)
-    assets = st.session_state.get(prefix + "_assets", {})
-    try:
-        estimated = estimate_bytes(draft, lambda ref: assets[ref] if ref in assets
-                                   else library.read_asset(draft.profile.contract,
-                                                           draft.profile.key, ref))
-    except (library.LibraryError, OSError, KeyError):
-        estimated = 0
-    blocking = [check for check in preflight(draft, estimated)
-                if check.blocking and check.code != "empty"]
+    # A size estimate is only used for Review's planning ranges. Preflight
+    # does not impose a report-size limit. Do not load/hash library artwork
+    # again for the navigation label, including on the first paint.
+    if checks is None:
+        checks = preflight(draft)
+    blocking = [check for check in checks if check.blocking and check.code != "empty"]
     source_codes = {"source_facility", "source_period", "source_date_unknown",
                     "client_pages", "unavailable_source"}
     # A quiet source (retained reference, plain included text) is not
@@ -2636,6 +2633,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 f"Cannot safely generate while {missing_names} is missing. "
                 "Replace the source or remove the content linked to it first.", True,
                 targets=tuple(source_target(draft, source) for source in dependent)))
+        checked_draft = draft
         # Planning ranges are deliberately separate from the preflight safety
         # input estimate and from the exact bytes reported after generation.
         # This is read-only: no additional DOCX assembly or PDF conversion.
@@ -2927,7 +2925,10 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     if source_detail_notice:st.warning(source_detail_notice)
     from app.monthly_report_correction_ui import finish_photo_caption
     finish_photo_caption(prefix)
-    step_spine.markdown(_monthly_step_markup(st.session_state[draft_key], prefix),
-                        unsafe_allow_html=True)
+    final_draft = st.session_state[draft_key]
+    # Reuse only within this completed run and only for the exact draft Review
+    # checked. A successful save or generation may have replaced that draft.
+    step_spine.markdown(_monthly_step_markup(
+        final_draft, prefix, checks=checks if final_draft is checked_draft else None),
+        unsafe_allow_html=True)
     _refresh_period_editors_after_commit(prefix)
-
