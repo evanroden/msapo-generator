@@ -209,7 +209,7 @@ def watermarked_native_pdf(pdf):
     report; that only works when the preview keeps the text layer.
     Rasterizing is the size fallback for inputs over the byte budget,
     never the default treatment for a preview that already fits (#1413).
-    """]
+    """
     output = fitz.open()
     try:
         for source in pdf:
