@@ -70,8 +70,8 @@ def test_unshrinkable_refusal_names_file_size_and_effective_cap(monkeypatch):
     with pytest.raises(ValueError) as error:
         images.read_photo_upload(upload)
     message = str(error.value)
-    assert "pump-room.png" in message and "5.0 MB" in message and "4 MiB storage cap" in message
-    assert "30 MiB" not in message
+    assert "pump-room.png" in message and "5.0 MB" in message and "4 MB storage cap" in message
+    assert "30 MB" not in message
 
 
 def test_photo_storage_cap_follows_the_environment(monkeypatch):
