@@ -4,9 +4,10 @@ A card describes existing source/status decisions; it cannot approve a source,
 infer a site/date, start a reader, or replace a native correction control.
 """
 from dataclasses import dataclass
+from datetime import date
 
 from app.monthly_report_section_uploads import SECTION_UPLOADS
-from app.monthly_report_source_details import source_date
+from app.monthly_report_source_details import source_date, source_month
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,8 @@ def source_card_evidence(source, status, draft):
         source_type=(source.classification or "Unclassified") + " (" +
                     (source.suffix.lstrip(".").upper() or "FILE") + ")",
         site=site,
-        month=when.strftime("%B %Y") if when else "Not established",
+        month=(when.strftime("%B %Y") if when else
+               date(*month, 1).strftime("%B %Y") if (month := source_month(source)) else "Not established"),
         destination=", ".join(destinations) if destinations else "Not included",
         contribution=status.summary or "Not included",
         warning=status.reason if status.needs_correction else "",

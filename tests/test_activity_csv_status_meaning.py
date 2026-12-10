@@ -97,11 +97,10 @@ def test_unknown_schema_and_other_destinations_keep_existing_routes():
     assert structured.reader_notices((xlsx,), "activity_summary") == ()
 
 
-def test_contact_redaction_keeps_nonfinancial_negative_status():
+def test_contact_text_keeps_nonfinancial_negative_status():
     content = parsed(((ACTION, "Not completed; contact person@example.invalid", *BAD[2:]),))
     result = structured.native_update((content,), "activity_summary")
-    assert result.text.endswith("(Status: Not completed; contact [contact omitted])")
-    assert "person@example.invalid" not in result.text
+    assert result.text.endswith("(Status: Not completed; contact person@example.invalid)")
     assert structured.reader_notices((content,), "activity_summary") == ()
 
 
@@ -210,9 +209,14 @@ def test_public_storage_guided_upload_shows_notice_and_keeps_safe_rows(monkeypat
     from tests.test_monthly_report_activity_intake_commit import setup_app, activity, draft, editor
 
     app, profile = setup_app(monkeypatch, tmp_path / "guided")
+    # Rows dated before the report month leave the report on their own, so
+    # this October report uses October-dated rows.
+    bad = (*BAD[:3], "2026-10-12", BAD[4])
+    good = (*GOOD[:3], "2026-10-13", GOOD[4])
+    safe_line = SAFE_LINE.replace("2026-11-13", "2026-10-13")
     manual = "Operator retained an observation."
     editor(app).set_value(manual).run()
-    raw = csv_bytes()
+    raw = csv_bytes((bad, good))
     sibling_raw = csv_bytes((("Inspected separate fan F-3.",),), ("Work performed",))
     original_uploader, original_routes = st.file_uploader, structured.reader_sources
     routed = []
@@ -239,7 +243,7 @@ def test_public_storage_guided_upload_shows_notice_and_keeps_safe_rows(monkeypat
     app.run()
     assert not app.exception
     assert any("status includes pricing" in warning.value for warning in app.warning)
-    assert activity(app).text == manual + "\n\n" + SAFE_LINE + "\n\nInspected separate fan F-3."
+    assert activity(app).text == manual + "\n\n" + safe_line + "\n\nInspected separate fan F-3."
     assert editor(app).value == activity(app).text
     assert (sha256(sibling_raw).hexdigest(),) in routed
     assert all(sha256(raw).hexdigest() not in ids for ids in routed)

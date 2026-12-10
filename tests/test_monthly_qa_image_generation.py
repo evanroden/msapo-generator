@@ -20,6 +20,7 @@ from app.monthly_report_editor import _signature
 from app.monthly_report_section_uploads import prepare_section_pages
 from test_monthly_report_qa_ui import ACTOR_COOKIE, visit
 from test_monthly_report_sources import pdf_bytes
+from source_manager_open_helper import open_manager
 
 
 def editor_prefix(draft):
@@ -70,7 +71,7 @@ def test_qa_toolbar_generates_real_docx_with_ingested_source_page(monkeypatch, t
     # rather than assuming the old initially-collapsed manager state.
     next(b for b in app.button if b.label == "Done with source files").click().run()
     assert not app.exception
-    next(b for b in app.button if b.label == "Manage source files").click().run()
+    open_manager(app)
     next(w for w in app.multiselect if w.label == "Source sites").set_value(["qa-north"])
     next(b for b in app.button if b.label == "Use these source details").click().run()
     assert not app.exception
