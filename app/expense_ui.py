@@ -457,6 +457,9 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
         # After _seed_profile (a remembered name always wins) and before the name
         # widget renders (a post-render write is discarded).
         _apply_receipt_name_guess(account_token, analyses.values())
+        st.session_state[f"expense_employee_scope_name_{account_token}"] = _employee_name_key(
+            st.session_state.get(f"expense_employee_name_{account_token}", "")
+        )
         name_guess = str(
             st.session_state.get(f"expense_employee_name_guess_{account_token}", "") or ""
         )
@@ -913,7 +916,7 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
         if browser_token and not problems and len(reviewed_allocations) == 1:
             remember_key = "expense_remember_job_coding_" + hashlib.sha256(
                 repr(coding_scope[1:]).encode()).hexdigest()[:16]
-            remember_coding = st.checkbox(
+            remember_coding = field_with_help(st.checkbox,
                 "Remember this job and cost coding on this personal browser",
                 key=remember_key,
                 help="Do not enable this on a shared device. This is browser memory, not signed-in identity; it does not follow you to another browser or host.",
@@ -1984,6 +1987,33 @@ def _employee_name_key(name: object) -> str:
     return _memory_requester_key(str(name or ""))
 
 
+def _employee_detail_defaults(profile):
+    home_bu = profile.get("employee_home_bu", "").strip()
+    destination = profile.get("mail_destination")
+    return {
+        "employee_home_bu_code": home_bu if HOME_BU.fullmatch(home_bu) else "",
+        "manager_name": profile.get("manager_name", ""),
+        "manager_email": profile.get("manager_email", ""),
+        "mail_destination": destination if destination in _MAIL_LABELS else "home",
+        "satellite_office": profile.get("satellite_office", ""),
+    }
+
+
+def _reset_employee_coding(account_token):
+    """Discard the old filer's coding from live widgets and the draft mirror."""
+    snapshot = dict(st.session_state.get("expense_draft_snapshot", {}) or {})
+    mileage = f"expense_mileage_{account_token}_"
+    signature = {f"expense_signature_confirmed_{account_token}",
+                 f"expense_signature_confirmed_name_{account_token}"}
+    for key in set(st.session_state.keys()) | set(snapshot):
+        if (key.startswith(("expense_receipt_allocation_", "expense_remember_job_coding_"))
+                or (key.startswith(mileage) and "_allocation" in key)
+                or key in signature):
+            st.session_state.pop(key, None)
+            snapshot.pop(key, None)
+    st.session_state["expense_draft_snapshot"] = snapshot
+
+
 def _recall_employee_number_for_name(
     browser_token: str,
     account: str,
@@ -1999,11 +2029,20 @@ def _recall_employee_number_for_name(
     post-render write and would be discarded.
     """
     employee_name = str(st.session_state.get(employee_name_key, "") or "")
-    remembered = remembered_expense_employee_number(
-        browser_token,
-        account,
-        employee_name,
-    )
+    account_token = hashlib.sha256(account.encode("utf-8")).hexdigest()[:10]
+    identity = _employee_name_key(employee_name)
+    previous = st.session_state.get(f"expense_employee_scope_name_{account_token}", "")
+    if previous == identity:
+        return
+    remembered = remembered_expense_employee_number(browser_token, account, employee_name)
+    profile = remembered_expense_profile(browser_token, account)
+    if (not identity or _employee_name_key(profile.get("employee_name")) != identity
+            or not remembered or profile.get("employee_number") != remembered):
+        profile = {}
+    if previous:
+        _reset_employee_coding(account_token)
+    for field, value in _employee_detail_defaults(profile).items():
+        st.session_state[f"expense_{field}_{account_token}"] = value
     # A number belongs to one employee. Leaving the prior employee's value in
     # place when the name changes is a more dangerous default than a blank.
     st.session_state[employee_number_key] = remembered
@@ -2188,31 +2227,28 @@ def _seed_profile(
             # more the right one is a choice, so the list offers them instead.
             learned = expense_approvers(account)
             seeded_approver = learned[0] if len(learned) == 1 else ("", "")
+        actual_name = st.session_state.get(f"expense_employee_name_{account_token}", employee_name)
+        matches_name = bool(_employee_name_key(actual_name)) and (
+            _employee_name_key(actual_name) == _employee_name_key(profile.get("employee_name"))
+        )
+        profile_number = profile.get("employee_number", "") if matches_name else ""
+        actual_number = st.session_state.get(f"expense_employee_number_{account_token}", profile_number)
+        employee_profile = profile if profile_number and actual_number == profile_number else {}
         defaults = {
             f"expense_employee_name_{account_token}": employee_name,
-            f"expense_employee_number_{account_token}": profile.get("employee_number", ""),
+            f"expense_employee_number_{account_token}": profile_number,
             f"expense_report_date_{account_token}": operator_today(browser_timezone),
             f"expense_approver_name_{account_token}": seeded_approver[0],
             f"expense_approver_email_{account_token}": seeded_approver[1],
-            # The filer's manager is per EMPLOYEE, so it is remembered with the
-            # rest of this device's profile rather than configured per account.
-            f"expense_manager_name_{account_token}": profile.get("manager_name", ""),
-            f"expense_manager_email_{account_token}": profile.get("manager_email", ""),
-            f"expense_mail_destination_{account_token}": (
-                profile.get("mail_destination")
-                if profile.get("mail_destination") in _MAIL_LABELS
-                else "home"
-            ),
-            f"expense_satellite_office_{account_token}": profile.get(
-                "satellite_office", ""
-            ),
+            **{f"expense_{field}_{account_token}": value
+               for field, value in _employee_detail_defaults(employee_profile).items()},
         }
         for key, value in defaults.items():
             st.session_state.setdefault(key, value)
-        if employee_name and profile.get("employee_number"):
+        if employee_profile:
             st.session_state.setdefault(
                 f"expense_employee_number_recalled_for_{account_token}",
-                _employee_name_key(employee_name),
+                _employee_name_key(actual_name),
             )
         st.session_state[seed_key] = True
     return profile

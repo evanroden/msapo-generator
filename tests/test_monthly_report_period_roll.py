@@ -39,10 +39,13 @@ def test_import_rolls_labels_and_drops_earlier_dated_lines_with_no_prefix():
     d = draft("Summary for October 2026.\nChiller serviced September 16, 2026.\nBelt replaced October 14, 2026.\n"
               "Filter swap planned November 20, 2026.")
     out, summary = auto_roll_period_references(d)
-    assert out.blocks[0].text.splitlines() == ["Summary for November 2026.", "Filter swap planned November 20, 2026."]
+    # Dated sections drop prior-month wording; they never rename it.
+    assert out.blocks[0].text.splitlines() == ["Filter swap planned November 20, 2026."]
     assert "Historical context" not in out.blocks[0].text
     assert not any(c.code == "period" for c in preflight(out))
-    assert summary.rolled_blocks == 1 and summary.dropped_blocks == 1 and "Updated" in summary.note
+    assert summary.dropped_blocks == 1 and "Updated" in summary.note
+    standing, _ = auto_roll_period_references(draft("Summary for October 2026.", key="proposals_notes"))
+    assert standing.blocks[0].text == "Summary for November 2026."
 
 
 def test_a_repeat_import_does_not_restore_dropped_lines():
@@ -68,7 +71,7 @@ def test_future_dates_prices_and_invalid_dates_still_need_review():
 
 
 def test_ai_text_identity_and_omitted_blocks_are_not_edited():
-    ai = replace(draft("October 2026 summary").blocks[0], ai_written=True)
+    ai = replace(draft("October 2026 summary", key="proposals_notes").blocks[0], ai_written=True)
     omitted = replace(ai, ai_written=False, source="Omit")
     for block in (ai, omitted):
         out, summary = auto_roll_period_references(replace(draft(""), blocks=(block,)))
@@ -85,9 +88,9 @@ def test_idempotent():
 
 
 def test_only_imported_blocks_are_touched():
-    d = draft("Summary for October 2026.")
+    d = draft("Summary for October 2026.", key="proposals_notes")
     other = ResolvedBlock("other_notes", "This month", text="October 2026 note by hand")
     d = replace(d, blocks=(*d.blocks, other))
-    out = auto_roll_imported_blocks(d, {"activity_summary"})
+    out = auto_roll_imported_blocks(d, {"proposals_notes"})
     assert out.blocks[0].text == "Summary for November 2026."
     assert out.blocks[1].text == "October 2026 note by hand"

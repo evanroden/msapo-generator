@@ -140,7 +140,7 @@ def _adopt(base, draft, snapshot, prefix, assets, profile, decisions, automatic=
     previous_updated = st.session_state.get(prefix + "_active_updated_at", "")
     _use_newer(prefix, active_work.ActiveWork(
         merged, previous_sequence, snapshot.revision, tuple(assets.items()),
-        previous_generation, previous_updated))
+        previous_generation, previous_updated), preserve_recovery=True)
     st.session_state[prefix + "_shared_base"] = MergeBase(snapshot.draft)
     st.session_state[prefix + "_shared_base_revision"] = snapshot.revision
     st.session_state[prefix + "_shared_merge_notice"] = (

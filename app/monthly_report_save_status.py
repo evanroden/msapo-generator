@@ -87,6 +87,17 @@ class SaveStatus:
         self._update("Saved" if shown == "Time unavailable" else "Saved " + shown,
                      timestamp=timestamp, state="saved")
 
+    def recovered(self, timestamp):
+        # This session adopted the journal's current copy; it did not
+        # commit that save. Name it as recovered, never as this session's
+        # "Saved", so a discarded or parked edit cannot hide behind
+        # another copy's timestamp (#1240 cycle 3).
+        timestamp = timestamp if isinstance(timestamp, str) else ""
+        shown = _saved_time(timestamp)
+        self._update("Recovered" if shown == "Time unavailable"
+                     else "Recovered · saved " + shown,
+                     timestamp=timestamp, state="recovered")
+
     def shared_saved(self, revision):
         self._update(f"Version {revision} is saved", state="shared")
 

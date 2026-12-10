@@ -14,6 +14,8 @@ import hashlib
 import os
 import zipfile
 
+import pytest
+
 from streamlit.testing.v1 import AppTest
 
 from app import monthly_report_entry_pending as pending
@@ -580,3 +582,203 @@ def test_recovery_sweeps_only_week_old_unreferenced_stages(monkeypatch, tmp_path
     assert copy.read_bytes() == b"original"
     assert pending.pending_source(TOKEN, pending.read_pending(TOKEN)) == copy
     assert not abandoned.exists() and recent.exists()
+
+
+def test_durable_record_is_published_before_the_heavy_read(monkeypatch, tmp_path):
+    """Served 2026-12-09: the staging run died during the heavy read (a
+    restart mid-inspection), before any durable record existed, so the
+    upload vanished silently. The record must be published before the
+    read, and the next session must recover the review from it."""
+    raw = _large_docx(tmp_path)
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    supplied = {"upload": _uploaded(raw)}
+    monkeypatch.setattr(entry.st, "file_uploader",
+                        lambda *a, **k: supplied["upload"])
+
+    from app import monthly_report_import as importer
+    real_inspect = importer.inspect_docx
+    published_before_read = []
+
+    def checking_inspect(path):
+        # The durable record must already exist when the heavy read runs:
+        # a run lost from here on still leaves a recoverable upload.
+        record = pending.read_pending(TOKEN)
+        published_before_read.append(
+            record is not None and record["notice"] is None
+            and record["digest"] == hashlib.sha256(raw).hexdigest())
+        return real_inspect(path)
+
+    monkeypatch.setattr(importer, "inspect_docx", checking_inspect)
+    app = AppTest.from_string(APP, default_timeout=120)
+    app.run()
+    assert not app.exception
+    assert published_before_read == [True]
+    assert _review_surfaced(app)
+
+
+def test_recovered_over_budget_upload_becomes_the_named_rejection(monkeypatch, tmp_path):
+    """A staged original whose inspection rejects it (expansion past the
+    limit) must recover as the durable named rejection, not vanish."""
+    raw = _over_budget_docx(tmp_path)
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(entry.st, "file_uploader", lambda *a, **k: None)
+    directory = pending.stage_directory(TOKEN)
+    source = directory / "source.docx"
+    source.write_bytes(raw)
+    pending.record_staged(TOKEN, digest=hashlib.sha256(raw).hexdigest(),
+                          filename="synthetic-start.docx", source=source)
+
+    app = AppTest.from_string(APP, default_timeout=120)
+    app.run()
+    assert not app.exception
+    assert not app.session_state["entry_stage_present"]
+    record = pending.read_pending(TOKEN)
+    assert record is not None and record["notice"]
+    assert "limit" in record["notice"]
+    assert any(record["notice"] in warning.value for warning in app.warning)
+
+
+def _independent_stage(raw, name):
+    stage = pending.stage_directory(TOKEN)
+    path = stage / "source.docx"
+    path.write_bytes(raw)
+    pending.record_staged(TOKEN, digest=hashlib.sha256(raw).hexdigest(),
+                          filename=name, source=path)
+    return path
+
+
+def _rejecting_start(monkeypatch, tmp_path, recover, replacement):
+    from app import monthly_report_import as importer
+    raw = report_file(tmp_path).read_bytes()
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    if recover:
+        _independent_stage(raw, "older.docx")
+    seen = []
+
+    def inspect(path):
+        if not seen:
+            seen.append(path)
+            if replacement:
+                # Same bytes in a separately owned stage are still a newer upload.
+                seen.append(_independent_stage(raw, "newer.docx"))
+        raise ValueError("Synthetic older report cannot be read.")
+
+    monkeypatch.setattr(importer, "inspect_docx", inspect)
+    return {"upload": None if recover else _uploaded(raw, "older.docx")}, seen, raw
+
+
+@pytest.mark.parametrize("recover", [False, True], ids=["first-picker", "recovered"])
+def test_stale_inspection_rejection_leaves_newer_stage(monkeypatch, tmp_path, recover):
+    supplied, seen, raw = _rejecting_start(monkeypatch, tmp_path, recover, replacement=True)
+    app = _app(monkeypatch, tmp_path, supplied)
+    assert not app.session_state["entry_stage_present"]
+    old, newer = seen
+    record = pending.read_pending(TOKEN)
+    assert record["filename"] == "newer.docx"
+    assert pending.pending_source(TOKEN, record) == newer
+    assert newer.read_bytes() == raw
+    assert not old.exists()
+    assert app.session_state[entry.ENTRY_FILENAME] == "older.docx"
+    notice = app.session_state["report_entry_failed_notice"]
+    assert notice and any(w.value == notice for w in app.warning)
+    monkeypatch.undo()
+    supplied["upload"] = None
+    recovered = _app(monkeypatch, tmp_path, supplied)
+    assert _review_surfaced(recovered)
+    assert recovered.session_state[entry.ENTRY_FILENAME] == "newer.docx"
+
+
+@pytest.mark.parametrize("recover", [False, True], ids=["first-picker", "recovered"])
+def test_failed_rejection_publication_keeps_owned_stage_bytes(monkeypatch, tmp_path, recover):
+    supplied, seen, raw = _rejecting_start(monkeypatch, tmp_path, recover, replacement=False)
+    write = pending._write_record
+
+    def fail_rejection(directory, record):
+        if record.get("notice"):
+            [original] = seen
+            assert original.is_file(), "Durable pointer would be broken before publication"
+            raise OSError("synthetic publication interruption")
+        return write(directory, record)
+
+    monkeypatch.setattr(pending, "_write_record", fail_rejection)
+    app = _app(monkeypatch, tmp_path, supplied)
+    assert not app.session_state["entry_stage_present"]
+    record = pending.read_pending(TOKEN)
+    [original] = seen
+    assert pending.pending_source(TOKEN, record) == original
+    assert original.read_bytes() == raw
+
+
+def test_prestage_rejection_preserves_newer_tab(monkeypatch, tmp_path):
+    raw = report_file(tmp_path).read_bytes()
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    newer = []
+
+    def reject_before_publication(upload, **kwargs):
+        newer.append(_independent_stage(raw, "newer.docx"))
+        raise ValueError("Synthetic stage refused before publication.")
+
+    monkeypatch.setattr(entry, "_stage", reject_before_publication)
+    app = _app(monkeypatch, tmp_path, {"upload": _uploaded(raw, "older.docx")})
+    assert not app.session_state["entry_stage_present"]
+    [replacement] = newer
+    record = pending.read_pending(TOKEN)
+    assert record["filename"] == "newer.docx"
+    assert pending.pending_source(TOKEN, record) == replacement
+    assert replacement.read_bytes() == raw
+
+
+def _stage_over_budget(monkeypatch, tmp_path):
+    raw = _over_budget_docx(tmp_path)
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(entry.st, "file_uploader", lambda *a, **k: None)
+    directory = pending.stage_directory(TOKEN)
+    source = directory / "source.docx"
+    source.write_bytes(raw)
+    pending.record_staged(TOKEN, digest=hashlib.sha256(raw).hexdigest(),
+                          filename="synthetic-start.docx", source=source)
+    return raw, directory
+
+
+def test_failed_rejection_publication_keeps_referenced_stage(monkeypatch, tmp_path):
+    """Codex P2 on #1439: when publishing the recovery rejection fails, the
+    staged bytes stay only while the record still references them, so a
+    later session can retry; a superseded copy is dropped, not orphaned."""
+    raw, directory = _stage_over_budget(monkeypatch, tmp_path)
+
+    def failing_publish(*args, **kwargs):
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(pending, "record_rejected", failing_publish)
+    app = AppTest.from_string(APP, default_timeout=120)
+    app.run()
+    assert not app.exception
+    record = pending.read_pending(TOKEN)
+    assert record is not None and record["notice"] is None
+    kept = pending.pending_source(TOKEN, record)
+    assert kept is not None and kept.is_file()
+
+
+def test_failed_rejection_publication_drops_superseded_stage(monkeypatch, tmp_path):
+    raw, directory = _stage_over_budget(monkeypatch, tmp_path)
+    real_record_staged = pending.record_staged
+
+    def superseding_publish(token, **kwargs):
+        # Another tab publishes its own stage, then this publication fails.
+        other = pending.stage_directory(token)
+        other_source = other / "source.docx"
+        other_source.write_bytes(raw)
+        real_record_staged(token, digest=hashlib.sha256(raw).hexdigest(),
+                           filename="other-tab.docx", source=other_source)
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(pending, "record_rejected", superseding_publish)
+    app = AppTest.from_string(APP, default_timeout=120)
+    app.run()
+    assert not app.exception
+    record = pending.read_pending(TOKEN)
+    assert record is not None and record["filename"] == "other-tab.docx"
+    stages = {p.name for p in pending.pending_directory(TOKEN).glob("stage-*")}
+    # The original stage (another tab may own it) and the superseding
+    # tab's stage remain; this attempt's adopted copy was dropped.
+    assert stages == {directory.name, pending.Path(record["source"]).parent.name}

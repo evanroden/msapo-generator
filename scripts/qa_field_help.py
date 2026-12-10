@@ -23,7 +23,7 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 OUT = ROOT / "test-artifacts" / "field-help"
-EXPECTED = {"app/web_ui.py": 15, "app/expense_ui.py": 17}
+EXPECTED = {"app/web_ui.py": 15, "app/expense_ui.py": 18}
 REPORT = {"synthetic_only": True, "inputs": "native Playwright mouse, keyboard, touchscreen",
           "browsers": [], "checks": [], "failures": []}
 

@@ -52,6 +52,8 @@ export default function(component) {
         document.addEventListener(type,cancelFocusClear,{capture:true,passive:true});
         subscriptions.push(() => document.removeEventListener(type,cancelFocusClear,{capture:true}));
     }
+    if (globalThis.ENFRADateCommit)
+        subscriptions.push(globalThis.ENFRADateCommit.install(document));
     const controlsOwner = {};
     if (data.workflow === 'monthly' && globalThis.ENFRASourceReviewNavigation)
         subscriptions.push(globalThis.ENFRASourceReviewNavigation.install(app, state));
@@ -557,4 +559,4 @@ export default function(component) {
     };
     state.cleanup = cleanup;
     return cleanup;
-}
+                }
