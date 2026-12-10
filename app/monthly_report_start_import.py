@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from app.monthly_report_content_policy import contains_price, table_has_pricing
 from app.monthly_report_import import (
     MappedImport, is_logo_artwork, is_header_artwork, report_period_from_title_candidates,
+    workflow_picture_captions,
 )
 from app.monthly_report_model import known_sections, layout_blocks
 from app.monthly_report_sections import (
@@ -623,18 +624,6 @@ def end_of_life_table(table) -> bool:
     return facility and asset and timing and not recommendation
 
 
-def _workflow_caption_slot(text):
-    """An explicit outage-procedure caption names its workflow slot, or ''."""
-    compact = re.sub(r"[^a-z]", "", str(text).casefold())
-    if "afterhours" in compact:
-        return "after_hours_workflow"
-    if "businesshours" in compact or "criticalevent" in compact:
-        return "business_hours_workflow"
-    if "outage" in compact or "shutdown" in compact:
-        return "business_hours_workflow"
-    return ""
-
-
 def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_design=False, source_view=None,
                             native_art_review=None, source_path=None, profile=None, period=None):
     """Pre-fill recognizable content; ask only about unresolved source content.
@@ -668,17 +657,12 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
     # caption directly before the picture in document order identifies its
     # workflow slot. Section reviews drop heading/caption texts, so pair
     # captions from the full inspection sequence.
-    workflow_captions = {}
-    caption = None
-    for candidate in inspection.items:
-        if candidate.kind == "text" and candidate.text.strip():
-            caption = candidate
-        elif candidate.kind == "image":
-            if caption is not None and candidate.section in ("", "cover", "other", "organization"):
-                slot = _workflow_caption_slot(caption.text)
-                if slot and not candidate.suggested_slot.startswith("divider_"):
-                    workflow_captions[candidate.id] = (slot, caption.id)
-            caption = None
+    workflow_captions = workflow_picture_captions(inspection.items)
+
+    def picture_slot(section, item):
+        if item.id in workflow_captions:
+            return workflow_captions[item.id][0]
+        return _picture_fallback_slot(section, item)
     result = {}
     for section in section_reviews(inspection, source_view=source_view):
         cover_default = suggested_cover_photo(section.items, native_furniture_ids=furniture_ids) if section.key == "cover" else None
@@ -790,6 +774,10 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 continue
             if item.id in workflow_captions:
                 slot = workflow_captions[item.id][0]
+                if not slot:
+                    plan.setdefault("ambiguous_workflow_pictures", []).append(item.id)
+                    questions.append("Choose which outage procedure this picture shows, or leave it out.")
+                    continue
             if item.kind == "image":
                 if item.id in kept_native:
                     continue  # Exact reviewed native preservation, not a mapped or approved image asset.
@@ -827,7 +815,7 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                         if other.kind == "image" and other.id not in kept_native
                         and not other.suggested_slot.startswith("divider_")
                         and not small_artwork(other)
-                        and _picture_fallback_slot(section, other) == "org_chart")
+                        and picture_slot(section, other) == "org_chart")
                     if len(unlabeled) == 2 and item.id in unlabeled:
                         slot = ("business_hours_workflow", "after_hours_workflow")[unlabeled.index(item.id)]
                 colliders = tuple(
@@ -835,7 +823,7 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                     if other.kind == "image" and other.id not in kept_native
                     and not other.suggested_slot.startswith("divider_")
                     and not small_artwork(other)
-                    and _picture_fallback_slot(section, other) == slot)
+                    and picture_slot(section, other) == slot)
                 if (slot and section.key not in ("cover", "other")
                         and single_picture.get(slot) and len(colliders) > 1):
                     # Several pictures would all land on one single-picture
