@@ -61,6 +61,31 @@ def test_unshrinkable_stays_rejected(monkeypatch):
         images.read_photo_upload(Upload(raw))
 
 
+def test_unshrinkable_refusal_names_file_size_and_effective_cap(monkeypatch):
+    raw = b"\xff" * (5 * 1024 * 1024)
+    monkeypatch.setattr(cover, "MAX_REPORT_IMAGE_BYTES", 4 * 1024 * 1024)
+    monkeypatch.setattr(images, "shrink_image", lambda data, limit: None)
+    upload = Upload(raw)
+    upload.name = "pump-room.png"
+    with pytest.raises(ValueError) as error:
+        images.read_photo_upload(upload)
+    message = str(error.value)
+    assert "pump-room.png" in message and "5.0 MB" in message and "4 MiB storage cap" in message
+    assert "30 MiB" not in message
+
+
+def test_photo_storage_cap_follows_the_environment(monkeypatch):
+    import importlib
+    monkeypatch.setenv("MSAPO_MAX_REPORT_IMAGE_STORAGE_MB", "48")
+    try:
+        importlib.reload(cover)
+        assert cover.MAX_REPORT_IMAGE_BYTES == 48 * 1024 * 1024
+    finally:
+        monkeypatch.delenv("MSAPO_MAX_REPORT_IMAGE_STORAGE_MB")
+        importlib.reload(cover)
+    assert cover.MAX_REPORT_IMAGE_BYTES == 30 * 1024 * 1024
+
+
 def test_progress_photo_upload_cap_is_raised_and_configurable():
     assert images.MAX_REPORT_IMAGE_UPLOAD_BYTES >= 100 * 1024 * 1024
     assert images.image_upload_limit() == images.MAX_REPORT_IMAGE_UPLOAD_BYTES
