@@ -61,11 +61,12 @@ def test_sections_and_review_clear_the_sticky_pager():
     assert not any('padding-bottom' in r for r in review)
     # End-of-page scroll room: the last Review lines must be able to scroll
     # above the fixed pager instead of ending underneath it.
-    # A margin on the last block, not container padding: replacing the
+    # A trailing spacer, not a margin on the last block or container padding: replacing the
     # container's own bottom padding shrinks the measured layout height
     # at workspace mount and moves first-paint geometry.
-    page=declarations(CSS,'[data-testid="stMainBlockContainer"]:has(.epc-workspace) > :last-child')
-    assert any('margin-bottom:var(--epc-nav-clearance' in r for r in page)
+    page=declarations(CSS,'[data-testid="stMainBlockContainer"]:has(.epc-workspace)::after')
+    assert any('height:var(--epc-nav-clearance' in r for r in page)
+    assert not declarations(CSS,'> :last-child')
     container=declarations(CSS,'[data-testid="stMainBlockContainer"]:has(.epc-workspace)')
     assert not any('padding-bottom' in r for r in container)
 
