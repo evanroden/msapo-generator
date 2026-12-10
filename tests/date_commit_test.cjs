@@ -4,11 +4,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 global.globalThis.queueMicrotask ||= queueMicrotask;
 eval(fs.readFileSync(path.join(__dirname, '..', 'app', 'monthly_report_date_commit.js'), 'utf8'));
-function setup() {
+function setup(opts = {}) {
   const listeners = {}, calls = [];
-  const input = {tagName: 'INPUT', blur() { calls.push('blur'); doc.activeElement = null; },
+  const input = {tagName: 'INPUT', value: opts.value || '', blur() { calls.push('blur'); doc.activeElement = null; },
     closest: s => s.includes('stDateInput') ? input : null};
+  const calendar = opts.calendar ? {} : null;
   const doc = {activeElement: input,
+    querySelector: () => calendar,
     addEventListener: (t, f) => (listeners[t] ||= []).push(f),
     removeEventListener: (t, f) => { listeners[t] = (listeners[t] || []).filter(x => x !== f); }};
   const button = {tagName: 'BUTTON', closest: s => s.includes('button') ? button : null};
@@ -32,6 +34,18 @@ function setup() {
   c.fire('keydown', {key: 'a', target: c.input});
   await Promise.resolve();
   assert.deepEqual(c.calls, [], 'other keys never blur');
+  c = setup({value: '2026-11-13', calendar: true}); globalThis.ENFRADateCommit.install(c.doc);
+  c.fire('input', {target: c.input});
+  await Promise.resolve();
+  assert.deepEqual(c.calls, ['blur'], 'a fully typed date dismisses the open calendar');
+  c = setup({value: '2026-11-1', calendar: true}); globalThis.ENFRADateCommit.install(c.doc);
+  c.fire('input', {target: c.input});
+  await Promise.resolve();
+  assert.deepEqual(c.calls, [], 'a partial date keeps the calendar open');
+  c = setup({value: '2026-11-13'}); globalThis.ENFRADateCommit.install(c.doc);
+  c.fire('input', {target: c.input});
+  await Promise.resolve();
+  assert.deepEqual(c.calls, [], 'no open calendar keeps focus');
   const d = setup(); const off = globalThis.ENFRADateCommit.install(d.doc); off();
   d.fire('pointerdown', {target: d.button});
   assert.deepEqual(d.calls, [], 'dispose removes the listeners');
