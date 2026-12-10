@@ -39,7 +39,7 @@ def test_incomplete_line_does_not_consume_an_independent_boundary(boundary):
 
 @pytest.mark.parametrize("scan", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
-def test_contact_anywhere_on_page_prevents_automatic_original_inclusion(
+def test_contact_on_page_no_longer_keeps_the_original_page_out(
         monkeypatch, tmp_path, scan, reverse):
     safe = "Inspected pump P-1 and confirmed the unit remains offline."
     contact = "Telephone: +44 20 7946 0958; synthetic@example.invalid"
@@ -55,18 +55,18 @@ def test_contact_anywhere_on_page_prevents_automatic_original_inclusion(
     value = {"items": items, "visual_pages": [[content.source.id, 1]]}
     result, pages = structured.reader_update((content,), "activity_summary", value)
     assert result.text == safe
-    assert not pages, "A clean narrative is not proof that the original page is private."
-    assert structured.reader_page_notices((content,), "activity_summary", value)
+    assert pages == {content.source.id: {1}}, "Contact details are allowed in the report."
+    assert not structured.reader_page_notices((content,), "activity_summary", value)
 
 
-def test_native_contact_elsewhere_on_page_blocks_clean_reader_passage(monkeypatch, tmp_path):
+def test_native_contact_elsewhere_on_page_keeps_original_eligible(monkeypatch, tmp_path):
     safe = "Inspected pump P-1 and confirmed the unit remains offline."
     _, content = ingest_lines(monkeypatch, tmp_path, (safe, "Phone: 202-555-0176"))
     value = {"items": [{"source": content.source.id, "page": 1, "text": safe,
                         "row": [], "include_page": True}],
              "visual_pages": [[content.source.id, 1]]}
     result, pages = structured.reader_update((content,), "activity_summary", value)
-    assert result.text == safe and not pages
+    assert result.text == safe and pages == {content.source.id: {1}}
 
 
 def test_clean_technical_page_remains_eligible(monkeypatch, tmp_path):
@@ -80,48 +80,8 @@ def test_clean_technical_page_remains_eligible(monkeypatch, tmp_path):
     assert not structured.reader_page_notices((content,), "activity_summary", value)
 
 
-def test_cached_reader_explains_excluded_original_without_creating_assets(monkeypatch, tmp_path):
-    from io import BytesIO
-    from app import monthly_report_ai as ai, monthly_report_sources as sources
-    from app import monthly_report_upload_ui as ui
-    from test_monthly_report_ui import monthly
-
-    safe = "Inspected pump P-1 and confirmed the unit remains offline."
-    profile, content = ingest_lines(monkeypatch, tmp_path, (safe, "Telephone: +44 20 7946 0958"))
-    raw = sources.source_bytes(profile, content.source)
-    app = monthly(monkeypatch, tmp_path)
-    original = ui.st.file_uploader
-    def upload(label, *args, **kwargs):
-        if label == "Add source files":
-            stream = BytesIO(raw)
-            stream.name = "synthetic-contact-maintenance report.pdf"
-            return [stream]
-        return original(label, *args, **kwargs)
-    def cached(profile, kind, digest):
-        if kind != "section_upload":
-            return None
-        return {"items": [{"source": content.source.id, "page": 1, "text": safe,
-                            "row": [], "include_page": True}],
-                 "visual_pages": [[content.source.id, 1]]}
-    monkeypatch.setattr(ui.st, "file_uploader", upload)
-    monkeypatch.setattr(ai, "cached", cached)
-    monkeypatch.setattr(sources, "prepare_pages", lambda *args, **kwargs:
-                        pytest.fail("Contact-bearing originals must not reach page preparation."))
-    app.run()
-    assert not app.exception
-    app.run()
-    assert not app.exception
-    assert safe in next(w.value for w in app.text_area if w.label == "Activity summary")
-    assert any("original page was left out" in w.value for w in app.warning)
-    drafts = [v for k, v in app.session_state.filtered_state.items()
-              if k.endswith("_draft") and hasattr(v, "sources")]
-    assert len(drafts) == 1 and drafts[0].sources
-    assert all(not source.client_page_reviews for source in drafts[0].sources)
-    assert all(not block.asset_hashes for block in drafts[0].blocks)
-
-
 @pytest.mark.parametrize("label", ["Technician", "Prepared by", "Contact", "Service engineer"])
-def test_bare_number_with_contact_owner_does_not_make_original_page_safe(monkeypatch, tmp_path, label):
+def test_bare_number_with_contact_owner_keeps_original_page_eligible(monkeypatch, tmp_path, label):
     safe = "Inspected the isolation valve and confirmed it remains closed."
     contact = label + ": Synthetic Person 2025550176"
     _, content = ingest_lines(monkeypatch, tmp_path, (safe, contact))
@@ -130,7 +90,7 @@ def test_bare_number_with_contact_owner_does_not_make_original_page_safe(monkeyp
                         "row": [], "include_page": True}],
              "visual_pages": [[content.source.id, 1]]}
     result, pages = structured.reader_update((content,), "activity_summary", value)
-    assert result.text == safe and not pages
+    assert result.text == safe and pages == {content.source.id: {1}}
     identifier = label + ": inspected asset serial 2025550176"
     assert structured._activity_text(identifier) == identifier
 

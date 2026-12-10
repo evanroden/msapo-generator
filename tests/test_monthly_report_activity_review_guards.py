@@ -38,11 +38,12 @@ def ingest(monkeypatch, tmp_path, name, raw):
     return profile, content
 
 
-def test_csv_status_excludes_contacts_but_keeps_the_status_and_action(monkeypatch, tmp_path):
+def test_csv_status_keeps_contacts_the_status_and_the_action(monkeypatch, tmp_path):
     _, content = ingest(monkeypatch, tmp_path, 'synthetic-status.csv', CSV)
     result = structured.native_update((content,), 'activity_summary')
     assert 'Inspected fan' in result.text and '(Status: Pending' in result.text
-    assert '202-555-0176' not in result.text and 'tech@example.invalid' not in result.text
+    # Contact details stay in the shared report.
+    assert '202-555-0176' in result.text and 'tech@example.invalid' in result.text
     assert '2026-09-16' in result.text and 'Synthetic Mechanical' in result.text
     assert result.references == (sources.source_reference(content.source, 1),)
     assert structured.native_update((content,), 'activity_summary', result) == result
@@ -63,7 +64,12 @@ def test_prefixed_technical_identifier_survives_beside_a_real_contact(monkeypatc
         result, _ = structured.reader_update((content,), 'activity_summary', {'items': [
             {'source': content.source.id, 'page': 1, 'text': text, 'row': []}]})
     assert identity in result.text
-    assert '202-555-0138' not in result.text and 'technician@example.invalid' not in result.text
+    if path == 'native':
+        # Contact details stay in the shared report.
+        assert '202-555-0138' in result.text and 'technician@example.invalid' in result.text
+    else:
+        # Text an AI reader returns is still masked.
+        assert '202-555-0138' not in result.text and 'technician@example.invalid' not in result.text
     assert 'did not start after 1.5 hours at 128 psi.' in result.text
 
 
@@ -167,7 +173,7 @@ def test_prior_report_incarnation_cannot_accept_same_source_totals(monkeypatch, 
 
 
 @requires_libreoffice
-def test_reviewed_activity_import_save_and_output_keep_scope_without_contact_leak(monkeypatch, tmp_path):
+def test_reviewed_activity_import_save_and_output_keep_scope_and_contacts_without_prices(monkeypatch, tmp_path):
     from app import monthly_report_library as library
     from app.monthly_report_docx import generate_report
     from app.monthly_report_model import BlockSpec, ReportDraft, SectionSpec
@@ -207,7 +213,8 @@ def test_reviewed_activity_import_save_and_output_keep_scope_without_contact_lea
         xml = '\n'.join(package_parts.read(name).decode('utf8', errors='ignore')
                         for name in package_parts.namelist() if name.endswith('.xml'))
     for rendered in (docx_text, pdf_text, xml):
-        assert '202-555-0176' not in rendered.replace(SERIAL, '')
-        assert 'tech@example.invalid' not in rendered and '$500' not in rendered
+        # Contact details stay in the shared report; prices never do.
+        assert '202-555-0176' in rendered and 'tech@example.invalid' in rendered
+        assert '$500' not in rendered
         assert SERIAL in rendered and 'would not stabilize' in rendered
         assert 'Inspected fan' in rendered and 'Pending' in rendered

@@ -322,10 +322,16 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
                             shown_page.append(shown)
                     corrected[source.id] = render_source_details(
                         source, draft.profile, prefix + "_evidence_" + source.id, field,
-                        artwork_keys=artwork_scope_keys(current, source.id), manager_owner=True,
+                        artwork_keys=artwork_scope_keys(current, source.id), manager_owner=True, period=draft.period,
                         source_preview=source_preview,
                         compact_problems=problems[source.id])
                     _remember_delivered_source_edit(prefix, source, corrected[source.id])
+                    if corrected[source.id].fingerprint != source.fingerprint:
+                        # A saved correction finishes the navigation request. Left in place, the
+                        # focus marker would be emitted again for the new revision and pull the
+                        # page back into this source's editor instead of staying on review.
+                        st.session_state.pop(prefix + "_source_review_target", None)
+                        st.session_state.pop(prefix + "_source_detail_navigation_open", None)
                     from app.monthly_report_source_detail_navigation import render_marker
                     from app.monthly_report_guided import _rich_text_scope
                     render_marker(prefix,corrected[source.id],_rich_text_scope(prefix))
@@ -363,6 +369,14 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
             shown_source_page=shown_page[0] if shown_page else None, section_page_owners=section_page_owners)
         from app.monthly_report_page_captions import synchronize_source_captions
         current_sources = keep_missing(prefix, sources)
+        from app.monthly_report_source_details import inherit_report_site
+        inherited = tuple(inherit_report_site(item, draft.profile, tuple(blocks.values())) for item in current_sources)
+        if inherited != tuple(current_sources):
+            changed = {new.id: new for old, new in zip(current_sources, inherited) if new != old}
+            current_sources = inherited
+            st.session_state[prefix + "_evidence"] = tuple(
+                replace(c, source=changed.get(c.source.id, c.source))
+                for c in st.session_state.get(prefix + "_evidence", ()))
         # Compare with the sources this render opened with: caption corrections
         # above and page decisions in the intake both reach included pages.
         blocks, conflicts = synchronize_source_captions(blocks, entry_sources, current_sources,
