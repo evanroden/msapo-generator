@@ -27,6 +27,10 @@ function setup(opts = {}) {
   c.fire('pointerdown', {target: c.popoverCell});
   assert.deepEqual(c.calls, [], 'a calendar popover click keeps focus');
   c = setup(); globalThis.ENFRADateCommit.install(c.doc);
+  const ownControl = {tagName: 'BUTTON', closest: s => (s.includes('stDateInput') || s.includes('button')) ? ownControl : null};
+  c.fire('pointerdown', {target: ownControl});
+  assert.deepEqual(c.calls, [], "the date field's own Clear control never blurs first (it would reopen the calendar)");
+  c = setup(); globalThis.ENFRADateCommit.install(c.doc);
   c.fire('keydown', {key: 'Enter', target: c.input});
   await Promise.resolve();
   assert.deepEqual(c.calls, ['blur'], 'Enter blurs the date input after native handling');
