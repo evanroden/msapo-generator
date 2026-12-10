@@ -17,6 +17,38 @@ from app.monthly_report_receivable_schema import MAPPABLE_ROLES
 from app.monthly_report_model import included_sections
 
 
+def render_receivable_statement_upload(draft, blocks, prefix):
+    """Reviewed AR statement PDF pages: print as uploaded and carry monthly (#458).
+
+    The upload field's pages are client-facing as reviewed, amounts included
+    (owner decision, 9 December 2026). They stay attached across month rolls
+    until the operator clears the section, matching the carried statement on
+    file. Originals remain unchanged in the shared source store.
+    """
+    from dataclasses import replace
+
+    from app.monthly_report_upload_ui import render_section_uploads
+    from app.monthly_report_guided import _apply_prepared, _keep_missing_sources
+
+    def field(key, default):
+        # Same contract as the guided editor's field helper: returns the key.
+        if key not in st.session_state:
+            st.session_state[key] = default
+        return key
+
+    st.caption(
+        "Upload the Accounts Receivable statement PDF and check its pages. "
+        "Checked pages print in the client report as uploaded, amounts included, "
+        "and stay attached each month until cleared.")
+    sources, additions, incoming_specs = render_section_uploads(
+        draft.profile, draft.period, prefix, field, "accounts_receivable_pdf",
+        blocks=blocks, sections=draft.sections)
+    draft = replace(draft, sources=_keep_missing_sources(prefix, sources))
+    if additions:
+        draft, blocks = _apply_prepared(draft, blocks, additions, incoming_specs, prefix)
+    return draft, blocks
+
+
 
 def receivable_section_heading(draft):
     """The editor's identity is the same included section as TOC and Word.
@@ -78,6 +110,7 @@ def reviewed_editor_defaults(review, receipt):
 
 
 def render_receivable_intake(draft, blocks, prefix):
+    draft, blocks = render_receivable_statement_upload(draft, blocks, prefix)
     key = prefix + "_receivables"
     section_label = receivable_section_heading(draft)
     st.caption(
