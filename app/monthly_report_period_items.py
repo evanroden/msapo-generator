@@ -162,16 +162,27 @@ def item_sources(block, item, sources):
     return tuple(labels)
 
 
-def exclude_line(block, period, index, *, record=True):
+def exclude_line(block, period, index, *, record=True, keep_trailing_newline_state=False):
     """Remove one already validated line, with the standard report-only Undo receipt."""
     lines = block.text.splitlines(keepends=True)
     text = lines.pop(index).splitlines()[0]
+    # A removed paragraph takes one blank separator with it; leaving the
+    # separator behind would show an empty gap in the report.
+    if index < len(lines) and not lines[index].strip():
+        del lines[index]
+    elif index > 0 and not lines[index - 1].strip():
+        del lines[index - 1]
     references = block.references
     if record:
+        # Retain the exact removed wording only in this draft's receipt so a
+        # repeated upload cannot silently restore it and an explicit Undo works.
         receipt = _record({"period": period.key, "action": "exclude", "text": text,
                            "remaining": sum(line.rstrip("\r\n") == text for line in lines)})
         references = tuple(dict.fromkeys((*references, receipt)))
-    updated = replace(block, text="".join(lines), references=references,
+    joined = "".join(lines)
+    if keep_trailing_newline_state and not block.text.endswith("\n"):
+        joined = joined.rstrip("\n")
+    updated = replace(block, text=joined, references=references,
                       reviewed_fingerprint="", client_reviewed_fingerprint="")
     return preserve_asset_reviews(block, updated)
 
@@ -189,7 +200,7 @@ def resolve_item(block, period, index, action, *, expected_fingerprint, sources=
     if item is None:
         raise ValueError("This item is no longer awaiting a period decision.")
     if action == "exclude":
-        return exclude_line(block, period, index)
+        return exclude_line(block, period, index, keep_trailing_newline_state=True)
     # The retired "historical" action stays retired (main #1427): earlier-
     # dated wording is excluded or restored explicitly, never relabeled.
     raise ValueError("Choose a supported item operation.")

@@ -29,16 +29,42 @@ def copy_prompt(prompt):
     # component. Source text is data, never interpolated executable markup.
     payload = json.dumps(prompt).replace("<", "\\u003c")
     st.iframe(
-        """<button id="copy" style="padding:12px;background:#D6EF4B;border:1px solid #092B24;border-radius:6px">Copy Copilot prompt</button>
-<span id="status" role="status"></span><script>
-const text=PAYLOAD;document.getElementById('copy').onclick=async()=>{
+        """<button id="copy" type="button" style="padding:12px;background:#D6EF4B;border:1px solid #092B24;border-radius:6px">Copy Copilot prompt</button>
+<span id="status" role="status" aria-live="polite" aria-atomic="true"></span><script>
+const text=PAYLOAD;const button=document.getElementById('copy');const status=document.getElementById('status');
+button.onclick=async()=>{
+status.textContent=' Copying…';
 let ok=false;try{await navigator.clipboard.writeText(text);ok=true}catch(_){}
-if(!ok){let t=document.createElement('textarea');t.value=text;t.contentEditable='true';t.readOnly=false;t.style.cssText='position:fixed;opacity:0;width:1px;height:1px';document.body.appendChild(t);t.focus();t.setSelectionRange(0,text.length);try{ok=document.execCommand('copy')}catch(_){}t.remove()}
-document.getElementById('status').textContent=ok?' Copied':' Copy failed. Select the prompt below.';};</script>""".replace(
+if(!ok){let t=document.createElement('textarea');t.value=text;t.readOnly=true;t.style.cssText='position:fixed;opacity:0;width:1px;height:1px';document.body.appendChild(t);try{t.focus();t.select();t.setSelectionRange(0,text.length);ok=document.execCommand('copy')}catch(_){}finally{t.remove();button.focus()}}
+status.textContent=ok?' Copied':' Copy failed. Open View prompt text below to copy manually.';};</script>""".replace(
             "PAYLOAD", payload
         ),
         height=60,
     )
+
+
+def render_copilot_copy(prompt, prefix):
+    copy_prompt(prompt)
+    with st.expander("View prompt text (if copying does not work)"):
+        st.text_area(
+            "Prompt to copy manually if needed",
+            prompt,
+            height=100,
+            key=prefix + "_copilot_prompt_" + ai.digest(prompt),
+        )
+
+
+def saved_copilot_prompt(draft):
+    # Match the upfront contract-scoped facility projection. Vendor search
+    # terms still come only from the existing included, structured name columns.
+    from app.monthly_report_start_ui import site_choices
+
+    profile = draft.profile
+    profiles = tuple(p for p in library.list_profiles(profile.contract)
+                     if p.contract == profile.contract)
+    return copilot_prompt(profile, draft.period, ai.vendor_names(draft),
+                          profile.asset_tags,
+                          contract_facilities=site_choices(profile.contract, profiles))
 
 
 def copilot_source(text, profile, period):
@@ -949,20 +975,8 @@ def render_drafting(draft, blocks, prefix, field, allowed_keys=None, *, editor_c
                               on_click=_queue_fact_approval, args=(prefix, identity))
         with st.expander("Use Copilot", expanded=False):
             st.caption("1. Copy the prompt. 2. Ask Copilot. 3. Paste its answer below.")
-            prompt = copilot_prompt(
-                draft.profile,
-                draft.period,
-                ai.vendor_names(draft),
-                draft.profile.asset_tags,
-            )
-            copy_prompt(prompt)
-            with st.expander("View prompt text (if copying does not work)"):
-                st.text_area(
-                    "Prompt to copy manually if needed",
-                    prompt,
-                    height=100,
-                    key=prefix + "_copilot_prompt_" + ai.digest(prompt),
-                )
+            prompt = saved_copilot_prompt(draft)
+            render_copilot_copy(prompt, prefix)
             pasted = st.text_area(
                 "Paste Copilot's response",
                 key=field(prefix + "_copilot_paste", ""),

@@ -16,6 +16,7 @@ from app.monthly_report_content_policy import (
 )
 from app.monthly_report_mbcx_financial_pages import has_financial_page_review
 from app.monthly_report_source_scope import page_site_conflicts, reviewed_scope
+from app.monthly_report_pre_model_routing import SERVICE_SUMMARY_HEADING, is_price_field_heading
 
 
 # A heading must be at the start of a real line. Passing references to a
@@ -33,6 +34,7 @@ _HEADINGS = (
     ("activity", "improvements", re.compile(
         r"^(?:(?:vendor|service|maintenance|technical)\s+(?:service |visit |activity |activities )?report|"
         r"service visit|monthly activity(?: summary)?)\b", re.I)),
+    ("activity", "improvements", SERVICE_SUMMARY_HEADING),
     ("photos", "improvements", re.compile(
         r"^(?:progress (?:photos?|images?)|site work photos?)\b", re.I)),
     ("proposals", None, re.compile(
@@ -87,7 +89,7 @@ def _heading(text):
     # Only actual headings near the top of the page establish a role; model
     # guesses and filenames never supply unverified evidence.
     for line in (line.strip() for line in text.splitlines()[:4]):
-        if not line or len(line) > 150:
+        if not line or len(line) > 150 or is_price_field_heading(line):
             continue
         for section, destination, pattern in _HEADINGS:
             if pattern.match(line):

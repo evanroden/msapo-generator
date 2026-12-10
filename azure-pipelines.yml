@@ -1,0 +1,176 @@
+# Shadow validation only. Register against the approved private repository
+# after connection/capacity approval. Do not replace GitHub required checks.
+trigger:
+  branches:
+    include: [main]
+pr:
+  autoCancel: true
+  branches:
+    include: [main]
+schedules:
+- cron: '0 5 * * 0'
+  displayName: Weekly full-suite backstop
+  branches:
+    include: [main]
+  always: true
+pool:
+  vmImage: ubuntu-24.04
+
+jobs:
+- job: Plan
+  timeoutInMinutes: 5
+  steps:
+  - checkout: self
+    fetchDepth: 0
+    persistCredentials: false
+  - bash: |
+      set -euo pipefail
+      python scripts/azure_pipeline_policy.py plan
+      python -m unittest discover -s tests -p test_azure_pipeline_policy.py
+    name: plan
+    displayName: Verify queued SHA and select conservative coverage
+- template: pipelines/azure/pytest-job.yml
+  parameters:
+    jobName: Affected
+    mode: affected
+    shard: -1
+    timeout: 180
+- template: pipelines/azure/pytest-job.yml
+  parameters:
+    jobName: Shard0
+    mode: full
+    shard: 0
+- template: pipelines/azure/pytest-job.yml
+  parameters:
+    jobName: Shard1
+    mode: full
+    shard: 1
+- template: pipelines/azure/pytest-job.yml
+  parameters:
+    jobName: Shard2
+    mode: full
+    shard: 2
+- template: pipelines/azure/pytest-job.yml
+  parameters:
+    jobName: Shard3
+    mode: full
+    shard: 3
+- template: pipelines/azure/pytest-job.yml
+  parameters:
+    jobName: Shard4
+    mode: full
+    shard: 4
+- job: Container
+  dependsOn: Plan
+  condition: eq(dependencies.Plan.result, 'Succeeded')
+  timeoutInMinutes: 45
+  variables:
+    validatedSha: $[ dependencies.Plan.outputs['plan.sha'] ]
+  steps:
+  - checkout: self
+    fetchDepth: 0
+    persistCredentials: false
+  - bash: |
+      set -euo pipefail
+      python scripts/azure_pipeline_policy.py checkout
+      mkdir -p test-artifacts/monthly-native-master test-artifacts/a34-preview
+      bash scripts/azure_pipeline_container.sh
+    displayName: Build exact commit once and exercise container and resource gates
+    env:
+      VALIDATED_SHA: $(validatedSha)
+  - task: PublishPipelineArtifact@1
+    condition: succeededOrFailed()
+    inputs:
+      targetPath: test-artifacts/monthly-native-master
+      artifact: monthly-native-ten-table-docx-pdf
+  - task: PublishPipelineArtifact@1
+    condition: succeededOrFailed()
+    inputs:
+      targetPath: test-artifacts/a34-preview
+      artifact: a34-synthetic-memory-tiers
+- job: Browser
+  dependsOn: Plan
+  condition: eq(dependencies.Plan.result, 'Succeeded')
+  timeoutInMinutes: 60
+  variables:
+    validatedSha: $[ dependencies.Plan.outputs['plan.sha'] ]
+  steps:
+  - checkout: self
+    fetchDepth: 0
+    persistCredentials: false
+  - bash: python scripts/azure_pipeline_policy.py checkout
+    env:
+      VALIDATED_SHA: $(validatedSha)
+  - template: pipelines/azure/install.yml
+  - task: Cache@2
+    inputs:
+      key: '"playwright" | "$(Agent.OS)" | "1.58.0" | "chromium-webkit"'
+      path: $(Pipeline.Workspace)/playwright
+  - bash: |
+      set -euo pipefail
+      mkdir -p test-artifacts/monthly-simplicity test-artifacts/review-keyboard-u14
+      time python -m pip install playwright==1.58.0
+      python scripts/patch_streamlit_frontend.py
+      python scripts/patch_streamlit_date_input.py
+      time python -m playwright install --with-deps chromium webkit
+      python scripts/ci_native_test_budget.py --minutes 10 <<'NATIVE_TEST'
+      python -m pytest -q tests/test_monthly_simplicity_acceptance_contract.py
+      python scripts/qa_monthly_simplicity.py
+      NATIVE_TEST
+      python -m pytest -q tests/test_review_test_gaps_u14.py
+      python scripts/qa_review_keyboard_u14.py
+    displayName: Monthly simplicity and native PO/Expense keyboard/browser evidence
+    env:
+      RUNNER_TEMP: $(Agent.TempDirectory)
+      PLAYWRIGHT_BROWSERS_PATH: $(Pipeline.Workspace)/playwright
+      PIP_CACHE_DIR: $(Pipeline.Workspace)/pip
+      FONTCONFIG_FILE: $(Build.SourcesDirectory)/runtime/fonts.conf
+      ANTHROPIC_API_KEY: test-key-not-used
+      MSAPO_SHA: $(validatedSha)
+  - task: PublishPipelineArtifact@1
+    condition: succeededOrFailed()
+    inputs:
+      targetPath: test-artifacts/monthly-simplicity
+      artifact: monthly-simplicity
+  - task: PublishPipelineArtifact@1
+    condition: succeededOrFailed()
+    inputs:
+      targetPath: test-artifacts/review-keyboard-u14
+      artifact: review-u14-synthetic-evidence
+- job: Gate
+  dependsOn: [Plan, Affected, Shard0, Shard1, Shard2, Shard3, Shard4, Container, Browser]
+  condition: always()
+  timeoutInMinutes: 5
+  variables:
+    validatedSha: $[ dependencies.Plan.outputs['plan.sha'] ]
+    mode: $[ dependencies.Plan.outputs['plan.mode'] ]
+    resultPlan: $[ dependencies.Plan.result ]
+    resultAffected: $[ dependencies.Affected.result ]
+    resultShard0: $[ dependencies.Shard0.result ]
+    resultShard1: $[ dependencies.Shard1.result ]
+    resultShard2: $[ dependencies.Shard2.result ]
+    resultShard3: $[ dependencies.Shard3.result ]
+    resultShard4: $[ dependencies.Shard4.result ]
+    resultContainer: $[ dependencies.Container.result ]
+    resultBrowser: $[ dependencies.Browser.result ]
+  steps:
+  - checkout: self
+    fetchDepth: 0
+    persistCredentials: false
+  - bash: |
+      set -euo pipefail
+      python scripts/azure_pipeline_policy.py checkout
+      python scripts/azure_pipeline_policy.py gate
+    displayName: Require exactly the planned successful jobs for the tested commit
+    env:
+      VALIDATED_SHA: $(validatedSha)
+      MODE: $(mode)
+      PLAN: $(resultPlan)
+      AFFECTED: $(resultAffected)
+      SHARD0: $(resultShard0)
+      SHARD1: $(resultShard1)
+      SHARD2: $(resultShard2)
+      SHARD3: $(resultShard3)
+      SHARD4: $(resultShard4)
+      CONTAINER: $(resultContainer)
+      BROWSER: $(resultBrowser)

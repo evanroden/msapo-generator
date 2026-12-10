@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import hashlib
+import os
 from pathlib import Path
 from stat import S_ISREG
 from threading import RLock, get_ident
@@ -159,14 +160,22 @@ def _drop_identity_hint(key):
         _IDENTITY_HINTS.pop(key, None)
 
 
-def cache_identity(draft):
+def cache_identity(draft, *, allow_legacy_hint=False):
     """Preview-ticket invalidation, not an import approval or render authority.
 
     Once a digest was verified, ordinary UI reruns check the *same* scoped
     original, receipt and manifest through inode/size/mtime/ctime metadata.
     A changed, missing or linked file cannot reuse the hint. Independent
     render_operation() and saved-source reads still perform full-byte checks.
+
+    Preview fingerprint callers may also retain an empty, stamp-bound hint
+    for a manifest with no recorded rendition. The default (including final
+    PDF retry) always reads unrecorded manifests. No authorization or source
+    bytes are cached. MSAPO_PREVIEW_LEGACY_IDENTITY_HINTS=0 disables only this
+    preview shortcut, without changing the existing positive hints.
     """
+    allow_legacy_hint = (allow_legacy_hint and
+                         os.environ.get('MSAPO_PREVIEW_LEGACY_IDENTITY_HINTS') != '0')
     import json
     from dataclasses import asdict
     from app import monthly_report_library as library
@@ -183,7 +192,7 @@ def cache_identity(draft):
         return ''
     with _IDENTITY_HINT_LOCK:
         hint = _IDENTITY_HINTS.get(key)
-    if hint is not None:
+    if hint is not None and (hint[0] or allow_legacy_hint):
         identity, paths, limits, previous = hint
         try:
             current = tuple(_evidence_stamp(path, limit) for path, limit in zip(paths, limits))
@@ -203,6 +212,16 @@ def cache_identity(draft):
     value = library._read(manifest)
     digest = draft.profile.imported_from
     if not library._source_view_is_recorded(value, digest) and 'import_source_view' not in value:
+        if allow_legacy_hint:
+            # Never publish a no-record hint from a manifest revised during
+            # its read. Existing positive and negative hints share one LRU.
+            if _evidence_stamp(manifest, library.MAX_JSON_BYTES) != manifest_before:
+                raise library.LibraryError('Saved source-view evidence changed during preview identity verification.')
+            with _IDENTITY_HINT_LOCK:
+                _IDENTITY_HINTS[key] = ('', (manifest,), (library.MAX_JSON_BYTES,), (manifest_before,))
+                _IDENTITY_HINTS.move_to_end(key)
+                while len(_IDENTITY_HINTS) > _MAX_IDENTITY_HINTS:
+                    _IDENTITY_HINTS.popitem(last=False)
         return ''
     matches = [record for record in value.get('source_views', {}).values()
                if isinstance(record, dict) and isinstance(record.get('scope'), dict)
@@ -245,5 +264,5 @@ def cache_identity(draft):
 
 
 def preview_fingerprint(draft):
-    identity = cache_identity(draft)
+    identity = cache_identity(draft, allow_legacy_hint=True)
     return hashlib.sha256((draft.fingerprint + ':' + identity).encode()).hexdigest() if identity else draft.fingerprint

@@ -282,3 +282,44 @@ def test_only_imported_blocks_are_touched():
     out = auto_roll_imported_blocks(d, {"proposals_notes"})
     assert out.blocks[0].text == "Summary for November 2026."
     assert out.blocks[1].text == "October 2026 note by hand"
+
+
+def photo_draft(key, captions, period=NOV):
+    section = SectionSpec("photos", "9", "Photos", (BlockSpec(key, "photos"),))
+    block = ResolvedBlock(key, "This month",
+                          asset_hashes=tuple(f"ph{n}" for n in range(len(captions))),
+                          asset_captions=tuple(captions))
+    return ReportDraft(synthetic_profiles()[0], period, "Synthetic reviewer", (section,), (block,))
+
+
+def test_undated_progress_photo_clears_at_roll():
+    rolled, _ = auto_roll_period_references(photo_draft("improvements", ["New roof section in place."]))
+    assert rolled.blocks[0].asset_hashes == () and rolled.blocks[0].asset_captions == ()
+
+
+def test_undated_pinned_photo_stays_at_roll():
+    draft = photo_draft("cover_photo", ["Administration building."])
+    rolled, _ = auto_roll_period_references(draft)
+    assert rolled.blocks[0].asset_hashes == draft.blocks[0].asset_hashes
+
+
+def test_dated_photo_outside_a_monthly_section_stays_at_roll():
+    draft = photo_draft("cover_photo", ["Administration building, October 2026."])
+    rolled, _ = auto_roll_period_references(draft)
+    assert rolled.blocks[0].asset_hashes == draft.blocks[0].asset_hashes
+
+
+def test_asset_reference_photo_stays_in_a_monthly_section(monkeypatch):
+    import app.assets as assets
+    monkeypatch.setattr(assets, "guess_asset_id",
+                        lambda text, key: "EEA-CH-1-UNITY" if "CH-1" in (text or "") else None)
+    draft = photo_draft("improvements", ["CH-1 nameplate reference.", "New roof section in place."])
+    rolled, _ = auto_roll_period_references(draft)
+    assert rolled.blocks[0].asset_hashes == ("ph0",)
+    assert rolled.blocks[0].asset_captions == ("CH-1 nameplate reference.",)
+
+
+def test_priced_caption_stays_for_review_at_roll():
+    draft = photo_draft("improvements", ["New pump installed for $4,000."])
+    rolled, _ = auto_roll_period_references(draft)
+    assert rolled.blocks[0].asset_hashes == draft.blocks[0].asset_hashes

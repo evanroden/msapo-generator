@@ -37,10 +37,10 @@ def test_real_docx_with_two_vendors_and_service_dates_does_not_misattribute_even
         "Service date: 2026-09-18",
         "Calibrated synthetic control panel. Further inspection was recommended.",
     ))
-    # The original source suggestion may select only its first header; it is
-    # retained for source review but must not be copied to unrelated events.
+    # Conflicting labeled service dates leave the file-level date unresolved;
+    # it is retained for source review but must not be copied to unrelated events.
     assert content.source.vendor == "Trane"
-    assert content.source.service_date == "2026-09-04"
+    assert content.source.service_date == ""
     original_identity = content.source.id
     result = structured.native_update((content,), "activity_summary")
     assert "Inspected synthetic cooling pump." in result.text

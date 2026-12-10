@@ -348,10 +348,19 @@ def browser_task(engine, name, base):
         first = gesture[0]
         assert all(event["trusted"] and event["connected"] and event["target"] == first["action"] for event in gesture)
         assert all(abs(event["button"]["y"]-first["button"]["y"]) <= 1 for event in gesture), gesture
-        status = page.locator('.enfra-browser-save-status').bounding_box()
-        assert status and all(event["status"] and abs(event["status"]["height"]-status["height"]) <= 1 for event in gesture), gesture
+        # Routine recovery is intentionally silent. The native status node
+        # remains available for failure reporting but its successful/pending
+        # states must not create a visible status line or shift this gesture.
+        status = page.locator('.enfra-browser-save-status')
+        expect(status).to_have_count(1)
+        expect(status).to_be_hidden()
+        quiet_states = {"pending", "saved", "shared"}
+        assert status.get_attribute("data-save-state") in quiet_states
+        assert all(event["saveState"] in quiet_states and event["status"] is not None
+                   and event["status"]["height"] == 0 and event["status"]["width"] == 0
+                   for event in gesture), gesture
         record.setdefault("save_status_geometry", []).append({"stage":stage,"viewport":page.viewport_size,
-            "acknowledged_status":status,"native_gesture":gesture})
+            "acknowledged_status":None,"native_gesture":gesture})
 
     def photo_disclosure(number):
         item = page.locator(PAIR).get_by_test_id("stExpander").filter(has=page.locator("summary").get_by_text("Photo " + str(number), exact=True))

@@ -51,10 +51,11 @@ def main():
     info = os.fstat(source.fileno())
     if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_INPUT:
         return 2
-    # Reuse the exact pure JPEG/WebP header guard before decoder setup. This
-    # module's top level imports only dataclasses; heavy app imports are local
-    # to functions that this worker never calls.
+    # Reuse the exact pure JPEG/WebP header guard before decoder setup. Its
+    # top level imports only dataclasses and the os-only size-limit helper;
+    # heavy app imports are local to functions that this worker never calls.
     import importlib.util
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     spec = importlib.util.spec_from_file_location('cover_header_guard', Path(__file__).resolve().parents[1]/'app'/'monthly_report_cover_images.py')
     guard = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = guard
@@ -70,7 +71,6 @@ def main():
     # It does not loosen Pillow's truncation/bomb settings or call a delegate.
     from pillow_heif import register_heif_opener
     register_heif_opener(thumbnails=False)
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from app.image_open import open_image
     with open_image(source, formats=("JPEG", "PNG", "WEBP", "HEIF")) as image:
         if (image.format not in ('JPEG', 'PNG', 'WEBP', 'HEIF')

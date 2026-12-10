@@ -57,8 +57,21 @@ def _render_saved_source_reuse(draft, prefix, field, *, visible):
     # Do not deserialize historical report snapshots on a hidden rerun.
     if not visible:
         return draft
-    from app.monthly_report_saved_source_reuse import saved_source_choices, reuse_saved_source
+    from app.monthly_report_saved_source_reuse import saved_source_choices, reuse_saved_source, starting_recovery_messages
     from app.monthly_report_source_details import source_date
+    try:
+        recovery = starting_recovery_messages(draft)
+    except (ValueError, OSError):
+        st.caption("Starting Report file recovery status is unavailable. Existing files are unchanged; add originals below.")
+    else:
+        if recovery:
+            failures = any("Upload the original separately" in message and not message.startswith("Rendered pictures and tables")
+                           for message in recovery)
+            if failures:
+                st.caption("Some Starting Report attachments need a separate upload. Add their originals here.")
+            with st.expander("Starting Report file recovery"):
+                for message in recovery:
+                    st.text(message)
     evidence_key = prefix + "_evidence"
     contents = tuple(st.session_state.get(evidence_key, ()))
     existing = {identity for source in draft.sources

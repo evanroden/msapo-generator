@@ -33,7 +33,16 @@ def test_monthly_editor_stays_solid_through_every_rerun():
     assert _rule('.st-key-epc_workspace_monthly [data-testid="stExpander"] summary')["opacity"] == "1"
 
 
-def test_override_is_scoped_to_the_monthly_editor():
+def test_override_is_scoped_to_first_party_editors():
     for line in CSS.splitlines():
         if "data-stale" in line and "{" in line:
-            assert line.startswith(".st-key-epc_workspace_monthly "), line
+            assert any(line.startswith(f".st-key-epc_workspace_{workflow} ")
+                       for workflow in ("monthly", "purchase", "expense")), line
+
+
+def test_purchase_and_expense_editors_stay_solid():
+    for workflow in ("purchase", "expense"):
+        prefix = f'.st-key-epc_workspace_{workflow}'
+        rule = _rule(prefix + ' [data-testid="stElementContainer"][data-stale="true"]')
+        assert rule == {"opacity": "1", "transition": "none"}
+        assert _rule(prefix + ' [data-testid="stExpander"] summary')["opacity"] == "1"

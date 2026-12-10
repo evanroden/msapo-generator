@@ -1,0 +1,74 @@
+parameters:
+- name: jobName
+  type: string
+- name: mode
+  type: string
+- name: shard
+  type: number
+  default: -1
+- name: timeout
+  type: number
+  default: 75
+jobs:
+- job: ${{ parameters.jobName }}
+  dependsOn: Plan
+  condition: and(eq(dependencies.Plan.result, 'Succeeded'), eq(dependencies.Plan.outputs['plan.mode'], '${{ parameters.mode }}'))
+  timeoutInMinutes: ${{ parameters.timeout }}
+  variables:
+    validatedSha: $[ dependencies.Plan.outputs['plan.sha'] ]
+    validatedBase: $[ dependencies.Plan.outputs['plan.base'] ]
+  steps:
+  - checkout: self
+    fetchDepth: 0
+    persistCredentials: false
+  - bash: python scripts/azure_pipeline_policy.py checkout
+    displayName: Check out exact validated head
+    env:
+      VALIDATED_SHA: $(validatedSha)
+  - template: install.yml
+  - bash: |
+      set -euo pipefail
+      if [ "$SHARD" = -1 ]; then
+        python scripts/azure_pipeline_policy.py affected
+      else
+        python scripts/ci_full_test_shards.py --shard "$SHARD" --shards 5 --out selected-tests.txt
+      fi
+      test -s selected-tests.txt
+      mapfile -t selectors < selected-tests.txt
+      mkdir -p test-artifacts/independent-synthetic
+      time python -m pytest -q --junitxml=test-results.xml "${selectors[@]}"
+    displayName: Run required selected tests
+    env:
+      SHARD: '${{ parameters.shard }}'
+      VALIDATED_SHA: $(validatedSha)
+      VALIDATED_BASE: $(validatedBase)
+      MSAPO_SHA: $(validatedSha)
+      FONTCONFIG_FILE: $(Build.SourcesDirectory)/runtime/fonts.conf
+      ANTHROPIC_API_KEY: test-key-not-used
+      INDEPENDENT_OUTPUT: $(Build.SourcesDirectory)/test-artifacts/independent-synthetic
+  - task: PublishTestResults@2
+    condition: succeededOrFailed()
+    inputs:
+      testResultsFormat: JUnit
+      testResultsFiles: test-results.xml
+      failTaskOnFailedTests: true
+      failTaskOnMissingResultsFile: true
+  - task: PublishPipelineArtifact@1
+    condition: succeededOrFailed()
+    inputs:
+      targetPath: test-artifacts/independent-synthetic
+      artifact: independent-synthetic-${{ parameters.jobName }}
+  - ${{ if or(eq(parameters.shard, -1), eq(parameters.shard, 4)) }}:
+    - bash: |
+        set -euo pipefail
+        python -m scripts.qa_monthly_report_outputs
+        test -n "$(find test-artifacts/monthly-synthetic -type f -print -quit)"
+      displayName: Export synthetic Word and PDF evidence
+      env:
+        FONTCONFIG_FILE: $(Build.SourcesDirectory)/runtime/fonts.conf
+        ANTHROPIC_API_KEY: test-key-not-used
+        MSAPO_SHA: $(validatedSha)
+    - task: PublishPipelineArtifact@1
+      inputs:
+        targetPath: test-artifacts/monthly-synthetic
+        artifact: monthly-synthetic-docx-pdf
