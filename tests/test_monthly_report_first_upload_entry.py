@@ -294,3 +294,31 @@ st.session_state["synthetic_digest"] = stage[2].sha256 if stage else ""
     assert reopened.session_state["synthetic_digest"] == digest
     assert reopened.session_state[entry.ENTRY_STAGE][1].read_bytes() == corrected
     assert reopened.session_state[entry.ENTRY_FILENAME] == "synthetic.docx"
+
+
+def test_entry_surface_stays_mounted_for_an_unprocessed_pick(monkeypatch):
+    """#471: remembering preferences mid-upload must not unmount the picker.
+
+    The run that delivers a picked file can be the same run in which the
+    browser's report preferences become remembered; gating the entry
+    surface on the remembered profile alone discarded the file before
+    staging read it.
+    """
+    monkeypatch.setattr(entry.pending, "pending_exists", lambda token: False)
+    app = AppTest.from_string("""
+import streamlit as st
+from app.monthly_report_entry_upload import entry_surface_needed
+st.write(str(entry_surface_needed(st.session_state.get("profile", ""), "tok")))
+""")
+    app.run()
+    assert app.markdown[0].value == "True"  # first use: no remembered profile
+    app.session_state["profile"] = "remembered"
+    app.run()
+    assert app.markdown[0].value == "False"  # returning editor, nothing pending
+    app.session_state[entry.ENTRY_CHANGED] = True
+    app.run()
+    assert app.markdown[0].value == "True"  # a pick is waiting to be staged
+    app.session_state[entry.ENTRY_CHANGED] = False
+    app.session_state["report_entry_failed_digest"] = "abc"
+    app.run()
+    assert app.markdown[0].value == "True"  # an undismissed rejection stays visible
