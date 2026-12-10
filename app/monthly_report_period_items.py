@@ -54,15 +54,22 @@ def _evidence(block, sources):
     return _digest((references, tuple((s.id, s.fingerprint) for s in sources if s.id in identifiers)))
 
 
-def historical_allowed(text, period):
-    """Only earlier items; mixed current/future and invalid dates need editing."""
-    if not stale_period_mentions(text, period.year, period.month) or contains_price(text):
+def historical_allowed(text, period, *, imported=False, source_period=None):
+    """Whether every recognized date is earlier. Source covers anchor imported bare months."""
+    if contains_price(text) or (not imported and not stale_period_mentions(text, period.year, period.month)):
         return False
     # Scan ALL dates, including current/future follow-ups that don't warn. A
     # mixed line must be split/edited, not collectively relabeled historical.
+    # A year in a quarter, deadline or other unparsed date can make a line
+    # mixed even when all fully recognized dates are earlier.
+    unaccounted_years = {m.span() for m in re.finditer(r"\b(?:19|20|21)\d{2}\b", text)
+                         if int(m[0]) >= period.year} if imported else set()
+    found_date = False
     for numeric in _DATE_RE.finditer(text):
+        found_date = True
         parts = numeric.groups()
         year, month, day = parts[:3] if parts[0] else (parts[5], parts[3], parts[4])
+        unaccounted_years.discard(numeric.span(1 if parts[0] else 6))
         try:
             observed = date(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day))
         except ValueError:
@@ -70,22 +77,45 @@ def historical_allowed(text, period):
         if observed >= period.start:
             return False
     for compact in _MONTH_YEAR_RE.finditer(text):
+        found_date = True
         observed_month, observed_year = int(compact["month"]), int(compact["year"])
+        unaccounted_years.discard(compact.span("year"))
         if not 1 <= observed_month <= 12 or (observed_year, observed_month) >= (period.year, period.month):
             return False
     for named in _MONTH_RE.finditer(text):
+        prefix = text[:named.start()]
+        unaccounted_years.discard(named.span(2))
         if named[1].casefold() in ("may", "march") and not re.search(r"\d", named[0]):
-            continue
-        year, month = int(named[2]) if named[2] else period.year, _MONTHS[named[1].casefold()]
+            # Preserve ordinary verbs. In imported prose a date introducer or
+            # day number identifies genuine references such as "since May".
+            date_context = re.search(
+                r"\b(?:in|since|during|by|until|for|and|or|next|last|coming|following|previous|\d{1,2}(?:st|nd|rd|th)?)\s+$", prefix, re.I)
+            if not imported or not date_context:
+                continue
+        found_date = True
+        month = _MONTHS[named[1].casefold()]
+        year = int(named[2]) if named[2] else period.year
+        if imported and not named[2]:
+            # A cover anchors its own month only. Other yearless months or
+            # relative references cannot be placed by assuming a target year.
+            if source_period is None or month != source_period.month or re.search(
+                    r"\b(?:last|next|coming|following|previous)\s+$", prefix, re.I):
+                return False
+            year = source_period.year
         if (year, month) >= (period.year, period.month):
             return False
         day = re.search(r"\s+(\d{1,2})(?!\d)", named[0])
+        if not day:
+            # Day-first report prose also needs date validation, not an
+            # automatic exclusion of a malformed date as historical work.
+            day = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)?[ \t]+$",
+                            text[:named.start()], re.I)
         if day:
             try:
                 date(year, month, int(day[1]))
             except ValueError:
                 return False
-    return True
+    return found_date and not unaccounted_years
 
 
 def is_historical(block, text, period, sources=()):
@@ -132,6 +162,20 @@ def item_sources(block, item, sources):
     return tuple(labels)
 
 
+def exclude_line(block, period, index, *, record=True):
+    """Remove one already validated line, with the standard report-only Undo receipt."""
+    lines = block.text.splitlines(keepends=True)
+    text = lines.pop(index).splitlines()[0]
+    references = block.references
+    if record:
+        receipt = _record({"period": period.key, "action": "exclude", "text": text,
+                           "remaining": sum(line.rstrip("\r\n") == text for line in lines)})
+        references = tuple(dict.fromkeys((*references, receipt)))
+    updated = replace(block, text="".join(lines), references=references,
+                      reviewed_fingerprint="", client_reviewed_fingerprint="")
+    return preserve_asset_reviews(block, updated)
+
+
 def restored_texts(block, period):
     """Exact wordings the person deliberately restored; automatic removal skips them."""
     return {value["text"] for value in decisions(block, period)
@@ -144,19 +188,11 @@ def resolve_item(block, period, index, action, *, expected_fingerprint, sources=
     item = next((item for item in pending_items(block, period, sources) if item.index == index), None)
     if item is None:
         raise ValueError("This item is no longer awaiting a period decision.")
-    lines = block.text.splitlines(keepends=True)
-    record = {"period": period.key, "action": action}
     if action == "exclude":
-        del lines[index]
-        # Retain the exact removed wording only in this draft's receipt so a
-        # repeated upload cannot silently restore it and an explicit Undo works.
-        record.update(text=item.text, remaining=sum(line.rstrip("\r\n") == item.text for line in lines))
-    else:
-        raise ValueError("Choose a supported item operation.")
-    reference = _record(record)
-    updated = replace(block, text="".join(lines), references=tuple(dict.fromkeys((*block.references, reference))),
-                      reviewed_fingerprint="", client_reviewed_fingerprint="")
-    return preserve_asset_reviews(block, updated)
+        return exclude_line(block, period, index)
+    # The retired "historical" action stays retired (main #1427): earlier-
+    # dated wording is excluded or restored explicitly, never relabeled.
+    raise ValueError("Choose a supported item operation.")
 
 
 def exclusions(block, period):

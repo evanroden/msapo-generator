@@ -31,41 +31,50 @@ _MONTH = re.compile(
     re.IGNORECASE)
 _MONTH_YEAR = re.compile(r"(?<![\w/\\.-])(\d{1,2})/((?:19|20|21)\d{2})(?![\w/\\-]|\.\d)")
 _SINCE = re.compile(r"\bsince\s+$", re.IGNORECASE)
+_STRUCTURAL_LABEL = re.compile(
+    r"([ \t]*(?:(?:(?:monthly )?report|summary) for[ \t]+|"
+    r"(?:reporting period|reporting month):[ \t]*))"
+    r"(?:(?P<name>" + "|".join(sorted(_NAMES, key=len, reverse=True)) + r")\b"
+    r"(?P<dot>\.(?=[ \t]+\d{4}))?(?:(?P<space>[ \t]+)(?P<year>\d{4}))?"
+    r"|(?P<number>\d{1,2})/(?P<compact_year>(?:19|20|21)\d{2}))"
+    r"(?P<tail>\.?[ \t]*)", re.IGNORECASE)
 
 
 def previous_period(period: ReportPeriod) -> ReportPeriod:
     return ReportPeriod(period.year - 1, 12) if period.month == 1 else ReportPeriod(period.year, period.month - 1)
 
 
-def roll_period_labels(text: str, source: ReportPeriod, target: ReportPeriod) -> str:
-    if source == target:
+def roll_period_labels(text: str, source: ReportPeriod | None, target: ReportPeriod) -> str:
+    if source is None or (source.year, source.month) >= (target.year, target.month):
         return text
 
-    def month(match):
-        word = match[1]
-        if word.casefold() in ("may", "march") and not match[4]:
-            return match[0]  # an ordinary word, not necessarily a month
-        if _SINCE.search(text[max(0, match.start() - 12):match.start()]):
-            return match[0]
-        if _NAMES[word.casefold()] != source.month or (match[4] and int(match[4]) != source.year):
-            return match[0]
-        full = len(word) > 4 or word.casefold() == calendar.month_name[source.month].casefold()
-        name = calendar.month_name[target.month] if full else calendar.month_abbr[target.month]
-        if word.isupper():
-            name = name.upper()
-        elif word.islower():
-            name = name.lower()
-        out = name + match[2]
-        return out + (match[3] + str(target.year) if match[4] else "")
+    def roll(line):
+        content = line.rstrip("\r\n")
+        match = _STRUCTURAL_LABEL.fullmatch(content)
+        if not match:
+            return line
+        word = match["name"]
+        if word:
+            if (_NAMES[word.casefold()] != source.month or
+                    (match["year"] and int(match["year"]) != source.year)):
+                return line
+            full = word.casefold() == calendar.month_name[source.month].casefold()
+            label = calendar.month_name[target.month] if full else calendar.month_abbr[target.month]
+            if word.isupper():
+                label = label.upper()
+            elif word.islower():
+                label = label.lower()
+            label += match["dot"] or ""
+            # A month-only heading must remain unambiguous across New Year.
+            if match["year"] or source.year != target.year:
+                label += (match["space"] or " ") + str(target.year)
+        else:
+            if (int(match["number"]), int(match["compact_year"])) != (source.month, source.year):
+                return line
+            label = f'{str(target.month).zfill(len(match["number"]))}/{target.year}'
+        return match[1] + label + match["tail"] + line[len(content):]
 
-    def compact(match):
-        if (int(match[1]), int(match[2])) != (source.month, source.year):
-            return match[0]
-        if _SINCE.search(text[max(0, match.start() - 12):match.start()]):
-            return match[0]
-        return (f"{target.month:02d}" if len(match[1]) == 2 else str(target.month)) + f"/{target.year}"
-
-    return _MONTH_YEAR.sub(compact, _MONTH.sub(month, text))
+    return "".join(map(roll, text.splitlines(keepends=True)))
 
 
 def _manual(block):
@@ -190,9 +199,9 @@ def drop_prior_month_photos(block, period: ReportPeriod):
     return block
 
 
-def roll_block_labels(block, source: ReportPeriod, target: ReportPeriod):
-    if block.key in DATED_KEYS:
-        return block  # prior-month wording is dropped there, never renamed
+def roll_block_labels(block, source: ReportPeriod | None, target: ReportPeriod):
+    # Only whole-line structural labels roll (see roll_period_labels), so
+    # dated sections keep their facts while their headings move forward.
     if block.key in SKIP_KEYS or not _manual(block) or not block.text:
         return block
     text = roll_period_labels(block.text, source, target)
@@ -202,29 +211,62 @@ def roll_block_labels(block, source: ReportPeriod, target: ReportPeriod):
                                                  client_reviewed_fingerprint=""))
 
 
-def drop_earlier_dated_items(block, period: ReportPeriod, sources=()):
-    from app.monthly_report_period_items import pending_items, resolve_item, restored_texts
-    if block.key in SKIP_KEYS:
+
+def _valid_named_dates(text: str) -> bool:
+    """False when a day number beside a month name is not a real date.
+
+    Malformed dates need a person's review, never a silent drop.
+    """
+    from datetime import date as _date
+    for match in _MONTH.finditer(text):
+        month = _NAMES[match[1].casefold()]
+        year = int(match[4]) if match[4] else 2000
+        before = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)?[ \t]+$", text[:match.start()], re.I)
+        after = re.search(r"\s+(\d{1,2})(?!\d)", text[match.end():])
+        for found in (before, after):
+            if found:
+                try:
+                    _date(year, month, int(found[1]))
+                except ValueError:
+                    return False
+    return True
+
+
+def drop_earlier_dated_items(block, period: ReportPeriod, sources=(), *, retained=None, source_period=None,
+                             drop_prior_month_names=False):
+    from app.monthly_report_period_items import exclude_line, historical_allowed, is_historical, restored_texts
+
+    if block.key in SKIP_KEYS or not _manual(block):
         return block
+    # Exact wordings the person deliberately restored are never auto-removed.
     restored = restored_texts(block, period)
-    if block.key in DATED_KEYS and _manual(block) and block.text:
+    retained_lines = set(retained.text.splitlines()) if retained is not None else set()
+    lines = block.text.splitlines()
+    for index in reversed(range(len(lines))):
+        line = lines[index]
+        if line in restored:
+            continue
+        if (historical_allowed(line, period, imported=True, source_period=source_period)
+                and not is_historical(block, line, period, sources)):
+            # A matching line already in the editor's draft belongs to the
+            # editor. Removing its incoming duplicate must not suppress it.
+            block = exclude_line(block, period, index, record=line not in retained_lines)
+    # On a carried-draft roll, dated sections also drop bare prior-month
+    # lines the stale-date scanner does not flag (December to January);
+    # nothing in a report is historical. Imported projections keep yearless
+    # wording unless its source month is established, so they skip this.
+    if drop_prior_month_names and block.key in DATED_KEYS and block.text:
+        from app.monthly_report_period_items import pending_items, resolve_item
         for line in block.text.splitlines():
             if (line.strip() and line not in restored and names_prior_month(line, period)
-                    and not contains_price(line)):
+                    and not contains_price(line) and _valid_named_dates(line)):
                 block = resolve_item(block, period, block.text.splitlines().index(line), "exclude",
                                      expected_fingerprint=block.fingerprint, sources=sources) \
                     if any(i.text == line for i in pending_items(block, period, sources)) \
                     else _drop_line(block, period, line)
-    for _ in range(len(block.text.splitlines()) + 1):
-        item = next((i for i in pending_items(block, period, sources)
-                     if i.historical_allowed and i.text not in restored), None)
-        if item is None:
-            break
-        block = resolve_item(block, period, item.index, "exclude",
-                             expected_fingerprint=block.fingerprint, sources=sources)
     # A "Historical context:" marker from an older version is never shown.
     from app.monthly_report_period_items import HISTORICAL
-    if _manual(block) and HISTORICAL in block.text:
+    if HISTORICAL in block.text:
         text = "".join(line.removeprefix(HISTORICAL) for line in block.text.splitlines(keepends=True))
         if text != block.text:  # a phrase in the middle of a line is left alone
             block = preserve_asset_reviews(block, replace(block, text=text, reviewed_fingerprint="",
@@ -264,7 +306,8 @@ def auto_roll_period_references(draft: ReportDraft, source: ReportPeriod | None 
     for block in draft.blocks:
         new = roll_block_labels(block, source, draft.period)
         rolled += new is not block
-        again = drop_earlier_dated_items(new, draft.period, draft.sources)
+        again = drop_earlier_dated_items(new, draft.period, draft.sources, source_period=source,
+                                         drop_prior_month_names=True)
         again = drop_prior_month_rows(clear_dated_ai_block(again, draft.period), draft.period)
         again = drop_prior_month_photos(again, draft.period)
         dropped += again is not new
@@ -279,3 +322,68 @@ def auto_roll_imported_blocks(draft: ReportDraft, keys, source: ReportPeriod | N
     rolled, _ = auto_roll_period_references(replace(draft, blocks=kept), source)
     done = {b.key: b for b in rolled.blocks}
     return replace(draft, blocks=tuple(done.get(b.key, b) for b in draft.blocks))
+
+
+# A Starting contribution is already stored under a content hash, original
+# digest, selected sites and target month. Record an ambiguous cover choice
+# only on its immutable receipt; never add these references to output blocks.
+_COVER_CHOICE = "starting-cover-period:v1:"
+
+
+def record_cover_period(draft, source_sha, period):
+    if period is None:
+        return draft
+    blocks = list(draft.blocks)
+    for index, block in enumerate(blocks):
+        if block.key not in SKIP_KEYS and block.key != "cover_photo" and block.text and _manual(block):
+            receipt = f"{_COVER_CHOICE}{source_sha}:{draft.period.key}:{block.fingerprint}:{period.key}"
+            blocks[index] = replace(block, references=(*block.references, receipt))
+            return replace(draft, blocks=tuple(blocks))
+    return draft
+
+
+def read_cover_period(draft, source_sha):
+    if draft is None:
+        return None, None
+    for index, block in enumerate(draft.blocks):
+        for ref in block.references:
+            if not ref.startswith(_COVER_CHOICE):
+                continue
+            original = replace(block, references=tuple(r for r in block.references if r != ref))
+            prefix = f"{_COVER_CHOICE}{source_sha}:{draft.period.key}:{original.fingerprint}:"
+            if not ref.startswith(prefix) or not re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", ref[len(prefix):]):
+                raise ValueError("The saved source-month choice no longer matches this original contribution.")
+            period = ReportPeriod(*(int(part) for part in ref[len(prefix):].split("-")))
+            return replace(draft, blocks=(*draft.blocks[:index], original, *draft.blocks[index + 1:])), period
+    return draft, None
+
+
+def merge_period_checked_import(existing, incoming, previous, *, source_period, verified, cover_choice_explicit,
+                                previous_source_period=None, cover_periods=()):
+    """Project each source review using the cover choice that produced it."""
+    from app.monthly_report_start_replay import merge_starting_drafts
+
+    def project(block, retained=None, *, period=source_period):
+        return drop_earlier_dated_items(
+            roll_block_labels(block, period, incoming.period), incoming.period,
+            incoming.sources, retained=retained, source_period=period)
+
+    prior_projection = None
+    if previous is not None and cover_periods:
+        if previous_source_period is None:
+            # A legacy receipt cannot tell which of conflicting cover titles
+            # an operator selected. Refuse only if the choice changes a block.
+            for block in previous.blocks:
+                proposed = project(block)
+                if any(project(block, period=period) != proposed for period in cover_periods):
+                    raise ValueError("The earlier source-month choice was not recorded. Keep this report and "
+                                     "correct the affected wording in its editor. The import did not change the saved report.")
+        elif previous_source_period not in cover_periods:
+            raise ValueError("The saved source month does not match this original cover.")
+        elif previous_source_period != source_period:
+            def prior_projection(block):
+                return project(block, period=previous_source_period)
+
+    return merge_starting_drafts(
+        existing, incoming, previous, verified=verified, cover_choice_explicit=cover_choice_explicit,
+        project_contribution=project, project_previous=prior_projection)
