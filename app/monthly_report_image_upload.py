@@ -12,7 +12,7 @@ from app.monthly_report_cover_images import MAX_COVER_PHOTO_BYTES, image_byte_li
 from app.monthly_report_size_limits import limit_bytes
 
 # Largest ordinary photo a person may upload. It is shrunk to print size or
-# re-encoded to fit the 30 MiB storage cap before it is kept.
+# re-encoded to fit the storage cap (MAX_REPORT_IMAGE_BYTES) before it is kept.
 MAX_REPORT_IMAGE_UPLOAD_BYTES = limit_bytes("MSAPO_MAX_REPORT_IMAGE_MB", 100)
 _SHRINK_MIN_EDGE = 2000
 _MAX_PIXELS = 40_000_000  # keeps decode memory bounded on a 512 MB host
@@ -173,6 +173,15 @@ class PhotoUploadOutcome:
                 f"for the report. Original kept.")
 
 
+def _unshrinkable_message(upload, size: int, limit: int) -> str:
+    """Plain refusal naming the file, its size and the cap actually in force (#1418)."""
+    label = getattr(upload, "name", "") or "This image"
+    cap = limit // (1024 * 1024)
+    return (f"{label} is {size / (1024 * 1024):.1f} MB, over the {cap} MiB storage cap, "
+            "and could not be reduced safely. "
+            "Export a smaller copy; your current artwork is unchanged.")
+
+
 def read_photo_upload_detailed(upload) -> PhotoUploadOutcome:
     """read_photo_upload with the compression outcome for display (#1243)."""
     limit = image_byte_limit()
@@ -184,8 +193,7 @@ def read_photo_upload_detailed(upload) -> PhotoUploadOutcome:
         shrunk = shrink_image(original, limit)
         name = keep_original(original, used=shrunk) if shrunk is not None else None
         if shrunk is None or name is None:
-            raise ValueError("This image is over the 30 MiB storage cap and could not be reduced safely. "
-                             "Export a smaller copy; your current artwork is unchanged.")
+            raise ValueError(_unshrinkable_message(upload, len(original), limit))
         return PhotoUploadOutcome(shrunk, name, len(original), len(shrunk))
     data = read_picture_upload(upload)
     return PhotoUploadOutcome(data, None, len(data), len(data))
