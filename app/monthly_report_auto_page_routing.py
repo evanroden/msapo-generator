@@ -63,13 +63,14 @@ _CLASSIFICATION = {
     "CMMS export": ("work_orders", None),
 }
 _PAGE_DESTINATIONS = frozenset({"vendor_reports", "water_reports", "mbcx_report",
-                                "utility_analysis", "improvements"})
+                                "utility_analysis", "improvements", "accounts_receivable_pdf"})
 _SECTION_LABELS = {
     "vendor_reports": "Maintenance",
     "water_reports": "Water treatment",
     "mbcx_report": "MBCx",
     "utility_analysis": "Monthly scorecards",
     "improvements": "Monthly activity",
+    "accounts_receivable_pdf": "Accounts Receivable",
 }
 
 
@@ -203,10 +204,14 @@ def route_pages(contents, profile=None, *, period=None, overrides=None, owned=No
             # A signature/legal/blank page with a deliberate-include
             # receipt on its exact content routes like any reviewed page
             # (#1245); pricing and priced captions stay hard-blocked.
+            # The explicitly chosen Accounts Receivable statement field prints
+            # reviewed pages as uploaded, amounts included (#458, 9 December
+            # 2026), so pricing detection does not veto that destination.
+            ar_upload = override == "accounts_receivable_pdf"
             overridden = page_include_overridden(source, number)
             if ((kind in {"pricing", "legal", "blank", "signature"} and not financial
-                    and not overridden)
-                    or contains_price(dict(source.captions).get(number, ""))):
+                    and not overridden and not (ar_upload and kind == "pricing"))
+                    or (contains_price(dict(source.captions).get(number, "")) and not ar_upload)):
                 result.append(PageRoute(*base, None, "blocked", BLOCKED_PAGE))
                 continue
             if number not in source.selected_pages:
@@ -229,7 +234,8 @@ def route_pages(contents, profile=None, *, period=None, overrides=None, owned=No
                 continue
             if override is not None:
                 destination = override
-                section = next((name for name, slot, _ in _HEADINGS if slot == override), "activity")
+                section = ("accounts_receivable" if override == "accounts_receivable_pdf" else
+                           next((name for name, slot, _ in _HEADINGS if slot == override), "activity"))
                 base = (source.id, source.filename, number, section)
             if destination is None:
                 if section == "unclassified":
