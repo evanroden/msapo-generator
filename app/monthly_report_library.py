@@ -938,7 +938,11 @@ def save_report_setup(profile: ReportProfile, draft: ReportDraft, source: Path, 
         manifest = path / "manifest.json"
         value = _read(manifest) if manifest.exists() else {"schema": 1, "revision": 0, "versions": [], "current": [], "audit": []}
         _expected(value, expected_revision)
-        if "profile" in value:
+        if "profile" in value and "import_review" in value:
+            # Only an established setup locks the sites: before the first setup
+            # save the registered profile is just a placeholder, and that save
+            # may legitimately narrow the profile's sites. Once originals exist,
+            # a same-key save with changed site membership is a different report.
             try:
                 saved_scope = _starting_project_scope(profile_from_dict(value["profile"]))
             except (KeyError, TypeError, ValueError) as exc:
