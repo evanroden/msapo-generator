@@ -36,10 +36,11 @@ def test_cold_source_warning_is_visible_without_an_inactive_link(monkeypatch, tm
         start = "Confirm the reporting date for synthetic-activity.txt; no date has been established."
         notices = app.warning
     if kind == "date":
-        # The file's own text gives its date inside the report month, so no
+        # The file's own text gives its month inside the report month, so no
         # date warning is raised at all.
         assert not [item.value for item in notices if item.value.startswith(start)]
-        assert source.service_date
+        # Unlabeled in-month dates establish the month, never a single day.
+        assert source.service_month == "2026-09" and not source.service_date
         return
     warning, = [item.value for item in notices if item.value.startswith(start)]
     assert "(#source-details-" not in warning, "The cold warning cannot offer a link before its handler exists."
