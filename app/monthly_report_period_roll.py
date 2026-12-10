@@ -254,7 +254,7 @@ def _valid_named_dates(text: str) -> bool:
 
 
 def drop_earlier_dated_items(block, period: ReportPeriod, sources=(), *, retained=None, source_period=None,
-                             drop_prior_month_names=False):
+                             drop_prior_month_names=False, keep_trailing_newline_state=False):
     from app.monthly_report_period_items import exclude_line, historical_allowed, is_historical, restored_texts
 
     if block.key in SKIP_KEYS or not _manual(block):
@@ -271,7 +271,8 @@ def drop_earlier_dated_items(block, period: ReportPeriod, sources=(), *, retaine
                 and not is_historical(block, line, period, sources)):
             # A matching line already in the editor's draft belongs to the
             # editor. Removing its incoming duplicate must not suppress it.
-            block = exclude_line(block, period, index, record=line not in retained_lines)
+            block = exclude_line(block, period, index, record=line not in retained_lines,
+                                 keep_trailing_newline_state=keep_trailing_newline_state)
     # On a carried-draft roll, dated sections also drop bare prior-month
     # lines the stale-date scanner does not flag (December to January);
     # nothing in a report is historical. Imported projections keep yearless
