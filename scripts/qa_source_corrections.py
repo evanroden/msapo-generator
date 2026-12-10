@@ -228,13 +228,15 @@ def browser_task(browser_type, name):
             live.load_fixture(page, "replay")
         before = fingerprint(page)
         observe_correction_navigation(page)
-        date_warning = page.locator('[data-testid="stAlert"]').filter(has_text=
-            "Confirm the reporting date for synthetic-activity.txt; no date has been established.")
-        warning_group = page.locator('[class*="st-key-monthly_source_warning_"]').filter(has=date_warning)
-        date_link = warning_group.get_by_role("button", name="Correct date", exact=True)
-        expect(date_warning).to_be_visible()
-        expect(date_link).to_be_enabled()
-        expect(date_warning.get_by_role("link", name="Correct date", exact=True)).to_have_count(0)
+        # Replay establishes a reporting month from the activity text,
+        # but its site still needs an explicit reviewer choice.
+        site_warning = page.locator('[data-testid="stAlert"]').filter(has_text=
+            "Establish the site scope of synthetic-activity.txt before including its content.")
+        warning_group = page.locator('[class*="st-key-monthly_source_warning_"]').filter(has=site_warning)
+        site_link = warning_group.get_by_role("button", name="Correct site", exact=True)
+        expect(site_warning).to_be_visible()
+        expect(site_link).to_be_enabled()
+        expect(site_warning.get_by_role("link", name="Correct site", exact=True)).to_have_count(0)
         expect(page.get_by_role("button", name="Create Word and PDF", exact=True)).to_be_disabled()
         record["cold_navigation"] = {"held_requests": len(held), "warning_visible": True,
             "inactive_link_count": 0, "before": before, "native_button_enabled": True}
@@ -264,7 +266,7 @@ def browser_task(browser_type, name):
         record['review_warning_ownership'] = warning_topology
         # The native callback opens the one manager even before the display
         # adapter exists. Its ordinary disclosure remains usable without that display adapter.
-        date_link.click()
+        site_link.click()
         expect(page.get_by_role("button", name="Done with source files", exact=True)).to_be_visible()
         files = page.locator('[data-testid="stSelectbox"]').filter(has_text="File to review")
         expect(files.get_by_role("combobox")).to_have_value("synthetic-activity.txt")
@@ -283,20 +285,20 @@ def browser_task(browser_type, name):
         expect(source_form(page)).to_have_count(0)
         held.pop().continue_()
         page.unroute(component_module)
-        expect(date_link).to_be_visible()
+        expect(site_link).to_be_visible()
         workspace = page.locator('[class*="st-key-epc_workspace_monthly"]')
         expect(workspace).to_have_count(1)
         expect(workspace).to_have_attribute('data-epc-mode', re.compile(r'.+'))
         assert workspace.evaluate("node => node._epcWorkspace?.identity") == topology['identity']
-        record["stage"] = "first ready date button and native focus"
-        date_link.scroll_into_view_if_needed()
-        record["warning_before_pointer_action"] = date_link.bounding_box()
+        record["stage"] = "first ready site button and native focus"
+        site_link.scroll_into_view_if_needed()
+        record["warning_before_pointer_action"] = site_link.bounding_box()
         pointer_sample_start = len(page.evaluate("window.__sourceCorrectionNavigationObservations"))
-        date_link.click()
+        site_link.click()
         pointer_samples = page.evaluate("window.__sourceCorrectionNavigationObservations").copy()
         pointer_samples = pointer_samples[pointer_sample_start:]
         pointer = next(sample for sample in reversed(pointer_samples)
-                       if sample["type"] == "pointerdown" and sample["source"].endswith("--date"))
+                       if sample["type"] == "pointerdown" and sample["source"].endswith("--site"))
         record["warning_at_native_pointer_action"] = pointer
         assert pointer["handlerReady"], "The ready correction button needs its owned native focus handler."
         clicks = [sample for sample in pointer_samples if sample["type"] == "click" and
@@ -311,20 +313,22 @@ def browser_task(browser_type, name):
         form = source_form(page)
         expect(form).to_have_count(1)
         date_input = form.get_by_test_id("stDateInput").locator("input")
-        expect(date_input).to_be_focused()
-        assert not date_input.evaluate("node => Boolean(node.closest('[inert]'))")
+        site_input = form.get_by_test_id("stMultiSelect").filter(
+            has_text="Source sites").get_by_role("combobox")
+        expect(site_input).to_be_focused()
+        assert not site_input.evaluate("node => Boolean(node.closest('[inert]'))")
         assert date_input.input_value() == "", "Opening a correction must not invent a source date."
-        qa.capture(page, name, "source-date-link")
+        qa.capture(page, name, "source-site-link")
         record["stage"] = "return to the same warning without saving"
         page.get_by_role("link", name="Return to review", exact=True).filter(visible=True).press("Enter")
-        expect(date_link).to_be_focused()
-        record["warning_after_return"] = date_link.bounding_box()
+        expect(site_link).to_be_focused()
+        record["warning_after_return"] = site_link.bounding_box()
         record["navigation_samples"] = page.evaluate("window.__sourceCorrectionNavigationObservations")
-        assert abs(date_link.bounding_box()["y"] - link_y) <= qa.TOLERANCE
+        assert abs(site_link.bounding_box()["y"] - link_y) <= qa.TOLERANCE
         assert fingerprint(page) == before, "Display and navigation cannot save source details."
 
         # Close through the ordinary native summary. The next correction must
-        # itself open a closed panel; an earlier date visit cannot mask it.
+        # itself open a closed panel; an earlier site visit cannot mask it.
         record["stage"] = "close the native source panel"
         disclosure = source_panel.locator("details")
         expect(disclosure).to_have_count(1)
@@ -360,22 +364,27 @@ def browser_task(browser_type, name):
                 == cold_gesture["samples"][0].get("event", {}).get("pointerId")), (
                     "Successful cold navigation requires observations through its matching pointerup.", cold_gesture)
         page.set_viewport_size({"width": 390, "height": 844})
-        record["stage"] = "narrow reload and keyboard date re-entry"
+        record["stage"] = "narrow reload and keyboard entry to saved source details"
         page.reload(wait_until="domcontentloaded")
         expect(page.get_by_text("QA durable report SHA256: " + corrected, exact=True)).to_have_count(1, timeout=30000)
         assert fingerprint(page) == corrected
         expect(page.get_by_text(re.compile(r"^Establish the site scope of synthetic-activity.txt"))).to_have_count(0)
-        narrow_warning = page.locator('[data-testid="stAlert"]').filter(has_text=
-            "Confirm the reporting date for synthetic-activity.txt; no date has been established.")
-        date_link = page.locator('[class*="st-key-monthly_source_warning_"]').filter(
-            has=narrow_warning).get_by_role("button", name="Correct date", exact=True)
-        date_link.press("Enter")
+        expect(page.get_by_text(re.compile(r"^Confirm the reporting date for synthetic-activity.txt"))).to_have_count(0)
+        page.get_by_role("button", name="Manage source files", exact=True).press("Enter")
+        files = page.locator('[data-testid="stSelectbox"]').filter(has_text="File to review")
+        combo = files.get_by_role("combobox")
+        if combo.input_value() != "synthetic-activity.txt":
+            combo.press("Enter")
+            page.get_by_role("option", name="synthetic-activity.txt", exact=True).click()
+        expect(combo).to_have_value("synthetic-activity.txt")
+        disclosure = source_panel.locator("details")
+        if disclosure.get_attribute("open") is None:
+            disclosure.locator(":scope > summary").press("Enter")
         form = source_form(page)
         date_input = form.get_by_test_id("stDateInput").locator("input")
-        expect(date_input).to_be_focused()
+        expect(date_input).to_have_value("")
         expect(form.get_by_text("Demo North", exact=True)).to_be_visible()
         assert not date_input.evaluate("node => Boolean(node.closest('[inert]'))")
-        assert date_input.input_value() == ""
         assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 2")
         assert fingerprint(page) == corrected
         qa.capture(page, name, "source-correction-narrow-reload")
