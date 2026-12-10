@@ -47,7 +47,7 @@ from urllib.parse import quote
 # Callers that know the real recipient pass their own `greeting=`.
 GREETING = "Good afternoon. Please see below."
 
-# A bullet is a (label, value) pair, e.g. ("Job cost code", "01GCHEM").
+# A bullet is a (label, value) pair, e.g. ("Job cost code", "02GCHEM").
 Bullet = tuple[str, str]
 
 
