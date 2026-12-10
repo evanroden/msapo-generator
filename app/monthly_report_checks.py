@@ -78,6 +78,7 @@ def _clearly_future_follow_up(text: str, start: int, end: int, *, source_year: i
 
 STANDING_PERIOD_KEYS = frozenset({
     "proposals", "capital_renewal", "end_of_life", "accounts_receivable", "accounts_receivable_notes",
+    "accounts_receivable_pdf",
     "rfi_matrix", "thermal_capacity", "contact_matrix", "subcontractor_matrix"})
 
 
