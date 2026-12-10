@@ -177,6 +177,7 @@ def export_source_page_outputs(output):
         from tests.test_source_caption_manager_journey import prepared_app, page
         from tests.test_monthly_report_upload_ui import button, current_draft
         from tests.test_source_page_occurrences import source_page
+        from tests.source_manager_open_helper import open_manager
     finally:
         sys.path.remove(tests_path)
     flush()
@@ -189,7 +190,7 @@ def export_source_page_outputs(output):
         raw = sources.source_bytes(before.profile, before.sources[0])
         for label, caption in (("corrected-caption", "Verified utility chart for September 2026"),
                                ("explicit-blank-caption", "")):
-            button(app, "Manage source files").click().run()
+            open_manager(app)
             next(widget for widget in app.text_input if widget.label == "Page caption").set_value(caption)
             button(app, "Include page").click().run()
             assert page(current_draft(app)).asset_captions == (caption,)
