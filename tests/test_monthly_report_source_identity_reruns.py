@@ -153,3 +153,79 @@ def test_identity_cache_never_weakens_final_full_byte_render_verification(identi
         with runtime.render_operation(draft, source_path=original):
             pytest.fail("No output may be yielded without independent verification")
     assert calls == [True]
+
+
+def test_legacy_preview_fingerprint_reuses_only_empty_hint(identity_case, monkeypatch):
+    draft, original, receipt, manifest = identity_case
+    library._atomic_write(manifest, b'{"schema":1}')
+    monkeypatch.delenv("MSAPO_PREVIEW_LEGACY_IDENTITY_HINTS", raising=False)
+    reads = _watch_reads(monkeypatch, manifest, original, receipt)
+    assert runtime.preview_fingerprint(draft) == draft.fingerprint
+    assert reads == [manifest]
+    reads.clear()
+    for _ in range(5):
+        assert runtime.preview_fingerprint(draft) == draft.fingerprint
+    assert reads == []
+    # Output-side default must still read the current manifest, even if the
+    # preview-only hint exists. No source bytes were retained by the hint.
+    assert runtime.cache_identity(draft) == ""
+    assert reads == [manifest]
+    reads.clear()
+    monkeypatch.setenv("MSAPO_PREVIEW_LEGACY_IDENTITY_HINTS", "0")
+    for _ in range(2):
+        assert runtime.preview_fingerprint(draft) == draft.fingerprint
+    assert reads == [manifest, manifest]
+
+
+def test_legacy_preview_hint_invalidates_on_source_view_activation(identity_case, monkeypatch):
+    draft, original, receipt, manifest = identity_case
+    recorded = manifest.read_bytes()
+    library._atomic_write(manifest, b'{"schema":1}')
+    monkeypatch.delenv("MSAPO_PREVIEW_LEGACY_IDENTITY_HINTS", raising=False)
+    prior = runtime.preview_fingerprint(draft)
+    assert prior == draft.fingerprint
+    assert runtime.preview_fingerprint(draft) == prior
+    library._atomic_write(manifest, recorded)
+    assert runtime.preview_fingerprint(draft) != prior
+    assert runtime.cache_identity(draft)
+
+
+def test_legacy_preview_hint_rechecks_guard_and_corruption(identity_case, monkeypatch):
+    draft, original, receipt, manifest = identity_case
+    library._atomic_write(manifest, b'{"schema":1}')
+    monkeypatch.delenv("MSAPO_PREVIEW_LEGACY_IDENTITY_HINTS", raising=False)
+    assert runtime.preview_fingerprint(draft) == draft.fingerprint
+    original_guard = library._qa_path_guard
+
+    def denied(path):
+        raise library.LibraryError("Synthetic path access denied")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(library, "_qa_path_guard", denied)
+        with pytest.raises(library.LibraryError, match="access denied"):
+            runtime.preview_fingerprint(draft)
+    assert library._qa_path_guard is original_guard
+    assert runtime.preview_fingerprint(draft) == draft.fingerprint
+    status = manifest.stat()
+    library._atomic_write(manifest, b'{"schema":2}')
+    os.utime(manifest, ns=(status.st_atime_ns, status.st_mtime_ns))
+    with pytest.raises(library.LibraryError):
+        runtime.preview_fingerprint(draft)
+
+
+def test_legacy_preview_hint_does_not_skip_another_report(identity_case, monkeypatch):
+    draft, original, receipt, manifest = identity_case
+    recorded = manifest.read_bytes()
+    library._atomic_write(manifest, b'{"schema":1}')
+    monkeypatch.delenv("MSAPO_PREVIEW_LEGACY_IDENTITY_HINTS", raising=False)
+    assert runtime.preview_fingerprint(draft) == draft.fingerprint
+    other = replace(draft, profile=replace(draft.profile, key="south",
+        title="Synthetic South", facilities=(Facility("south", "Synthetic South"),)))
+    other_folder = library._profile_path(other.profile.contract, other.profile.key)
+    other_folder.mkdir(parents=True)
+    (other_folder / "manifest.json").write_bytes(recorded)
+    # The copied north scope is not a valid south record. A warm north empty
+    # hint must never conceal the invalid south scope.
+    with pytest.raises(library.LibraryError, match="scope or policy"):
+        runtime.preview_fingerprint(other)
+    assert runtime.preview_fingerprint(draft) == draft.fingerprint
