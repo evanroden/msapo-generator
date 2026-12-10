@@ -270,7 +270,7 @@ def _unshrinkable_message(upload, size: int, limit: int) -> str:
     """Plain refusal naming the file, its size and the cap actually in force (#1418)."""
     label = getattr(upload, "name", "") or "This image"
     cap = limit // (1024 * 1024)
-    return (f"{label} is {size / (1024 * 1024):.1f} MB, over the {cap} MiB storage cap, "
+    return (f"{label} is {size / (1024 * 1024):.1f} MB, over the {cap} MB storage cap, "
             "and could not be reduced safely. "
             "Export a smaller copy; your current artwork is unchanged.")
 
