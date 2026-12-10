@@ -220,7 +220,7 @@ def body_dates(text, period=None):
     for m, d, y in re.findall(r"(?<![\d/.-])(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})(?![\d/])", text):
         add(int(y) + (2000 if len(y) == 2 else 0), int(m), int(d))
     if period is not None:
-        for m, d in re.findall(r"(?<![\d/.,$-])(\d{1,2})/(\d{1,2})(?!\d|/|%|[.,]\d|\s*(?:of|per)\b)", text):
+        for m, d in re.findall(r"(?<![\d/.,$-])(\d{1,2})/(\d{1,2})(?!\d|/|%|[.,]\d|-[A-Za-z]|\s*(?:of|per)\b)", text):
             add(period.year, int(m), int(d))
     names = "|".join(sorted(_MONTH_NAMES, key=len, reverse=True))
     short = {name[:3]: number for name, number in _MONTH_NAMES.items()}
@@ -239,12 +239,16 @@ _FULL_SERVICE_DATE = re.compile(
     r"[A-Za-z]+\.?\s+\d{1,2}(?:st|nd|rd|th)?[,]?\s+20\d{2})", re.IGNORECASE)
 
 
-def explicit_service_date(text):
-    """Return (label_present, date) without borrowing the report year or month."""
+def labeled_service_dates(text):
+    """Return (label_present, dates, clean): every explicitly labeled service date.
+
+    clean is False when a labeled value is garbled or ambiguous, so callers can
+    keep those files for a person instead of inferring from partial evidence.
+    No report year or month is borrowed here."""
     found = set()
     labeled = False
     if len(text) > 30_000:
-        return True, None  # the bounded scan cannot rule out contradictory fields
+        return True, frozenset(), False  # the bounded scan cannot rule out contradictory fields
     for line in text.splitlines():
         field = _SERVICE_DATE_LINE.fullmatch(line.strip())
         if not field:
@@ -252,16 +256,36 @@ def explicit_service_date(text):
         labeled = True
         value = field[1].strip()
         if not _FULL_SERVICE_DATE.fullmatch(value):
-            return True, None
+            return True, frozenset(found), False
         values = body_dates(value)
         if len(values) != 1:
-            return True, None
+            return True, frozenset(found), False
         found.update(values)
+    return labeled, frozenset(found), True
+
+
+def explicit_service_date(text):
+    """Return (label_present, date) without borrowing the report year or month."""
+    labeled, found, clean = labeled_service_dates(text)
+    if labeled and not clean:
+        return True, None
     return labeled, next(iter(found)) if len(found) == 1 else None
 
 
+def consistent_month(dates):
+    """The one (year, month) every date shares, else None."""
+    months = {(d.year, d.month) for d in dates}
+    return next(iter(months)) if dates and len(months) == 1 else None
+
+
 def establish_from_body(source, profile, period):
-    """Fill exact, blank details without treating the chosen month as evidence."""
+    """Fill exact, blank details without treating the chosen month as evidence.
+
+    Date: only a single explicit labeled service date fills the field. Month:
+    when every date the body carries (labeled service dates, or unlabeled dates
+    when no service label exists) falls inside the report month, the source is
+    of this month, so month evidence is established without inventing a day.
+    Rows keep their own dates; nothing here picks one date for the file."""
     if source.scope_review:
         # Dates bind existing site/contribution receipts. An automatic date
         # update must neither discard nor renew a saved scope decision.
@@ -269,21 +293,42 @@ def establish_from_body(source, profile, period):
     when = source_date(source.service_date)
     current_site = facility_choice(source, profile)
     new_date = when
+    new_month = None
     if when is None and not source.service_date:
         pages = source.page_texts
         if source.suffix == ".pdf":
             from app.monthly_report_vendor_passages import passage_notice
             pages = tuple(text for n, text in enumerate(pages, 1)
                           if passage_notice(n, reason="geometry") not in source.notices)
-        _, new_date = explicit_service_date("\n".join(pages))
+        text = "\n".join(pages)
+        labeled, labeled_values, clean = labeled_service_dates(text)
+        if labeled and clean and len(labeled_values) == 1:
+            new_date = next(iter(labeled_values))
+        elif not getattr(source, "service_month", ""):
+            candidates = labeled_values if labeled and clean else frozenset()
+            if not candidates and not labeled:
+                candidates = body_dates(text, period)
+            if candidates and all(period.start <= d <= period.end for d in candidates):
+                new_month = (period.year, period.month)
+            elif labeled and clean:
+                # Fully written labeled dates are the source's own evidence even
+                # when they say the file is not of this report month.
+                new_month = consistent_month(labeled_values)
     site_key = current_site
     if not current_site:
         suggested = suggest_sites(source, profile.facilities)
         site_key = suggested[0].key if len(suggested) == 1 else ""
-    if new_date == when and site_key == current_site:
+    if new_date == when and new_month is None and site_key == current_site:
         return source
     if site_key == current_site:
-        return replace(source, service_date=new_date.isoformat()) if new_date else source
+        if new_date:
+            return replace(source, service_date=new_date.isoformat())
+        if new_month:
+            return replace(source, service_month=f"{new_month[0]:04d}-{new_month[1]:02d}")
+        return source
     if source.service_date and when is None:
         return source
-    return correct_source_details(source, profile, new_date, site_key)
+    updated = correct_source_details(source, profile, new_date, site_key)
+    if new_month and not new_date:
+        updated = replace(updated, service_month=f"{new_month[0]:04d}-{new_month[1]:02d}")
+    return updated
