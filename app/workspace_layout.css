@@ -19,15 +19,11 @@
 /* Keep the small controls reachable while allowing clicks through the empty
    wrapper, rather than painting a full-width bar over the report. */
 .epc-workspace > [data-testid="stLayoutWrapper"]:has(> .st-key-monthly_report_navigation) {position:sticky;top:var(--epc-nav-top,3rem);z-index:15;pointer-events:none;}
-/* The sticky pager overlays whatever scrolls beneath it. Reserve its
-   clearance for every native scroll path (Tab focus, anchor jumps,
-   scrollIntoView): scroll-padding on the scroll containers covers all
-   targets inside them (a matching scroll-margin would double-count, as
-   the two are additive), and end-of-page room lets the last Review
-   lines scroll above the pager instead of ending underneath it. The
-   adapter publishes the measured clearance as --epc-nav-clearance; the
-   fallback covers the window before its first measure. */
-[data-testid="stMain"]:has(.epc-workspace) {scroll-padding-top:var(--epc-nav-clearance,7.5rem);}
+/* In page flow, reserve pager clearance on the actual anchor and focus
+   targets rather than changing the whole scrollport's optimal viewing region.
+   The latter can move the reading line during a native toolbar activation. */
+.epc-workspace:not([data-epc-mode="tabletop"]):not([data-epc-confined="true"]) :is([id^="report-section-"], .epc-workspace-editor :focus),
+[data-testid="stMainBlockContainer"]:has(.epc-workspace) #report-review {scroll-margin-top:var(--epc-nav-clearance,7.5rem);}
 /* Trailing room at the very end of the page (not on the Review subheader,
    whose bottom padding would only open a gap under the heading): the last
    Review lines must be able to scroll above the pager. It is a margin on
@@ -49,7 +45,9 @@
 .epc-workspace[data-epc-mode="compact"] .epc-workspace-reference {position:relative; top:auto;}
 /* Opening a compact preview scrolls it to the top of the scroller. Stop below the fixed header and
    sticky section navigation (--epc-preview-top), or "Back to editing" sits under them and a tap misses it. */
-.epc-workspace[data-epc-mode="compact"] [class*="st-key-epc_reference_"] {scroll-margin-top:max(0px,calc(var(--epc-preview-top,7.5rem) - var(--epc-nav-clearance,7.5rem)));}
+.epc-workspace[data-epc-mode="compact"] [class*="st-key-epc_reference_"] {scroll-margin-top:var(--epc-preview-top,7.5rem);}
+/* A confined editor still adds its own scroll padding. Do not count it twice. */
+.epc-workspace[data-epc-mode="compact"][data-epc-confined="true"] [class*="st-key-epc_reference_"] {scroll-margin-top:max(0px,calc(var(--epc-preview-top,7.5rem) - var(--epc-nav-clearance,7.5rem)));}
 .epc-workspace[data-epc-mode="compact"] .epc-workspace-pair:not([data-epc-preview-open="true"]) .epc-reference-column {display:none;}
 .epc-workspace[data-epc-mode="tabletop"], .epc-workspace[data-epc-confined="true"] {position:fixed; z-index:14; left:var(--epc-editor-left); top:var(--epc-editor-top); width:var(--epc-editor-width); height:var(--epc-editor-height); overflow:auto; overscroll-behavior-y:contain; background:var(--enfra-workspace-surface,var(--background-color,#fff)); padding:.5rem; box-sizing:border-box; scroll-padding-top:var(--epc-nav-clearance,7.5rem); padding-bottom:var(--epc-nav-clearance,7.5rem);}
 .epc-workspace[data-epc-mode="tabletop"] .epc-workspace-row {grid-template-columns:minmax(0,1fr); gap:0 !important;}
