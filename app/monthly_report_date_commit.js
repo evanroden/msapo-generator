@@ -20,6 +20,15 @@ globalThis.ENFRADateCommit = {
             const input = focusedDate();
             if (input && input !== target) input.blur();
         };
+        const onCalendarMouseDown = event => {
+            // The native click selects the day. Don't let mouse focus move to
+            // the day node that selection removes: its disappearance would
+            // leave focus on the body, and Clear's native refocus would reopen
+            // the calendar. Keyboard navigation still focuses the days normally.
+            if (event.button !== 0 || !focusedDate()) return;
+            const day = event.target?.closest?.('[role="gridcell"]');
+            if (day?.closest?.('[data-baseweb="calendar"]')) event.preventDefault();
+        };
         const onKeyDown = event => {
             if (event.key !== 'Enter' || event.isComposing) return;
             const input = dateInput(event.target);
@@ -42,11 +51,13 @@ globalThis.ENFRADateCommit = {
         const options = {capture: true, passive: true};
         doc.addEventListener('pointerdown', onPointerDown, options);
         doc.addEventListener('mousedown', onPointerDown, options);
+        doc.addEventListener('mousedown', onCalendarMouseDown, true);
         doc.addEventListener('keydown', onKeyDown, options);
         doc.addEventListener('input', onInput, options);
         return () => {
             doc.removeEventListener('pointerdown', onPointerDown, options);
             doc.removeEventListener('mousedown', onPointerDown, options);
+            doc.removeEventListener('mousedown', onCalendarMouseDown, true);
             doc.removeEventListener('keydown', onKeyDown, options);
             doc.removeEventListener('input', onInput, options);
         };
