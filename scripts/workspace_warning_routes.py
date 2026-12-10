@@ -42,10 +42,8 @@ def prepare_scenario(name):
     old=ingest('synthetic-old-warning-owner.pdf',_pdf('Demo North\n2026-09-03\nInspected the old synthetic pump.'),
                'MBCx' if name=='financial' else 'Vendor service')
     if name=='source':
-        # This case exercises a deliberate native site choice. A named site
-        # is now preselected by the ordinary source suggestion, so the native
-        # multiselect correctly removes it from the available-options list.
-        target=ingest('synthetic-details-warning.pdf',_pdf('Service date: 2026-09-03\nSynthetic inspection record. Site not stated in this source.'))
+        target=ingest('synthetic-details-warning.pdf',_pdf('Synthetic inspection record. Saved historical metadata was not filled; '
+                                       +'its own text names no site and no service date, so the warnings stay with a person.'))
         target=replace(target,source=replace(target.source,facility='',service_date='',scope_review=''))
     elif name=='shared':
         from app.monthly_report_content_policy import page_fingerprint
