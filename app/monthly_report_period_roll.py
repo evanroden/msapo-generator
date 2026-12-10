@@ -238,10 +238,19 @@ def _drop_line(block, period, line):
     lines = block.text.splitlines(keepends=True)
     index = next(i for i, text in enumerate(lines) if text.rstrip("\r\n") == line)
     del lines[index]
+    # A removed paragraph takes one blank separator with it; leaving the
+    # separator behind would show an empty gap in the report.
+    if index < len(lines) and not lines[index].strip():
+        del lines[index]
+    elif index > 0 and not lines[index - 1].strip():
+        del lines[index - 1]
     record = _record({"period": period.key, "action": "exclude", "text": line,
                       "remaining": sum(t.rstrip("\r\n") == line for t in lines)})
+    text = "".join(lines)
+    if not block.text.endswith("\n"):
+        text = text.rstrip("\n")
     return preserve_asset_reviews(block, replace(
-        block, text="".join(lines), references=tuple(dict.fromkeys((*block.references, record))),
+        block, text=text, references=tuple(dict.fromkeys((*block.references, record))),
         reviewed_fingerprint="", client_reviewed_fingerprint=""))
 
 

@@ -148,13 +148,22 @@ def resolve_item(block, period, index, action, *, expected_fingerprint, sources=
     record = {"period": period.key, "action": action}
     if action == "exclude":
         del lines[index]
+        # A removed paragraph takes one blank separator with it; leaving the
+        # separator behind would show an empty gap in the report.
+        if index < len(lines) and not lines[index].strip():
+            del lines[index]
+        elif index > 0 and not lines[index - 1].strip():
+            del lines[index - 1]
         # Retain the exact removed wording only in this draft's receipt so a
         # repeated upload cannot silently restore it and an explicit Undo works.
         record.update(text=item.text, remaining=sum(line.rstrip("\r\n") == item.text for line in lines))
     else:
         raise ValueError("Choose a supported item operation.")
     reference = _record(record)
-    updated = replace(block, text="".join(lines), references=tuple(dict.fromkeys((*block.references, reference))),
+    text = "".join(lines)
+    if not block.text.endswith("\n"):
+        text = text.rstrip("\n")
+    updated = replace(block, text=text, references=tuple(dict.fromkeys((*block.references, reference))),
                       reviewed_fingerprint="", client_reviewed_fingerprint="")
     return preserve_asset_reviews(block, updated)
 
