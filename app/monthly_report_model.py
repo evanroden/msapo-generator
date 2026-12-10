@@ -617,6 +617,9 @@ def optional_sections() -> tuple[SectionSpec, ...]:
         BlockSpec("accounts_receivable", "table", columns=(ColumnSpec("facility", "Facility"),
                   ColumnSpec("item", "Item"), ColumnSpec("status", "Status"))),
         BlockSpec("accounts_receivable_notes", "rich_text"),
+        # Reviewed client-facing statement pages print as uploaded, amounts
+        # included; they carry across months until explicitly cleared.
+        BlockSpec("accounts_receivable_pdf", "pdf_pages"),
     )),)
 
 
