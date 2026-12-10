@@ -181,9 +181,11 @@ def test_same_source_interior_break_rendered_control(tmp_path, monkeypatch):
         manifest.write_text(json.dumps(receipt, indent=2) + "\n")
         assert "Synthetic Vendor" in a[n-1].get_text()
         assert "Synthetic current water treatment check." in a[n+1].get_text()
+        # The removed interior page carried only the old vendor picture; its
+        # header text stays out of report output (content-only sources), so
+        # header ownership is proved structurally in _package_proof instead.
+        assert not a[n].get_text().strip()
         assert "Synthetic Vendor" not in a[n].get_text()
         assert "Synthetic current water treatment check." not in a[n].get_text()
-        assert "Synthetic roster header" in a[n].get_text()
-        assert "Synthetic water header" in a[n+1].get_text()
         print(f"Rendered before={len(a)}, after={len(b)}, removed physical page={n+1}")
     assert path.read_bytes() == original
