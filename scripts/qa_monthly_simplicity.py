@@ -299,15 +299,14 @@ def exercise(engine, name, record):
         uploader.locator('input[type="file"]').set_input_files(
             {"name": "synthetic-simplicity-orders.csv", "mimeType": "text/csv", "buffer": csv})
         page.get_by_role("button", name="Add totals to summary", exact=True).click()
-        expect(page.locator(PANEL)).not_to_be_visible()
+        # Accepting a source leaves the workspace open; only an explicit Done closes it.
+        expect(page.locator(PANEL)).to_be_visible()
         settled(page)
         assert len(receipt(page)["sources"]) == 1
-        capture("accepted-cmms-closed")
-        page.get_by_role("button", name="Manage source files", exact=True).click()
-        expect(page.locator(PANEL)).to_be_visible()
+        capture("accepted-cmms-open")
         refresh(page)
         expect(page.locator(PANEL)).to_be_visible()
-        capture("accepted-cmms-reopened")
+        capture("accepted-cmms-stays-open")
         # Finish this separate source task before targeting the distant Training
         # disclosure. A completed pointer click is not a completed Python render.
         before_close = receipt(page)
