@@ -181,7 +181,9 @@ def test_same_month_saved_ar_refusal_and_permitted_output(monkeypatch, tmp_path,
     package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
     assert package.docx and package.pdf, package.pdf_error
     texts = [_word_text(package.docx), _pdf_text(package.pdf)]
-    preview = preview_report(draft)
+    # The reviewer-facing preview is the private ticket PDF, which keeps the
+    # text layer; the downloadable preview is deliberately flattened (#1369).
+    preview = preview_report(draft, ticket_only=True)
     texts.append(_pdf_text(preview.pdf))
     for text in texts:
         assert "83 psi" in text and "4 of 5 items" in text
