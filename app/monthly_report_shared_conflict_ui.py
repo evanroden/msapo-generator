@@ -35,6 +35,21 @@ def _ancestor(draft, prefix):
     return None
 
 
+def combines_automatically(draft, snapshot, prefix, profile):
+    """True when the newer saved version needs no choice: no field was changed
+    in both places. Read-only; the caller can skip the conflict warning."""
+    try:
+        if not snapshot or not _reviewable_sites(profile, draft, snapshot.draft):
+            return False
+        base = _ancestor(draft, prefix)
+        if base is None:
+            return False
+        _, conflicts = merge_drafts(base, draft, snapshot.draft)
+        return not conflicts
+    except (library.LibraryError, OSError, ValueError):
+        return False
+
+
 def _text(value):
     shown = repr(value)
     return shown if len(shown) < 240 else shown[:237] + "..."
@@ -66,6 +81,12 @@ def render_shared_merge_choice(draft, snapshot, prefix, assets, profile):
             snapshot.draft.fingerprint, _report_identity(profile))
     identity = sha256(repr(pair).encode()).hexdigest()[:24]
     decisions = {}
+    if not conflicts:
+        # The saved version is newer but no field was changed in both places:
+        # combine the two automatically. Nothing is published; saving stays
+        # the person's own action.
+        _adopt(base, draft, snapshot, prefix, assets, profile, decisions, automatic=True)
+        return
     if len(conflicts) > 50:
         st.error("More than 50 fields changed on both pages. No values were adopted. "
                  "Review smaller changes before continuing.")
@@ -89,6 +110,10 @@ def render_shared_merge_choice(draft, snapshot, prefix, assets, profile):
     if not st.button("Continue with my draft", key=prefix + "_accept_revision_" + identity,
                      disabled=not confirmed or len(decisions) != len(conflicts)):
         return
+    _adopt(base, draft, snapshot, prefix, assets, profile, decisions)
+
+
+def _adopt(base, draft, snapshot, prefix, assets, profile, decisions, automatic=False):
     try:
         merged, unresolved = merge_drafts(base, draft, snapshot.draft, decisions)
         if unresolved or merged is None:
@@ -115,10 +140,11 @@ def render_shared_merge_choice(draft, snapshot, prefix, assets, profile):
     previous_updated = st.session_state.get(prefix + "_active_updated_at", "")
     _use_newer(prefix, active_work.ActiveWork(
         merged, previous_sequence, snapshot.revision, tuple(assets.items()),
-        previous_generation, previous_updated))
+        previous_generation, previous_updated), preserve_recovery=True)
     st.session_state[prefix + "_shared_base"] = MergeBase(snapshot.draft)
     st.session_state[prefix + "_shared_base_revision"] = snapshot.revision
     st.session_state[prefix + "_shared_merge_notice"] = (
-        "Reconciled this draft with shared version "
+        ("Combined this draft with the newer shared version " if automatic
+         else "Reconciled this draft with shared version ")
         + str(snapshot.revision) + ". Save shared version when ready.")
     st.rerun()

@@ -156,6 +156,7 @@ PDF_BACKEND = os.getenv("PDF_BACKEND", "libreoffice")
 GOTENBERG_URL = os.getenv("GOTENBERG_URL", "http://localhost:3000")
 
 # ── Hardcoded Facilities (RRH Network) ────────────────────────────────
+# Site list: one entry per physical campus; aliases cover street, ZIP and spelled-out forms.
 FACILITIES = {
     "rochester_general": {
         "name": "Rochester General Hospital",
@@ -175,7 +176,7 @@ FACILITIES = {
     "st_marys": {
         "name": "St. Mary's Medical Campus",
         "address": "89 Genesee St, Rochester, NY 14611",
-        "aliases": ["st. mary", "st mary", "st. mary's", "st marys"],
+        "aliases": ["saint mary", "saint marys", "st. mary", "st mary", "st. mary's", "st marys", "89 genesee"],
     },
     "united_memorial": {
         "name": "United Memorial Medical Center",
@@ -227,7 +228,61 @@ SITE_COST_CODE_LETTERS: dict[str, str] = {
 # Appendix A has not supplied a cost-code letter for these configured sites.
 # They remain selectable, but the operator must enter a code and generation is
 # blocked while it is blank. Do not invent or infer a letter here.
-MANUAL_COST_CODE_SITES: frozenset[str] = frozenset({"unity_specialty"})
+MANUAL_COST_CODE_SITES: frozenset[str] = frozenset()
+
+
+_STREET_WORDS = {
+    "st": "street", "ave": "avenue", "rd": "road", "dr": "drive", "blvd": "boulevard",
+    "w": "west", "e": "east", "n": "north", "s": "south",
+}
+_STREET_TAIL = {"st", "ave", "rd", "dr", "blvd"}
+
+
+def _derived_aliases(fac: dict, with_address: bool) -> list[str]:
+    """Aliases every site gets without hand-listing them.
+
+    - the street address ("89 Genesee St") as written and spelled out
+      ("89 Genesee Street"), and the ZIP (only when ``with_address``);
+    - "saint" spellings of any name or alias that starts with "St."/"St".
+    """
+    found: list[str] = []
+    street = (fac.get("address") or "").split(",")[0].strip().lower()
+    if street and with_address:
+        words = street.replace(".", "").split()
+        found.append(" ".join(words))
+        found.append(" ".join(
+            _STREET_WORDS.get(w, w) if i and (w in _STREET_TAIL or (i == 1 and words[0].isdigit()))
+            else w for i, w in enumerate(words)))
+        zip_match = re.search(r"\b(\d{5})\s*$", fac.get("address") or "")
+        if zip_match:
+            found.append(zip_match[1])
+    for term in (fac["name"].split("(")[0].strip(), *fac.get("aliases", [])):
+        match = re.match(r"\s*st\.?\s+(.*)$", term, re.I)
+        if match:
+            found.append("saint " + match[1].lower())
+            found.append("st. " + match[1].lower())
+    return found
+
+
+def _add_derived_aliases() -> None:
+    """Two entries may share one address. Only the first one that has a cost-code
+    letter (else the first listed) owns the address and ZIP aliases, so a street
+    match never depends on dict order."""
+    owner_of: dict[str, str] = {}
+    for key, fac in FACILITIES.items():
+        address = fac.get("address", "")
+        best = owner_of.get(address)
+        if best is None or (best not in SITE_COST_CODE_LETTERS and key in SITE_COST_CODE_LETTERS):
+            owner_of[address] = key
+    for key, fac in FACILITIES.items():
+        merged = list(fac.get("aliases", []))
+        for alias in _derived_aliases(fac, owner_of.get(fac.get("address", "")) == key):
+            if alias and alias.lower() not in {x.lower() for x in merged}:
+                merged.append(alias)
+        fac["aliases"] = merged
+
+
+_add_derived_aliases()
 
 WORK_CATEGORY_SUFFIXES: dict[str, str] = {
     "chemical_treatment": "CHEM",
@@ -263,6 +318,26 @@ FACILITY_SHORT_NAMES: dict[str, str] = {
     "massena": "Massena",
     "gouverneur": "Gouverneur",
 }
+
+# Submission side only. Unity Specialty Hospital and St. Mary's Medical Campus
+# are one site (same address, one cost-code letter). The monthly report keeps
+# them as two catalog entries, so FACILITIES and FACILITY_SHORT_NAMES still list
+# both; the quote/PO flow resolves the retired key and label to st_marys.
+LEGACY_FACILITY_KEYS: dict[str, str] = {"unity_specialty": "st_marys"}
+LEGACY_SITE_LABELS: dict[str, str] = {"Unity Specialty": "St. Mary's"}
+SUBMISSION_SITE_LABELS: dict[str, str] = {
+    key: label for key, label in FACILITY_SHORT_NAMES.items() if key not in LEGACY_FACILITY_KEYS}
+
+
+def canonical_facility_key(key: str | None) -> str | None:
+    """Map a retired submission facility key to the current one."""
+    return LEGACY_FACILITY_KEYS.get(key, key) if key else key
+
+
+def canonical_site_label(label: str | None) -> str | None:
+    """Map a retired submission site label (saved draft) to the current one."""
+    return LEGACY_SITE_LABELS.get(label, label) if label else label
+
 
 # Which work categories actually have a cost-code line at each site (Appendix A).
 # Water softener exists only where budgeted; repair_cap only at Newark Wayne;
@@ -328,11 +403,11 @@ def facility_key_from_name(display_name: str) -> str | None:
     # Pass 1: exact full-name match (avoids substring false positives)
     for key, fac in FACILITIES.items():
         if fac["name"].lower() == lower:
-            return key
+            return canonical_facility_key(key)
     # Pass 2: whole-word alias match. NOT a substring test -- see alias_matches.
     for key, fac in FACILITIES.items():
         if any(alias_matches(a, lower) for a in fac.get("aliases", [])):
-            return key
+            return canonical_facility_key(key)
     return None
 
 

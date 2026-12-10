@@ -37,17 +37,39 @@ def suggested_period(today: date) -> ReportPeriod:
 
 
 def month_selector(field, prefix: str, default: ReportPeriod, *, label: str = "Reporting") -> ReportPeriod:
+    """One month-and-year control, so changing the period is one rerun.
+
+    The chosen month and year are mirrored to the plain `<prefix>_month_number`
+    and `<prefix>_year` session keys that the rest of the report reads.
+    """
     import streamlit as st
     from app.monthly_report_native_loading import reserve_period_selector
-    left, right = st.columns(2)
-    months, years = list(range(1, 13)), list(range(2000, default.year + 6))
     month_key, year_key = field(prefix + "_month_number", default.month), field(prefix + "_year", default.year)
-    reserve_period_selector(month_key, label + " month")
-    reserve_period_selector(year_key, label + " year")
-    month = left.selectbox(label + " month", months, format_func=lambda n: calendar.month_name[n],
-                           index=native_index(months, month_key), key=month_key)
-    year = right.selectbox(label + " year", years, index=native_index(years, year_key), key=year_key)
+    options = [(year, month) for year in range(default.year + 5, 1999, -1) for month in range(12, 0, -1)]
+    period_key = prefix + "_period"
+    kept = (st.session_state.get(year_key), st.session_state.get(month_key))
+    mirror_key = period_key + "_mirror"
+    if kept in options and kept != st.session_state.get(mirror_key):
+        # Another part of the app set the plain month/year (a saved report, a
+        # restored session): the control follows it.
+        st.session_state[period_key] = kept
+    elif st.session_state.get(period_key) not in options:
+        st.session_state[period_key] = kept if kept in options else (default.year, default.month)
+    inferred = st.session_state.pop(month_key + "_inferred", None)
+    if inferred in options and not st.session_state.get(month_key + "_touched"):
+        st.session_state[period_key] = inferred
+    reserve_period_selector(period_key, label + " month")
+    year, month = st.selectbox(label + " month", options, index=options.index(st.session_state[period_key]),
+                               format_func=lambda item: calendar.month_name[item[1]] + " " + str(item[0]),
+                               key=period_key, on_change=_mark_touched, args=(month_key,))
+    st.session_state[year_key], st.session_state[month_key] = year, month
+    st.session_state[mirror_key] = (year, month)
     return ReportPeriod(year, month)
+
+
+def _mark_touched(month_key):
+    import streamlit as st
+    st.session_state[month_key + "_touched"] = True
 
 
 def native_index(options, key):
@@ -509,6 +531,17 @@ def _carry_period_content(block: ResolvedBlock, period: ReportPeriod) -> Resolve
                    reviewed_fingerprint="", client_reviewed_fingerprint=""))
 
 
+def start_report_month(draft: ReportDraft, period: ReportPeriod, *, profile=None) -> ReportDraft:
+    """Seed a live submission. Raw historical rollover remains available for saved-data replay."""
+    if isinstance(period, ReportPeriod) and draft.period != period:
+        # A prior utility narrative, its charts and its report-only references
+        # belong to the saved month. Reset before resolving retained sources.
+        draft = replace(draft, blocks=tuple(
+            ResolvedBlock(block.key, "Omit" if block.source == "Omit" else "This month")
+            if block.key == "utility_analysis" else block for block in draft.blocks))
+    return new_month_draft(draft, period, profile=profile, fresh_proposals=True)
+
+
 def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, fresh_proposals: bool = False) -> ReportDraft:
     """Carry a month forward only for the *same* saved contract and site set.
 
@@ -545,6 +578,7 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
     carried_keys = {"equipment_issues", "proposals"}
     from app.monthly_report_training import new_month_training
     from app.monthly_report_subcontractor_standing import rollover_subcontractor_block
+    from app.monthly_report_capacity import rollover_capacity_block
     from app.monthly_report_model import BandedWorkOrderTable
 
     def cleared(table):
@@ -556,6 +590,8 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
     blocks = tuple(
         rollover_subcontractor_block(b, period) if b.key == "subcontractor_matrix" else
         new_month_training(b) if b.key == "training_summary" else
+        rollover_capacity_block(profile if profile is not None else draft.profile, b)
+        if b.key == "thermal_capacity" else
         _carry_period_content(b, draft.period)
         if b.key == "equipment_issues" and (b.ai_written or b.ai_paragraphs) else
         _carry_period_content(preserve_asset_reviews(b, ResolvedBlock(

@@ -8,6 +8,7 @@ from app import monthly_report_guided as guided, monthly_report_library as libra
 from app.contracts import RRH_CONTRACT
 from app.monthly_report_docx import ReportPackage, assemble_docx
 from app.monthly_report_model import ReportPeriod, synthetic_profiles, ResolvedBlock, default_sections
+from period_control_helper import set_period, period_value
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,8 +54,8 @@ def test_empty_contract_selects_sites_and_starting_point_without_demo_or_day_sel
     app = monthly(monkeypatch, tmp_path, saved=False)
     assert not app.date_input
     assert not any(t.key == "report_use_library" for t in app.toggle)
-    assert app.selectbox("report_month_number").value == 9
-    assert app.selectbox("report_year").value == 2026
+    assert period_value(app)[1] == 9
+    assert period_value(app)[0] == 2026
     assert not any(w.label == "Site / report" for w in app.selectbox)
     next(w for w in app.checkbox if w.key.startswith("report_sites_")).check().run()
     assert any(w.label == "Starting report" for w in app.get("file_uploader"))
@@ -148,6 +149,8 @@ def test_confirmed_import_resumes_even_with_an_older_saved_snapshot(monkeypatch,
 def test_guided_placeholder_warning_download_and_review_gates(monkeypatch, tmp_path):
     monkeypatch.setattr(guided, "generate_report", lambda draft, **kwargs: ReportPackage(
         assemble_docx(draft, **kwargs), b"%PDF-synthetic", "synthetic.docx", "synthetic.pdf", draft.fingerprint))
+    from synthetic_warning_helper import always_warn
+    always_warn(monkeypatch)
     app = monthly(monkeypatch, tmp_path)
     next(w for w in app.text_input if w.label == "Prepared by").set_value("Synthetic Editor").run()
     step(app, 2)
@@ -158,7 +161,7 @@ def test_guided_placeholder_warning_download_and_review_gates(monkeypatch, tmp_p
     assert any("Monthly Activity Summary" in e.value for e in app.error)
     assert not any("activity_summary" in e.value for e in app.error)
     step(app, 2)
-    next(w for w in app.text_area if w.label == "Activity summary").set_value("August 2026 activity.").run()
+    next(w for w in app.text_area if w.label == "Activity summary").set_value("Synthetic first update.").run()
     step(app, 4)
     assert next(b for b in app.button if b.label == "Create Word and PDF").disabled
     next(w for w in app.checkbox if w.label == "I checked these specific warnings").check().run()
@@ -166,7 +169,7 @@ def test_guided_placeholder_warning_download_and_review_gates(monkeypatch, tmp_p
     assert not app.exception
     assert [b.label for b in app.get("download_button")] == ["Download DOCX", "Download PDF"]
     step(app, 2)
-    next(w for w in app.text_area if w.label == "Activity summary").set_value("July 2026 activity.").run()
+    next(w for w in app.text_area if w.label == "Activity summary").set_value("Synthetic second update.").run()
     step(app, 4)
     assert not app.get("download_button")
     assert not next(w for w in app.checkbox if w.label == "I checked these specific warnings").value
@@ -350,7 +353,7 @@ def test_shared_report_never_identifies_a_new_browser_as_its_previous_editor(mon
     assert next(w for w in newcomer.text_area if w.label == "Activity summary").value == "Saved work stays available to colleagues."
     assert next(b for b in newcomer.button if b.label == "Save shared version").disabled
     device[0] = "synthetic-browser-first"
-    returning.selectbox("report_month_number").set_value(10).run()
+    set_period(returning, month=10).run()
     assert next(w for w in returning.text_input if w.label == "Prepared by").value == "Synthetic First Editor"
     assert any("Starting report: saved September 2026" in w.value for w in returning.caption)
     step(returning, 2)

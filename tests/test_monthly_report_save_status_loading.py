@@ -62,6 +62,11 @@ def _css_content(style, pseudo):
 def test_loading_reservation_tracks_exact_current_status_including_longest_messages(state):
     app = _run(**state)
     styles = _styles(app)
+    if state.get("action") != "failed" and state.get("recovery") is not False:
+        # Routine saving shows nothing: hidden text, no reserved height.
+        assert not styles
+        assert "display:none" in _status_markup(app)
+        return
     assert styles, "Cold native Markdown must reserve its status before raw HTML hydrates."
     style = styles[-1]
     message, = _lines(_status_markup(app))
@@ -77,12 +82,12 @@ def test_loading_reservation_tracks_exact_current_status_including_longest_messa
     assert 'height:42px' not in style and 'height:2.625rem' not in style
     assert 'scroll' not in style and '<script' not in style
     assert 'role="status" aria-live="polite"' in _status_markup(app)
-    assert len(styles) == (2 if state.get("action") else 1)
+    assert len(styles) == 1
     assert all(not item.proto.unsafe_allow_javascript for item in app.get("html"))
 
 
 def test_reserved_and_real_typography_have_the_same_one_line_arithmetic_at_text_scales():
-    app = _run(action="saved")
+    app = _run(action="failed")
     style, markup = _styles(app)[-1], _status_markup(app)
     assert 'font-size:.875rem;line-height:1.5;' in style
     assert 'font-size:.875rem;line-height:1.5;' in markup
@@ -104,12 +109,12 @@ def test_reservation_uses_event_container_and_leaves_one_markdown_status_path():
         return result
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(DeltaGenerator, "_enqueue", observed)
-        app = _run(action="saved")
+        app = _run(action="failed")
     markdown_paths = {path for kind, path, body in paths if kind == "markdown" and 'enfra-browser-save-status' in body}
     html_paths = {path for kind, path, body in paths if kind == "html"}
     assert len(markdown_paths) == 1 and html_paths
     assert all(path[0] != next(iter(markdown_paths))[0] for path in html_paths)
-    assert _status_markup(app).endswith('>Saved 22:45 UTC</p>')
+    assert _status_markup(app).endswith('>Save failed · see error below</p>')
 
 
 def test_css_key_and_text_cannot_escape_the_reservation(monkeypatch):
