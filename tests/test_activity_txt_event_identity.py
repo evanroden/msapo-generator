@@ -15,6 +15,7 @@ from app.monthly_report_model import (
     BlockSpec, ReportDraft, ReportPeriod, ResolvedBlock, SectionSpec, synthetic_profiles,
 )
 from app.monthly_report_native_layout import _build_native_docx, build_native_docx
+from app.monthly_report_period_items import exclusions
 
 
 PROFILE = synthetic_profiles()[0]
@@ -215,6 +216,13 @@ def test_public_storage_guided_txt_upload_preserves_manual_work_and_original_ide
     # rule moves them out of this later report (restorable under Excluded).
     assert activity(app).text == manual
     assert editor(app).value == activity(app).text
+    assert {item["text"] for item in exclusions(activity(app), draft(app).period)} == {
+        "2026-09-04 — Inspected pump P-1.",
+        "2026-09-18 — Calibrated panel C-2.",
+    }
+    app.run()
+    assert not app.exception
+    assert activity(app).text == editor(app).value == manual
     source, = draft(app).sources
     assert source.vendor == "Alpha Mechanical" and source.service_date == ""
     assert sources.source_bytes(profile, source) == PLAIN.encode()

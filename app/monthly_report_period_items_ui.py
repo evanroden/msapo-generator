@@ -19,7 +19,9 @@ def render_period_items(block, period, sources, prefix, *, section_title, editor
     # its own (Restore stays under the excluded list). Only wording that needs
     # a person (future, mixed, invalid or priced dates) is shown.
     from app.monthly_report_period_roll import drop_earlier_dated_items
-    cleaned = drop_earlier_dated_items(block, period, sources)
+    # Match explicit editor exclusion: removing a generated final paragraph
+    # must not turn its separator into a new trailing newline in the editor.
+    cleaned = drop_earlier_dated_items(block, period, sources, keep_trailing_newline_state=True)
     if cleaned is not block:
         return cleaned
     pending = pending_items(block, period, sources)
