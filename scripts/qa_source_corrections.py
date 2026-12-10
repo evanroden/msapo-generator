@@ -370,12 +370,21 @@ def browser_task(browser_type, name):
         assert fingerprint(page) == corrected
         expect(page.get_by_text(re.compile(r"^Establish the site scope of synthetic-activity.txt"))).to_have_count(0)
         expect(page.get_by_text(re.compile(r"^Confirm the reporting date for synthetic-activity.txt"))).to_have_count(0)
-        page.get_by_role("button", name="Manage source files", exact=True).press("Enter")
+        # The source workspace now opens with the report and stays open, so the
+        # control reads "Done with source files"; keep keyboard entry when closed.
+        manage = page.get_by_role("button", name="Manage source files", exact=True)
+        if manage.count():
+            manage.press("Enter")
+        else:
+            expect(page.get_by_role("button", name="Done with source files", exact=True)).to_be_visible()
         files = page.locator('[data-testid="stSelectbox"]').filter(has_text="File to review")
         combo = files.get_by_role("combobox")
         if combo.input_value() != "synthetic-activity.txt":
-            combo.press("Enter")
-            page.get_by_role("option", name="synthetic-activity.txt", exact=True).click()
+            # Each retained file has a card whose Edit button selects it.
+            card = page.locator('[class*="st-key-"]').filter(
+                has=page.get_by_text("synthetic-activity.txt", exact=True)).filter(
+                has=page.get_by_role("button", name="Edit", exact=True)).last
+            card.get_by_role("button", name="Edit", exact=True).press("Enter")
         expect(combo).to_have_value("synthetic-activity.txt")
         disclosure = source_panel.locator("details")
         if disclosure.get_attribute("open") is None:
