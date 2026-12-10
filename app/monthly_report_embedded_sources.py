@@ -157,3 +157,63 @@ def recover_embedded_sources(draft, path, review):
             isinstance(item, dict) and item.get("kind") in ("image", "table") for item in items)):
         messages.append("Rendered pictures and tables in the report are not original attachments. " + _MANUAL)
     return replace(draft, sources=tuple(item.source for item in contents)), tuple(dict.fromkeys(messages))
+
+
+def object_recovery_summary(path):
+    """Count body OLE objects and how many the save can recover.
+
+    Returns (recoverable, total): (0, 0) means the upload has no body OLE
+    objects at all. None means the package could not be read safely, so
+    callers must keep the existing artwork preservation gate. The member
+    checks mirror recover_embedded_sources, so an object exempted from the
+    artwork gate here is exactly the one the save admits as a source.
+    """
+    recoverable = total = 0
+    try:
+        with importer._package(path) as archive:
+            for member in _objects(archive):
+                total += 1
+                if total > sources.MAX_SOURCES:
+                    return (recoverable, total)
+                if not member:
+                    continue
+                try:
+                    info = archive.getinfo(member)
+                    if not info.file_size or info.file_size > sources.MAX_FILE_BYTES:
+                        continue
+                    with archive.open(info) as stream:
+                        raw = stream.read(sources.MAX_FILE_BYTES + 1)
+                    if len(raw) == info.file_size and len(raw) <= sources.MAX_FILE_BYTES and _suffix(raw):
+                        recoverable += 1
+                except (KeyError, ValueError, OSError, BadZipFile, RuntimeError,
+                        XMLSyntaxError, zlib.error):
+                    continue
+    except (ValueError, OSError, BadZipFile, RuntimeError, XMLSyntaxError, zlib.error):
+        return None
+    return (recoverable, total)
+
+
+def review_recovery_summary(path, analysis, profile, period):
+    """Recovery summary for the Starting Report review, or None to keep the gate.
+
+    The save recovers objects only for a confirmed same-contract, same-site,
+    same-month project (recover_embedded_sources._same_report). Exempting an
+    object from the artwork gate under any weaker identity would lose it.
+    """
+    if (period is None or profile is None
+            or getattr(analysis, "site_relation", None) != "same"
+            or tuple(getattr(analysis, "source_period", None) or ()) != (period.year, period.month)
+            or {site.key for site in getattr(analysis, "source_sites", ())}
+               != {facility.key for facility in profile.facilities}):
+        return None
+    return object_recovery_summary(path)
+
+
+def object_gate_exempt(item, summary):
+    """True when an unread item is a body OLE object whose intact original
+    bytes the save recovers into ordinary source review; it is not artwork
+    that needs page preservation or a replacement picture."""
+    return (bool(summary) and summary[0] == summary[1] > 0
+            and item.kind == "unsupported"
+            and item.note.startswith(("Embedded or unsupported Word object",
+                                      "Embedded object or macro")))
