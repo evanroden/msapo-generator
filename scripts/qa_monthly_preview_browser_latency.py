@@ -205,6 +205,7 @@ def _exercise(browser_type, engine):
                     if message.type == "error" else None)
             try:
                 blank_start_reloads, navigation_started = blank_start.open_app(page, URL, diagnostics)
+                print(f"QA1418_TRACE {engine} sample={sequence + 1} app_open", flush=True)
                 # Include initial app bootstrap separately from the press-to-image
                 # measurement; neither is a physical-device/production sample.
                 load_button = page.get_by_role("button", name="Load known-value report", exact=True)
@@ -227,6 +228,7 @@ def _exercise(browser_type, engine):
                 before_layout = preview_panel.evaluate("(node) => JSON.parse(node._previewState.layout)")
                 assert before_layout[2] is True and before_layout[3] is False
                 before_generation = before_layout[0]
+                print(f"QA1418_TRACE {engine} sample={sequence + 1} first_preview_decoded", flush=True)
                 first_seconds = time.perf_counter() - start
 
                 # Browser upload-to-useful-thumbnail includes the native
@@ -258,6 +260,7 @@ def _exercise(browser_type, engine):
                     {"name": "synthetic-preview-large.pdf", "mimeType": "application/pdf", "buffer": large}])
                 expect(page.get_by_role("combobox", name="File to review", exact=True)).to_be_visible(timeout=90000)
                 review_selector_seconds = time.perf_counter() - upload_started
+                print(f"QA1418_TRACE {engine} sample={sequence + 1} source_manager_ready", flush=True)
                 upload_counts = _change_counts(before_upload, _snapshot(page, traffic))
                 page.get_by_role("button", name="Done with source files", exact=True).click()
                 issue = page.locator(gallery.ISSUES)
@@ -317,6 +320,7 @@ def _exercise(browser_type, engine):
                 # would fold that gallery work into this edit's time.
                 edit_commit_seconds = time.perf_counter() - update_started
                 edit_counts = _change_counts(before_edit, _snapshot(page, traffic))
+                print(f"QA1418_TRACE {engine} sample={sequence + 1} current_edit_preview_ready", flush=True)
 
                 # Larger-file evidence latency: first page and a late page
                 # of the 48-page photographic PDF, decoded in the gallery.
@@ -366,6 +370,7 @@ def _exercise(browser_type, engine):
                     has_text="synthetic-preview-large.pdf · page 40 · Preview only; "
                              "use fullscreen to examine small details.").locator("img"))
                 large_late_seconds = time.perf_counter() - upload_started
+                print(f"QA1418_TRACE {engine} sample={sequence + 1} late_thumbnail_ready", flush=True)
 
                 # Do not insert extra navigation/trial clicks inside A88's
                 # cumulative upload-to-page clocks or change their prior state.
@@ -385,6 +390,7 @@ def _exercise(browser_type, engine):
                         for _ in range(2)]
                 assert field.input_value() == revised, "Manual edit was lost after navigation."
                 assert not external and not errors, {"external": external, "pageerrors": errors}
+                print(f"QA1418_TRACE {engine} sample={sequence + 1} journey_complete", flush=True)
                 records.append({"index": sequence + 1, "cache_path": "cold",
                                  "navigation_to_first_interactive_seconds": round(first_interactive_seconds, 4),
                                  "blank_start_reloads": blank_start_reloads,
