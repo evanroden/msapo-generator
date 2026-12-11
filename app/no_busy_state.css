@@ -1,0 +1,19 @@
+/* Zero visible busy time (Evan, Dec 2026): the page must never gray out,
+   dim, or show a running indicator while Streamlit reruns. Streamlit 1.61.1
+   marks every element of the previous run stale and fades it to one third
+   opacity 0.5 s into a rerun; expanders and tabs carry the same stale style,
+   and the header shows a running icon. Fields keep their values and stay
+   usable during a rerun, so all of these only make the page look frozen.
+   Explicit progress for long actions (st.spinner on Generate, Read, Save)
+   is unaffected: those name the work the person asked for. */
+.stApp [data-testid="stElementContainer"][data-stale="true"],
+.stApp [data-stale="true"] {opacity:1 !important;transition:none !important;}
+.stApp [data-testid="stExpander"] details,
+.stApp [data-testid="stExpander"] summary {opacity:1 !important;transition:none !important;}
+.stApp [data-testid="stTabs"] [role="tablist"],
+.stApp [data-testid="stTabs"] [role="tablist"]::after {opacity:1 !important;transition:none !important;}
+/* Hide only the running state of the status widget. Connection problems
+   still show, because they need the person's attention. */
+.stApp [data-testid="stStatusWidget"]:has([data-testid="stStatusWidgetRunningIcon"]),
+.stApp [data-testid="stStatusWidget"]:has([data-testid="stStatusWidgetRunningManIcon"]),
+.stApp [data-testid="stStatusWidget"]:has([data-testid="stStatusWidgetNewYearsIcon"]) {visibility:hidden !important;}

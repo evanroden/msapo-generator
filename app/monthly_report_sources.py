@@ -403,7 +403,7 @@ def suggest_facts(source: ReportSource, profile: ReportProfile) -> ReportSource:
         return "\n".join(line.strip() for line in text.splitlines() if re.search(term, line, re.I))[:6000]
     actions = "\n".join(line for line, _ in native_action_lines(source, passage_pages=passage_pages))
     actions = "" if labeled_pages and len(actions) > 6000 else actions[:6000]
-    from app.monthly_report_source_details import consistent_month, labeled_service_dates, title_page_month
+    from app.monthly_report_source_details import body_dates, consistent_month, labeled_service_dates, title_page_month
     labeled_service, labeled_values, labels_clean = labeled_service_dates(metadata_text)
     if labeled_service:
         # An ambiguous service label cannot be replaced by a generic timestamp
@@ -417,6 +417,13 @@ def suggest_facts(source: ReportSource, profile: ReportProfile) -> ReportSource:
         label_month = None
         title_month = None if service_date or 1 in uncertain_pdf_pages else title_page_month(source)
     evidence_month = title_month or label_month
+    if (evidence_month is None and not service_date and not labeled_service
+            and source.suffix not in (".csv", ".xlsx")):
+        # Fully written body dates that all share one month establish that
+        # month without inventing a day. Spreadsheet row dates stay per-row
+        # data governed by contribution receipts; garbled service labels stay
+        # with a person.
+        evidence_month = consistent_month(body_dates(metadata_text))
     return replace(source, notices=notices, classification=classification, confidence="medium" if len(hits) == 1 else "low",
                    service_month=f"{evidence_month[0]:04d}-{evidence_month[1]:02d}" if evidence_month else "",
                    vendor=labeled("vendor|contractor|service company"), facility=facility,

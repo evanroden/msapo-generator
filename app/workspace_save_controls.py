@@ -25,6 +25,7 @@ class Controls:
     clearing: bool = False
     fingerprint: str = ""
     blocked: bool = False
+    watching: bool = False
 
 
 def _fingerprint(metadata):
@@ -154,9 +155,19 @@ def begin(scope: str, workflow: str) -> Controls | None:
             if no.button("Cancel", key=key + "_cancel"):
                 control.confirm_clear = False
                 st.rerun()
-    if control.queue is not None:
+    # Poll only while a write or clear is in flight, or an error needs showing.
+    # An idle 3-second fragment reran forever and kept the page visibly busy.
+    control.watching = _needs_watch(control)
+    if control.watching:
         _watch(control)
     return control
+
+
+def _needs_watch(control: Controls) -> bool:
+    if control.queue is None:
+        return False
+    status = control.queue.status()
+    return bool(status.pending or status.error is not None or control.clearing)
 
 
 def end(control: Controls | None) -> None:
@@ -192,6 +203,11 @@ def end(control: Controls | None) -> None:
             assert control.queue is not None
             control.queue.submit(metadata, files)
             control.fingerprint = fingerprint
+            if not control.watching:
+                # Report a failed background write without waiting for the
+                # next edit; the watcher stops polling on the next full run.
+                control.watching = True
+                _watch(control)
         control.request_save = False
     except store.SaveConflict:
         control.request_save = False
