@@ -646,7 +646,7 @@ def edit_contacts(draft, spec, block, prefix, assets, field, *, show_preview=Tru
             st.warning("The saved report design could not be verified for editable contacts. Your current contact pages are retained; restore the saved original before converting them.")
         else:
             if not conversion_supported:
-                st.info("This uploaded report design has no native table layout for editable contacts. Keep its contact page or use Replacement facility contact page above. Your current pages and saved versions are unchanged.")
+                st.info("This uploaded report design has no Organization section layout for editable contacts. Keep its contact page or use Replacement facility contact page above. Your current pages and saved versions are unchanged.")
         st.caption(
             "Create editable contact fields when the report design supports them, or keep the uploaded contact page. Saved originals remain available in history."
         )
@@ -657,7 +657,7 @@ def edit_contacts(draft, spec, block, prefix, assets, field, *, show_preview=Tru
             from app.monthly_report_contact_capability import can_create_contact_fields
             try:
                 if not can_create_contact_fields(draft):
-                    raise ValueError("This report design has no native table layout for editable contacts.")
+                    raise ValueError("This report design cannot place editable contacts.")
             except (ValueError, OSError, XMLSyntaxError, BadZipFile) as exc:
                 st.error(str(exc) + " Your contact pages are unchanged.")
                 return block
