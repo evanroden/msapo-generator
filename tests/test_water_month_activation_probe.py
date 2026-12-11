@@ -57,7 +57,14 @@ class Page:
                 if page.fail_at == role:
                     raise RuntimeError("Original native action failed")
 
+            def press(self, key):
+                page.calls.append(("press key", key))
+
         return Control()
+
+    def locator(self, selector):
+        self.calls.append(("locate selector", selector))
+        return object()
 
     def evaluate(self, script):
         if "finish" in script:
@@ -109,7 +116,10 @@ def test_virtualized_month_filter_requires_first_pointer_open_before_typing(monk
         ("locate", "combobox", "Reporting month"), ("install passive probe", "Reporting month"),
         ("click", "combobox", "Reporting month"), ("read passive probe",),
         ("expect attribute", "aria-expanded", "true", 5000), ("type filter", "October 2026"),
-        ("locate", "option", "October 2026"), ("click", "option", "October 2026"),
+        ("press key", "Enter"),
+        ("expect attribute", "aria-expanded", "false", 5000),
+        ("locate selector", '[data-testid="stApp"]'),
+        ("expect attribute", "data-test-script-state", "notRunning", 15000),
         ("expect value", "October 2026"), ("finish passive probe",),
     ]
 
