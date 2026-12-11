@@ -203,7 +203,19 @@ def select(page, name, value, *, record=None, filter_option=False):
             # Native type-to-filter can locate an option beyond the initially
             # mounted rows without selecting a different month or injecting state.
             control.fill(value)
-        page.get_by_role("option", name=value, exact=True).click()
+        # Commit through the keyboard: Enter selects the filtered option via the
+        # app's real commit path. A pointer click on the virtualized option row
+        # races the row's screen position under load (the click point goes stale
+        # between actionability checks and dispatch), which tests the harness,
+        # not the app.
+        control.press("Enter")
+        # A committed selection closes the listbox and reruns the app; only then
+        # is the displayed value the committed period rather than the filter text
+        # that fill() typed (an uncommitted filter reverts when the popover
+        # closes, and the rerun re-renders the widget from session state).
+        expect(control).to_have_attribute("aria-expanded", "false", timeout=5000)
+        expect(page.locator('[data-testid="stApp"]')).to_have_attribute(
+            "data-test-script-state", "notRunning", timeout=15000)
         expect(control).to_have_value(value)
     finally:
         if probe is not None:
