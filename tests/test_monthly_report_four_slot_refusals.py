@@ -252,7 +252,8 @@ def test_same_report_contact_rows_through_native_editor_then_three_recovery_choi
     from tests.test_monthly_report_four_slot_recovery import route
     from tests.test_monthly_report_start_import import save_start
     app, initial, manual, first, second = combined
-    # This test deliberately seeds rows without native geometry to preserve #1174.
+    # Rows seeded without native geometry now generate via the standard
+    # contact layout (#1174 owner decision, 2026-12-11).
     contact = next(b for b in initial.blocks if b.key == 'contact_matrix')
     table = ReportTable(('Facility', 'Role', 'Name', 'Phone', 'Email'),
                         (('Demo North', 'Engineer', 'Invented Contact', '202-555-0100', ''),))
@@ -285,9 +286,20 @@ st.session_state['rows_draft'] = replace(current, blocks=tuple(updated if b.key 
     contact = next(b for b in edited.blocks if b.key == 'contact_matrix')
     assert contact.extra_tables[0].rows == (('Demo North', 'Engineer', 'Invented Contact', '202-555-0199', ''),)
     from app.monthly_report_docx import _build_docx
-    from app.monthly_report_native_layout import NativeLayoutError
-    with pytest.raises(NativeLayoutError, match='no native table geometry for contact_matrix'):
-        _build_docx(edited)
+    from io import BytesIO
+    from docx import Document
+
+    def contact_cells(raw):
+        document = Document(BytesIO(raw))
+        matches = [table for table in document.tables
+                   if table.rows and tuple(c.text for c in table.rows[0].cells)
+                   == ('Facility', 'Role', 'Name', 'Phone', 'Email')]
+        assert len(matches) == 1
+        return tuple(tuple(c.text for c in row.cells) for row in matches[0].rows)
+
+    expected = (('Facility', 'Role', 'Name', 'Phone', 'Email'),
+                ('Demo North', 'Engineer', 'Invented Contact', '202-555-0199', ''))
+    assert contact_cells(_build_docx(edited)) == expected
     library.save_snapshot(edited, expected_revision=1, entered_editor='Synthetic Reviewer')
     replay = repeat_saved_start()
     route(replay)
@@ -303,8 +315,9 @@ st.session_state['rows_draft'] = replace(current, blocks=tuple(updated if b.key 
     for slot in SLOTS[:3]:
         assert next(b for b in delivered.blocks if b.key == slot).asset_hashes != next(b for b in initial.blocks if b.key == slot).asset_hashes
     assert library.load_snapshot(initial.profile.contract, initial.profile.key, initial.period).draft == edited
-    with pytest.raises(NativeLayoutError, match='no native table geometry for contact_matrix'):
-        _build_docx(delivered, asset_loader=lambda ref: library.read_asset(delivered.profile.contract, delivered.profile.key, ref))
+    assert contact_cells(_build_docx(
+        delivered,
+        asset_loader=lambda ref: library.read_asset(delivered.profile.contract, delivered.profile.key, ref))) == expected
 
 
 def test_real_native_table_contact_edit_survives_three_replacements_and_generates(monkeypatch, tmp_path):

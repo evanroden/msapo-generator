@@ -1074,6 +1074,97 @@ def _table(element, columns, rows, *, physical_indices=(), continuation=False, k
                     Paragraph(node, None).paragraph_format.keep_with_next = index < len(band_output) - 1
 
 
+# Owner decision (2026-12-11, #1174): contacts converted from a picture-only
+# source receive this standard native layout automatically. The fallback is
+# scoped to the known contact schema only; every other block (and any contact
+# table with different columns) still requires source table geometry.
+_CONTACT_TITLES = ("Facility", "Role", "Name", "Phone", "Email")
+_CONTACT_WEIGHTS = (135, 115, 145, 115, 165)
+
+
+def _section_table_width(document):
+    """Usable text width in twips for a synthesized standard table."""
+    try:
+        section = document.sections[-1]
+        total = int((section.page_width - section.left_margin - section.right_margin) / 635)
+    except (AttributeError, IndexError, TypeError, ValueError):
+        total = 0
+    return total if 2500 <= total <= 20000 else 9360
+
+
+def _standard_contact_table(total):
+    """A plain five-column contact table skeleton with standard geometry.
+
+    Geometry and neutral formatting only: ``_table`` writes the current
+    header and rows into it exactly as it writes a borrowed source table.
+    """
+    weight_total = sum(_CONTACT_WEIGHTS)
+    widths = [max(1, total * weight // weight_total) for weight in _CONTACT_WEIGHTS]
+    widths[widths.index(max(widths))] += total - sum(widths)
+
+    def cell(width, *, header=False):
+        tc = OxmlElement("w:tc")
+        props = OxmlElement("w:tcPr")
+        size = OxmlElement("w:tcW")
+        size.set(qn("w:w"), str(width))
+        size.set(qn("w:type"), "dxa")
+        props.append(size)
+        if header:
+            shading = OxmlElement("w:shd")
+            shading.set(qn("w:val"), "clear")
+            shading.set(qn("w:fill"), "D9D9D9")
+            props.append(shading)
+        tc.append(props)
+        paragraph = OxmlElement("w:p")
+        run = OxmlElement("w:r")
+        if header:
+            run_props = OxmlElement("w:rPr")
+            run_props.append(OxmlElement("w:b"))
+            run.append(run_props)
+        run.append(OxmlElement("w:t"))
+        paragraph.append(run)
+        tc.append(paragraph)
+        return tc
+
+    table = OxmlElement("w:tbl")
+    props = OxmlElement("w:tblPr")
+    table_width = OxmlElement("w:tblW")
+    table_width.set(qn("w:w"), str(total))
+    table_width.set(qn("w:type"), "dxa")
+    props.append(table_width)
+    borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        border = OxmlElement("w:" + edge)
+        border.set(qn("w:val"), "single")
+        border.set(qn("w:sz"), "4")
+        border.set(qn("w:space"), "0")
+        border.set(qn("w:color"), "auto")
+        borders.append(border)
+    props.append(borders)
+    layout = OxmlElement("w:tblLayout")
+    layout.set(qn("w:type"), "fixed")
+    props.append(layout)
+    table.append(props)
+    grid = OxmlElement("w:tblGrid")
+    for width in widths:
+        column = OxmlElement("w:gridCol")
+        column.set(qn("w:w"), str(width))
+        grid.append(column)
+    table.append(grid)
+    header_row = OxmlElement("w:tr")
+    header_props = OxmlElement("w:trPr")
+    header_props.append(OxmlElement("w:tblHeader"))
+    header_row.append(header_props)
+    for width in widths:
+        header_row.append(cell(width, header=True))
+    table.append(header_row)
+    data_row = OxmlElement("w:tr")
+    for width in widths:
+        data_row.append(cell(width))
+    table.append(data_row)
+    return table
+
+
 _MC_CHOICE = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Choice"
 _MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
 _MC_ALTERNATE = "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent"
@@ -3048,6 +3139,12 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                                   if len(table.find(qn("w:tr")).findall(qn("w:tc"))) == width), None)
                 if prototype is None:
                     prototype = all_tables[0] if all_tables else None
+                if prototype is None and block.key == "contact_matrix" and all(
+                        tuple(columns) == _CONTACT_TITLES for columns, *_ in tables):
+                    # #1174: picture-converted contacts use the standard
+                    # layout; the guard below still refuses every other
+                    # geometry-less table.
+                    prototype = _standard_contact_table(_section_table_width(document))
                 if prototype is None:
                     raise NativeLayoutError(f"The source has no native table geometry for {block.key}.")
                 anchors = [(append_native(sec, prototype), prototype)]
