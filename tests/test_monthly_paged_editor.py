@@ -108,3 +108,11 @@ def test_paging_defaults(monkeypatch):
     assert not paged.available()
     monkeypatch.setenv('EPC_MONTHLY_PAGED_EDITOR', '1')
     assert paged.available()
+
+
+def test_page_jump_script_does_no_idle_work():
+    from pathlib import Path
+    app_dir = Path(__file__).resolve().parents[1] / 'app'
+    script = (app_dir / 'monthly_report_page_jump.js').read_text()
+    assert 'MutationObserver' not in script
+    assert 'monthly_report_page_jump.js' in (app_dir / 'workspace_layout.py').read_text()
