@@ -81,3 +81,16 @@ def test_prepare_pages_still_errors_when_nothing_can_fit(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="exceed"):
         sources.prepare_pages(profile, (content,), ((content.source.id, "water_reports"),))
     assert sources.source_bytes(profile, content.source) == original
+
+
+def test_later_page_refusal_publishes_no_project_assets(monkeypatch, tmp_path):
+    profile, content = reviewed_content(monkeypatch, tmp_path, pages=2)
+    original = sources.source_bytes(profile, content.source)
+    first = sources.page_image(profile, content, 1)
+    folder = library._profile_path(profile.contract, profile.key) / "assets"
+    assert not list(folder.glob("*"))
+    with pytest.raises(ValueError, match=r"page 2 of synthetic-service\.pdf.*No pages were added"):
+        sources.prepare_pages(profile, (content,), ((content.source.id, "water_reports"),),
+                              remaining_image_bytes=len(first.data))
+    assert not list(folder.glob("*"))
+    assert sources.source_bytes(profile, content.source) == original
