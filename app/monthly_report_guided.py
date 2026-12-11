@@ -2932,3 +2932,5 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     step_spine.markdown(_monthly_step_markup(st.session_state[draft_key], prefix),
                         unsafe_allow_html=True)
     _refresh_period_editors_after_commit(prefix)
+
+# Diagnostic-only comparator branch for CI observation (PR to be opened as draft, never merge). No behavior change.
