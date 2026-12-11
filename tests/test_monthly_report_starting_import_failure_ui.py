@@ -429,3 +429,28 @@ def test_capacity_refusal_names_busy_converter_not_bad_file():
         assert 'converter is busy' in text
         assert 'valid DOCX' not in text
         assert 'not changed' in text
+
+
+def test_safely_read_rejection_asks_for_retry_not_valid_docx():
+    from app.monthly_report_import import ImportError as DocxImportError
+    from app.monthly_report_starting_errors import starting_docx_failure_notice
+    text = starting_docx_failure_notice(DocxImportError(
+        "This DOCX could not be safely read. No library content was changed."))
+    assert "Export a fresh Word copy" in text
+    assert "valid DOCX" not in text
+
+
+def test_inspect_recovering_retries_wrapped_read_failure_once(monkeypatch, tmp_path):
+    from app import monthly_report_import as importer
+    calls = []
+
+    def flaky(path):
+        calls.append(path)
+        if len(calls) == 1:
+            raise importer.ImportError(
+                "This DOCX could not be safely read. No library content was changed.")
+        return "inspection"
+
+    monkeypatch.setattr(importer, "inspect_docx", flaky)
+    assert importer.inspect_docx_recovering(tmp_path / "x.docx") == "inspection"
+    assert len(calls) == 2

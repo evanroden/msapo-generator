@@ -356,6 +356,13 @@ def render_first_upload(field, contracts, browser_token=""):
                         staged = _stage(upload)
             except (ValueError, OSError) as exc:
                 notice = starting_docx_failure_notice(exc)
+                diagnostic = type(exc).__name__
+                cause = exc.__cause__
+                if cause is not None:
+                    diagnostic += f" caused by {type(cause).__name__}"
+                    errno_value = getattr(cause, "errno", None)
+                    if errno_value is not None:
+                        diagnostic += f" errno={errno_value}"
                 st.session_state["report_entry_failed_digest"] = digest
                 st.session_state["report_entry_failed_notice"] = notice
                 st.session_state[ENTRY_FILENAME] = filename
@@ -364,7 +371,8 @@ def render_first_upload(field, contracts, browser_token=""):
                     try:
                         attempt = pending.record_rejected(token, digest=digest,
                                                           filename=filename, notice=notice,
-                                                          source=published, expected=before)
+                                                          source=published, expected=before,
+                                                          diagnostic=diagnostic)
                     except OSError:
                         # Publication failed; preserve the stage only while
                         # the record still references it, so another session

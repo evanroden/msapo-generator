@@ -47,6 +47,12 @@ def starting_docx_failure_notice(exc: Exception) -> str:
                 "The report could not be analyzed because the converter is busy. "
                 f"Your file is unchanged; retry in a moment. {_PRESERVED}"
             )
+        import errno as _errno
+        if isinstance(exc, OSError) and exc.errno == _errno.ENOSPC:
+            return (
+                "The report could not be stored for analysis because storage "
+                f"is full. Your file is unchanged; retry later. {_PRESERVED}"
+            )
         return _GENERIC
 
     # Current ZIP parser reports exact runtime-sized limits. Keep legacy
