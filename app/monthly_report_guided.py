@@ -2214,15 +2214,27 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     consume_source_detail(prefix,replace(draft,blocks=tuple(blocks.values())),_rich_text_scope(prefix))
     from app.monthly_report_correction_ui import consume_photo_caption
     consume_photo_caption(prefix,replace(draft,blocks=tuple(blocks.values())),_rich_text_scope(prefix))
-    with workspace("monthly", prefix, navigation_key="monthly_report_navigation", landing=landing):
+    # One section per page unless the person chose the single scroll (or the
+    # environment turned paging off). See monthly_report_paged_editor.
+    from app import monthly_report_paged_editor as paged_editor
+    paged = paged_editor.enabled(prefix)
+    if paged and landing:
+        st.session_state[prefix + "_editor_page"] = paged_editor.COVER
+    page = paged_editor.current_page(draft, prefix) if paged else None
+    with workspace("monthly", prefix, navigation_key="monthly_report_navigation" if not paged else "",
+                   landing="" if paged else landing):
         st.markdown('<span id="monthly-step-sections" class="po-step-anchor" aria-hidden="true"></span>',
                     unsafe_allow_html=True)
-        with st.container(key="monthly_report_navigation"):
-            st.markdown('<span class="epc-section-navigation">'
-                        '<button type="button" class="epc-section-back" disabled>Back</button>'
-                        '<span class="epc-navigation-attention" role="status" aria-live="polite" hidden></span>'
-                        '<span class="epc-section-progress" role="status" aria-live="polite">Cover</span>'
-                        '<button type="button" class="epc-section-next" disabled>Next</button></span>', unsafe_allow_html=True)
+        if paged:
+            paged_editor.render_navigation(draft, prefix, page, where="top")
+        else:
+            with st.container(key="monthly_report_navigation"):
+                st.markdown('<span class="epc-section-navigation">'
+                            '<button type="button" class="epc-section-back" disabled>Back</button>'
+                            '<span class="epc-navigation-attention" role="status" aria-live="polite" hidden></span>'
+                            '<span class="epc-section-progress" role="status" aria-live="polite">Cover</span>'
+                            '<button type="button" class="epc-section-next" disabled>Next</button></span>', unsafe_allow_html=True)
+        paged_editor.render_layout_choice(prefix)
         from app.monthly_report_section_inclusion import render_section_summary
         from app.monthly_report_model import included_sections
         # The Include checkboxes' delivered values are already in session
@@ -2247,46 +2259,52 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             replace(section, included=predicted_included[section.key])
             for section in draft.sections)), prefix)
         section_choices = {}
-        with workspace_section("monthly_cover", "Cover"):
-            editor_column, preview_column = workspace_columns("monthly_cover")
-            with editor_column:
-                # A staged source owns the cover choice until it is committed
-                # or canceled. Showing the current-report uploader alongside
-                # its selected-source preview gave two competing photo tasks
-                # and an untruthful empty-cover message.
-                from app.monthly_report_section_ui import render_section_setup
-                source_pending = render_section_setup(contract, period, prepared, field, state=state,
-                                     working_draft=replace(draft, blocks=tuple(blocks.values())),
-                                     working_assets=tuple(assets.items()), working_revision=st.session_state[prefix + "_revision"],
-                                     entry_upload=entry_upload, entry_stage=entry_stage,
-                                     entry_active=entry_active)
-                if not source_pending:
-                    from app.monthly_report_cover_ui import render_cover_photograph
-                    blocks = render_cover_photograph(
-                        blocks, prefix, assets,
-                        lambda ref: assets[ref] if ref in assets else library.read_asset(contract, selected, ref),
-                        scope=_rich_text_scope(prefix),
-                        report=replace(draft, blocks=tuple(blocks.values())),
-                        revision=st.session_state[prefix + "_revision"],
-                    )
-                    draft = replace(draft, cover_recovery_request=st.session_state.pop(
-                        prefix + "_cover_recovery_request_update", draft.cover_recovery_request))
-                with st.sidebar.expander("Report design and artwork"):
-                    from app.monthly_report_designs_ui import render_design_status, render_apply_master_design
-                    render_design_status(draft)
-                    render_apply_master_design(replace(draft, blocks=tuple(blocks.values())), prefix)
-                    if not source_pending and "brand_logo" in blocks:
-                        from app.monthly_report_branding_ui import offer_logo
-                        blocks["brand_logo"] = offer_logo(
-                            blocks["brand_logo"], draft.profile.contract, prefix + "_company_logo", assets,
+        if paged and page != paged_editor.COVER:
+            with st.sidebar.expander("Report design and artwork"):
+                from app.monthly_report_designs_ui import render_design_status, render_apply_master_design
+                render_design_status(draft)
+                render_apply_master_design(replace(draft, blocks=tuple(blocks.values())), prefix)
+        if not paged or page == paged_editor.COVER:
+            with workspace_section("monthly_cover", "Cover"):
+                editor_column, preview_column = workspace_columns("monthly_cover")
+                with editor_column:
+                    # A staged source owns the cover choice until it is committed
+                    # or canceled. Showing the current-report uploader alongside
+                    # its selected-source preview gave two competing photo tasks
+                    # and an untruthful empty-cover message.
+                    from app.monthly_report_section_ui import render_section_setup
+                    source_pending = render_section_setup(contract, period, prepared, field, state=state,
+                                         working_draft=replace(draft, blocks=tuple(blocks.values())),
+                                         working_assets=tuple(assets.items()), working_revision=st.session_state[prefix + "_revision"],
+                                         entry_upload=entry_upload, entry_stage=entry_stage,
+                                         entry_active=entry_active)
+                    if not source_pending:
+                        from app.monthly_report_cover_ui import render_cover_photograph
+                        blocks = render_cover_photograph(
+                            blocks, prefix, assets,
+                            lambda ref: assets[ref] if ref in assets else library.read_asset(contract, selected, ref),
                             scope=_rich_text_scope(prefix),
+                            report=replace(draft, blocks=tuple(blocks.values())),
+                            revision=st.session_state[prefix + "_revision"],
                         )
-            with preview_column:
-                with st.container(key="monthly_cover_preview_sticky"):
-                    from app.monthly_report_section_ui import render_pending_cover_selection
-                    proposed_draft, proposed_assets = render_pending_cover_selection(
-                        replace(draft, blocks=tuple(blocks.values())), assets, contract, period, state)
-                    render_section_preview(proposed_draft, "cover", proposed_assets, prefix, deferred=True)
+                        draft = replace(draft, cover_recovery_request=st.session_state.pop(
+                            prefix + "_cover_recovery_request_update", draft.cover_recovery_request))
+                    with st.sidebar.expander("Report design and artwork"):
+                        from app.monthly_report_designs_ui import render_design_status, render_apply_master_design
+                        render_design_status(draft)
+                        render_apply_master_design(replace(draft, blocks=tuple(blocks.values())), prefix)
+                        if not source_pending and "brand_logo" in blocks:
+                            from app.monthly_report_branding_ui import offer_logo
+                            blocks["brand_logo"] = offer_logo(
+                                blocks["brand_logo"], draft.profile.contract, prefix + "_company_logo", assets,
+                                scope=_rich_text_scope(prefix),
+                            )
+                with preview_column:
+                    with st.container(key="monthly_cover_preview_sticky"):
+                        from app.monthly_report_section_ui import render_pending_cover_selection
+                        proposed_draft, proposed_assets = render_pending_cover_selection(
+                            replace(draft, blocks=tuple(blocks.values())), assets, contract, period, state)
+                        render_section_preview(proposed_draft, "cover", proposed_assets, prefix, deferred=True)
         from app.monthly_report_section_help import editor_section_title
         # Editors still render under the pre-toggle inclusion first:
         # native fields delivered with a checkbox click must reach their
@@ -2295,6 +2313,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         # unchanged sections keep their exact element paths.
         changed_bodies = {}
         for section in draft.sections:
+            if paged and section.key != page:
+                continue
             title = editor_section_title(section) or section.key.replace("_", " ").capitalize()
             with workspace_section("monthly_" + section.key, title):
                 st.divider()
@@ -2335,6 +2355,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                         draft, blocks = _render_section_editor_body(
                             draft, section, blocks, specs, state, prefix, assets, field,
                             capture_baselines=capture_baselines, prepared=prepared)
+        if paged:
+            paged_editor.render_navigation(draft, prefix, page, where="bottom")
     changed_section_choices = {key: included for key, included in section_choices.items()
                                if next(s for s in draft.sections if s.key == key).included != included}
     if changed_section_choices:
@@ -2378,8 +2400,11 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     # source manager here instead of making all source corrections inaccessible.
     # Evaluated after the deferred apply so a just-restored Activity mounts
     # the manager inside its editor only, never twice in one pass.
-    if not any(section.key == "activity" and section.included
-               for section in draft.sections):
+    # One section per page: the Cover page also hosts the shared manager,
+    # since Activity's editor is not mounted there.
+    if (not any(section.key == "activity" and section.included
+                for section in draft.sections)
+            or (paged and page == paged_editor.COVER)):
         from app.monthly_report_source_manager_ui import render_guided_source_manager
         draft, blocks = render_guided_source_manager(
             draft, blocks, prefix, field, _apply_prepared, _keep_missing_sources, assets=assets)
@@ -2596,6 +2621,11 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 st.caption("Automatic recovery for new edits is unavailable in this browser.")
             else:
                 st.warning("Automatic recovery is unavailable in this browser. Save a report version before leaving.")
+        if paged:
+            # This page's edits are in the draft and the recovery save has
+            # run: open a requested page now, else warm the next page.
+            paged_editor.finish(draft, prefix)
+            paged_editor.prepare_next(draft, assets, prefix, page)
         # Every native editor, picture decision and recovery-save attempt has
         # now reached the authoritative draft. A preview must not race an
         # uncommitted image caption or a source-review choice in this render.

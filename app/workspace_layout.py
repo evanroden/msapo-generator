@@ -35,7 +35,7 @@ def _adapter(_runtime):
     source = "\n".join((_ASSETS / name).read_text() for name in
                        ("workspace_geometry.js", "monthly_report_date_commit.js", "monthly_report_source_navigation.js",
                         "monthly_report_correction_navigation.js",
-                        "workspace_navigation.js", "workspace_layout.js"))
+                        "workspace_navigation.js", "monthly_report_page_jump.js", "workspace_layout.js"))
     return st.components.v2.component("enfra_workspace_layout", js=source,
                                       css=(_ASSETS / "workspace_layout.css").read_text(),
                                       isolate_styles=False)
