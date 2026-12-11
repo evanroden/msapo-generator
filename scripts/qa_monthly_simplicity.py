@@ -55,9 +55,9 @@ def expect(locator):
     return native_expect(locator)
 
 
-def select(page, name, value):
+def select(page, name, value, **kwargs):
     from scripts.qa_water_fresh_page_journey import select as native_select
-    return native_select(page, name, value)
+    return native_select(page, name, value, **kwargs)
 
 
 def require_native_errors_clean(value):
