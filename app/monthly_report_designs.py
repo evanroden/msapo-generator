@@ -359,3 +359,45 @@ def install(source: Path, profile, *, actor, expected_revision, companion_pdf=No
         library._atomic_write(directory / "history" / f'{value["revision"]:08d}.json', library._store_json_bytes(value))
         library._atomic_write(directory / "manifest.json", library._store_json_bytes(value))
     return replace(profile, template=PREFIX + digest)
+
+
+def _advance_existing_master(directory, current, digest, actor):
+    """Publish a new version only after immutable assets have been verified."""
+    revision = current['revision'] + 1
+    history = current.get('history')
+    if not isinstance(history, list) or len(history) != current['revision']:
+        raise library.LibraryError('The installed master history is unavailable.')
+    value = {'schema': 1, 'revision': revision, 'default': digest,
+             'history': [*history, {'hash': digest, 'actor': actor, 'at': library._now()}]}
+    payload = library._store_json_bytes(value)
+    library._atomic_write(directory / 'history' / f'{revision:08d}.json', payload)
+    library._atomic_write(directory / 'manifest.json', payload)
+    return revision
+
+
+def reactivate_ar_parent(revision, *, actor, expected_revision):
+    """Restore the verified predecessor of this AR rollout, not arbitrary history."""
+    from types import SimpleNamespace
+    from app.monthly_report_master_successor import PARENT, SUCCESSOR, _checked_parent
+    actor = library._confirmation(actor, True)
+    directory = library._root() / 'designs' / 'master'
+    with library._locked(directory):
+        current = master_state()
+        if current['revision'] != expected_revision:
+            raise library.RevisionConflict('The master design changed. Reopen design settings before updating it.')
+        if current['default'] != SUCCESSOR:
+            raise ValueError('The verified Accounts Receivable successor is not current.')
+        current_profile = SimpleNamespace(contract='', template=MASTER_PREFIX + SUCCESSOR)
+        _checked_parent(current_profile)
+        snapshot = installed_master_download(revision)
+        if snapshot is None or snapshot['hash'] != PARENT:
+            raise ValueError('The selected master is not the verified predecessor.')
+        profile = SimpleNamespace(contract='', template=MASTER_PREFIX + snapshot['hash'])
+        render_source_for(profile)  # Also verify a compatibility working copy, if any.
+        section_order = master_section_order(profile)
+        from app.monthly_report_model import default_sections, known_sections
+        required = {section.key for section in default_sections() if not section.appendix}
+        known = {section.key for section in known_sections()}
+        if not required <= set(section_order) <= known or len(section_order) != len(set(section_order)):
+            raise ValueError('The historical master section list failed its integrity check.')
+        return _advance_existing_master(directory, current, snapshot['hash'], actor)

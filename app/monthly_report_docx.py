@@ -664,6 +664,8 @@ def _builtin_semantic_sections(draft):
 
 def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
     from app.monthly_report_designs import source_for, is_master
+    from app.monthly_report_master_successor import project_for_render
+    draft = project_for_render(draft)
     source = source_for(draft.profile)
     if source is not None:
         from app.monthly_report_native_layout import build_native_docx
@@ -1048,8 +1050,10 @@ def _convert_report_pdf(draft, docx):
             from app.monthly_report_designs import source_for
             from app.monthly_report_pdf_image_budget import (
                 compact_native_photos_for_pdf, release_transient_word_memory)
-            converted_copy = rendering_docx(docx, profile=render_profile_for(draft.profile))
-            pinned_source = source_for(draft.profile)
+            from app.monthly_report_master_successor import project_for_render
+            render_draft = project_for_render(draft)
+            converted_copy = rendering_docx(docx, profile=render_profile_for(render_draft.profile))
+            pinned_source = source_for(render_draft.profile)
             if pinned_source is not None:
                 converted_copy = compact_native_photos_for_pdf(
                     converted_copy, pinned_source=pinned_source)
