@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+import traceback
 import os
 from pathlib import Path
 import secrets
@@ -289,7 +290,7 @@ def exercise(engine, name, record):
         expect(page.locator(PANEL)).not_to_be_visible()
         refresh(page)
         expect(page.locator(PANEL)).not_to_be_visible()
-        assert receipt(page)["fingerprint"] == initial["fingerprint"]
+        assert receipt(page)["fingerprint"] == initial["fingerprint"], (receipt(page), initial)
         page.get_by_role("button", name="Manage source files", exact=True).press("Enter")
         expect(page.locator(PANEL)).to_be_visible()
         capture("explicit-reopen")
@@ -300,11 +301,19 @@ def exercise(engine, name, record):
         csv = f"Work Order,Date,Status,Facility\nTEST-001,2026-09-04,Completed,{SITE}\n".encode()
         uploader.locator('input[type="file"]').set_input_files(
             {"name": "synthetic-simplicity-orders.csv", "mimeType": "text/csv", "buffer": csv})
+        before = receipt(page)["render_id"]
         page.get_by_role("button", name="Add totals to summary", exact=True).click()
         # Accepting a source leaves the workspace open; only an explicit Done closes it.
         expect(page.locator(PANEL)).to_be_visible()
-        settled(page)
-        assert len(receipt(page)["sources"]) == 1
+        # The click's rerun may not have started yet, so wait for a new receipt
+        # rather than reading the one already on the page.
+        wait_render(page, before)
+        page.wait_for_function("""() => {
+          const node=document.querySelector('[data-monthly-simplicity-receipt]');
+          return node && JSON.parse(node.getAttribute('data-monthly-simplicity-receipt')).sources.length===1
+            && document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state')==='notRunning';
+        }""", timeout=30000)
+        assert len(receipt(page)["sources"]) == 1, receipt(page)
         capture("accepted-cmms-open")
         refresh(page)
         expect(page.locator(PANEL)).to_be_visible()
@@ -335,7 +344,7 @@ def exercise(engine, name, record):
             expected.append([f"Synthetic completed training {number}", f"2026-09-{14 + number:02d}", "In person", PERSON, ""])
             wait_rows(page, expected)
             expect(form_open(page)).to_have_value("")
-            assert receipt(page)["sources"] == source_baseline
+            assert receipt(page)["sources"] == source_baseline, (receipt(page), source_baseline)
             capture(f"training-added-{number}-still-open")
         refresh(page)
         expect(form_open(page)).to_have_value("")
@@ -454,7 +463,12 @@ def main():
                 # last completed steps so an intermittent failure (#1475) can
                 # be diagnosed from the job log alone.
                 print(f"{name} failed: {record['failure']['type']}: {record['failure']['message']}", flush=True)
-                print(f"{name} last steps: {json.dumps(record['steps'][-3:])[:1500]}", flush=True)
+                where = [f"line {frame.lineno} in {frame.name}" for frame in traceback.extract_tb(exc.__traceback__)
+                         if frame.filename.endswith("qa_monthly_simplicity.py")]
+                print(f"{name} failed at: {', '.join(where[-3:])}", flush=True)
+                # Stage names and receipts only: control labels stay in the artifact.
+                print(f"{name} last steps: " + json.dumps([{"stage": step["stage"], "receipt": step["receipt"]}
+                                                           for step in record["steps"][-3:]])[:1500], flush=True)
             finally:
                 (OUT / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     if result["failures"]:

@@ -20,6 +20,10 @@ if str(REPO_ROOT) not in sys.path:
 # below); this snapshot is what spawned children must start from again.
 _REAL_MAIN_MODULE = sys.modules.get("__main__")
 
+# Existing suites drive the single-scroll Monthly editor; paged-editor tests
+# opt in explicitly (tests/test_monthly_paged_editor.py).
+os.environ.setdefault("EPC_MONTHLY_PAGED_EDITOR", "0")
+
 
 @pytest.fixture(autouse=True, scope="session")
 def _private_memory_status_dir(tmp_path_factory):
