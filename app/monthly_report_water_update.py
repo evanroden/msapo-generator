@@ -1,15 +1,18 @@
-"""Automatic monthly Water update from the uploaded water-treatment report.
+"""Monthly Water update drafting from the uploaded water-treatment report.
 
-When a water-treatment vendor report for the report's month is on file, the
-Water section's monthly update starts from that report's extracted findings,
-out-of-range readings, follow-up work and recorded actions instead of blank.
-The fill is deterministic wording from the source's own fields. It never
-overwrites operator wording, never revives a deliberate clear, and stays
-editable, reviewable and removable like any other monthly wording.
+Owner decision (Evan, 2026-12-11): the tool drafts the monthly update from
+the water PDF for human review. Drafting is deterministic wording from the
+source's own extracted fields and labeled page lines — no paid reader. A
+draft is only a proposal: nothing enters the report until the operator
+reviews it and chooses to use it, after which it is ordinary editable
+monthly wording. Legacy untouched auto-fills (pre-decision saves carrying
+the water-auto marker) still refresh or withdraw with their sources, and
+are never overwritten once edited.
 """
 from __future__ import annotations
 
-from dataclasses import replace
+import re
+from dataclasses import dataclass, replace
 from hashlib import sha256
 
 from app.monthly_report_content_policy import contains_price, contains_private_contact, page_fingerprint
@@ -18,11 +21,25 @@ from app.monthly_report_source_details import date_in_period, explicit_service_d
 from app.monthly_report_source_scope import page_site_conflicts, reviewed_scope, visual_source_scope_valid
 
 WATER_UPDATE_KEY = "water_monthly_update"
-# Receipt reference on a block this module filled. The trailing digest binds
-# the exact filled text so a later edit is detectable and left untouched.
+# Receipt reference on a block the legacy auto-fill filled. The trailing
+# digest binds the exact filled text so a later edit is detectable.
 _MARKER = "water-auto:v1:"
 _AUTO_PAGE = "water-auto-page:v1:"
 _MAX_COMPOSED = 6000
+# Labeled lines a vendor page uses for its own summary facts. The label is
+# stripped for plain results; exception/follow-up/recommendation lines keep
+# a normalized prefix so the draft reads as one list.
+_PAGE_LABELS = (
+    ("results:", ""), ("result:", ""), ("findings:", ""), ("finding:", ""),
+    ("observed:", ""), ("out of range:", "Out of range: "),
+    ("out of limit:", "Out of range: "), ("follow-up:", "Follow-up: "),
+    ("follow up:", "Follow-up: "), ("action:", ""), ("actions:", ""),
+    ("recommendation:", "Recommendation: "), ("recommendations:", "Recommendation: "),
+)
+_EXCEPTION_PHRASES = (
+    "out of range", "out of limit", "above limit", "below limit",
+    "exceeds", "exceeded", "not within", "failed",
+)
 
 
 def _digest(text: str) -> str:
@@ -78,18 +95,41 @@ def _evidence(sources: tuple[ReportSource, ...], period: ReportPeriod, profile: 
                 continue
             anchors = {_words(line) for line in page.splitlines() if line.strip()}
             fields = ("findings:", "out of range:", "out of limit:", "follow-up:", "action:", "actions:")
-            pages[number] = anchors | {line[len(label):].strip() for line in anchors
-                                       for label in fields if line.startswith(label)}
+            pages[number] = (page, anchors | {line[len(label):].strip() for line in anchors
+                                       for label in fields if line.startswith(label)})
         lines, cited = [], set()
+        seen = set()
         for field, prefix in ((source.findings, ""), (source.out_of_limit, "Out of range: "),
-                              (source.follow_ups, "Follow-up: "), (source.actions, "")):
+                              (source.follow_ups, "Follow-up: "), (source.actions, ""),
+                              (source.recommendations, "Recommendation: ")):
             for line in _safe_lines(field):
                 # The fields summarize a whole file; they don't establish what
                 # page it came from. Require an actual retained source anchor.
-                number = next((n for n, page in pages.items() if _words(line) in page), None)
-                if number is not None:
+                number = next((n for n, (_page, anchors) in pages.items() if _words(line) in anchors), None)
+                if number is not None and _words(line) not in seen:
                     lines.append("- " + prefix + line)
+                    seen.add(_words(line))
                     cited.add(number)
+        # Supplement with the retained pages' own labeled lines and explicit
+        # exception statements the field extraction did not capture. Whole
+        # source lines only — nothing is paraphrased or invented.
+        for number, (page, _anchors) in sorted(pages.items()):
+            for raw in page.splitlines():
+                line = raw.strip()
+                if not line or contains_price(line) or contains_private_contact(line):
+                    continue
+                lowered = line.casefold()
+                label = next((label for label, _p in _PAGE_LABELS
+                              if lowered.startswith(label)), None)
+                if label is None and not any(phrase in lowered for phrase in _EXCEPTION_PHRASES):
+                    continue
+                text = line[len(label):].strip() if label else line
+                if not text or _words(text) in seen:
+                    continue
+                prefix = next((p for lab, p in _PAGE_LABELS if lab == label), "") if label else ""
+                lines.append("- " + prefix + text)
+                seen.add(_words(text))
+                cited.add(number)
         if not lines:
             continue
         label = next((line for candidate in (source.vendor, source.filename)
@@ -108,24 +148,99 @@ def compose_water_update(sources: tuple[ReportSource, ...], period: ReportPeriod
     return _evidence(sources, period, profile)[0]
 
 
+@dataclass(frozen=True)
+class WaterDraft:
+    """A reviewable Water update proposal; inert until explicitly used."""
+
+    text: str
+    references: tuple[str, ...]
+    signature: str
+
+
+def propose_water_update(draft: ReportDraft) -> WaterDraft | None:
+    """Draft the Water update from this month's eligible water reports.
+
+    Returns None when no eligible evidence exists or the current update
+    already says exactly this. The proposal never modifies the draft.
+    """
+    if "water" in draft.omitted_sections:
+        return None
+    text, references = _evidence(draft.sources, draft.period, draft.profile)
+    if not text:
+        return None
+    block = next((b for b in draft.blocks if b.key == WATER_UPDATE_KEY), None)
+    if block is not None and block.text == text:
+        return None
+    signature = sha256("\n".join((
+        draft.profile.contract, draft.profile.key, draft.period.key,
+        text, *references)).encode()).hexdigest()
+    return WaterDraft(text, references, signature)
+
+
+def apply_water_draft(draft: ReportDraft, text: str, references: tuple[str, ...],
+                      *, mode: str = "replace") -> ReportDraft:
+    """Apply a reviewed draft as ordinary operator-owned monthly wording."""
+    if mode not in ("replace", "add"):
+        raise ValueError("Choose replace or add for the reviewed Water draft.")
+    cleaned = str(text).strip()
+    if not cleaned:
+        raise ValueError("The reviewed Water draft is empty; nothing was changed.")
+    block = next((b for b in draft.blocks if b.key == WATER_UPDATE_KEY), None)
+    if block is not None and (block.ai_written or block.ai_paragraphs):
+        raise ValueError(
+            "This Water update contains source-linked draft paragraphs. "
+            "Use their existing evidence review to edit them.")
+    if block is None:
+        block = ResolvedBlock(WATER_UPDATE_KEY, "This month")
+    combined = cleaned if mode == "replace" or not block.text.strip() else (
+        block.text.rstrip() + "\n\n" + cleaned)
+    preserved = tuple(r for r in block.references
+                      if not r.startswith((_MARKER, _AUTO_PAGE)))
+    updated = replace(block, source="This month", text=combined,
+                      references=tuple(dict.fromkeys((*preserved, *references))),
+                      reviewed_fingerprint="", client_reviewed_fingerprint="")
+    blocks = tuple(updated if b.key == WATER_UPDATE_KEY else b for b in draft.blocks)
+    if not any(b.key == WATER_UPDATE_KEY for b in draft.blocks):
+        blocks = (*draft.blocks, updated)
+    return replace(draft, blocks=blocks)
+
+
+def water_draft_signature(draft: ReportDraft) -> str:
+    """Signature of the current evidence, for proposal staleness checks."""
+    proposal = propose_water_update(draft)
+    return proposal.signature if proposal is not None else ""
+
+
+def untouched_auto_fill(block: ResolvedBlock | None) -> bool:
+    """True while a legacy auto-fill is exactly as generated (unedited)."""
+    if block is None or not block.text.strip():
+        return False
+    marker = next((r for r in block.references if r.startswith(_MARKER)), "")
+    return bool(marker) and marker == _MARKER + _digest(block.text)
+
+
 def auto_water_update(draft: ReportDraft) -> ReportDraft:
-    """Refresh only our own untouched wording; preserve intentional changes."""
+    """Maintain only legacy untouched auto-fills; never create one.
+
+    Drafting is now an explicit review flow (propose_water_update). A saved
+    block still carrying an untouched water-auto marker refreshes or
+    withdraws with its sources exactly as before; operator wording, edited
+    fills, deliberate clears and blanks are left alone.
+    """
     if "water" in draft.omitted_sections:
         return draft
     block = next((b for b in draft.blocks if b.key == WATER_UPDATE_KEY), None)
-    if block is not None:
-        marker = next((r for r in block.references if r.startswith(_MARKER)), "")
-        current = block.text
-        if ((block.source == "Omit" and (marker or current.strip()))
-                or block.ai_written or block.ai_paragraphs
-                or marker and marker != _MARKER + _digest(current)
-                or (current.strip() and not marker)):
-            return draft
-    text, references = _evidence(draft.sources, draft.period, draft.profile)
     if block is None:
-        if not text:
-            return draft
-        block = ResolvedBlock(WATER_UPDATE_KEY, "This month")
+        return draft
+    marker = next((r for r in block.references if r.startswith(_MARKER)), "")
+    if not marker:
+        return draft
+    current = block.text
+    if ((block.source == "Omit" and (marker or current.strip()))
+            or block.ai_written or block.ai_paragraphs
+            or marker != _MARKER + _digest(current)):
+        return draft
+    text, references = _evidence(draft.sources, draft.period, draft.profile)
     old_generated = {r[len(_AUTO_PAGE):] for r in block.references if r.startswith(_AUTO_PAGE)}
     preserved = tuple(r for r in block.references if r not in old_generated
                       and not r.startswith((_MARKER, _AUTO_PAGE)))
@@ -136,6 +251,4 @@ def auto_water_update(draft: ReportDraft) -> ReportDraft:
         return draft
     updated = replace(block, source="This month", text=text, references=desired,
                       reviewed_fingerprint="", client_reviewed_fingerprint="")
-    return replace(draft, blocks=tuple(updated if b.key == WATER_UPDATE_KEY else b for b in draft.blocks)
-                   if any(b.key == WATER_UPDATE_KEY for b in draft.blocks)
-                   else (*draft.blocks, updated))
+    return replace(draft, blocks=tuple(updated if b.key == WATER_UPDATE_KEY else b for b in draft.blocks))

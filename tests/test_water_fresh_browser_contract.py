@@ -73,11 +73,24 @@ def test_ordinary_earlier_unsaved_month_has_empty_omitted_water_without_hydrated
     assert 2 in dict(current.sources[0].client_page_exclusions)
     assert [b for b in current.blocks if b.key not in ("water_reports", "water_monthly_update")] == [
         b for b in draft.blocks if b.key not in ("water_reports", "water_monthly_update")]
-    # The uploaded September water-treatment report fills the monthly Water update.
+    # The uploaded September water-treatment report offers a drafted Water
+    # update for review; nothing is published until it is used.
     from app.monthly_report_water_update import compose_water_update
     update = next(b for b in current.blocks if b.key == "water_monthly_update")
     expected = compose_water_update(current.sources, current.period, current.profile)
-    assert expected and update.text == expected
+    assert expected and not update.text
+    next(b for b in app.button if b.label == "Draft update from PDF").click().run()
+    assert not app.exception
+    assert any("Review the drafted Water update" in m.value for m in app.markdown)
+    next(w for w in app.checkbox
+         if w.label == "I checked this draft against the water report").check().run()
+    next(b for b in app.button if b.label == "Use / replace update").click().run()
+    assert not app.exception
+    current = next(v for k, v in app.session_state.filtered_state.items()
+                   if k.startswith("report_guided_") and k.endswith("_draft")
+                   and isinstance(v, ReportDraft) and v.period.key == "2026-09")
+    update = next(b for b in current.blocks if b.key == "water_monthly_update")
+    assert update.text == expected
     assert "Synthetic Chemical Vendor" in update.text
 
 

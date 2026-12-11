@@ -1429,6 +1429,10 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                                         page_actions_open=False))
         blocks["mbcx_status"] = _review_carried_update(blocks["mbcx_status"], period, prefix)
         handled.update(("mbcx_status", "mbcx_report"))
+    if section.key == "water":
+        from app.monthly_report_water_draft_ui import render_water_draft
+        draft, blocks = render_water_draft(
+            replace(draft, blocks=tuple(blocks.values())), blocks, prefix, field)
     for original_spec in section.blocks:
         if original_spec.key in handled:
             continue

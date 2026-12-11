@@ -79,10 +79,10 @@ def test_water_actual_pdf_output_and_empty_update_has_no_extra_page(update, page
 
 
 @requires_libreoffice
-def test_water_autofill_scopes_mixed_evidence_and_removes_withdrawn_wording():
+def test_water_draft_scopes_mixed_evidence_and_applied_wording_exports():
     from app.monthly_report_model import ReportSource
     from app.monthly_report_source_scope import correct_scope, included_scope_valid
-    from app.monthly_report_water_update import auto_water_update
+    from app.monthly_report_water_update import apply_water_draft, propose_water_update
 
     initial, loader = water_case(False, False)
     allowed_site = initial.profile.facilities[0].key
@@ -97,11 +97,17 @@ def test_water_autofill_scopes_mixed_evidence_and_removes_withdrawn_wording():
     selected = correct_scope(source("f", allowed_site, good), initial.profile, (allowed_site,))
     foreign = source("b", "unselected-site", bad)
     conflict = source("c", allowed_site, wrong_month, service_date="2026-08-18")
-    filled = auto_water_update(replace(initial, sources=(foreign, selected, conflict)))
-    assert included_scope_valid(filled, selected)
-    withdrawn = auto_water_update(replace(filled, sources=(foreign, conflict)))
+    with_sources = replace(initial, sources=(foreign, selected, conflict))
+    proposal = propose_water_update(with_sources)
+    assert proposal is not None and good in proposal.text
+    assert bad not in proposal.text and wrong_month not in proposal.text
+    assert included_scope_valid(with_sources, selected)
+    filled = apply_water_draft(with_sources, proposal.text, proposal.references)
+    # Unreviewed drafting alone never reaches output: the pre-use draft
+    # (with_sources) exports without the proposed wording.
+    withdrawn = replace(with_sources, sources=(foreign, conflict))
 
-    for draft, want in ((filled, True), (withdrawn, False)):
+    for draft, want in ((filled, True), (withdrawn, False), (with_sources, False)):
         bundle = generate_report(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
         assert bundle.pdf, bundle.pdf_error
         word = "\n".join(p.text for p in Document(BytesIO(bundle.docx)).paragraphs)
