@@ -1721,6 +1721,7 @@ def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
     changing the canonical source fingerprint used in provenance references.
     No shared profile defaults, manifest, or snapshot is changed here.
     """
+    print("QA1418_TRACE prepare_pages entered", flush=True)
     from app.monthly_report_content_policy import page_allowed
     sources = {c.source.id: c for c in contents}
     # Legacy (source, section) routes still embed all selected pages. The
