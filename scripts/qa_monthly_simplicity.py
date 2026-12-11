@@ -301,10 +301,18 @@ def exercise(engine, name, record):
         csv = f"Work Order,Date,Status,Facility\nTEST-001,2026-09-04,Completed,{SITE}\n".encode()
         uploader.locator('input[type="file"]').set_input_files(
             {"name": "synthetic-simplicity-orders.csv", "mimeType": "text/csv", "buffer": csv})
+        before = receipt(page)["render_id"]
         page.get_by_role("button", name="Add totals to summary", exact=True).click()
         # Accepting a source leaves the workspace open; only an explicit Done closes it.
         expect(page.locator(PANEL)).to_be_visible()
-        settled(page)
+        # The click's rerun may not have started yet, so wait for a new receipt
+        # rather than reading the one already on the page.
+        wait_render(page, before)
+        page.wait_for_function("""() => {
+          const node=document.querySelector('[data-monthly-simplicity-receipt]');
+          return node && JSON.parse(node.getAttribute('data-monthly-simplicity-receipt')).sources.length===1
+            && document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state')==='notRunning';
+        }""", timeout=30000)
         assert len(receipt(page)["sources"]) == 1, receipt(page)
         capture("accepted-cmms-open")
         refresh(page)
