@@ -170,6 +170,18 @@ def _needs_watch(control: Controls) -> bool:
     return bool(status.pending or status.error is not None or control.clearing)
 
 
+def save_on_leave(control: Controls | None, leaving: bool) -> None:
+    """Leaving a form page saves it, as the Save button would.
+
+    Never over a saved copy that was not resumed: Save is disabled then too.
+    """
+    if control is None or not leaving or control.clearing:
+        return
+    if control.head.active and not control.active:
+        return
+    control.request_save = True
+
+
 def end(control: Controls | None) -> None:
     """Commit opt-in before showing active recovery; queue subsequent edits."""
     if control is None or control.clearing or not (control.active or control.request_save):

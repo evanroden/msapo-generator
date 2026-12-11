@@ -1,4 +1,5 @@
-/* Paged Monthly editor (monthly_report_paged_editor.py). Installed once.
+/* Paged Monthly editor (monthly_report_paged_editor.py) and the paged Purchase
+   order and Expense forms (form_pages.py). Installed once.
    1. A "#report-section-<key>" link to a section that is not the open page
       presses that page's hidden native button, so review and help links
       still reach their section.
@@ -28,7 +29,8 @@ if (!globalThis.ENFRAMonthlyPageJump) {
         }, 100);
     };
     const pageControl = target => target?.closest?.(
-        '[class*="st-key-monthly_page_navigation_"], [role="listbox"], [role="option"]');
+        '[class*="st-key-monthly_page_navigation_"], [class*="st-key-form_page_navigation_"], ' +
+        '[role="listbox"], [role="option"]');
     document.addEventListener('keydown', event => {
         if (event.key === 'Enter' && pageControl(event.target)) watch();
     }, true);
