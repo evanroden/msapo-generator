@@ -298,7 +298,7 @@ def select_sites(contract, profiles, remembered, field, completed=None, *, rende
 
 
 def starting_choice(profile, profiles, period, prepared, field, *,
-                    entry_upload=None, entry_stage=None, entry_active=False, setup_nav=None):
+                    entry_upload=None, entry_stage=None, entry_active=False, setup_nav=None, copilot_prompt=None):
     from app.monthly_report_paged_editor import render_setup_navigation
     from app.monthly_report_section_ui import render_section_setup
     if render_section_setup(profile.contract, period, prepared, field, identity=profile,
@@ -306,6 +306,12 @@ def starting_choice(profile, profiles, period, prepared, field, *,
                             entry_active=entry_active):
         render_setup_navigation(setup_nav, ready=False, help="Finish the starting report step below.")
         return
+    if setup_nav is not None:
+        # The one-page-per-section setup also takes supporting files and
+        # Copilot's answer (monthly_report_setup_intake). Paging off keeps the
+        # earlier setup screen unchanged.
+        from app import monthly_report_setup_intake as setup_intake
+        setup_intake.render(profile, period, copilot_prompt)
     available = recommended_designs(profile, profiles, period)
     choices = (["Use another report from this contract"] if available else []) + ["Use the general ENFRA monthly report template"]
     from app.monthly_report_designs import master_state

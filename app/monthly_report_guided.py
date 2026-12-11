@@ -1812,18 +1812,20 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     from app.monthly_report_ai_ui import render_copilot_copy
     from app.monthly_report_prompts import copilot_prompt
     active_profile = existing or candidate
-    with st.container(key="monthly_copilot_source_intake"):
-        st.caption("Copy the prompt into Microsoft 365 Copilot with your work account. No data is sent by this button.")
-        render_copilot_copy(
-            copilot_prompt(active_profile, period, tags=active_profile.asset_tags,
-                           contract_facilities=site_choices(contract, profiles)),
-            "monthly_start",
-        )
+    start_prompt = copilot_prompt(active_profile, period, tags=active_profile.asset_tags,
+                                  contract_facilities=site_choices(contract, profiles))
+    if existing or setup_nav is None:
+        with st.container(key="monthly_copilot_source_intake"):
+            st.caption("Copy the prompt into Microsoft 365 Copilot with your work account. No data is sent by this button.")
+            render_copilot_copy(start_prompt, "monthly_start")
     if not existing:
+        # On the setup page the prompt sits beside the field for Copilot's
+        # answer (monthly_report_setup_intake), below the file uploads.
         from app.memory import remembered_device_report_preparer
         starting_choice(candidate, profiles, period, remembered_device_report_preparer(browser_token), field,
                         entry_upload=entry_upload, entry_stage=entry_stage,
-                        entry_active=entry_active, setup_nav=setup_nav)
+                        entry_active=entry_active, setup_nav=setup_nav,
+                        copilot_prompt=start_prompt if setup_nav is not None else None)
         return
     if setup_nav is not None:
         setup_nav.empty()
@@ -2180,6 +2182,12 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         # Streamlit session. Retain a canonical date/site correction path for
         # every saved source, even if the upload was already processed.
         st.session_state[prefix + "_source_details_on_resume"] = True
+    from app import monthly_report_setup_intake as setup_intake
+    _with_setup = setup_intake.consume(profile, period, prefix, st.session_state.get(prefix + "_evidence", ()))
+    if _with_setup is not st.session_state.get(prefix + "_evidence", ()):
+        st.session_state[prefix + "_evidence"] = _with_setup
+    for _note in st.session_state.pop(prefix + "_setup_intake_notes", ()):
+        st.info(_note)
     available_ids = {content.source.id for content in st.session_state.get(prefix + "_evidence", ())}
     missing = tuple(source for source in st.session_state.get(prefix + "_unavailable_sources", ())
                     if source.id not in available_ids)
