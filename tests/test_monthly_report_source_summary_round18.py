@@ -162,8 +162,10 @@ def test_summary_review_rejects_changed_evidence_and_unsupported_quantity(summar
     with pytest.raises(ValueError, match="Evidence changed"):
         ai.reviewed_block(suggestion, (stale, chemical))
     unknown = correct_source_details(source, draft.profile, None, "")
+    # The body dates all sit inside the report month, so clearing the typed
+    # date leaves the month established (#1451); only the site stays unknown.
     assert set(detail_problems(unknown, draft.profile, draft.period, in_report=True)) == {
-        "date unknown", "site unknown"}
+        "site unknown"}
     invalid = ai.normalize_draft(
         {"paragraphs": [{"text": "Chlorides 999 ppm; chemical correction pending.",
                          "fact_ids": [facts[1].id]}]},
