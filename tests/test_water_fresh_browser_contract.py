@@ -76,7 +76,7 @@ def test_ordinary_earlier_unsaved_month_has_empty_omitted_water_without_hydrated
     # The uploaded September water-treatment report fills the monthly Water update.
     from app.monthly_report_water_update import compose_water_update
     update = next(b for b in current.blocks if b.key == "water_monthly_update")
-    expected = compose_water_update(current.sources, current.period)
+    expected = compose_water_update(current.sources, current.period, current.profile)
     assert expected and update.text == expected
     assert "Synthetic Chemical Vendor" in update.text
 
