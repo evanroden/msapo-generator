@@ -260,9 +260,16 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
             # The Edit callback changes only the existing file selector; the
             # canonical selected source is switched after the former source's
             # delivered controls have been processed below.
-            from app.monthly_report_source_card_summary import source_card_evidence
+            from app.monthly_report_source_card_summary import source_card_evidence, batch_summary
             current = replace(draft, blocks=tuple(blocks.values()))
             cards = {item.source_id: item for item in _statuses(current, blocks, prefix)}
+            summary = batch_summary(source_card_evidence(ordered[identity], cards[identity], current)
+                                    for identity in ids if identity in cards)
+            if len(summary) > 1 or len(ids) > 1:
+                with st.container(key=prefix + "_source_batch_summary", border=True):
+                    st.markdown("**What was read**")
+                    for line in summary:
+                        st.caption(line)
             for identity in ids:
                 item = cards.get(identity)
                 if item is None:
