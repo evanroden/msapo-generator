@@ -76,3 +76,37 @@ def test_water_actual_pdf_output_and_empty_update_has_no_extra_page(update, page
         assert previous.pdf, previous.pdf_error
         with pymupdf.open(stream=previous.pdf, filetype='pdf') as pdf:
             assert len(pdf) == count
+
+
+@requires_libreoffice
+def test_water_autofill_scopes_mixed_evidence_and_removes_withdrawn_wording():
+    from app.monthly_report_model import ReportSource
+    from app.monthly_report_source_scope import correct_scope, included_scope_valid
+    from app.monthly_report_water_update import auto_water_update
+
+    initial, loader = water_case(False, False)
+    allowed_site = initial.profile.facilities[0].key
+    good = "Selected loop remained stable."
+    bad = "Other hospital had a fault."
+    wrong_month = "Earlier month fault."
+    def source(token, site, finding, **kwargs):
+        return ReportSource(token * 64, f"water-{token}.pdf", token * 64, ".pdf",
+                            "Water treatment", facility=site, service_month=initial.period.key,
+                            findings=finding, page_texts=(finding,), selected_pages=(1,), **kwargs)
+
+    selected = correct_scope(source("f", allowed_site, good), initial.profile, (allowed_site,))
+    foreign = source("b", "unselected-site", bad)
+    conflict = source("c", allowed_site, wrong_month, service_date="2026-08-18")
+    filled = auto_water_update(replace(initial, sources=(foreign, selected, conflict)))
+    assert included_scope_valid(filled, selected)
+    withdrawn = auto_water_update(replace(filled, sources=(foreign, conflict)))
+
+    for draft, want in ((filled, True), (withdrawn, False)):
+        bundle = generate_report(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
+        assert bundle.pdf, bundle.pdf_error
+        word = "\n".join(p.text for p in Document(BytesIO(bundle.docx)).paragraphs)
+        with pymupdf.open(stream=bundle.pdf, filetype="pdf") as pdf:
+            exported_pdf = "\n".join(p.get_text() for p in pdf)
+        for text in (word, exported_pdf):
+            assert (good in text) is want
+            assert bad not in text and wrong_month not in text
