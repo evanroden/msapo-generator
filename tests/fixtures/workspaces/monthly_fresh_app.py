@@ -1,6 +1,7 @@
 """Ordinary Monthly entry with marked disposable storage and no outgoing services.
 
-Only scripts/qa_water_fresh_page_journey.py launches this CI fixture. The app's
+Only scripts/qa_water_fresh_page_journey.py and the manual pointer diagnostic
+scripts/qa_month_pointer_diagnostic.py launch this CI fixture. The app's
 normal site/design/month/upload/review actions remain authoritative. No report,
 profile, widget, callback or business result is seeded by this wrapper.
 """
