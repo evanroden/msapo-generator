@@ -419,3 +419,13 @@ def test_failed_existing_report_replacement_preserves_saved_and_unsaved_work(
             assert "2,000 bytes parsing limit" in _fail_message(app)
             app.run()
     assert first.read_bytes() == first_raw
+
+
+def test_capacity_refusal_names_busy_converter_not_bad_file():
+    from app.monthly_report_render_jobs import RenderBusy
+    from app.monthly_report_starting_errors import starting_docx_failure_notice
+    for error in (RenderBusy('Another report is rendering.'), MemoryError()):
+        text = starting_docx_failure_notice(error)
+        assert 'converter is busy' in text
+        assert 'valid DOCX' not in text
+        assert 'not changed' in text
