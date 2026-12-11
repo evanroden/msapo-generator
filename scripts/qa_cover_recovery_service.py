@@ -65,7 +65,10 @@ def assert_visible_last_good(raster):
 
 def docker_json(container, code):
     result = subprocess.run(['docker', 'exec', container, 'python', '-c', code],
-                            capture_output=True, text=True, timeout=20, check=True)
+                            capture_output=True, text=True, timeout=20)
+    if result.returncode:
+        print('container command failed, stderr follows:', result.stderr[-4000:], flush=True)
+    result.check_returncode()
     return json.loads(result.stdout)
 
 

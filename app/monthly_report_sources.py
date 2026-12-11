@@ -67,7 +67,8 @@ MAX_WORKBOOK_BYTES = 80 * 1024 * 1024
 MAX_WORKBOOK_PART_BYTES = 32 * 1024 * 1024
 MAX_WORKSHEETS = 30
 SUPPORTED = ocr.SUPPORTED_IMAGE_SUFFIXES | {".pdf", ".docx", ".xlsx", ".csv", ".eml", ".msg", ".txt"}
-PAGE_DESTINATIONS = ("vendor_reports", "water_reports", "mbcx_report", "utility_analysis", "improvements")
+PAGE_DESTINATIONS = ("vendor_reports", "water_reports", "mbcx_report", "utility_analysis", "improvements",
+                     "accounts_receivable_pdf")
 
 
 @dataclass(frozen=True)

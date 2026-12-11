@@ -848,7 +848,8 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
               "water_reports": "Water treatment — chemical/service pages",
               "mbcx_report": "MBCx — commissioning report pages",
               "utility_analysis": "Monthly scorecards — utility results and charts",
-              "improvements": "Monthly activity — vendor service reports and photos"}
+              "improvements": "Monthly activity — vendor service reports and photos",
+              "accounts_receivable_pdf": "Accounts Receivable — statement pages"}
     manual_key = key + "_manual_page_routes"
     manual = dict(st.session_state.get(manual_key, {}))
     route_controls = []
@@ -1152,11 +1153,16 @@ def _included_page_controls(source, page, prefix, field, blocks, preview_ok, con
         st.caption("Included in this report. Changes here do not alter the original file.")
     kind, reason = page_status(source.page_texts[page - 1], unreadable=page in source.needs_vision)
     from app.monthly_report_content_policy import page_include_overridden
+    from app.monthly_report_financial_policy import is_ar_upload_destination
     # A page included through a deliberate override (#1245) stays
     # manageable; without one, detected kinds remain blocked here too.
-    blocked = ((kind in ("pricing", "legal", "blank", "signature")
+    # Reviewed AR statement pages print with amounts (#458, 9 December 2026),
+    # so pricing detection does not block that one destination.
+    blocked_kinds = (("legal", "blank", "signature") if is_ar_upload_destination(destination)
+                     else ("pricing", "legal", "blank", "signature"))
+    blocked = ((kind in blocked_kinds
                 and not page_include_overridden(source, page))
-               or contains_price(caption) or site_conflict)
+               or (contains_price(caption) and not is_ar_upload_destination(destination)) or site_conflict)
     if blocked:
         st.warning("This page names a site outside this report's selected sites. Leave it out."
                    if site_conflict else
@@ -1195,7 +1201,8 @@ def _move_page_controls(source, page, prefix, field, block, destination, scope, 
                    "water_reports": "Water treatment — chemical/service pages",
                    "mbcx_report": "MBCx — commissioning report pages",
                    "utility_analysis": "Monthly scorecards — utility results and charts",
-                   "improvements": "Monthly activity — vendor service reports and photos"}
+                   "improvements": "Monthly activity — vendor service reports and photos",
+                   "accounts_receivable_pdf": "Accounts Receivable — statement pages"}
     move_options = tuple(name for name in sources.PAGE_DESTINATIONS if name != destination)
     p = prefix + "_" + source.id
     move_key = field(p + f"_move_to_{page}_" + context, move_options[0])
@@ -1363,9 +1370,12 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
                 kind, _ = page_status(source.page_texts[page - 1], unreadable=page in source.needs_vision)
                 from app.monthly_report_content_policy import page_include_overridden
                 from app.monthly_report_source_scope import page_site_conflicts
-                blocked = ((kind in ("pricing", "legal", "blank", "signature")
+                from app.monthly_report_financial_policy import is_ar_upload_destination
+                ar_upload = is_ar_upload_destination(destination)
+                blocked = ((kind in (("legal", "blank", "signature") if ar_upload
+                                     else ("pricing", "legal", "blank", "signature"))
                             and not page_include_overridden(source, page))
-                           or contains_price(caption)
+                           or (contains_price(caption) and not ar_upload)
                            or page_site_conflicts(source.page_texts[page - 1], profile))
                 stamp = _signature((scope, block.fingerprint, source.fingerprint, page))[:16]
                 _move_page_controls(source, page, prefix, field, block, destination, scope,
@@ -1385,17 +1395,21 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         kind, reason = page_status(source.page_texts[page - 1], unreadable=page in source.needs_vision)
         from app.monthly_report_content_policy import OVERRIDABLE_PAGE_KINDS, page_include_overridden
         from app.monthly_report_source_scope import page_site_conflicts
+        from app.monthly_report_financial_policy import is_ar_upload_destination
+        # Reviewed AR statement pages print as uploaded, amounts included
+        # (#458, 9 December 2026): pricing detection never blocks this field.
+        ar_upload = is_ar_upload_destination(destination)
         site_conflict = page_site_conflicts(source.page_texts[page - 1], profile)
         overridden = page_include_overridden(source, page)
         overridable = kind in OVERRIDABLE_PAGE_KINDS and not contains_price(caption) and not site_conflict
         override_key = p + f"_include_override_{page}"
         override_ticked = bool(st.session_state.get(override_key)) if overridable else False
-        blocked = ((kind in ("pricing", "legal", "blank", "signature") and not overridden
-                    and not override_ticked)
-                   or contains_price(caption) or site_conflict)
+        blocked_kinds = ("legal", "blank", "signature") if ar_upload else ("pricing", "legal", "blank", "signature")
+        blocked = ((kind in blocked_kinds and not overridden and not override_ticked)
+                   or (contains_price(caption) and not ar_upload) or site_conflict)
         if site_conflict:
             reason = "This page names a site outside this report's selected sites. Leave it out."
-        elif contains_price(caption):
+        elif contains_price(caption) and not ar_upload:
             reason = "Remove pricing from the caption before including this page."
         (st.warning if blocked else st.caption)(reason)
         if overridable and not overridden:
@@ -1403,7 +1417,10 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
                         key=override_key)
         elif overridden:
             st.caption("Included by your deliberate override of the page detection. Exclude the page to undo it.")
-        st.caption("Include confirms that you checked this page and caption: relevant work and no prices. Legal-only, blank or signature-only pages are included only with the deliberate override above.")
+        if ar_upload:
+            st.caption("Include confirms that you checked this page and caption. The statement prints as uploaded, amounts included.")
+        else:
+            st.caption("Include confirms that you checked this page and caption: relevant work and no prices. Legal-only, blank or signature-only pages are included only with the deliberate override above.")
         if section_omitted:
             st.caption("This section is left out. Restore its retained content before adding pages.")
         if len(image_pages) > 1:

@@ -569,7 +569,10 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
     follow_ups = seed_followups(draft)
     if fresh_proposals:
         follow_ups = tuple(item for item in follow_ups if item.category != "proposal" or not item.included)
-    carried_keys = {"equipment_issues", "proposals"}
+    # Reviewed Accounts Receivable statement pages carry across months until
+    # the operator clears them (owner decision, #458): the statement on file
+    # stays attached to the new month's report.
+    carried_keys = {"equipment_issues", "proposals", "accounts_receivable_pdf"}
     from app.monthly_report_training import new_month_training
     from app.monthly_report_subcontractor_standing import rollover_subcontractor_block
     from app.monthly_report_capacity import rollover_capacity_block
