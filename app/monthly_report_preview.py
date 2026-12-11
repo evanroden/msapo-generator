@@ -272,9 +272,9 @@ def section_preview_fingerprint(draft, section_key):
     # Ordered (id, filename, SHA-256) tuples: an immutable part of the key, so a
     # same-name replacement upload never hits a stale memoized fingerprint.
     source_revisions = source_revision_identity(scope) if scope.sources else ()
-    # Only improvements' document/photo classification reads ReportSources.
+    # Document/photo classification reads source records only for these blocks.
     # Other sections must not hash or retain unrelated source-page contents.
-    page_sources = scope.sources if any(block.key == "improvements" for block in scope.blocks) else ()
+    page_sources = scope.sources if any(block.key in ("improvements", "accounts_receivable_pdf") for block in scope.blocks) else ()
     key = (
         draft.profile, draft.period.key, section_key, section, scope.blocks,
         page_sources, scope.follow_ups, draft.address_line if section else "",
@@ -392,7 +392,9 @@ def _section_preview_docx(draft, section_key, asset_loader=None, *, source_view=
         raise ValueError(" ".join(blockers))
 
     from app.monthly_report_designs import source_for, is_master
-    source = source_for(draft.profile)
+    from app.monthly_report_master_successor import project_for_render
+    scope = project_for_render(scope, section_key)
+    source = source_for(scope.profile)
     if source is not None:
         from app.monthly_report_native_layout import build_native_docx
         from app import monthly_report_section_assembly_cache as assembly_cache
