@@ -18,6 +18,11 @@ _CLEANUP_SECONDS = 5
 # shutdown is momentary, so wait this long for its process group to exit
 # before failing the next conversion outright. Still fail closed after it.
 _IDLE_GRACE_SECONDS = 10
+# A conversion runs at most ~120s plus a 5s cleanup, so a marker whose group
+# is still alive after this bound is a stuck converter (e.g. wedged in
+# uninterruptible I/O), not a stopping one. Reap it instead of refusing
+# every later conversion forever.
+_STUCK_REAP_SECONDS = 600
 _OFFICE_MARKER_LOCAL = threading.local()
 
 
@@ -84,7 +89,8 @@ def _require_marker_idle(marker: Path, *, grace_seconds: float = 0) -> None:
                         break
                     time.sleep(0.05)
             if _group_running(pid):
-                raise OfficeCleanupPending('The previous PDF conversion is still stopping. Your saved work is unchanged; try again shortly.')
+                if not _reap_stuck_group(pid, value, marker):
+                    raise OfficeCleanupPending('The previous PDF conversion is still stopping. Your saved work is unchanged; try again shortly.')
         marker.unlink()
     except FileNotFoundError:
         pass
@@ -92,10 +98,60 @@ def _require_marker_idle(marker: Path, *, grace_seconds: float = 0) -> None:
         raise OfficeCleanupPending('PDF conversion cleanup could not be checked. Your saved work is unchanged.') from exc
 
 
+def _marker_age_seconds(value, marker: Path) -> float:
+    started = value.get('started')
+    if type(started) in (int, float) and started > 0:
+        return max(0.0, time.time() - float(started))
+    try:
+        return max(0.0, time.time() - marker.stat().st_mtime)
+    except OSError:
+        return 0.0
+
+
+def _group_states(group: int) -> set:
+    states = set()
+    if sys.platform != 'linux':
+        return states
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            fields = (entry / 'stat').read_text().rsplit(')', 1)[1].split()
+            if int(fields[2]) == group:
+                states.add(fields[0])
+        except (FileNotFoundError, ProcessLookupError, PermissionError, ValueError, IndexError):
+            continue
+    return states
+
+
+def _reap_stuck_group(pid: int, value, marker: Path) -> bool:
+    """Terminate a converter group stuck far beyond any legitimate runtime.
+
+    Returns True when no member can still execute (gone, or only in
+    uninterruptible/zombie states that consume no CPU and run no code), so
+    admission may proceed. A young marker is never reaped: a genuinely
+    stopping conversion keeps failing closed.
+    """
+    if os.name != 'posix' or _marker_age_seconds(value, marker) < _STUCK_REAP_SECONDS:
+        return False
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    deadline = time.monotonic() + _CLEANUP_SECONDS
+    while True:
+        states = _group_states(pid)
+        if not states or states <= {'D', 'Z', 'X'}:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
 def _record(pid: int) -> None:
     marker = _marker()
     temporary = marker.with_suffix('.tmp')
-    temporary.write_text(json.dumps({'pid': pid, 'boot': _boot_id()}))
+    temporary.write_text(json.dumps({'pid': pid, 'boot': _boot_id(), 'started': time.time()}))
     temporary.replace(marker)
 
 
