@@ -306,3 +306,52 @@ out = Path(sys.argv[sys.argv.index('--outdir')+1])
     assert second.read_bytes() == b'%PDF-1.7 two'
     assert legacy.read_bytes() == b'%PDF-1.7 old owner'
     assert not list(output.glob('.office-*'))
+
+
+def test_stuck_converter_marker_is_reaped_after_hard_bound(monkeypatch, tmp_path):
+    """A converter wedged far beyond any legitimate runtime must not refuse
+    every later conversion forever: admission reaps its group and proceeds."""
+    from app import office_process
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path / 'runtime'))
+    import json, time as _time
+    stuck = subprocess.Popen(
+        [sys.executable, '-c', 'import time; time.sleep(60)'],
+        start_new_session=True)
+    try:
+        marker = office_process._marker()
+        marker.write_text(json.dumps({
+            'pid': stuck.pid,
+            'boot': office_process._boot_id(),
+            'started': _time.time() - office_process._STUCK_REAP_SECONDS - 60,
+        }))
+        office_process.require_idle(wait_seconds=0)
+        assert not marker.exists()
+        assert not _running(stuck.pid)
+    finally:
+        if stuck.poll() is None:
+            stuck.kill()
+        stuck.wait(timeout=10)
+
+
+def test_young_converter_marker_still_blocks(monkeypatch, tmp_path):
+    """A recently started conversion is never reaped: admission fails closed."""
+    from app import office_process
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path / 'runtime'))
+    import json, time as _time
+    young = subprocess.Popen(
+        [sys.executable, '-c', 'import time; time.sleep(60)'],
+        start_new_session=True)
+    try:
+        marker = office_process._marker()
+        marker.write_text(json.dumps({
+            'pid': young.pid,
+            'boot': office_process._boot_id(),
+            'started': _time.time(),
+        }))
+        with pytest.raises(office_process.OfficeCleanupPending, match='still stopping'):
+            office_process.require_idle(wait_seconds=0)
+        assert marker.exists()
+        assert _running(young.pid)
+    finally:
+        young.kill()
+        young.wait(timeout=10)
