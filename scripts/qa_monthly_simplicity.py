@@ -57,7 +57,9 @@ def expect(locator):
 
 def select(page, name, value):
     from scripts.qa_water_fresh_page_journey import select as native_select
-    return native_select(page, name, value)
+    # Type to filter and commit with Enter, as fresh-water does since #1495.
+    # Clicking a virtualized option row races its screen position under load.
+    return native_select(page, name, value, filter_option=True)
 
 
 def require_native_errors_clean(value):
@@ -281,7 +283,7 @@ def exercise(engine, name, record):
         expect(page.locator(PANEL)).to_be_visible(timeout=45000)
         settled(page)
         initial = receipt(page)
-        assert initial["period"] == "2026-09" and initial["sources"] == [] and initial["events"] == []
+        assert initial["period"] == "2026-09" and initial["sources"] == [] and initial["events"] == [], initial
         capture("first-intake-open")
         page.get_by_role("button", name="Done with source files", exact=True).click()
         expect(page.locator(PANEL)).not_to_be_visible()
