@@ -12,13 +12,16 @@ from __future__ import annotations
 from dataclasses import replace
 from hashlib import sha256
 
-from app.monthly_report_content_policy import contains_price, contains_private_contact
-from app.monthly_report_model import ReportDraft, ReportPeriod, ReportSource, ResolvedBlock
+from app.monthly_report_content_policy import contains_price, contains_private_contact, page_fingerprint
+from app.monthly_report_model import ReportDraft, ReportPeriod, ReportProfile, ReportSource, ResolvedBlock
+from app.monthly_report_source_details import date_in_period, explicit_service_date, facility_choice
+from app.monthly_report_source_scope import page_site_conflicts, reviewed_scope, visual_source_scope_valid
 
 WATER_UPDATE_KEY = "water_monthly_update"
 # Receipt reference on a block this module filled. The trailing digest binds
 # the exact filled text so a later edit is detectable and left untouched.
 _MARKER = "water-auto:v1:"
+_AUTO_PAGE = "water-auto-page:v1:"
 _MAX_COMPOSED = 6000
 
 
@@ -37,67 +40,102 @@ def _safe_lines(text: str) -> list[str]:
 
 
 def _in_period(source: ReportSource, period: ReportPeriod) -> bool:
-    """The document's own evidence month is the report month. Undated or
-    conflicting documents are never treated as this month's results."""
-    if source.service_month:
-        return source.service_month == period.key
-    if source.service_date:
-        try:
-            year, month = (int(part) for part in source.service_date.split("-")[:2])
-        except ValueError:
-            return False
-        return (year, month) == (period.year, period.month)
-    return False
+    # If both stamps exist they must agree; neither overrides the other.
+    return date_in_period(source, period) is True and (
+        not source.service_month or source.service_month == period.key
+    )
 
 
-def compose_water_update(sources: tuple[ReportSource, ...], period: ReportPeriod) -> str:
-    """This month's water-treatment results, one labeled group per report."""
-    groups = []
+def _words(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def _evidence(sources: tuple[ReportSource, ...], period: ReportPeriod, profile: ReportProfile):
+    from app.monthly_report_sources import source_reference
+
+    groups, references = [], []
     for source in sources:
-        if source.classification != "Water treatment" or not _in_period(source, period):
+        if (source.classification != "Water treatment" or not _in_period(source, period)
+                or not visual_source_scope_valid(source, profile)):
             continue
-        lines = _safe_lines(source.findings)
-        lines += ["Out of range: " + line for line in _safe_lines(source.out_of_limit)]
-        lines += ["Follow-up: " + line for line in _safe_lines(source.follow_ups)]
-        lines += _safe_lines(source.actions)
+        review = reviewed_scope(source, profile)
+        keys = set(review["facilities"]) if review else {facility_choice(source, profile)}
+        facilities = tuple(site for site in profile.facilities if site.key in keys)
+        if not facilities:
+            continue
+        page_profile = replace(profile, facilities=facilities)
+        pages = {}
+        excluded = dict(source.client_page_exclusions)
+        for number in sorted(set(source.selected_pages)):
+            if not 1 <= number <= len(source.page_texts) or number in source.needs_vision:
+                continue
+            page = source.page_texts[number - 1]
+            if (number in excluded and excluded[number] == page_fingerprint(source, number)
+                    or page_site_conflicts(page, page_profile)):
+                continue
+            labeled, when = explicit_service_date(page)
+            if labeled and (when is None or not period.start <= when <= period.end):
+                continue
+            anchors = {_words(line) for line in page.splitlines() if line.strip()}
+            fields = ("findings:", "out of range:", "out of limit:", "follow-up:", "action:", "actions:")
+            pages[number] = anchors | {line[len(label):].strip() for line in anchors
+                                       for label in fields if line.startswith(label)}
+        lines, cited = [], set()
+        for field, prefix in ((source.findings, ""), (source.out_of_limit, "Out of range: "),
+                              (source.follow_ups, "Follow-up: "), (source.actions, "")):
+            for line in _safe_lines(field):
+                # The fields summarize a whole file; they don't establish what
+                # page it came from. Require an actual retained source anchor.
+                number = next((n for n, page in pages.items() if _words(line) in page), None)
+                if number is not None:
+                    lines.append("- " + prefix + line)
+                    cited.add(number)
         if not lines:
             continue
-        label = source.vendor or source.filename
-        when = source.service_date or period.label
-        groups.append("\n".join((f"{label}, {when}:", *("- " + line for line in lines))))
-    return "\n\n".join(groups)[:_MAX_COMPOSED]
+        label = next((line for candidate in (source.vendor, source.filename)
+                      for line in _safe_lines(candidate)), "Water treatment report")
+        group = "\n".join((f"{label}, {source.service_date or period.label}:", *lines))
+        if sum(len(g) + 2 for g in groups) + len(group) > _MAX_COMPOSED:
+            break  # don't publish a truncated finding or a detached citation
+        groups.append(group)
+        references.extend(source_reference(source, number) for number in sorted(cited))
+    return "\n\n".join(groups), tuple(dict.fromkeys(references))
+
+
+def compose_water_update(sources: tuple[ReportSource, ...], period: ReportPeriod,
+                         profile: ReportProfile) -> str:
+    """Current, site-scoped Water wording from retained source pages."""
+    return _evidence(sources, period, profile)[0]
 
 
 def auto_water_update(draft: ReportDraft) -> ReportDraft:
-    """Fill the monthly Water update from this month's water-treatment report.
-
-    Operator wording is never replaced: a block without this module's receipt,
-    a receipt whose digest no longer matches the text (an edit), and a blank
-    block that keeps the receipt (a deliberate clear) all pass through
-    unchanged. A receipt matching the text exactly marks untouched filled
-    wording, which follows the current evidence when reports change.
-    """
+    """Refresh only our own untouched wording; preserve intentional changes."""
+    if "water" in draft.omitted_sections:
+        return draft
     block = next((b for b in draft.blocks if b.key == WATER_UPDATE_KEY), None)
-    text = compose_water_update(draft.sources, draft.period)
+    if block is not None:
+        marker = next((r for r in block.references if r.startswith(_MARKER)), "")
+        current = block.text
+        if ((block.source == "Omit" and (marker or current.strip()))
+                or block.ai_written or block.ai_paragraphs
+                or marker and marker != _MARKER + _digest(current)
+                or (current.strip() and not marker)):
+            return draft
+    text, references = _evidence(draft.sources, draft.period, draft.profile)
     if block is None:
         if not text:
             return draft
         block = ResolvedBlock(WATER_UPDATE_KEY, "This month")
-    marker = next((r for r in block.references if r.startswith(_MARKER)), "")
-    current = block.text.strip()
-    if current:
-        if not marker or marker != _MARKER + _digest(current) or not text or text == current:
-            return draft
-        updated = replace(block, source="This month", text=text,
-                          references=(*tuple(r for r in block.references if not r.startswith(_MARKER)),
-                                      _MARKER + _digest(text)),
-                          reviewed_fingerprint="", client_reviewed_fingerprint="")
-    else:
-        if marker or not text:
-            return draft
-        updated = replace(block, source="This month", text=text,
-                          references=(_MARKER + _digest(text),),
-                          reviewed_fingerprint="", client_reviewed_fingerprint="")
+    old_generated = {r[len(_AUTO_PAGE):] for r in block.references if r.startswith(_AUTO_PAGE)}
+    preserved = tuple(r for r in block.references if r not in old_generated
+                      and not r.startswith((_MARKER, _AUTO_PAGE)))
+    generated = ((_MARKER + _digest(text), *references,
+                  *(_AUTO_PAGE + r for r in references)) if text else ())
+    desired = tuple(dict.fromkeys((*preserved, *generated)))
+    if block.text == text and block.references == desired:
+        return draft
+    updated = replace(block, source="This month", text=text, references=desired,
+                      reviewed_fingerprint="", client_reviewed_fingerprint="")
     return replace(draft, blocks=tuple(updated if b.key == WATER_UPDATE_KEY else b for b in draft.blocks)
                    if any(b.key == WATER_UPDATE_KEY for b in draft.blocks)
                    else (*draft.blocks, updated))
