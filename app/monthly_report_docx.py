@@ -664,6 +664,8 @@ def _builtin_semantic_sections(draft):
 
 def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
     from app.monthly_report_designs import source_for, is_master
+    from app.monthly_report_master_successor import project_for_render
+    draft = project_for_render(draft)
     source = source_for(draft.profile)
     if source is not None:
         from app.monthly_report_native_layout import build_native_docx
