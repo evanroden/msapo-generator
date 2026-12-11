@@ -198,8 +198,8 @@ def _restore_pending(token):
         copy = pending.adopt_copy(token, record)
         if copy is None or _file_digest(copy) != record["digest"]:
             raise OSError("staged original unavailable")
-        from app.monthly_report_import import inspect_docx
-        inspection = inspect_docx(copy)
+        from app.monthly_report_import import inspect_docx_recovering
+        inspection = inspect_docx_recovering(copy)
     except ValueError as exc:
         # The staged original is intact but the report itself is rejected
         # (for example it expands past the size limit): the named rejection
@@ -350,8 +350,8 @@ def render_first_upload(field, contracts, browser_token=""):
                             st.session_state[ENTRY_FILENAME] = filename
                             st.rerun()
                         published = path
-                        from app.monthly_report_import import inspect_docx
-                        staged = (handle, path, inspect_docx(path))
+                        from app.monthly_report_import import inspect_docx_recovering
+                        staged = (handle, path, inspect_docx_recovering(path))
                     else:
                         staged = _stage(upload)
             except (ValueError, OSError) as exc:
