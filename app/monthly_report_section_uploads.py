@@ -191,7 +191,7 @@ def automatic_water_upload(profile, period, content, blocks):
     return AutomaticWaterUpload(replace(content, source=updated), tuple(permitted), tuple(exceptions))
 
 
-from app.monthly_report_size_limits import MAX_PREPARED_IMAGES_BYTES, MAX_PREPARED_IMAGES_MB
+from app.monthly_report_size_limits import MAX_PREPARED_IMAGES_BYTES
 MAX_PREPARED_IMAGE_BYTES = MAX_PREPARED_IMAGES_BYTES
 
 
@@ -311,8 +311,15 @@ def prepare_section_pages(profile, contents, destination, blocks, assets=None, *
                          if any(identity == c.source.id for identity, _ in pending))
     # A default Add is append-only, just like an explicit page selection.
     # Do not re-rasterize or recheck pages already included in this report.
+    from app import monthly_report_library as library
+    assets = {} if assets is None else assets
+    used_bytes = sum(len(assets[ref] if ref in assets else library.read_asset(
+        profile.contract, profile.key, ref))
+        for key, block in blocks.items() if key in sources.PAGE_DESTINATIONS
+        for ref in block.asset_hashes)
     prepared = sources.prepare_pages(
-        profile, contents, destinations, only_pages=frozenset(pending))
+        profile, contents, destinations, only_pages=frozenset(pending),
+        remaining_image_bytes=max(0, MAX_PREPARED_IMAGES_BYTES - used_bytes))
     result = {}
     for block in prepared:
         indexes = tuple(n for n, reference in enumerate(block.references) if page_identity(reference) in pending)
@@ -333,14 +340,4 @@ def prepare_section_pages(profile, contents, destination, blocks, assets=None, *
         filtered = refresh_asset_source_context(filtered, tuple(c.source for c in contents))
         filtered = approve_all_assets(filtered)
         result[block.key] = filtered
-    from app import monthly_report_library as library
-    assets = assets or {}
-    total_bytes = 0
-    for block in (*blocks.values(), *result.values()):
-        if block.key in sources.PAGE_DESTINATIONS:
-            for reference in block.asset_hashes:
-                data = assets[reference] if reference in assets else library.read_asset(profile.contract, profile.key, reference)
-                total_bytes += len(data)
-                if total_bytes > MAX_PREPARED_IMAGES_BYTES:
-                    raise ValueError(f"Prepared images exceed {MAX_PREPARED_IMAGES_MB} MB for this report. Remove pages before adding more.")
     return result
