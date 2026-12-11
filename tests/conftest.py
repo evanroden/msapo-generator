@@ -23,6 +23,7 @@ _REAL_MAIN_MODULE = sys.modules.get("__main__")
 # Existing suites drive the single-scroll Monthly editor; paged-editor tests
 # opt in explicitly (tests/test_monthly_paged_editor.py).
 os.environ.setdefault("EPC_MONTHLY_PAGED_EDITOR", "0")
+os.environ.setdefault("EPC_FORM_PAGES", "0")
 
 
 @pytest.fixture(autouse=True, scope="session")

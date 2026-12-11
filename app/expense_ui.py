@@ -255,9 +255,13 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
     report_memory_context = str(
         st.session_state.setdefault("expense_report_memory_context", uuid.uuid4().hex)
     )
-    with workspace('expense', report_memory_context):
+    from app import form_pages
+    pages = form_pages.Pages("expense")
+    with workspace('expense', report_memory_context), pages.stack:
         st.title("Expense reimbursement")
         st.caption("Add receipts or mileage, review the details, then create the Excel form, PDF and approval email draft.")
+        pages.navigation("top")
+        pages.open("receipts")
 
         st.markdown(
             """
@@ -393,6 +397,7 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
                 "Add business mileage below or upload receipts now; mileage-only reimbursement does not require a receipt."
             )
 
+        pages.open("details")
         st.markdown(
             """
             <div class="step-header">
@@ -785,6 +790,7 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
             division=division,
         )
 
+        pages.open("review")
         st.markdown(
             """
             <div class="step-header">
@@ -850,6 +856,7 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
                 + "."
             )
 
+        pages.open("generate")
         st.markdown(
             """
             <div class="step-header">
@@ -1053,6 +1060,8 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
                                          filename=package.basename + '.pdf')
                     else:
                         st.caption('The PDF is unavailable. The editable workbook remains available.')
+        pages.close()
+        pages.navigation("bottom")
 
 
 def _unread_receipts(receipts):
