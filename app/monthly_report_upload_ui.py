@@ -2236,10 +2236,18 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
                     source = replace(source, client_page_reviews=tuple(
                         (n, page_fingerprint(source, n)) for n in numbers))
                     selected.append(replace(content, source=source))
+                from app.monthly_report_section_uploads import report_page_bytes, report_page_count
+                from app.monthly_report_size_limits import MAX_PREPARED_IMAGES_BYTES
+                adding = sum(len(content.source.selected_pages) for content in selected)
+                if report_page_count(blocks) + adding > sources.MAX_EMBED_PAGES:
+                    raise ValueError("Embedding limit is 150 selected image/PDF pages per report. "
+                                     "Remove pages before adding more.")
+                held_bytes = report_page_bytes(profile, blocks, assets)
                 prepared = sources.prepare_pages(
                     profile, tuple(selected),
                     tuple((content.source.id, "improvements") for content in selected
-                          if content.source.selected_pages))
+                          if content.source.selected_pages),
+                    remaining_image_bytes=max(0, MAX_PREPARED_IMAGES_BYTES - held_bytes))
                 changed = {content.source.id: content for content in selected}
                 contents = tuple(changed.get(content.source.id, content) for content in contents)
                 st.session_state[evidence_key] = contents
