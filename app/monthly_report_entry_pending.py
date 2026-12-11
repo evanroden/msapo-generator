@@ -208,9 +208,17 @@ def adopt_copy(token: str, record: dict) -> Path | None:
     copy = stage / _SOURCE_FILE
     try:
         shutil.copyfile(source, copy)
-    except OSError:
-        shutil.rmtree(stage, ignore_errors=True)
-        raise
+    except OSError as exc:
+        import errno as _errno
+        if exc.errno != _errno.ENOSPC:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
+        reclaim_disk_space()
+        try:
+            shutil.copyfile(source, copy)
+        except OSError:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
     with _record_lock(directory):
         if read_pending(token) == record:
             _write_record(directory, dict(record, source=copy.relative_to(directory).as_posix()))
@@ -227,6 +235,76 @@ def adopt_copy(token: str, record: dict) -> Path | None:
             if stale and candidate.name not in keep:
                 shutil.rmtree(candidate, ignore_errors=True)
     return copy
+
+
+def reclaim_unreferenced_stages() -> int:
+    """Free disk by removing stages no pending record references.
+
+    The hosted disk filled during heavy QA use: unreferenced stages were
+    swept only after a week and only while staging a replacement, so
+    repeated large uploads accumulated until staging and page comparison
+    failed with ENOSPC. A stage a record still references is always kept;
+    when a record cannot be read, only stages older than the usual stale
+    window are removed. Returns the number of stage directories removed.
+    """
+    removed = 0
+    try:
+        imports = library._root() / "imports"
+        directories = [p for p in imports.glob("entry-pending-*") if p.is_dir()]
+    except OSError:
+        return 0
+    # Session-owned review scratch leaks when a process dies mid-review.
+    try:
+        hour_ago = time.time() - 3600
+        for scratch in imports.glob("review-*"):
+            try:
+                if scratch.is_dir() and scratch.stat().st_mtime < hour_ago:
+                    shutil.rmtree(scratch, ignore_errors=True)
+                    removed += 1
+            except OSError:
+                continue
+    except OSError:
+        pass
+    cutoff = time.time() - _STALE_STAGE_SECONDS
+    for directory in directories:
+        keep: set[str] | None = set()
+        try:
+            raw = (directory / _PENDING_FILE).read_text()
+            record = json.loads(raw)
+            source = record.get("source") if isinstance(record, dict) else None
+            if isinstance(source, str) and _STAGED_SOURCE.fullmatch(source):
+                keep.add(Path(source).parent.name)
+        except FileNotFoundError:
+            keep = set()
+        except (OSError, ValueError):
+            keep = None  # unreadable record: fall back to the stale window
+        try:
+            candidates = list(directory.glob("stage-*"))
+        except OSError:
+            continue
+        for candidate in candidates:
+            if keep is not None and candidate.name in keep:
+                continue
+            if keep is None:
+                try:
+                    if not candidate.is_dir() or candidate.stat().st_mtime >= cutoff:
+                        continue
+                except OSError:
+                    continue
+            shutil.rmtree(candidate, ignore_errors=True)
+            removed += 1
+    return removed
+
+
+def reclaim_disk_space() -> None:
+    """Best-effort disk reclaim for ENOSPC recovery paths."""
+    reclaim_unreferenced_stages()
+    try:
+        from app.office_conversion_admission import prune_orphaned_profiles
+        from app.monthly_report_library import _root
+        prune_orphaned_profiles(_root() / "render-jobs", old_seconds=0)
+    except Exception:
+        pass
 
 
 def pending_exists(token: str) -> bool:

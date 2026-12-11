@@ -67,22 +67,36 @@ def _stage(upload, *, on_progress=None, directory=None, inspect=True):
         handle = _DirectoryHandle(stage_dir)
     path = stage_dir / "source.docx"
     try:
-        upload.seek(0)
-        size = 0
-        with path.open("wb") as output:
-            while chunk := upload.read(1024 * 1024):
-                size += len(chunk)
-                if size > MAX_DOCX_BYTES:
-                    raise ValueError(docx_size_error(MAX_DOCX_BYTES))
-                output.write(chunk)
-                if on_progress is not None:
-                    on_progress(size)
+        try:
+            _write_upload(upload, path, on_progress)
+        except OSError as exc:
+            import errno as _errno
+            if exc.errno != _errno.ENOSPC:
+                raise
+            # The hosted disk filled with unreferenced stages/scratch
+            # (served 2026-12-11): reclaim once and retry the write.
+            from app.monthly_report_entry_pending import reclaim_disk_space
+            reclaim_disk_space()
+            _write_upload(upload, path, on_progress)
         return handle, path, inspect_docx(path) if inspect else None
     except Exception:
         handle.cleanup()
         raise
     finally:
         upload.seek(0)
+
+
+def _write_upload(upload, path, on_progress) -> None:
+    upload.seek(0)
+    size = 0
+    with path.open("wb") as output:
+        while chunk := upload.read(1024 * 1024):
+            size += len(chunk)
+            if size > MAX_DOCX_BYTES:
+                raise ValueError(docx_size_error(MAX_DOCX_BYTES))
+            output.write(chunk)
+            if on_progress is not None:
+                on_progress(size)
 
 
 def render_import(state: library.LibraryState, field, browser_timezone: str = "") -> None:

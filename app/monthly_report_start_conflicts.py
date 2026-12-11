@@ -228,6 +228,34 @@ def cover_photo_left_behind(existing: ReportDraft | None, incoming: ReportDraft,
     return ""
 
 
+ORG_CHART_LEFT_BEHIND_NOTICE = (
+    "This upload's org chart differs from the chart saved in this report, so "
+    "the saved chart stays. Replace it in the Organizational Chart section "
+    "after import if the incoming chart is the current one."
+)
+
+
+def org_chart_left_behind(existing: ReportDraft | None, incoming: ReportDraft,
+                          previous: ReportDraft | None, *, verified: bool) -> str:
+    """Keep-saved default for a differing incoming org chart.
+
+    The merge keeps the saved chart and leaves the incoming one behind, so
+    the import proceeds; returns the notice to show when that applies.
+    """
+    if existing is None:
+        return ""
+    present = next((b for b in existing.blocks if b.key == "org_chart"), None)
+    incoming_org = next((b for b in incoming.blocks if b.key == "org_chart"), None)
+    if (present is not None and incoming_org is not None
+            and present.source != "Omit" and incoming_org.source != "Omit"
+            and ((present.org_nodes and incoming_org.asset_hashes)
+                 or (incoming_org.org_nodes and present.asset_hashes)
+                 or (present.org_nodes and incoming_org.org_nodes
+                     and present.org_nodes != incoming_org.org_nodes))):
+        return ORG_CHART_LEFT_BEHIND_NOTICE
+    return ""
+
+
 @contextmanager
 def snapshot_guard(profile, period, expected_revision, expected_fingerprint):
     """Hold the existing snapshot writer lock through the final import commit.
