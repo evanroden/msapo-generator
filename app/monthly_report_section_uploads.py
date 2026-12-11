@@ -266,6 +266,28 @@ def preflight_whole_pdf(profile, content, destination, blocks, assets=None, *,
                    measured_all=measured == len(incoming))
 
 
+def _report_page_refs(blocks):
+    return tuple(ref for key, block in (blocks or {}).items()
+                 if key in sources.PAGE_DESTINATIONS for ref in block.asset_hashes)
+
+
+def report_page_count(blocks):
+    """Page images the report already holds, checked before any bytes are read."""
+    return len(_report_page_refs(blocks))
+
+
+def report_page_bytes(profile, blocks, assets=None):
+    """Prepared image bytes the report already holds (#1418).
+
+    Every path that appends page images checks against what remains, not a
+    fresh full allowance, so two additions cannot together pass the limit.
+    """
+    from app import monthly_report_library as library
+    assets = {} if assets is None else assets
+    return sum(len(assets[ref] if ref in assets else library.read_asset(
+        profile.contract, profile.key, ref)) for ref in _report_page_refs(blocks))
+
+
 def prepare_section_pages(profile, contents, destination, blocks, assets=None, *,
                           only_pages=None):
     """Validate selected source/page additions; never mutate the draft.
@@ -303,20 +325,13 @@ def prepare_section_pages(profile, contents, destination, blocks, assets=None, *
             raise ValueError(f"{content.source.filename} already has pages in another section. Use its existing section to update it; no duplicate pages were added.")
     if not pending:
         return {}
-    existing_count = sum(len(block.asset_hashes) for key, block in blocks.items()
-                         if key in sources.PAGE_DESTINATIONS)
-    if existing_count + len(pending) > sources.MAX_EMBED_PAGES:
+    if report_page_count(blocks) + len(pending) > sources.MAX_EMBED_PAGES:
         raise ValueError("Embedding limit is 150 selected image/PDF pages per report. Remove pages before adding more.")
+    used_bytes = report_page_bytes(profile, blocks, assets)
     destinations = tuple((c.source.id, destination) for c in contents
                          if any(identity == c.source.id for identity, _ in pending))
     # A default Add is append-only, just like an explicit page selection.
     # Do not re-rasterize or recheck pages already included in this report.
-    from app import monthly_report_library as library
-    assets = {} if assets is None else assets
-    used_bytes = sum(len(assets[ref] if ref in assets else library.read_asset(
-        profile.contract, profile.key, ref))
-        for key, block in blocks.items() if key in sources.PAGE_DESTINATIONS
-        for ref in block.asset_hashes)
     prepared = sources.prepare_pages(
         profile, contents, destinations, only_pages=frozenset(pending),
         remaining_image_bytes=max(0, MAX_PREPARED_IMAGES_BYTES - used_bytes))
