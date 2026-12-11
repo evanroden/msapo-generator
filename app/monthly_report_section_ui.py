@@ -1747,10 +1747,24 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             # previews/exports. Keep one normalized import only in this rerun,
             # never a second decoded copy or a cross-rerun/session asset cache.
             from app.monthly_report_render_jobs import work_slot
-            with work_slot(preview=True, review=comparison_retry) if recovery_preflight else nullcontext():
-                prepared_import = build_starting_import(
-                    path, inspection, tuple(plans[s.key] for s in sections),
-                    source_view=source_view, profile=candidate, period=period)
+            try:
+                with work_slot(preview=True, review=comparison_retry) if recovery_preflight else nullcontext():
+                    prepared_import = build_starting_import(
+                        path, inspection, tuple(plans[s.key] for s in sections),
+                        source_view=source_view, profile=candidate, period=period)
+            except OSError as exc:
+                import errno as _errno
+                if exc.errno != _errno.ENOSPC:
+                    raise
+                # Served 2026-12-11: a full hosted disk stalled this
+                # comparison indefinitely. Reclaim unreferenced stages and
+                # scratch once, then retry the build a single time.
+                from app.monthly_report_entry_pending import reclaim_disk_space
+                reclaim_disk_space()
+                with work_slot(preview=True, review=comparison_retry) if recovery_preflight else nullcontext():
+                    prepared_import = build_starting_import(
+                        path, inspection, tuple(plans[s.key] for s in sections),
+                        source_view=source_view, profile=candidate, period=period)
         else:
             # Continue may reuse immutable normalized bytes from this exact
             # render, but source identity and mutable saved state are checked
@@ -1943,11 +1957,18 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 explicit_choice=cover_explicit)
             if left_behind_notice:
                 st.info(left_behind_notice)
+            from app.monthly_report_start_conflicts import org_chart_left_behind
+            org_notice = org_chart_left_behind(
+                base, incoming_draft, previous, verified=verified)
+            if org_notice:
+                st.info(org_notice)
             for slot, refusal in single_image_merge_refusals(
                     base, incoming_draft, previous, verified=verified,
                     handled={conflict.slot for conflict in conflicts},
                     cover_choice_explicit=cover_explicit):
                 if slot == "cover_photo" and left_behind_notice:
+                    continue
+                if slot == "org_chart" and org_notice:
                     continue
                 todo.append(refusal)
         except (ValueError, OSError, RenderBusy) as exc:
@@ -1966,7 +1987,11 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 from app.monthly_report_busy_ui import auto_retry_when_free
                 auto_retry_when_free(prefix + "_comparison_retry", review_scope)
             else:
-                todo.append("Resolve the existing report conflict before continuing; your report and upload are unchanged.")
+                import errno as _errno
+                if isinstance(exc, OSError) and exc.errno == _errno.ENOSPC:
+                    todo.append("Report storage is full, so the page comparison could not finish. Your report and upload are unchanged; retry in a few minutes.")
+                else:
+                    todo.append("Resolve the existing report conflict before continuing; your report and upload are unchanged.")
         else:
             from app.monthly_report_busy_ui import clear_auto_retry
             clear_auto_retry(prefix + "_comparison_retry")

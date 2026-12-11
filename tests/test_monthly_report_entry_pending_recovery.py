@@ -782,3 +782,32 @@ def test_failed_rejection_publication_drops_superseded_stage(monkeypatch, tmp_pa
     # The original stage (another tab may own it) and the superseding
     # tab's stage remain; this attempt's adopted copy was dropped.
     assert stages == {directory.name, pending.Path(record["source"]).parent.name}
+
+
+def test_reclaim_removes_unreferenced_stages_and_keeps_referenced(tmp_path, monkeypatch):
+    from app import monthly_report_entry_pending as pending
+    from app import monthly_report_library as library
+    monkeypatch.setattr(library, "_root", lambda: tmp_path)
+    token_dir = tmp_path / "imports" / "entry-pending-abc"
+    kept = token_dir / ("stage-" + "a" * 32)
+    orphan = token_dir / ("stage-" + "b" * 32)
+    kept.mkdir(parents=True)
+    orphan.mkdir(parents=True)
+    (kept / "source.docx").write_bytes(b"kept")
+    (orphan / "source.docx").write_bytes(b"orphan")
+    (token_dir / "pending.json").write_text(
+        '{"source": "stage-' + "a" * 32 + '/source.docx"}')
+    assert pending.reclaim_unreferenced_stages() == 1
+    assert kept.exists() and not orphan.exists()
+
+
+def test_reclaim_keeps_young_stages_when_record_unreadable(tmp_path, monkeypatch):
+    from app import monthly_report_entry_pending as pending
+    from app import monthly_report_library as library
+    monkeypatch.setattr(library, "_root", lambda: tmp_path)
+    token_dir = tmp_path / "imports" / "entry-pending-def"
+    young = token_dir / ("stage-" + "c" * 32)
+    young.mkdir(parents=True)
+    (token_dir / "pending.json").write_text("not json")
+    assert pending.reclaim_unreferenced_stages() == 0
+    assert young.exists()

@@ -671,3 +671,20 @@ def test_other_slot_caption_cannot_mask_prose_change(slot, before, after):
     new = replace(new, blocks=(replace(block(new, slot), text=after), sibling))
     assert image_conflicts(old, new, None, **context()) == ()
     assert image_conflicts(new, old, None, **context()) == ()
+
+
+def test_differing_org_chart_is_left_behind_not_a_dead_end():
+    """Served 2026-12-11: a differing incoming org chart blocked Continue
+    forever with guidance to replace the chart after an import that could
+    never run. The saved chart now stays and the merge proceeds."""
+    from app.monthly_report_start_conflicts import org_chart_left_behind
+    profile = synthetic_profiles()[0]
+    saved = ResolvedBlock("org_chart", "This month", org_nodes=(("Boss", ""),))
+    incoming_block = ResolvedBlock("org_chart", "This month", asset_hashes=("chart.png",))
+    existing = ReportDraft(profile, PERIOD, "Synthetic", default_sections(), (saved,))
+    incoming = replace(existing, blocks=(incoming_block,))
+    notice = org_chart_left_behind(existing, incoming, None, verified=True)
+    assert "saved chart stays" in notice
+    merged = merge_starting_drafts(existing, incoming)
+    assert block(merged, "org_chart").org_nodes == (("Boss", ""),)
+    assert not block(merged, "org_chart").asset_hashes

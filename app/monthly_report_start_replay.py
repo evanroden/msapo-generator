@@ -214,6 +214,20 @@ def merge_starting_drafts(existing: ReportDraft | None, incoming: ReportDraft,
             retained = replace(present_photo, source="Omit")
             existing = replace(existing, blocks=tuple(retained if block.key == "cover_photo" else block for block in existing.blocks))
             incoming = replace(incoming, blocks=tuple(block for block in incoming.blocks if block.key != "cover_photo"))
+    # Org-chart keep-saved default: a differing incoming chart must not
+    # dead-end the import (its own refusal says to replace the chart after
+    # import, which the refusal itself made impossible). Drop the incoming
+    # chart block so the saved chart stays; the review shows a notice.
+    present_org = next((block for block in existing.blocks if block.key == "org_chart"), None)
+    incoming_org = next((block for block in incoming.blocks if block.key == "org_chart"), None)
+    if (present_org is not None and incoming_org is not None
+            and present_org.source != "Omit" and incoming_org.source != "Omit"
+            and ((present_org.org_nodes and incoming_org.asset_hashes)
+                 or (incoming_org.org_nodes and present_org.asset_hashes)
+                 or (present_org.org_nodes and incoming_org.org_nodes
+                     and present_org.org_nodes != incoming_org.org_nodes))):
+        incoming = replace(incoming, blocks=tuple(
+            block for block in incoming.blocks if block.key != "org_chart"))
     if previous is None:
         _guard_carried_capital_tables(existing, incoming)
         return merge_drafts(existing, project_all(incoming, existing.blocks))
