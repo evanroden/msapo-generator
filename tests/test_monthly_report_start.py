@@ -198,14 +198,18 @@ def test_from_scratch_regional_report_generates_and_next_month_keeps_design(monk
     assert not any(r.label == "Report steps" for r in next_app.radio)
     assert any(w.label == "Activity summary" for w in next_app.text_area)
 
-def test_single_available_template_skips_a_choice_and_starts_normally(monkeypatch, tmp_path):
-    """Synthetic newcomer path: a single design is not another decision."""
+@pytest.fixture
+def designs_single_choice(monkeypatch):
     from app import monthly_report_start_ui as start_ui
     from app import monthly_report_designs as designs
     monkeypatch.setattr(start_ui, "recommended_designs", lambda *_: ())
     # The real empty-library shape: later screens read "revision" as well.
     monkeypatch.setattr(designs, "master_state",
                         lambda: {"revision": 0, "default": "", "history": []})
+
+
+def test_single_available_template_skips_a_choice_and_starts_normally(monkeypatch, tmp_path, designs_single_choice):
+    """Synthetic newcomer path: a single design is not another decision."""
     app = monthly(monkeypatch, tmp_path, saved=False)
     next(field for field in app.text_input if field.label == "Site name").set_value(
         "Synthetic One-Choice Site").run()

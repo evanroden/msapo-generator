@@ -1524,6 +1524,33 @@ def record_report_preferences(device_token: str, account: str, profile: str) -> 
 
 
 @_guarded
+def remembered_device_report_preparer(device_token: str) -> str:
+    """The one preparer name this browser has used for any report, else "".
+
+    Seeds the "Your name" field when this browser starts a report for a new
+    site set. Two different names on one browser (a shared computer) seed
+    nothing rather than guessing who is at the keyboard.
+    """
+    device = _device_hash(device_token)
+    if not device:
+        return ""
+    conn = _connect()
+    if conn is None:
+        return ""
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT display_name FROM device_report_preparers WHERE device_hash=? LIMIT 2",
+            (device,),
+        ).fetchall()
+        return str(rows[0][0]) if len(rows) == 1 else ""
+    except Exception as error:
+        _note_failure("remembered_device_report_preparer", error)
+        return ""
+    finally:
+        conn.close()
+
+
+@_guarded
 def remembered_report_preferences(device_token: str) -> tuple[str, str]:
     device = _device_hash(device_token)
     if not device:

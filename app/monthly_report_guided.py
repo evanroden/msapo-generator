@@ -1686,6 +1686,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     # Stable first-screen slot: later updates never move the native editors.
     step_spine = st.empty()
     step_spine.markdown(monthly_step_spine(monthly_step_states()), unsafe_allow_html=True)
+    from app import monthly_report_paged_editor as setup_pages
+    setup_nav = setup_pages.setup_navigation_slot()
     st.session_state["_monthly_source_detail_anchors"] = set()
     st.session_state["_monthly_source_detail_forms"] = {}
     st.session_state["_monthly_source_details_managed"] = True
@@ -1745,6 +1747,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         if contract:
             period = month_selector(field, "report", suggested_period(operator_today(browser_timezone)))
     if not contract:
+        setup_pages.render_setup_navigation(setup_nav, ready=False, help="Choose the contract and month.")
         return
     profiles = library.list_profiles(contract)
     completed_setup = st.session_state.pop("report_setup_done", None)
@@ -1804,6 +1807,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     identity_slot = st.container(key="monthly_report_identity_sites")
     identity_slot.caption(identity_summary(existing or candidate) if candidate else "Select report sites.")
     if not candidate:
+        setup_pages.render_setup_navigation(setup_nav, ready=False, help="Select the report sites.")
         return
     from app.monthly_report_ai_ui import render_copilot_copy
     from app.monthly_report_prompts import copilot_prompt
@@ -1816,10 +1820,13 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             "monthly_start",
         )
     if not existing:
-        starting_choice(candidate, profiles, period, "", field,
+        from app.memory import remembered_device_report_preparer
+        starting_choice(candidate, profiles, period, remembered_device_report_preparer(browser_token), field,
                         entry_upload=entry_upload, entry_stage=entry_stage,
-                        entry_active=entry_active)
+                        entry_active=entry_active, setup_nav=setup_nav)
         return
+    if setup_nav is not None:
+        setup_nav.empty()
     selected = existing.key
     state = library.load_profile(contract, selected)
     profile = state.profile
