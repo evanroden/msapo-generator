@@ -108,7 +108,8 @@ def record_staged(token: str, *, digest: str, filename: str, source: Path) -> No
 
 
 def record_rejected(token: str, *, digest: str, filename: str, notice: str,
-                    source: Path | None = None, expected=_UNCONDITIONAL) -> str | None:
+                    source: Path | None = None, expected=_UNCONDITIONAL,
+                    diagnostic: str | None = None) -> str | None:
     """Persist a named rejection so it survives the session that produced it.
 
     Returns the rejection's attempt id: equal bytes rejected in two tabs are
@@ -137,6 +138,9 @@ def record_rejected(token: str, *, digest: str, filename: str, notice: str,
         _write_record(directory, {
             "version": _VERSION, "digest": digest, "filename": filename,
             "source": None, "notice": notice, "attempt": attempt,
+            # Exception class/errno only (never paths or source text), so a
+            # served rejection stays diagnosable after the session ends.
+            "diagnostic": diagnostic,
         })
     return attempt
 
@@ -157,6 +161,7 @@ def read_pending(token: str) -> dict | None:
             or not _valid_source(record.get("source"))
             or not (record.get("notice") is None or isinstance(record.get("notice"), str))
             or not (record.get("attempt") is None or isinstance(record.get("attempt"), str))
+            or not (record.get("diagnostic") is None or isinstance(record.get("diagnostic"), str))
             or (record.get("source") is None) != bool(record.get("notice"))):
         # Drop only this malformed record; stage directories other tabs
         # still own are left alone. A record replaced since this read stays.

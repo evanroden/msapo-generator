@@ -1429,16 +1429,30 @@ def inspect_docx_recovering(path: Path) -> DocxInspection:
     """
     try:
         return inspect_docx(path)
-    except MemoryError:
-        import gc
-        gc.collect()
-        try:
-            from app.monthly_report_render_jobs import _reclaim_preview_heap, release_pdf_store
-            release_pdf_store()
-            _reclaim_preview_heap()
-        except Exception:
-            pass
+    except (MemoryError, OSError) as first:
+        return _inspect_after_reclaim(path, first)
+    except ImportError as first:
+        # A mid-read zip failure under memory/IO pressure surfaces as this
+        # wrapped rejection; a genuinely corrupt file fails identically on
+        # the retry, so one reclaim-and-retry is safe either way.
+        if str(first) != "This DOCX could not be safely read. No library content was changed.":
+            raise
+        return _inspect_after_reclaim(path, first)
+
+
+def _inspect_after_reclaim(path: Path, first: BaseException) -> DocxInspection:
+    import gc
+    gc.collect()
+    try:
+        from app.monthly_report_render_jobs import _reclaim_preview_heap, release_pdf_store
+        release_pdf_store()
+        _reclaim_preview_heap()
+    except Exception:
+        pass
+    try:
         return inspect_docx(path)
+    except BaseException as retry_failure:
+        raise retry_failure from first
 
 
 def read_import_image(path: Path, item: ImportItem, *, line_art: bool = True, preview: bool = False,

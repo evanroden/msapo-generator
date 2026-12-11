@@ -160,3 +160,26 @@ def test_review_yields_to_active_foreground_even_with_two_slots(high_tier):
                         pass
             pool.submit(review).result(timeout=5)
     assert jobs._REVIEW_WAITING == 0 and jobs._FOREGROUND_ACTIVE == 0
+
+
+def test_review_admits_at_running_floor_after_reclaim(monkeypatch):
+    """Deliberate review work must not refuse forever on retained heap.
+
+    Served 2026-12-10: the import page comparison (review admission) never
+    completed on the hosted app while foreground generation worked, because
+    preview admission demanded 160 MiB free that reclaim could not return.
+    Review admission now proceeds at the 64 MiB running floor after reclaim;
+    background previews still fail closed at the same headroom.
+    """
+    monkeypatch.setattr(jobs, '_WORK_CAPACITY', 1)
+    monkeypatch.setattr(jobs, '_WORK_SLOT', jobs.threading.Lock())
+    monkeypatch.setattr(jobs, 'memory_headroom', lambda: 100 * MIB)
+    monkeypatch.setattr(jobs, 'release_pdf_store', lambda: None)
+    monkeypatch.setattr(jobs, '_reclaim_preview_heap', lambda: None)
+    with jobs.work_slot(preview=True, review=True):
+        guard = jobs.preview_memory_guard()
+        assert guard is not None
+        guard()  # pre-launch check must not refuse the admitted review
+    with pytest.raises(jobs.RenderBusy, match='Preview is queued'):
+        with jobs.work_slot(preview=True):
+            pass

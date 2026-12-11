@@ -198,9 +198,10 @@ def memory_headroom():
 
 class _PreviewMemoryGuard:
     """One thread's active work lease, never an unrelated converter's cancel."""
-    def __init__(self, headroom):
+    def __init__(self, headroom, *, review=False):
         self.owner = threading.get_ident()
         self.finite = headroom is not None
+        self.review = review
 
     def __call__(self, *, running=False):
         """Refuse or stop this preview under memory pressure.
@@ -220,7 +221,7 @@ class _PreviewMemoryGuard:
                 raise RenderBusy('Preview memory could not be checked. Your edits are still here.')
         if headroom is not None:
             self.finite = True
-            required = PREVIEW_RUNNING_FLOOR_BYTES if running else PREVIEW_HEADROOM_BYTES
+            required = PREVIEW_RUNNING_FLOOR_BYTES if (running or self.review) else PREVIEW_HEADROOM_BYTES
             if _WORK_CAPACITY > 1:
                 with _ADMISSION_LOCK:
                     required = required_free_bytes(max(0, _ACTIVE_WORK - 1))
@@ -279,10 +280,17 @@ def work_slot(*, preview=False, review=False, wait_seconds=130,
                 # before refusing: refusing on cache alone leaves a preview
                 # retrying forever while the service only looks busy.
                 release_pdf_store()
+                _reclaim_preview_heap()
                 headroom = memory_headroom()
             if headroom is not None and headroom < PREVIEW_HEADROOM_BYTES:
-                record_span("work_queue", time.monotonic() - queue_started, outcome="busy")
-                raise RenderBusy('Preview is queued while the service is busy. Your edits are still here.')
+                # Deliberate review work (the import page comparison) blocks
+                # the operator's current task; it is not a background
+                # preview. After reclaim, admit it at the running floor the
+                # guard already enforces mid-conversion instead of refusing
+                # forever on retained heap the reclaim could not return.
+                if not (review and headroom >= PREVIEW_RUNNING_FLOOR_BYTES):
+                    record_span("work_queue", time.monotonic() - queue_started, outcome="busy")
+                    raise RenderBusy('Preview is queued while the service is busy. Your edits are still here.')
             timeout = max(0, min(float(wait_seconds),
                                  10 if review else AUTO_PREVIEW_WAIT_SECONDS if owner is not None else 0))
             if not review and owner is None:
@@ -351,7 +359,7 @@ def work_slot(*, preview=False, review=False, wait_seconds=130,
                 _ACTIVE_WORK += 1
                 reserved = True
         _WORK_LOCAL.active = True
-        _WORK_LOCAL.preview_guard = _PreviewMemoryGuard(headroom) if preview else None
+        _WORK_LOCAL.preview_guard = _PreviewMemoryGuard(headroom, review=review) if preview else None
         try:
             try:
                 if preview:
