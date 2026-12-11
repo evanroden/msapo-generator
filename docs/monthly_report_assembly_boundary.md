@@ -1,6 +1,34 @@
 # Monthly report assembly boundary and reproducibility acceptance
 
-**Issue:** #498 (MR-030). **Status:** Engineering contract and synthetic regression coverage; final served/client acceptance remains under #304. Recovered from inactive #540 against main `1c8001ca6f4034bb03d847dd8709acd833cf33da`. This record does not approve an AI-only or hybrid architecture or certify every project variant.
+**Issue:** #498 (MR-030). **Status:** Engineering contract and synthetic regression coverage; final served/client acceptance remains under #304. Recovered from inactive #540 against main `1c8001ca6f4034bb03d847dd8709acd833cf33da`.
+
+## Owner decision (2026-12-11)
+
+Evan decided the architecture question this issue left open: **an optional AI reader may propose interpretations; a person approves; the saved result is canonical and final.** Rendering an unchanged saved draft must never silently re-interpret it. This supersedes the earlier "no AI-only or hybrid architecture approved" stance: the hybrid is approved in exactly this shape — proposals are reviewable and replaceable, acceptance is a human act, and assembly is deterministic over saved state. No new hosted model, OCR provider, or automatic background interpretation is approved by this decision; the reader entry points below are the existing ones.
+
+### Where the optional reader may propose, and where acceptance happens
+
+Proposal entry points (all produce reviewable candidates, never accepted state):
+
+- `monthly_report_ai.extraction_request` / `normalize_facts` — model-extracted `EvidenceFact`s bound to source page quotations (`monthly_report_fact_provenance.anchored_fact_problem` rejects unanchored or changed evidence).
+- `monthly_report_ai.drafting_request` / `normalize_draft` — drafted paragraphs (`DraftParagraph`) citing fact IDs; `monthly_report_ai_ui` presents them for review.
+- `monthly_report_sources.suggest_facts`, `monthly_report_pdf_reader`, `ocr.extract_text` — deterministic/OCR source reading that feeds the same review surfaces.
+
+Acceptance gates (the only paths from proposal to canonical state):
+
+- `monthly_report_ai.reviewed_block` — refuses review when a cited fact is missing, evidence changed since drafting (`ai_evidence_fingerprint` mismatch), dates are unsupported, or numbers are unsupported; on success stamps `reviewed_fingerprint`.
+- `monthly_report_ai.apply_suggestion` — merges an accepted suggestion without overwriting manual text and never blesses earlier unreviewed AI text.
+- `monthly_report_checks.preflight` — a blocking `review` check ("Review the AI draft: …") makes `assemble_docx` refuse any draft whose AI-written block is unreviewed (`ResolvedBlock.reviewed` is `not ai_written or reviewed_fingerprint == fingerprint`).
+
+Canonical state: accepted content lives in `ReportDraft`/`ResolvedBlock` with `references` (source page references via `monthly_report_sources.source_reference`), `ai_paragraphs` fact citations, and `ai_evidence_fingerprint`; `monthly_report_library.save_snapshot`/`load_snapshot` round-trip them unchanged.
+
+Rendering: `monthly_report_docx.assemble_docx`/`generate_report` and `monthly_report_preview.render_preview` read only the saved draft. They do not import `monthly_report_ai*` (pinned by an import-graph test) and need no model response at export. Two deterministic normalizations run at the render boundary — `monthly_report_text_cleanup.clean_draft` and `monthly_report_asset_site_scope.scope_asset_tables_to_report` — operating on an in-memory copy; neither writes back to saved state nor consults a reader. `canonical_docx` normalizes ZIP timestamps/core properties so repeated assembly of an unchanged draft is byte-identical.
+
+### What is existing behavior, what the decision changed, what is untested
+
+- **Existing behavior (verified):** every gate and invariant above already held on main `9f279d7` before this record was updated; `tests/test_monthly_report_reproducibility_boundary.py` pins them (byte-identical re-assembly, render never calls the reader, unreviewed AI blocks assembly, provenance survives save/reopen, unsupported interpretations cannot be blessed, manual text survives suggestion application, three layout variants share the section-order contract) alongside the manifest contract in `tests/test_monthly_report_reproducibility_contract.py`.
+- **Changed by the decision:** only the architecture stance — the hybrid propose/approve/canonical shape is now the approved design, so future reader work must enter through the proposal entry points and acceptance gates above rather than around them.
+- **Untested coverage:** served/client acceptance remains under #304; the synthetic variants do not validate the roughly 36 discussed project variants, native-Word visual fidelity, or cross-software pagination.
 
 ## Existing implementation (verified against source paths)
 
@@ -32,7 +60,7 @@ These synthetic checks cannot establish pixel-perfect brand geometry, correct vi
 ## Proposed acceptance / future changes
 
 - A report stored under a named contract/site/month and pinned design must always give the same visible section order, selected content, page references and graphic placement semantics on repeated generation from that unchanged state. If the input or template changes while rendering, report the stale state instead of publishing it as current.
-- Reader proposals should be reviewable, source-bound and replaceable. Unknown/missing/site-ambiguous fields are not filled automatically; a failed reader must not erase human-authored entries.
+- Reader proposals are reviewable, source-bound and replaceable (owner decision above). Unknown/missing/site-ambiguous fields are not filled automatically; a failed reader must not erase human-authored entries.
 - Preserve financial/price exclusions, site scope, source identities and existing edit conflict checks. No new hosted model, OCR, paid provider or automatic background interpretation is approved in this issue.
 - Actual served acceptance still requires a saved/reopened report, a known source/template revision, two real downloaded DOCX/PDF results, comparisons of the output semantic manifest plus representative rendered pages, and explicit review of any differences. Test all relevant native/source variants independently; do not extrapolate from the three synthetic examples to the roughly 36 discussed project variants.
 - Any future automatic use of these manifests in production must have a bounded CPU/memory policy and must **never** log or publish client source text. This PR introduces no telemetry of report content.
