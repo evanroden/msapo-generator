@@ -298,12 +298,20 @@ def select_sites(contract, profiles, remembered, field, completed=None, *, rende
 
 
 def starting_choice(profile, profiles, period, prepared, field, *,
-                    entry_upload=None, entry_stage=None, entry_active=False):
+                    entry_upload=None, entry_stage=None, entry_active=False, setup_nav=None, copilot_prompt=None):
+    from app.monthly_report_paged_editor import render_setup_navigation
     from app.monthly_report_section_ui import render_section_setup
     if render_section_setup(profile.contract, period, prepared, field, identity=profile,
                             entry_upload=entry_upload, entry_stage=entry_stage,
                             entry_active=entry_active):
+        render_setup_navigation(setup_nav, ready=False, help="Finish the starting report step below.")
         return
+    if setup_nav is not None:
+        # The one-page-per-section setup also takes supporting files and
+        # Copilot's answer (monthly_report_setup_intake). Paging off keeps the
+        # earlier setup screen unchanged.
+        from app import monthly_report_setup_intake as setup_intake
+        setup_intake.render(profile, period, copilot_prompt)
     available = recommended_designs(profile, profiles, period)
     choices = (["Use another report from this contract"] if available else []) + ["Use the general ENFRA monthly report template"]
     from app.monthly_report_designs import master_state
@@ -327,6 +335,7 @@ def starting_choice(profile, profiles, period, prepared, field, *,
                 st.session_state[choice_key] = choice
                 st.rerun()
     if selected not in choices:
+        render_setup_navigation(setup_nav, ready=False, help="Choose how to start this report.")
         return
     source = None
     if selected.startswith("Use another"):
@@ -341,12 +350,23 @@ def starting_choice(profile, profiles, period, prepared, field, *,
     else:
         st.caption("The available ENFRA and client logos are filled in. Check your org chart, contacts and site information; the tool remembers the design for next time.")
     st.caption("All report sections are included. Add the information available now and continue unfinished sections later. "
-               "Next step: enter your name, then press Start this report.")
+               + ("Next step: check your name, then press Next to open the report." if setup_nav is not None
+                  else "Next step: enter your name, then press Start this report."))
     actor = st.text_input("Your name", key=field("report_start_actor_" + profile.key, prepared))
     pending_key = "report_start_pending_" + profile.key
-    if st.button("Start this report", key="report_start_save_" + profile.key,
-                 disabled=not actor.strip() or st.session_state.get(pending_key, False),
-                 type="primary"):
+    ready = bool(actor.strip()) and not st.session_state.get(pending_key, False)
+    if setup_nav is not None:
+        # Setup is the editor's first page: Next (top or bottom) starts the
+        # report and opens its Cover, so there is no separate Start step.
+        top = render_setup_navigation(setup_nav, ready=ready,
+                                      help="Start this report and open its Cover." if ready else "Enter your name.")
+        bottom = st.button("Next", key="report_start_save_" + profile.key, disabled=not ready, type="primary",
+                           help="Start this report and open its Cover.")
+        start = top or bottom
+    else:
+        start = st.button("Start this report", key="report_start_save_" + profile.key,
+                          disabled=not ready, type="primary")
+    if start:
         st.session_state[pending_key] = True
         try:
             with st.spinner("Preparing this report for your selected sites…"):

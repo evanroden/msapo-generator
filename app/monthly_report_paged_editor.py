@@ -115,6 +115,28 @@ def render_navigation(draft, prefix: str, page: str, *, where: str) -> None:
                               on_click=_request, args=(prefix, key))
 
 
+def setup_navigation_slot():
+    """A fixed top slot for the setup page's Back/Next, filled later in the run.
+
+    Before a report exists its setup (contract, sites, month, your name) is the
+    editor's first page, so the same Back and Next bar shows from the start.
+    None when paging is off: the setup keeps its Start this report button.
+    """
+    return st.empty() if available() else None
+
+
+def render_setup_navigation(slot, *, ready: bool, help: str | None = None) -> bool:
+    """Fill the setup slot; True when Next was pressed. Safe with a None slot."""
+    if slot is None:
+        return False
+    with slot.container(key="monthly_page_navigation_setup", horizontal=True,
+                        vertical_alignment="center"):
+        st.button("Back", key="monthly_setup_back", disabled=True)
+        st.markdown("**Report setup**")
+        return st.button("Next", key="monthly_setup_next", type="primary", disabled=not ready,
+                         help=help or "Choose the contract, sites and month, and enter your name.")
+
+
 def render_layout_choice(prefix: str) -> None:
     if not available():
         return
