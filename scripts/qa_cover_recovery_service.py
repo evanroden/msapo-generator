@@ -121,8 +121,9 @@ def runtime_bookkeeping(root, path):
             assert raw == b""
         else:
             value = json.loads(raw)
-            assert type(value) is dict and set(value) == {"pid", "boot"}
+            assert type(value) is dict and set(value) == {"pid", "boot", "started"}
             assert type(value["pid"]) is int and value["pid"] > 1
+            assert type(value["started"]) in (int, float) and value["started"] > 0
             boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
             assert value["boot"] == boot + ":" + os.readlink("/proc/self/ns/pid")
     finally:
