@@ -513,3 +513,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+# CI-only comparator: the benchmark and product code are unchanged.
