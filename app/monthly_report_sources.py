@@ -22,6 +22,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import tempfile
 import time
 from xml.etree.ElementTree import ParseError as XMLParseError
 from zipfile import BadZipFile
@@ -1712,7 +1713,8 @@ def _prepared_page_images(profile, planned):
 
 def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
                   destinations: tuple[tuple[str, str], ...], *,
-                  only_pages: frozenset[tuple[str, int]] | None = None) -> tuple[ResolvedBlock, ...]:
+                  only_pages: frozenset[tuple[str, int]] | None = None,
+                  remaining_image_bytes: int | None = None) -> tuple[ResolvedBlock, ...]:
     """Prepare into content-addressed storage, with an aggregate limit.
 
     An optional subset restricts which pages are actually inserted without
@@ -1765,24 +1767,48 @@ def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
     for content, slot, number in planned:
         if not page_allowed(content.source, number, profile=profile, destination=slot):
             raise ValueError(f"Check page {number} of {content.source.filename} before including it. Prices, legal-only, blank/signature-only and wrong-site pages cannot be included.")
-    grouped, total = {}, 0
-    # Explicit closing propagates aborted/stale requests into worker teardown.
-    # The read scope closes last: each used original is reverified on exit.
-    with _page_read_scope(), closing(_prepared_page_images(profile, planned)) as prepared:
-        for content, slot, number, normalized in prepared:
-            if total + len(normalized.data) > MAX_PREPARED_IMAGES_BYTES:
-                from app.monthly_report_image_shrink import shrink_image_bytes
-                smaller = shrink_image_bytes(normalized.data, MAX_PREPARED_IMAGES_BYTES - total)
-                if smaller is not None and len(smaller[0]) < len(normalized.data):
-                    normalized = replace(normalized, data=smaller[0], extension=smaller[1],
-                                         width=smaller[2], height=smaller[3])
-            total += len(normalized.data)
-            if total > MAX_PREPARED_IMAGES_BYTES:
-                raise ValueError(f"Prepared images exceed {MAX_PREPARED_IMAGES_MB} MB. Reduce the selected pages or image dimensions.")
-            ref = library.asset_reference(normalized.data, normalized.extension)
-            library._atomic_write(library._profile_path(profile.contract, profile.key) / "assets" / ref, normalized.data)
-            caption = dict(content.source.captions).get(number, f"{content.source.filename} · page/item {number}")
-            grouped.setdefault(slot, []).append((ref, caption, source_reference(content.source, number)))
+    budget = MAX_PREPARED_IMAGES_BYTES if remaining_image_bytes is None else min(
+        MAX_PREPARED_IMAGES_BYTES, max(0, remaining_image_bytes))
+
+    def over_budget(source, number):
+        return ValueError(f"Adding page {number} of {source.filename} would exceed the "
+                          f"{MAX_PREPARED_IMAGES_MB} MB limit for report images. "
+                          "Remove pages and try again. No pages were added.")
+
+    if planned and not budget:
+        first, _, number = planned[0]
+        raise over_budget(first.source, number)
+    grouped, total, staged = {}, 0, {}
+    # Publish only after the complete batch fits and the read scope has
+    # reverified its inputs. Stage on disk rather than retaining the whole
+    # image allowance in memory. Disposable derivative caches are unchanged.
+    with tempfile.TemporaryDirectory(prefix="monthly-prepared-pages-") as staging:
+        # Explicit closing propagates aborted/stale requests into worker teardown.
+        # The read scope closes last: each used original is reverified on exit.
+        with _page_read_scope(), closing(_prepared_page_images(profile, planned)) as prepared:
+            for content, slot, number, normalized in prepared:
+                if total + len(normalized.data) > budget:
+                    from app.monthly_report_image_shrink import shrink_image_bytes
+                    smaller = shrink_image_bytes(normalized.data, budget - total)
+                    if smaller is not None and len(smaller[0]) < len(normalized.data):
+                        normalized = replace(normalized, data=smaller[0], extension=smaller[1],
+                                             width=smaller[2], height=smaller[3])
+                total += len(normalized.data)
+                if total > budget:
+                    raise over_budget(content.source, number)
+                ref = library.asset_reference(normalized.data, normalized.extension)
+                if ref not in staged:
+                    path = Path(staging) / ref
+                    path.write_bytes(normalized.data)
+                    staged[ref] = path
+                caption = dict(content.source.captions).get(number, f"{content.source.filename} · page/item {number}")
+                grouped.setdefault(slot, []).append((ref, caption, source_reference(content.source, number)))
+        asset_dir = library._profile_path(profile.contract, profile.key) / "assets"
+        from app.monthly_report_objects import store_file
+        for ref, path in staged.items():
+            destination = asset_dir / ref
+            library._qa_path_guard(destination)
+            store_file(destination, path)
     from app.monthly_report_asset_instances import new_asset_instance, with_asset_instances
     blocks = tuple(with_asset_instances(ResolvedBlock(slot, "This month", asset_hashes=tuple(v[0] for v in values),
                                asset_captions=tuple(v[1] for v in values), references=tuple(v[2] for v in values),

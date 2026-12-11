@@ -331,3 +331,20 @@ def test_complete_pdf_action_keeps_main_budget_preflight(monkeypatch, tmp_path, 
     button(app, "Include all 2 PDF pages").click().run()
     assert not app.exception
     assert len(app.session_state["test_blocks"][destination].asset_hashes) == 2
+
+
+@pytest.mark.parametrize("destination", ("water_reports", "mbcx_report"))
+def test_full_report_refuses_first_page_before_rasterizing(monkeypatch, tmp_path, destination):
+    from app import monthly_report_library as library, monthly_report_section_uploads as section
+
+    profile, content = reviewed_content(monkeypatch, tmp_path, pages=1)
+    old = ResolvedBlock("improvements", "This month", asset_hashes=("existing",))
+    monkeypatch.setattr(section, "MAX_PREPARED_IMAGES_BYTES", 10)
+
+    def unexpected_raster(*args, **kwargs):
+        pytest.fail("No report image space remains; do not prepare a page.")
+
+    monkeypatch.setattr(sources, "_prepared_page_images", unexpected_raster)
+    with pytest.raises(ValueError, match=r"page 1 of synthetic-service\.pdf.*Remove pages.*No pages were added"):
+        prepare_section_pages(profile, (content,), destination, {old.key: old}, {"existing": b"x" * 10})
+    assert not list((library._profile_path(profile.contract, profile.key) / "assets").glob("*"))
