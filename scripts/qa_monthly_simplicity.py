@@ -448,6 +448,11 @@ def main():
                 record["result"] = "failed"
                 record["failure"] = {"type": type(exc).__name__, "message": str(exc)[:2000]}
                 result["failures"].append(name)
+                # The artifact holds the full record; print the cause and the
+                # last completed steps so an intermittent failure (#1475) can
+                # be diagnosed from the job log alone.
+                print(f"{name} failed: {record['failure']['type']}: {record['failure']['message']}", flush=True)
+                print(f"{name} last steps: {json.dumps(record['steps'][-3:])[:1500]}", flush=True)
             finally:
                 (OUT / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     if result["failures"]:
