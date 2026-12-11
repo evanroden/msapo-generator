@@ -1,0 +1,60 @@
+/* Only app-owned workspace containers and their locked-version adapter classes. */
+/* Outer shell width belongs to the shared native page CSS, not adapter readiness. */
+.epc-workspace .epc-pair-marker {display:none;}
+.epc-workspace {--epc-preview-top:5rem; --epc-preview-height:min(78dvh, 780px);}
+.epc-workspace-pair, .epc-workspace-editor, .epc-workspace-reference {min-inline-size:0;}
+.epc-workspace-row {display:grid !important; grid-template-columns:minmax(0,1.12fr) minmax(0,1fr); align-items:stretch !important; column-gap:var(--epc-column-gap,24px) !important;}
+.epc-workspace-row > .epc-editor-column, .epc-workspace-row > .epc-reference-column {width:auto !important; min-width:0 !important;}
+.epc-reference-column {align-self:stretch !important;}
+.epc-reference-track {height:100%; min-height:100%;}
+.epc-workspace-reference {position:sticky; top:var(--epc-preview-top); align-self:start; flex:0 0 auto !important; height:fit-content !important; z-index:3;}
+.epc-workspace [data-testid="stDataFrame"] {max-width:100%;}
+.epc-workspace button:focus-visible {outline:3px solid #557f7f; outline-offset:3px;}
+/* Keyboard entry into a compact preview must have a visible focus target.
+   Streamlit's global [tabindex="-1"]:focus:not(:focus-visible) rule removes
+   outlines with !important; WebKit does not treat this scripted focus as
+   :focus-visible, so the keyboard-marked entry must outrank that rule. */
+.epc-workspace[data-epc-mode="compact"] .epc-workspace-reference:focus-visible {outline:3px solid #557f7f;outline-offset:-3px;}
+.epc-workspace[data-epc-mode="compact"] .epc-workspace-reference[data-epc-keyboard-focus]:focus {outline:3px solid #557f7f !important;outline-offset:-3px;}
+/* Keep the small controls reachable while allowing clicks through the empty
+   wrapper, rather than painting a full-width bar over the report. */
+.epc-workspace > [data-testid="stLayoutWrapper"]:has(> .st-key-monthly_report_navigation) {position:sticky;top:var(--epc-nav-top,3rem);z-index:15;pointer-events:none;}
+/* Reserve pager clearance on content anchors and focused editor controls.
+   Do not change the native toolbar's viewing region in either scroll root. */
+.epc-workspace :is([id^="report-section-"], .epc-workspace-editor :focus),
+[data-testid="stMainBlockContainer"]:has(.epc-workspace) #report-review {scroll-margin-top:var(--epc-nav-clearance,7.5rem);}
+/* Trailing room at the very end of the page (not on the Review subheader,
+   whose bottom padding would only open a gap under the heading): the last
+   Review lines must be able to scroll above the pager. It is a margin on
+   the last block, not container padding: replacing the container's own
+   bottom padding shrinks the measured layout height at workspace mount
+   and moves the first-paint geometry the preview mount must preserve. */
+[data-testid="stMainBlockContainer"]:has(.epc-workspace) > :last-child {margin-bottom:var(--epc-nav-clearance,7.5rem);}
+.epc-section-selector:focus-visible {outline:3px solid #557f7f;outline-offset:2px;}
+.epc-workspace[data-epc-review-open="true"] .st-key-monthly_report_navigation {min-height:var(--epc-nav-space,0px);box-sizing:border-box;}
+.epc-workspace[data-epc-review-open="true"] .epc-section-navigation {position:fixed;top:var(--epc-nav-top);left:var(--epc-nav-left);width:min(var(--epc-nav-width),25rem);box-sizing:border-box;z-index:15;pointer-events:auto;}
+.epc-preview-controls {display:flex; gap:.5rem; align-items:center; flex-wrap:wrap; margin:.35rem 0;}
+.epc-preview-controls button {font:inherit; min-height:44px; padding:.5rem .75rem; border:1px solid #557f7f; border-radius:.4rem; background:var(--enfra-workspace-surface,var(--background-color,#fff)); color:inherit; cursor:pointer;}
+.epc-context-title {font-weight:600; margin-bottom:.5rem;}
+.epc-workspace:not([data-epc-mode="compact"]) .epc-compact-open, .epc-workspace:not([data-epc-mode="compact"]) .epc-compact-back {display:none;}
+/* Preserve the established wide ratio, but keep medium-window editors usable. */
+.epc-workspace[data-epc-mode="wide"] .epc-workspace-row {grid-template-columns:minmax(320px,1.12fr) minmax(0,1fr);}
+.epc-workspace[data-epc-mode="book"] .epc-workspace-row {grid-template-columns:minmax(0,var(--epc-editor-width)) minmax(0,var(--epc-reference-width)); column-gap:var(--epc-column-gap) !important;}
+.epc-workspace[data-epc-mode="compact"] .epc-workspace-row {grid-template-columns:minmax(0,1fr);}
+.epc-workspace[data-epc-mode="compact"] .epc-workspace-reference {position:relative; top:auto;}
+/* Opening a compact preview scrolls it to the top of the scroller. Stop below the fixed header and
+   sticky section navigation (--epc-preview-top), or "Back to editing" sits under them and a tap misses it. */
+.epc-workspace[data-epc-mode="compact"] [class*="st-key-epc_reference_"] {scroll-margin-top:var(--epc-preview-top,7.5rem);}
+.epc-workspace[data-epc-mode="compact"] .epc-workspace-pair:not([data-epc-preview-open="true"]) .epc-reference-column {display:none;}
+.epc-workspace[data-epc-mode="tabletop"], .epc-workspace[data-epc-confined="true"] {position:fixed; z-index:14; left:var(--epc-editor-left); top:var(--epc-editor-top); width:var(--epc-editor-width); height:var(--epc-editor-height); overflow:auto; overscroll-behavior-y:contain; background:var(--enfra-workspace-surface,var(--background-color,#fff)); padding:.5rem; box-sizing:border-box; padding-bottom:var(--epc-nav-clearance,7.5rem);}
+.epc-workspace[data-epc-mode="tabletop"] .epc-workspace-row {grid-template-columns:minmax(0,1fr); gap:0 !important;}
+.epc-workspace[data-epc-mode="tabletop"] .epc-reference-column {position:static; width:0 !important; height:0; min-height:0;}
+.epc-workspace[data-epc-mode="tabletop"] .epc-workspace-reference {position:fixed; left:var(--epc-reference-left); top:var(--epc-reference-top); width:var(--epc-reference-width); height:var(--epc-reference-height) !important; overflow:auto; box-sizing:border-box; padding:.5rem; background:var(--enfra-workspace-surface,var(--background-color,#fff)); visibility:hidden; pointer-events:none;}
+.epc-workspace[data-epc-mode="tabletop"] .epc-workspace-pair[data-epc-active="true"] .epc-workspace-reference {visibility:visible; pointer-events:auto;}
+.epc-workspace[data-epc-mode="tabletop"] .epc-workspace-pair:not([data-epc-active="true"]) .epc-workspace-reference {display:none !important;}
+.epc-workspace-scroll-owner {overflow-y:hidden !important;}
+@media (prefers-reduced-motion:reduce) {.epc-workspace * {scroll-behavior:auto !important;}}
+
+@media (prefers-color-scheme: dark) {
+  .epc-workspace {--enfra-workspace-surface:#20342C;}
+}
