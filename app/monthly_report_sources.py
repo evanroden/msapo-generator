@@ -417,9 +417,12 @@ def suggest_facts(source: ReportSource, profile: ReportProfile) -> ReportSource:
         label_month = None
         title_month = None if service_date or 1 in uncertain_pdf_pages else title_page_month(source)
     evidence_month = title_month or label_month
-    if evidence_month is None and not service_date and not labeled_service:
+    if (evidence_month is None and not service_date and not labeled_service
+            and source.suffix not in (".csv", ".xlsx")):
         # Fully written body dates that all share one month establish that
-        # month without inventing a day; garbled service labels stay with a person.
+        # month without inventing a day. Spreadsheet row dates stay per-row
+        # data governed by contribution receipts; garbled service labels stay
+        # with a person.
         evidence_month = consistent_month(body_dates(metadata_text))
     return replace(source, notices=notices, classification=classification, confidence="medium" if len(hits) == 1 else "low",
                    service_month=f"{evidence_month[0]:04d}-{evidence_month[1]:02d}" if evidence_month else "",
