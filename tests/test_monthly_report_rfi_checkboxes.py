@@ -83,6 +83,8 @@ def test_ticking_a_new_request_records_the_owners_mark():
     assert _block(app).rows == (("", "Synthetic floor plans", "X"),)
     next(item for item in app.checkbox if item.label == "Status — complete").uncheck().run()
     assert _block(app).rows == (("", "Synthetic floor plans", ""),)
+    next(item for item in app.text_input if item.label == "Status — other status").set_value("In progress").run()
+    assert _block(app).rows == (("", "Synthetic floor plans", "In progress"),)
 
 
 def test_imported_site_status_keeps_in_progress_until_ticked():
@@ -94,7 +96,7 @@ def test_imported_site_status_keeps_in_progress_until_ticked():
     _press(app, "Edit request", 1)
     box = next(item for item in app.checkbox if item.label == "North / South — complete")
     assert box.value is False
-    assert any("Recorded as In progress" in item.value for item in app.caption)
+    assert next(item for item in app.text_input if item.label == "North / South — other status").value == "In progress"
     _press(app, "Close editing")
     assert _block(app) == incoming, "opening and closing changes nothing"
     _press(app, "Edit request", 1)

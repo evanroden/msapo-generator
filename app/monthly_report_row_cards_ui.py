@@ -82,9 +82,22 @@ def rfi_check_columns(spec_columns, columns, rows):
     return tuple(result)
 
 
+def _other_status(original) -> str:
+    return "" if _done(original) else str(original or "")
+
+
+def _check_value(key, original, default):
+    """A ticked box is "X"; otherwise the typed other status, if any."""
+    box = st.session_state.get(key, default)
+    other = st.session_state.get(key + "_other", _other_status(original))
+    if box == default and other == _other_status(original):
+        return original
+    return "X" if box else _cell_text(other)
+
+
 def _values(fields):
-    return tuple(original if st.session_state.get(key, default) == default else
-                 ("X" if st.session_state.get(key) else "") if kind == "check" else
+    return tuple(_check_value(key, original, default) if kind == "check" else
+                 original if st.session_state.get(key, default) == default else
                  _cell_text(st.session_state.get(key, default))
                  for key, original, kind, default in fields)
 
@@ -583,8 +596,10 @@ def _render_fields(columns, fields, args, field, queue=_queue, *, prose=None):
         keys.append(options["key"])
         if kind == "check":
             st.checkbox(label + " — complete", **options)
-            if str(original).strip() and not _done(original):
-                st.caption(f"Recorded as {_source_display(original)}. Tick when complete.")
+            # Any other status, such as "In progress", stays typed text.
+            st.text_input(label + " — other status", key=field(key + "_other", _other_status(original)),
+                          value=_other_status(original), on_change=queue, args=args,
+                          help="Leave blank when the box is ticked, or type a status such as In progress.")
         elif kind == "date" and (isinstance(default, date) or default is None):
             st.date_input(label, format="YYYY-MM-DD", **options)
         elif kind in {"number", "currency"} and (isinstance(default, float) or default is None):
