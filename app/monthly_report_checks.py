@@ -353,7 +353,11 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                              for c, cell in enumerate(row))
                 if any(any(i < len(r) and r[i].strip() for r in table.rows)
                        for i in schema_price_columns(table.columns, table.rows)):
-                    checks.append(ReportCheck("pricing", "Remove pricing columns from the client report.", True, block.key))
+                    # Accounts Receivable amounts are permitted output; its
+                    # pricing columns are never a preflight block.
+                    from app.monthly_report_financial_policy import is_ar_destination
+                    if not is_ar_destination(block.key):
+                        checks.append(ReportCheck("pricing", "Remove pricing columns from the client report.", True, block.key))
             # Pricing values are judged on the rendered (folded) schema: a
             # headerless continuation row inherits its header table's headings
             # when rendered, so a bare numeric cell under a pricing heading is
@@ -433,7 +437,9 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                     if any(any(i < len(r) and r[i].strip() for r in block.rows)
                            for i in schema_price_columns(tuple(c.title for c in spec.columns), block.rows,
                                                          kinds=tuple(c.type for c in spec.columns))):
-                        checks.append(ReportCheck("pricing", "Remove pricing columns from the client report.", True, spec.key))
+                        from app.monthly_report_financial_policy import is_ar_destination
+                        if not is_ar_destination(spec.key):
+                            checks.append(ReportCheck("pricing", "Remove pricing columns from the client report.", True, spec.key))
         if not has_content:
             checks.append(ReportCheck("empty", f"{section.title} is included but empty.", False, section.key))
     for item in texts:

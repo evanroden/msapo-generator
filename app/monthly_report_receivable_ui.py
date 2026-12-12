@@ -249,10 +249,10 @@ def render_receivable_intake(draft, blocks, prefix):
                                   help="New reviews age by invoice date at report-month end. "
                                        "Existing saved reviews preserve their prior rules.")
             roles = {
-                "customer_invoice": "Customer-billable / CCJ invoice (internal amounts)",
-                "vendor_invoice": "Vendor invoice (internal only; no client totals)",
-                "contract": "Contract source (internal review; no automatic output grant)",
-                "enfra_client_report": "ENFRA report intended for client (no automatic output grant)",
+                "customer_invoice": "Customer-billable / CCJ invoice (amounts shown in AR section)",
+                "vendor_invoice": "Vendor invoice (amounts stay out of client output)",
+                "contract": "Contract source (amounts shown in AR section)",
+                "enfra_client_report": "ENFRA report intended for client (amounts shown in AR section)",
                 "unverified": "Source audience not established (no financial output)",
             }
             source_kind = st.selectbox(
@@ -268,7 +268,7 @@ def render_receivable_intake(draft, blocks, prefix):
                 overwrite = True
             confirmed = st.checkbox(
                 "I checked every invoice row and the as-of date against the original source; "
-                "amounts are internal only and no client monetary output is approved"
+                "ENFRA-billed amounts will appear in the Accounts Receivable section"
             )
             submitted = st.form_submit_button("Apply reviewed invoice statuses")
         if not submitted:
@@ -303,5 +303,5 @@ def render_receivable_intake(draft, blocks, prefix):
         blocks["accounts_receivable"] = new_block
         st.session_state[prefix + "_period_editor_refresh"] = True
         st.success(f"Reviewed invoice statuses applied to {section_label}. "
-                   "Monetary amounts remain internal and are not authorized for client export.")
+                   "ENFRA-billed amounts appear in this section; vendor amounts stay out.")
         return revised, blocks

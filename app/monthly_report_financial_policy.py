@@ -19,29 +19,33 @@ def _digest(value: str) -> bool:
     return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) is not None
 
 
-# Owner decision for #458 (13 November 2026): the Accounts Receivable section of
-# the monthly client report is a status-only view. Invoice amounts, payments,
-# credits, balances and aged totals never go into client output from this
-# section, whatever the source or its review. This is narrower than the general
-# 28 October allowance for verified contract/ENFRA client amounts elsewhere.
-RECEIVABLE_STATUS_ONLY = ('Accounts Receivable is a status-only section in monthly client '
-                          'reports; amounts are never exported from it.')
+# Owner decision for #458 (11 December 2026), superseding the 13 November
+# status-only rule and extending the 9 December upload exemption: Accounts
+# Receivable figures are money ENFRA bills the client, so they are fine to
+# include. The AR section (its table, notes, and reviewed statement uploads)
+# may carry monetary figures in client output. This is the scoped exception
+# to the general monetary exclusion (#276): every other destination keeps
+# the no-prices gate unchanged, and vendor-invoice totals remain denied.
+AR_FINANCIAL_DESTINATIONS = frozenset({
+    'accounts_receivable', 'accounts_receivable_notes', 'accounts_receivable_pdf'})
 _RECEIVABLE_BLOCKS = frozenset({'accounts_receivable', 'accounts_receivable_notes'})
 
-# Owner decision for #458 (9 December 2026), superseding the status-only rule
-# for one bounded path only: the Accounts Receivable section takes client-facing
-# PDF statement uploads whose pages print as-is, amounts visible. Anything in
-# that upload field has already been reviewed by the asset manager to be shown
-# to the client (the statement covers work the client pays for directly), so
-# reviewed pages destined for this block are exempt from the no-prices gate.
-# The exemption covers only this block's uploaded pages and captions; the
-# status-only text/table rule above and every other destination are unchanged.
+# Reviewed client-facing PDF statement uploads print as-is, amounts visible
+# (9 December 2026 decision, retained).
 AR_UPLOAD_DESTINATION = 'accounts_receivable_pdf'
 
 
 def is_ar_upload_destination(destination) -> bool:
     """True only for the reviewed-upload AR statement block, never its text blocks."""
     return destination == AR_UPLOAD_DESTINATION
+
+
+def is_ar_destination(destination) -> bool:
+    """True only for the Accounts Receivable blocks, never any other section."""
+    if not destination:
+        return False
+    head = str(destination).strip().split(':', 1)[0].strip().lower()
+    return head in AR_FINANCIAL_DESTINATIONS
 
 
 def _is_receivable_locator(locator: str) -> bool:
@@ -137,8 +141,10 @@ def financial_permission(*, purpose: str, scope: FinancialScope, locator: str,
                 return deny('ENFRA source is not confirmed client-facing.')
         else:
             return deny('Source is not an approved contract or client-facing ENFRA report.')
-    if _is_receivable_locator(locator):
-        return deny(RECEIVABLE_STATUS_ONLY)
+    # Accounts Receivable locators are permitted here: ENFRA-billed amounts
+    # may appear in the AR section (owner decision 11 December 2026). The
+    # provenance rules above still apply, and vendor-invoice content was
+    # already denied, so this grants no vendor totals.
     return FinancialDecision(True, 'All monetary dependencies have current permitted provenance.')
 
 
@@ -188,8 +194,11 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
     """
     from app.monthly_report_content_policy import page_status, page_fingerprint, page_include_overridden
 
-    ar_upload = is_ar_upload_destination(destination)
-    if (not ar_upload
+    # Accounts Receivable is the scoped monetary exception: ENFRA-billed
+    # amounts may appear in its table, notes, captions, and reviewed
+    # statement pages. Every other destination keeps the no-prices gate.
+    ar = is_ar_destination(destination)
+    if (not ar
             and (table_pricing or _contains_output_amount(text, destination)
                  or any(_contains_output_amount(c, destination) for c in output_captions))):
         return FinancialDecision(False, OUTPUT_PRICE_BLOCK)
@@ -208,7 +217,7 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
         return FinancialDecision(allowed, "Existing scoped financial-page review." if allowed else
                                  "Remove or renew the existing financial-page review.")
     page_text = source.page_texts[page - 1]
-    if (not ar_upload
+    if (not ar
             and (_contains_output_amount(page_text, destination)
                  or _contains_output_amount(dict(source.captions).get(page, ""), destination))):
         return FinancialDecision(False, OUTPUT_PRICE_BLOCK)
@@ -219,12 +228,12 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
         return FinancialDecision(False, OUTPUT_UNREADABLE_BLOCK)
     # Signature/legal/blank pages may be included only through a
     # deliberate-include receipt on the exact page content (#1245).
-    # Pricing never reaches this line outside the AR statement upload
+    # Pricing never reaches this line outside Accounts Receivable
     # (blocked above); inside it, a pricing page still requires the exact
     # current page review, and legal/blank/signature pages still require the
     # deliberate-include receipt.
     allowed = reviewed and (status not in ("pricing", "legal", "blank", "signature")
                             or page_include_overridden(source, page)
-                            or (ar_upload and status == "pricing"))
+                            or (ar and status == "pricing"))
     return FinancialDecision(allowed, "Current non-financial page review." if allowed else
                              "Remove or review the source page before including it.")

@@ -614,8 +614,14 @@ def default_sections() -> tuple[SectionSpec, ...]:
 def optional_sections() -> tuple[SectionSpec, ...]:
     """Known ENFRA design variants, enabled only by the selected design."""
     return (SectionSpec("accounts_receivable", "", "Accounts Receivable", (
+        # ENFRA-billed amounts are permitted in this section only (owner
+        # decision 11 December 2026). Invoice/Amount append after the
+        # original Facility/Item/Status columns so saved three-cell rows
+        # keep their alignment.
         BlockSpec("accounts_receivable", "table", columns=(ColumnSpec("facility", "Facility"),
-                  ColumnSpec("item", "Item"), ColumnSpec("status", "Status"))),
+                  ColumnSpec("item", "Item"), ColumnSpec("status", "Status"),
+                  ColumnSpec("invoice", "Invoice"),
+                  ColumnSpec("amount", "Amount", "currency"))),
         BlockSpec("accounts_receivable_notes", "rich_text"),
         # Reviewed client-facing statement pages print as uploaded, amounts
         # included; they carry across months until explicitly cleared.
@@ -658,6 +664,16 @@ def profile_sections(profile: ReportProfile) -> tuple[SectionSpec, ...]:
             # Keep their chosen order while making the separate update editable.
             index = order.index("mbcx_report")
             order = (*order[:index], "mbcx_status", *order[index:])
+        if section.key == "accounts_receivable":
+            # Designs saved before amounts were permitted carry the exact
+            # three-column AR schema; append Invoice/Amount without
+            # rewriting saved rows (three-cell rows keep alignment).
+            ar_spec = blocks.get("accounts_receivable")
+            if ar_spec is not None and tuple(c.key for c in ar_spec.columns) == (
+                    "facility", "item", "status"):
+                current = {b.key: b for b in section.blocks}["accounts_receivable"]
+                blocks["accounts_receivable"] = replace(
+                    ar_spec, columns=current.columns)
         sections[section.key] = replace(section, title=titles.get(section.key, section.title),
                                         included=section.key not in profile.excluded_sections,
                                         blocks=tuple(blocks[k] for k in order))

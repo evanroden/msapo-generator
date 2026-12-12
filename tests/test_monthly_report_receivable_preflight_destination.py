@@ -1,9 +1,9 @@
-"""Bare AR amounts are blocked by the preflight every output route uses (Refs #458).
+"""AR amounts are permitted output; the same money elsewhere stays blocked (Refs #458).
 
-#1248 taught `table_has_pricing` and the text gate that bare financial
-headings ("Balance", "Payments") are money inside the Accounts Receivable
-destination. Preflight must pass that destination, or a currency-free AR
-balance reaches Word, PDF and previews.
+Owner decision 2026-12-11: Accounts Receivable figures are money ENFRA bills
+the client, so bare financial headings ("Balance", "Payments") and amounts
+are permitted inside the Accounts Receivable destination on every output
+route, while every other section keeps the monetary exclusion.
 """
 from dataclasses import replace
 from io import BytesIO
@@ -51,7 +51,7 @@ ROUTES = {
     "notes": lambda: _draft(_ar_notes("Balance: 98765.43")),
     "primary_table": lambda: _draft(ResolvedBlock(
         "accounts_receivable", "This month",
-        rows=(("Synthetic North", "Unit 4", "Balance 98765.43"),))),
+        rows=(("Synthetic North", "Unit 4", "Open", "INV-9", "98765.43"),))),
     "extra_table": lambda: _draft(ResolvedBlock(
         "accounts_receivable", "This month",
         extra_tables=(ReportTable(("Facility", "Balance"), (("Synthetic North", "98765.43"),)),))),
@@ -68,27 +68,20 @@ def _pricing(draft):
     return [c for c in preflight(draft) if c.code == "pricing" and c.blocking]
 
 
-def _assert_all_routes_blocked(draft, block_key):
-    assert any(c.block_key == block_key for c in _pricing(draft))
-    loader = lambda ref: b""
-    calls = (
-        lambda: assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint,
-                              asset_loader=loader),
-        lambda: generate_report(draft, acknowledged_fingerprint=draft.fingerprint,
-                                asset_loader=loader),
-        lambda: preview_report(draft, asset_loader=loader),
-        lambda: section_preview_docx(draft, AR.key, asset_loader=loader),
-    )
-    for call in calls:
-        # An unrelated validation error is not evidence of monetary protection.
-        with pytest.raises(ValueError, match="(?i)pricing|non.financial"):
-            call()
-
-
 @pytest.mark.parametrize("route", ROUTES)
-def test_bare_ar_amount_blocks_preflight_and_output(route):
+def test_ar_amount_passes_preflight_and_output(route):
     draft = ROUTES[route]()
-    _assert_all_routes_blocked(draft, draft.blocks[0].key)
+    assert not _pricing(draft)
+    raw = assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint,
+                        asset_loader=lambda ref: b"")
+    with ZipFile(BytesIO(raw)) as archive:
+        text = " ".join(
+            node.text or ""
+            for name in archive.namelist()
+            if name.startswith("word/") and name.endswith(".xml")
+            for node in ElementTree.fromstring(archive.read(name)).iter()
+            if node.tag.endswith("}t"))
+    assert CANARY in " ".join(text.split())
 
 
 @pytest.mark.parametrize("text", [
@@ -110,9 +103,21 @@ def test_bare_balance_outside_ar_keeps_existing_behavior():
     assert not _pricing(draft)
 
 
-def _word_text(raw):
+def test_monetary_amount_outside_ar_still_blocks_all_routes():
+    section = SectionSpec("activity", "2", "Synthetic activity",
+                          (BlockSpec("activity_summary", "rich_text"),))
+    profile = synthetic_profiles()[0]
+    draft = ReportDraft(profile, ReportPeriod(2026, 9), "Synthetic Editor", (section,),
+                        (ResolvedBlock("activity_summary", "This month",
+                                       text="Invoice balance: $98,765.43"),))
+    assert _pricing(draft)
+    with pytest.raises(ValueError, match="(?i)pricing|non.financial"):
+        assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint,
+                      asset_loader=lambda ref: b"")
+
+
+def _word_text(raw, *, canary=True):
     with ZipFile(BytesIO(raw)) as archive:
-        assert all(CANARY.encode() not in archive.read(n) for n in archive.namelist())
         parts = []
         for name in archive.namelist():
             if name.startswith("word/") and name.endswith(".xml"):
@@ -121,27 +126,25 @@ def _word_text(raw):
                                      if t.tag.endswith("}t"))
                              for p in root.iter() if p.tag.endswith("}p"))
     text = " ".join(" ".join(parts).split())
-    assert CANARY not in text
+    assert (CANARY in text) is canary
     return text
 
 
-def _pdf_text(raw):
+def _pdf_text(raw, *, canary=True):
     assert raw
     with pymupdf.open(stream=raw, filetype="pdf") as doc:
         assert len(doc) > 0
         for page in doc:
-            # Force an actual render of every generated page as well as text
-            # extraction. The existing artwork tests check marker pixels.
             assert page.get_pixmap().width > 0
         text = " ".join(" ".join(p.get_text() for p in doc).split())
-    assert CANARY not in text
+    assert (CANARY in text) is canary
     return text
 
 
-@pytest.mark.parametrize("mode", ("status_only", "empty", "excluded", "omitted_block"))
+@pytest.mark.parametrize("mode", ("amount", "empty", "excluded", "omitted_block"))
 @requires_libreoffice
-def test_same_month_saved_ar_refusal_and_permitted_output(monkeypatch, tmp_path, mode):
-    """Do not turn a saved price into output, even after a report-only exclusion."""
+def test_same_month_saved_ar_amount_and_permitted_output(monkeypatch, tmp_path, mode):
+    """A saved AR amount reaches output; exclusions/omissions still hide it."""
     from app import monthly_report_library as library
     from app.monthly_report_section_control import report_only_sections
 
@@ -156,7 +159,7 @@ def test_same_month_saved_ar_refusal_and_permitted_output(monkeypatch, tmp_path,
                                   entered_editor="Synthetic reviewer")
     restored = library.load_snapshot(*identity)
     assert restored.draft == original
-    _assert_all_routes_blocked(restored.draft, "accounts_receivable_notes")
+    assert not _pricing(restored.draft)
 
     if mode == "excluded":
         revised = report_only_sections(restored.draft, {AR.key: False})
@@ -167,7 +170,8 @@ def test_same_month_saved_ar_refusal_and_permitted_output(monkeypatch, tmp_path,
         assert revised.blocks[1].text == original.blocks[1].text
     else:
         revised = replace(restored.draft, blocks=(
-            original.blocks[0], _ar_notes(AR_STATUS if mode == "status_only" else "")))
+            original.blocks[0], _ar_notes(
+                "Balance: " + CANARY + "\n" + AR_STATUS if mode == "amount" else "")))
 
     second = library.save_snapshot(revised, expected_revision=first.revision,
                                    entered_editor="Synthetic reviewer")
@@ -180,14 +184,13 @@ def test_same_month_saved_ar_refusal_and_permitted_output(monkeypatch, tmp_path,
     draft = reopened.draft
     package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
     assert package.docx and package.pdf, package.pdf_error
-    texts = [_word_text(package.docx), _pdf_text(package.pdf)]
-    # The reviewer-facing preview is the private ticket PDF, which keeps the
-    # text layer; the downloadable preview is deliberately flattened (#1369).
+    show = mode == "amount"
+    texts = [_word_text(package.docx, canary=show), _pdf_text(package.pdf, canary=show)]
     preview = preview_report(draft, ticket_only=True)
-    texts.append(_pdf_text(preview.pdf))
+    texts.append(_pdf_text(preview.pdf, canary=show))
     for text in texts:
         assert "83 psi" in text and "4 of 5 items" in text
-        if mode == "status_only":
+        if mode == "amount":
             assert "Balance check: 83 psi" in text
             assert "Payments were received for 4 of 5 items" in text
         else:
@@ -195,7 +198,7 @@ def test_same_month_saved_ar_refusal_and_permitted_output(monkeypatch, tmp_path,
         if mode == "excluded":
             assert AR.title not in text
 
-    if mode == "status_only":
+    if mode == "amount":
         section = _word_text(section_preview_docx(draft, AR.key))
         assert "Balance check: 83 psi" in section
         assert "Payments were received for 4 of 5 items" in section
@@ -203,20 +206,19 @@ def test_same_month_saved_ar_refusal_and_permitted_output(monkeypatch, tmp_path,
         with pytest.raises(ValueError, match="existing report section"):
             section_preview_docx(draft, AR.key)
     else:
-        section = _word_text(section_preview_docx(draft, AR.key))
+        section = _word_text(section_preview_docx(draft, AR.key), canary=False)
         assert "Payments were received" not in section
 
     assert library.load_snapshot(*identity) == reopened
     assert library.load_snapshot_version(*identity, 1).draft == original
 
 
-def test_generation_cleanup_cannot_unmask_a_bare_ar_amount():
-    # #1378 cleans control characters before final generation, not before
-    # saving. A price made contiguous by cleanup must still fail the gate.
+def test_generation_cleanup_keeps_ar_amount_permitted():
+    # Cleanup removes control characters before generation; the cleaned AR
+    # amount is permitted output, and the saved draft is not mutated.
     draft = _draft(_ar_notes("Balance: 98765.\x0e43"))
     original = draft.fingerprint
-    with pytest.raises(ValueError, match="(?i)pricing|non.financial"):
-        generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
+    package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
+    assert package.docx
     assert draft.fingerprint == original
     assert draft.blocks[0].text == "Balance: 98765.\x0e43"
-

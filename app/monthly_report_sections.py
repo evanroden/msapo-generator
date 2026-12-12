@@ -117,7 +117,10 @@ def table_without_prices(item):
         # or guessing that a preceding table has the same identity.
         return ReportTable((), rows), ()
     headings = logical_table_columns(rows[0])
-    removed = (proposal_price_columns(headings, rows[1:])
+    # Accounts Receivable amounts are permitted client output (ENFRA-billed
+    # figures), so its imported table keeps its monetary columns.
+    removed = (() if getattr(item, "section", "") == "accounts_receivable"
+               else proposal_price_columns(headings, rows[1:])
                if getattr(item, "section", "") == "proposals"
                else table_price_columns(headings, rows[1:]))
     keep = [i for i in range(len(rows[0])) if i not in removed]

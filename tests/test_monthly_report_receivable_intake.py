@@ -55,7 +55,8 @@ def fixture(monkeypatch, rows=DATA, *, filename="synthetic-invoices.csv"):
     sections = (SectionSpec("accounts_receivable", "10", "Accounts Receivables",
                 (BlockSpec("accounts_receivable", "table", columns=(
                     ColumnSpec("facility", "Facility"), ColumnSpec("item", "Item"),
-                    ColumnSpec("status", "Status"))),
+                    ColumnSpec("status", "Status"), ColumnSpec("invoice", "Invoice"),
+                    ColumnSpec("amount", "Amount", "currency"))),
                  BlockSpec("accounts_receivable_notes", "rich_text"))),)
     profile = ReportProfile("Synthetic contract", "synthetic-sites", "Demo sites",
                             (Facility("north", "Demo North"), Facility("south", "Demo South")),
@@ -82,7 +83,10 @@ def prepared(monkeypatch, rows=DATA, **kwargs):
 def test_review_preserves_source_amounts_partials_credits_and_unknown_dates(monkeypatch):
     report, block, before, content, raw = prepared(monkeypatch)
     assert len(block.rows) == 3
-    assert tuple(len(row) for row in block.rows) == (3, 3, 3)
+    assert tuple(len(row) for row in block.rows) == (5, 5, 5)
+    assert block.rows[0][3] == "INV-101"
+    # Vendor-invoice amounts stay out of client output.
+    assert block.rows[0][4] == ""
     assert "Partially paid" in block.rows[0][2]
     assert "Current (0–30 days)" in block.rows[0][2]
     assert "aging by invoice date as of 2026-10-31" in block.rows[0][2]
@@ -197,7 +201,8 @@ def test_legacy_saved_receipt_keeps_due_date_aging(monkeypatch):
     legacy.pop("aging_basis")
     legacy.pop("excel_serial_dates")
     legacy["as_of"] = "2026-10-28"
-    rebuilt = [_review_row(draft, review, row, {}, date(2026, 10, 28))
+    rebuilt = [_review_row(draft, review, row, {}, date(2026, 10, 28),
+                           show_amounts=False)
                for row in review.rows]
     legacy["rows"] = [record for record, _ in rebuilt]
     legacy["output_rows"] = [list(public) for _, public in rebuilt]
@@ -386,15 +391,15 @@ def test_vendor_invoice_amounts_never_enter_client_word_output(monkeypatch):
     cells = " ".join(cell.text for table in docx.tables for row in table.rows
                      for cell in row.cells)
     words = " ".join(p.text for p in docx.paragraphs) + " " + cells
-    assert "Invoice INV-101" in words and "Partially paid" in words
+    assert "INV-101" in words and "Partially paid" in words
     assert "350" not in words and "500" not in words
     assert "$" not in words
     assert not any(c.blocking for c in preflight(report))
 
 
 @requires_libreoffice
-def test_saved_status_only_ar_word_and_real_pdf_exclude_invoice_amounts(monkeypatch, tmp_path):
-    """Output acceptance: status and aging dates survive, monetary inputs do not."""
+def test_saved_vendor_ar_word_and_real_pdf_exclude_invoice_amounts(monkeypatch, tmp_path):
+    """Output acceptance: vendor status/aging survive, vendor amounts do not."""
     from app.monthly_report_docx import generate_report
     from app.monthly_report_library import load_snapshot, save_snapshot
     from zipfile import ZipFile
@@ -453,14 +458,14 @@ def test_saved_status_only_ar_word_and_real_pdf_exclude_invoice_amounts(monkeypa
         (target / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     for text in (word_text, pdf_text):
         text = ' '.join(text.split())  # Word/PDF may wrap the same cell differently.
-        assert 'Invoice INV-101' in text
+        assert 'INV-101' in text
         assert 'Partially paid' in text
         assert 'aging by invoice date as of 2026-10-31' in text
         assert 'Credit' in text
         assert 'due date needs review' in text
         assert not re.search(r'(?<!\d)(?:500|350|250|100|25)(?!\d)', text)
         assert '$' not in text
-        assert not re.search(r'(?i)invoice amount|aged dollar total|complete ar aging statement', text)
+        assert not re.search(r'(?i)aged dollar total|complete ar aging statement', text)
     assert reopened.draft.blocks[0].rows == block.rows
 
 
@@ -558,3 +563,104 @@ def test_currency_formatted_xlsx_amounts_are_read_without_retyping():
     for value in amounts[3:]:
         with pytest.raises(ValueError, match="explicit numeric correction"):
             _money(value)
+
+
+def test_customer_invoice_amounts_appear_in_ar_output(monkeypatch):
+    """#458 (2026-12-11): ENFRA-billed amounts show in the AR section."""
+    draft, content, review, edits, _ = fixture(monkeypatch)
+    report, block = prepare_review(
+        draft, content, 1, as_of="2026-10-31", edited=edits,
+        source_kind="customer_invoice", confirmed=True)
+    assert block.rows[0][3] == "INV-101"
+    assert block.rows[0][4] == "$350.00"
+    assert block.rows[1][4] == "-$25.00"
+    assert block.rows[2][4] == "$250.00"
+    assert check_review_binding(report) is None
+    assert not any(c.blocking for c in preflight(report))
+    from app.monthly_report_docx import assemble_docx
+    docx = Document(BytesIO(assemble_docx(
+        report, acknowledged_fingerprint=report.fingerprint)))
+    words = " ".join(p.text for p in docx.paragraphs) + " " + " ".join(
+        cell.text for table in docx.tables for row in table.rows for cell in row.cells)
+    assert "$350.00" in words and "INV-101" in words
+
+
+def test_ar_amount_tamper_fails_binding(monkeypatch):
+    draft, content, review, edits, _ = fixture(monkeypatch)
+    report, block = prepare_review(
+        draft, content, 1, as_of="2026-10-31", edited=edits,
+        source_kind="customer_invoice", confirmed=True)
+    tampered = replace(block, rows=tuple(
+        (row[0], row[1], row[2], row[3], "$999.00") if n == 0 else row
+        for n, row in enumerate(block.rows)))
+    assert check_review_binding(replace(report, blocks=(tampered,))) is not None
+
+
+def test_manual_ar_amount_rows_pass_preflight_but_proposals_block(monkeypatch):
+    draft, content, review, edits, _ = fixture(monkeypatch)
+    ar_block = ResolvedBlock("accounts_receivable", "This month", rows=(
+        ("Demo North", "Monthly service", "Open", "INV-201", "$1,200.00"),))
+    report = replace(draft, blocks=(ar_block,))
+    assert not any(c.code == "pricing" for c in preflight(report))
+    proposals = SectionSpec("proposals", "10", "Pending & Declined Proposals", (
+        BlockSpec("proposals", "table", columns=(
+            ColumnSpec("facility", "Facility"), ColumnSpec("item", "Item"),
+            ColumnSpec("status", "Status"), ColumnSpec("invoice", "Invoice"),
+            ColumnSpec("amount", "Amount", "currency"))),))
+    bad = replace(report, sections=(proposals,), blocks=(
+        ResolvedBlock("proposals", "This month", rows=(
+            ("Demo North", "Repair quote", "Pending", "Q-1", "$1,200.00"),)),))
+    assert any(c.code == "pricing" and c.blocking for c in preflight(bad))
+
+
+def test_ar_table_is_never_price_stripped():
+    from app.monthly_report_content_policy import price_free_table
+    spec = BlockSpec("accounts_receivable", "table", columns=(
+        ColumnSpec("facility", "Facility"), ColumnSpec("item", "Item"),
+        ColumnSpec("status", "Status"), ColumnSpec("invoice", "Invoice"),
+        ColumnSpec("amount", "Amount", "currency")))
+    block = ResolvedBlock("accounts_receivable", "This month", rows=(
+        ("Demo North", "Service", "Open", "INV-1", "$10.00"),))
+    new_spec, new_block, removed = price_free_table(spec, block)
+    assert new_spec == spec and new_block == block and removed == ()
+    assert not table_has_pricing(
+        tuple(c.title for c in spec.columns), block.rows,
+        destination="accounts_receivable")
+    assert table_has_pricing(
+        tuple(c.title for c in spec.columns), block.rows,
+        destination="proposals")
+
+
+def test_imported_ar_table_keeps_amount_column(tmp_path):
+    """Starting-report import: AR tables keep monetary columns; others strip."""
+    from docx import Document as WordDocument
+    from pathlib import Path
+    from app.monthly_report_import import inspect_docx
+    from app.monthly_report_sections import table_without_prices
+
+    doc = WordDocument()
+    doc.add_heading("Accounts Receivable", level=1)
+    table = doc.add_table(rows=2, cols=3)
+    for cell, text in zip(table.rows[0].cells, ("Invoice", "Amount", "Status")):
+        cell.text = text
+    for cell, text in zip(table.rows[1].cells, ("INV-301", "$4,500.00", "Open")):
+        cell.text = text
+    doc.add_heading("Pending & Declined Proposals", level=1)
+    table = doc.add_table(rows=2, cols=3)
+    for cell, text in zip(table.rows[0].cells, ("Vendor", "Quote Amount", "Status")):
+        cell.text = text
+    for cell, text in zip(table.rows[1].cells, ("Acme", "$9,000.00", "Pending")):
+        cell.text = text
+    path = tmp_path / "ar-starting.docx"
+    doc.save(path)
+
+    inspection = inspect_docx(Path(path))
+    tables = {item.section: item for item in inspection.items if item.kind == "table"}
+    assert "accounts_receivable" in tables
+    ar_table, ar_removed = table_without_prices(tables["accounts_receivable"])
+    assert ar_removed == ()
+    assert "Amount" in ar_table.columns
+    assert any("$4,500.00" in row for row in ar_table.rows)
+    proposal_table, proposal_removed = table_without_prices(tables["proposals"])
+    assert proposal_removed
+    assert not any("$9,000.00" in row for row in proposal_table.rows)

@@ -1,9 +1,11 @@
-"""Reviewed, source-bound Accounts Receivable status intake.
+"""Reviewed, source-bound Accounts Receivable intake.
 
-Amounts are visible only in internal review and retained in a bounded source
-receipt. This module never grants monetary client-output permission. Its
-Section 10 derivative contains only invoice identity, dates, status and aging;
-a stripped-amount status view is never called a complete AR Aging statement.
+ENFRA-billed amounts may appear in the Accounts Receivable section (owner
+decision 11 December 2026): the reviewed derivative carries the amount due
+for ENFRA-billing source kinds. Vendor-invoice and unverified sources keep
+the amount out of client output. Amounts remain bound to the reviewed
+source receipt; a stripped-amount view is never called a complete AR Aging
+statement.
 """
 from __future__ import annotations
 
@@ -20,10 +22,15 @@ from app.monthly_report_model import ReportTable, ResolvedBlock
 from app.monthly_report_receivable_schema import inspect_receivable_schema
 
 KIND = "receivables"
-VERSION = 1
+VERSION = 2
 MAX_ROWS = 150
 MAX_RECEIPT = 4_000_000
-OUTPUT_COLUMNS = ("Facility", "Item", "Status")
+OUTPUT_COLUMNS = ("Facility", "Item", "Status", "Invoice", "Amount")
+OUTPUT_COLUMNS_V1 = ("Facility", "Item", "Status")
+# Source kinds whose amounts are ENFRA billing the client; only these show
+# amounts in client output. Vendor invoices are amounts ENFRA owes, and an
+# unverified audience grants nothing.
+AMOUNT_SOURCE_KINDS = frozenset({"customer_invoice", "contract", "enfra_client_report"})
 AMOUNT_ROLES = ("invoice_amount", "payment_amount", "credit_amount", "balance")
 EDITABLE = ("invoice_id", "customer_id", "site", "invoice_date", "due_date",
             "status", "currency", "description", "notes", *AMOUNT_ROLES)
@@ -165,8 +172,21 @@ def editable_rows(review):
         for role in EDITABLE}} for row in review.rows]
 
 
+def _amount_text(values, parsed):
+    """Format the amount due; an unknown amount is never shown as zero."""
+    balance = parsed.get("balance")
+    amount = balance if balance is not None else parsed.get("invoice_amount")
+    if amount is None:
+        return "Unknown"
+    currency = " ".join(values.get("currency", "").split())
+    prefix = "$" if currency in ("", "$", "USD") else currency + " "
+    sign = "-" if amount < 0 else ""
+    return f"{sign}{prefix}{abs(amount):,.2f}"
+
+
 def _review_row(draft, review, row, changed, as_of, *, invoice_aging=False,
-                excel_serial=False, verified_source_site=""):
+                excel_serial=False, verified_source_site="", output_version=2,
+                show_amounts=True):
     base = _source_fields(review, row)
     if not isinstance(changed, dict) or set(changed) - set(EDITABLE):
         raise ValueError("Unknown invoice correction field.")
@@ -240,15 +260,25 @@ def _review_row(draft, review, row, changed, as_of, *, invoice_aging=False,
     if payment is not None and payment < 0 or (not invoice_aging and credit is not None and credit < 0):
         raise ValueError("Payment or credit has an ambiguous negative sign.")
     account = values.get("customer_id", "").strip()
-    # No amount, raw source detail, unreviewed price, or financial total reaches
-    # the client block, even for a source the operator describes as a contract.
     aging_label = ("aging by invoice date as of " if invoice_aging else "aging as of ")
-    output = (facility, "Invoice " + identifier + " · issued " + invoice_label,
-              state + " · due " + due_label + " · " + aging_label +
-              as_of.isoformat() + ": " + bucket +
-              (" · outstanding balance unknown" if state == "Partially paid" and balance is None else ""))
-    if any(contains_price(text) for text in output) or table_has_pricing(OUTPUT_COLUMNS, (output,)):
-        raise ValueError("Client invoice status text resembles monetary content; correct the source identifiers.")
+    status_text = (state + " · due " + due_label + " · " + aging_label +
+                   as_of.isoformat() + ": " + bucket +
+                   (" · outstanding balance unknown" if state == "Partially paid" and balance is None else ""))
+    if output_version == 1:
+        # Legacy receipts regenerate their exact three-column status rows.
+        output = (facility, "Invoice " + identifier + " · issued " + invoice_label,
+                  status_text)
+        if any(contains_price(text) for text in output) or table_has_pricing(OUTPUT_COLUMNS_V1, (output,)):
+            raise ValueError("Client invoice status text resembles monetary content; correct the source identifiers.")
+    else:
+        description = " ".join(values.get("description", "").split())
+        item_text = description or ("Issued " + invoice_label)
+        amount_text = _amount_text(values, parsed) if show_amounts else ""
+        output = (facility, item_text, status_text, identifier, amount_text)
+        # The amount cell is permitted ENFRA-billed output; every other
+        # cell must still not smuggle unrelated monetary content.
+        if any(contains_price(text) for text in output[:4]):
+            raise ValueError("Client invoice status text resembles monetary content; correct the source identifiers.")
     record = {
         "reference": row.reference,
         "cells": list(row.cells),
@@ -277,9 +307,10 @@ def prepare_review(draft, content, table_number, *, as_of, edited, source_kind,
                    confirmed=False, role_overrides=None):
     """Return (new draft, new AR block) only after the *entire* review passes.
 
-    An operator confirms source category for internal record context, not
-    financial output permission. Original cells/amounts remain in a receipt
-    separate from the three-column client status derivative.
+    An operator confirms the source category; ENFRA-billing kinds show the
+    reviewed amount due in client output, vendor/unverified kinds do not.
+    Original cells/amounts remain in a receipt separate from the client
+    derivative rows.
     """
     if not confirmed or source_kind not in (
             "customer_invoice", "vendor_invoice", "contract",
@@ -309,7 +340,8 @@ def prepare_review(draft, content, table_number, *, as_of, edited, source_kind,
         record, public = _review_row(
             draft, review, row, correction, stamp, invoice_aging=True,
             excel_serial=content.source.suffix == ".xlsx",
-            verified_source_site=content.source.facility)
+            verified_source_site=content.source.facility,
+            show_amounts=source_kind in AMOUNT_SOURCE_KINDS)
         key = (public[0].casefold(), record["account"].casefold(), record["invoice_id"].casefold())
         if key in identities:
             raise ValueError("Two source rows have the same site, account and invoice number. Resolve the duplicate.")
@@ -370,7 +402,7 @@ def decoded(text):
     try:
         item = json.loads(text)
         if (not isinstance(item, dict) or item.get("kind") != KIND or
-                item.get("version") != VERSION or
+                item.get("version") not in (1, 2) or
                 not all(isinstance(item.get(key), str) for key in (
                     "report", "period", "source_id", "source_sha256",
                     "table_reference", "table_fingerprint", "as_of", "source_kind")) or
@@ -381,7 +413,7 @@ def decoded(text):
                 len(item["rows"]) != len(item["output_rows"]) or
                 any(not isinstance(row, dict) or not isinstance(row.get("cells"), list)
                     or not isinstance(row.get("reference"), str) for row in item["rows"]) or
-                any(not isinstance(row, list) or len(row) != 3 or
+                any(not isinstance(row, list) or len(row) != (3 if item["version"] == 1 else 5) or
                         any(not isinstance(cell, str) for cell in row)
                     for row in item["output_rows"])):
             raise ValueError(_NOTICE)
@@ -485,7 +517,9 @@ def check_review_binding(draft):
                 draft, review, row, stored.get("corrections"), _date(receipt["as_of"]),
                 invoice_aging=basis == "invoice_date_month_end",
                 excel_serial=basis == "invoice_date_month_end" and sources[0].suffix == ".xlsx",
-                verified_source_site=sources[0].facility if basis == "invoice_date_month_end" else "")
+                verified_source_site=sources[0].facility if basis == "invoice_date_month_end" else "",
+                output_version=receipt["version"],
+                show_amounts=receipt["source_kind"] in AMOUNT_SOURCE_KINDS)
             if regenerated != stored:
                 return _NOTICE
             expected.append(public)

@@ -75,13 +75,18 @@ def test_decision_preserves_input_data():
 @pytest.mark.parametrize('locator', ['accounts_receivable:row:1:amount', 'accounts_receivable:total',
                                      ' Accounts_Receivable:row:2:balance', 'accounts_receivable_notes:paragraph:1'])
 @pytest.mark.parametrize('role,audience', [('contract','client'), ('contract','internal'), ('enfra_client_report','client')])
-def test_receivable_section_is_status_only_even_for_permitted_sources(locator, role, audience):
-    """#458 owner decision: no source review can put amounts in the AR section."""
+def test_receivable_amounts_permitted_for_enfra_billing_sources(locator, role, audience):
+    """#458 owner decision 2026-12-11: ENFRA-billed AR amounts may be exported."""
     p,s,r,e=fixture();r=replace(r,role=role,audience=audience)
     e=replace(e,review_fingerprint=r.fingerprint,locator=locator)
     decision=evaluate(p,s,r,e,locator=locator)
-    assert not decision.allowed
-    assert decision.reason == p.RECEIVABLE_STATUS_ONLY
+    assert decision.allowed
+
+
+def test_receivable_vendor_amounts_stay_denied():
+    p,s,r,e=fixture();r=replace(r,role='vendor_invoice')
+    e=replace(e,review_fingerprint=r.fingerprint,locator='accounts_receivable:row:1:amount')
+    assert not evaluate(p,s,r,e,locator=e.locator).allowed
 
 
 def test_receivable_rule_does_not_change_other_sections_or_internal_display():
