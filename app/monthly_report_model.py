@@ -607,7 +607,7 @@ def default_sections() -> tuple[SectionSpec, ...]:
             ColumnSpec("facility", "Facility"), ColumnSpec("vendor", "Vendor"), ColumnSpec("scope", "Scope"), ColumnSpec("status", "Status"),
         )),)),
         SectionSpec("training", "11", "Training Summary", (BlockSpec("training_summary", "rich_text", True),)),
-        SectionSpec("rfi", "G", "RFI Matrix", (BlockSpec("rfi_matrix", "table", columns=(ColumnSpec("facility", "Facility"), ColumnSpec("item", "Requested item"), ColumnSpec("complete", "Status"))),), included=False, appendix=True),
+        SectionSpec("rfi", "G", "RFI Matrix", (BlockSpec("rfi_matrix", "table", columns=(ColumnSpec("facility", "Facility"), ColumnSpec("item", "Requested item"), ColumnSpec("complete", "Status"))),), appendix=True),
     )
 
 

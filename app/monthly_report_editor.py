@@ -215,7 +215,7 @@ def _profile_manager(contract: str, state: library.LibraryState | None, field) -
         order_text = st.text_area("Default section order", key=field(prefix + "_order", "\n".join(order_default)),
                                   help="One section name per line. Reorder these lines; all section names must remain present.")
         excluded = st.multiselect("Sections omitted by default", [s.key for s in default_sections()],
-                                  key=field(prefix + "_excluded", list(profile.excluded_sections) if profile else ["rfi"]))
+                                  key=field(prefix + "_excluded", list(profile.excluded_sections) if profile else []))
         existing_sources = dict(profile.default_block_sources) if profile else {}
         sources = _grid(prefix + "_sources", [
             {"Block": b.key, "Default source": existing_sources.get(b.key, "Stock text" if b.stock_text_keys else "Library")}

@@ -41,7 +41,8 @@ def _draft(excluded=(), *, filled=False, omit_ar=False, duplicate_ar=False):
     ar = optional_sections()[0]
     sections = (*base.sections[:9], ar, *base.sections[9:])
     sections = tuple(
-        replace(s, included=False) if s.key in excluded or (omit_ar and s.key == "accounts_receivable")
+        # An Accounts Receivable design has no RFI appendix (design_profile).
+        replace(s, included=False) if s.key in (*excluded, "rfi") or (omit_ar and s.key == "accounts_receivable")
         else s for s in sections
     )
     if duplicate_ar:

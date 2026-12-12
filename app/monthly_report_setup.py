@@ -192,7 +192,10 @@ def design_profile(profile, inspection, mappings, overrides=()):
             # trailing update. Preserve order when both slots were mapped.
             block_order[s.key].insert(block_order[s.key].index("water_reports"), "water_monthly_update")
         block_order[s.key].extend(b.key for b in s.blocks if b.key not in block_order[s.key])
-    return replace(profile, section_order=tuple(order), excluded_sections=tuple(s.key for s in skeleton if s.key not in included),
+    # The RFI Matrix appendix is included by default even when the imported
+    # report had none (owner decision, 11 Dec 2026); it can still be removed.
+    return replace(profile, section_order=tuple(order), excluded_sections=tuple(
+                       s.key for s in skeleton if s.key not in included and s.key != "rfi"),
                    section_titles=tuple(found.items()), section_block_order=tuple((k, tuple(v)) for k, v in block_order.items()),
                    block_overrides=overrides, imported_from=inspection.sha256)
 
