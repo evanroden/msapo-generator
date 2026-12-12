@@ -94,6 +94,10 @@ def _raster_page(job):
         _WORKER_PDF = fitz.open(stream=raw, filetype="pdf")
         _WORKER_KEY = (path, digest)
     page = _WORKER_PDF[number - 1]
+    from app.monthly_report_print_pages import PRINT_PAGE_DPI, print_page_image
+    if dpi == PRINT_PAGE_DPI:
+        # Same printed-frame rule as the direct path (#1418).
+        return number, print_page_image(page, max_pixels=pixels)
     width, height = page.rect.width * dpi / 72, page.rect.height * dpi / 72
     if not all(math.isfinite(n) and n > 0 for n in (width, height)) or width * height > pixels:
         raise ValueError("This PDF page is too large to rasterize safely.")

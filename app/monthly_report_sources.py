@@ -40,6 +40,7 @@ from app.content_cache import ContentDigests
 from app.extracted_text import normalize_extracted_text
 from app.monthly_latency_spans import measure_span, record_span
 from app.monthly_report_docx import ReportImage, normalize_report_image
+from app.monthly_report_print_pages import PRINT_CACHE_PURPOSE, PRINT_PAGE_DPI, print_page_image
 from app.monthly_report_import import inspect_docx, read_import_image
 from app.monthly_report_model import ReportProfile, ReportSource, ResolvedBlock
 from app.monthly_report_size_limits import limit_bytes
@@ -1588,7 +1589,8 @@ def page_image(profile: ReportProfile, content: SourceContent, number: int, *, p
     directory = _path(profile, source.sha256, source.suffix).parent / "prepared" / source.sha256
     # Older DOCX previews were incorrectly prepared at print resolution.
     # Keep those assets intact and give the corrected derivative its own key.
-    purpose = "preview-docx-v2" if preview and source.suffix == ".docx" else "preview" if preview else "print"
+    purpose = ("preview-docx-v2" if preview and source.suffix == ".docx" else "preview" if preview
+               else PRINT_CACHE_PURPOSE)
     cache = directory / f"{number}-{purpose}.json"
     if cache.exists():
         # Disposable page rasters can be lost or damaged independently of the
@@ -1625,13 +1627,17 @@ def page_image(profile: ReportProfile, content: SourceContent, number: int, *, p
         else:
             with fitz.open(stream=raw, filetype="pdf") as pdf:
                 page = pdf[number-1]
-                dpi = 96 if preview else 150
-                width, height = page.rect.width * dpi / 72, page.rect.height * dpi / 72
-                if width <= 0 or height <= 0 or width * height > ocr._MAX_PIXELS_PER_FRAME:
-                    raise ValueError("This PDF page is too large to rasterize safely.")
-                with span("raster"):
-                    png = page.get_pixmap(dpi=dpi, alpha=False).tobytes("png")
-            result = normalize_report_image(png, ".png", line_art=True, dpi=dpi)
+                if preview:
+                    dpi = 96
+                    width, height = page.rect.width * dpi / 72, page.rect.height * dpi / 72
+                    if width <= 0 or height <= 0 or width * height > ocr._MAX_PIXELS_PER_FRAME:
+                        raise ValueError("This PDF page is too large to rasterize safely.")
+                    with span("raster"):
+                        png = page.get_pixmap(dpi=dpi, alpha=False).tobytes("png")
+                    result = normalize_report_image(png, ".png", line_art=True, dpi=dpi)
+                else:
+                    with span("raster"):
+                        result = print_page_image(page, max_pixels=ocr._MAX_PIXELS_PER_FRAME)
     elif source.suffix in ocr.SUPPORTED_IMAGE_SUFFIXES:
         result = normalize_report_image(raw, source.suffix, dpi=96 if preview else 200,
                                         **({"frame_index": number - 1} if source.suffix == ".mpo" else {}))
@@ -1692,7 +1698,7 @@ def _prepared_page_images(profile, planned):
         if source.suffix == ".pdf":
             path = _path(profile, source.sha256, source.suffix)
             prepared = path.parent / "prepared" / source.sha256
-            cold = sum(not (prepared / f"{number}-print.json").is_file()
+            cold = sum(not (prepared / f"{number}-{PRINT_CACHE_PURPOSE}.json").is_file()
                        for _, _, number in items)
             if (path.stat().st_size >= MIN_PDF_BYTES and eligible(cold)
                     and RASTER_SLOT.acquire(blocking=False)):
@@ -1702,7 +1708,7 @@ def _prepared_page_images(profile, planned):
                     source_bytes(profile, source)
                     rasters = parallel_pages(
                         path, source.sha256, (number for _, _, number in items),
-                        dpi=150, max_pixels=ocr._MAX_PIXELS_PER_FRAME,
+                        dpi=PRINT_PAGE_DPI, max_pixels=ocr._MAX_PIXELS_PER_FRAME,
                         max_source_bytes=file_size_limit(source.suffix))
                     with closing(rasters):
                         for (record_content, slot, number), (returned, image) in zip(

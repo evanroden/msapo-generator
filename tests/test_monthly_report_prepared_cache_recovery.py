@@ -15,6 +15,7 @@ import pytest
 from app import monthly_report_library as library
 from app import monthly_report_sources as sources
 from app.monthly_report_model import synthetic_profiles
+from app.monthly_report_print_pages import PRINT_CACHE_PURPOSE
 
 
 @pytest.fixture
@@ -99,7 +100,7 @@ def test_valid_cache_still_bypasses_rendering(profile, monkeypatch):
 def test_png_preview_cache_rebuild_and_same_source_other_purpose_unchanged(profile):
     content, raw, first, cache, asset = _setup(profile, "png", suffix=".png")
     print_page = sources.page_image(profile, content, 1, preview=False)
-    print_cache = cache.parent / "1-print.json"
+    print_cache = cache.parent / f"1-{PRINT_CACHE_PURPOSE}.json"
     print_before = print_cache.read_bytes()
     cache.write_text('[]', encoding="utf-8")
     assert sources.page_image(profile, content, 1, preview=True) == first
