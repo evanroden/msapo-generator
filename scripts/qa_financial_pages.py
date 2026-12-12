@@ -63,10 +63,15 @@ def verify_outputs(directory, source):
     """Check actual Word/preview embedded pixels and real LibreOffice PDF paint."""
     import pymupdf as fitz
     from PIL import Image
-    input_pages=independent_page_pixels(source)
-    expected_assets=input_pages[:2];forbidden=input_pages[2]
+    printed=independent_page_pixels(source)
+    def preview_copy(image):
+        # The on-screen preview stays at 150 dpi in the 7 x 9 inch frame
+        # (1050 x 1350) so it stays quick; only the print copy is 200 dpi.
+        image=image.copy();image.thumbnail((1050,1350),Image.Resampling.LANCZOS);return image
     result={}
     for name in ('preview.docx','report.docx'):
+        input_pages=[preview_copy(image) for image in printed] if name=='preview.docx' else printed
+        expected_assets=input_pages[:2];forbidden=input_pages[2]
         raw=(directory/name).read_bytes()
         with ZipFile(BytesIO(raw)) as z:
             media=[open_image(BytesIO(z.read(n)), formats=("JPEG", "PNG")).convert('RGB') for n in z.namelist() if n.startswith('word/media/')]
