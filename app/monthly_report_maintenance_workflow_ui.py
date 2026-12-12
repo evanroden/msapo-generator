@@ -60,7 +60,7 @@ def render(draft, blocks, bundle, index, local, base, request_key, queue):
                 st.text_input(label, value=value, key=widget)
                 fields.append((name, widget))
             widget = local + '_maintenance_' + row.key + '_performer'
-            choices = ('Unknown', 'ENFRA onsite', 'Vendor/leased')
+            choices = ('Unknown', 'ENFRA onsite', 'Hospital staff', 'Vendor/leased')
             st.selectbox('Who performed this work?', choices,
                 index=choices.index(row.performer if row.performer in choices else 'Unknown'), key=widget)
             fields.append(('performer', widget))
@@ -73,7 +73,7 @@ def render(draft, blocks, bundle, index, local, base, request_key, queue):
                 format_func=lambda key: next((site.title for site in draft.profile.facilities if site.key == key), key))
             performer_key = local + '_maintenance_bulk_performer'
             st.selectbox('Verified performer for unclassified rows at this site',
-                ('Choose', 'ENFRA onsite', 'Vendor/leased'), key=performer_key)
+                ('Choose', 'ENFRA onsite', 'Hospital staff', 'Vendor/leased'), key=performer_key)
             confirm_key = local + '_maintenance_bulk_confirm'
             st.checkbox('I verified this performer for every unclassified candidate at the selected site', key=confirm_key)
             st.form_submit_button('Classify unclassified performers', on_click=queue,

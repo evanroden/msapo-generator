@@ -844,7 +844,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                 "Improvement / training photo": "improvements"}
     labels = {AUTO_PAGE_ROUTE: "Automatic: each page by its heading, otherwise by the file type",
               "Do not embed": "Keep as reference only",
-              "vendor_reports": "Maintenance — ENFRA onsite work only",
+              "vendor_reports": "Maintenance — ENFRA or hospital staff work only",
               "water_reports": "Water treatment — chemical/service pages",
               "mbcx_report": "MBCx — commissioning report pages",
               "utility_analysis": "Monthly scorecards — utility results and charts",
@@ -1197,7 +1197,7 @@ def _move_page_controls(source, page, prefix, field, block, destination, scope, 
     Maintenance workspaces, so a page moved into any supported destination
     keeps a supported return path through that section's page controls.
     """
-    move_labels = {"vendor_reports": "Maintenance — ENFRA onsite work only",
+    move_labels = {"vendor_reports": "Maintenance — ENFRA or hospital staff work only",
                    "water_reports": "Water treatment — chemical/service pages",
                    "mbcx_report": "MBCx — commissioning report pages",
                    "utility_analysis": "Monthly scorecards — utility results and charts",

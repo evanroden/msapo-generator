@@ -163,7 +163,7 @@ def test_explicit_destination_change_is_bound_to_same_source_and_actual_add(
                     if s.label == "Report section for " + content.source.filename)
     selector.set_value("vendor_reports").run()
     assert not app.exception
-    assert any(content.source.filename in value and "ENFRA onsite work only" in value
+    assert any(content.source.filename in value and "ENFRA or hospital staff work only" in value
                for value in text_lines(app))
     assert app.session_state["routing_result"][1] == {}
     app.run()
