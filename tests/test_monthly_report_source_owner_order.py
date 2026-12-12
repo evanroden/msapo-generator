@@ -58,7 +58,7 @@ def test_structured_source_review_decisions_survive_metadata_owner_and_reload(mo
     button(app, "Add selected pages and tables to report").click().run()
     assert not app.exception
     draft = current_draft(app)
-    pages = next(block for block in draft.blocks if block.key == "improvements")
+    pages = next(block for block in draft.blocks if block.key == "vendor_reports")
     assert len(pages.asset_hashes) == len(set(pages.asset_hashes)) == 2
     assert pages.asset_captions[-1] == "Reviewed third page"
     assert draft.sources[0].client_page_reviews == source.client_page_reviews

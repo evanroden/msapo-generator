@@ -67,10 +67,10 @@ def test_one_batch_action_adds_reviewed_pages_once_and_preserves_them_on_neutral
         select(app, "Preview page / item").set_value(page).run()
         button(app, "Include page").click().run()
     assert not any(w.label in ("Prepare selected pages", "Add prepared pages and tables to this draft") for w in app.button)
-    assert not any(b.key == "improvements" and b.asset_hashes for b in current_draft(app).blocks)
+    assert not any(b.key == "vendor_reports" and b.asset_hashes for b in current_draft(app).blocks)
     button(app, "Add selected pages and tables to report").click().run()
     assert not app.exception
-    added = next(b for b in current_draft(app).blocks if b.key == "improvements")
+    added = next(b for b in current_draft(app).blocks if b.key == "vendor_reports")
     assert len(added.asset_hashes) == len(set(added.asset_hashes)) == 3
     original = current_draft(app).fingerprint
     app.run()
@@ -81,7 +81,7 @@ def test_one_batch_action_adds_reviewed_pages_once_and_preserves_them_on_neutral
     app.segmented_control[0].set_value("Expense reimbursement").run()
     app.segmented_control[0].set_value("Monthly report").run()
     assert not app.exception
-    assert next(b for b in current_draft(app).blocks if b.key == "improvements") == added
+    assert next(b for b in current_draft(app).blocks if b.key == "vendor_reports") == added
     assert reviewed_source(app).selected_pages == (1, 2, 3)
 
 
@@ -102,7 +102,7 @@ def test_changed_caption_cannot_reuse_a_prepared_batch_or_partially_change_repor
     button(app, "Include page").click().run()
     button(app, "Add selected pages and tables to report").click().run()
     assert not app.exception
-    assert next(b for b in current_draft(app).blocks if b.key == "improvements").asset_captions == ("Changed review caption",)
+    assert next(b for b in current_draft(app).blocks if b.key == "vendor_reports").asset_captions == ("Changed review caption",)
 
 
 def test_cmms_mapping_applies_real_schema_and_invalidates_on_change(monkeypatch, tmp_path):

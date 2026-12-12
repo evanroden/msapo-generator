@@ -25,7 +25,7 @@ def content(*texts, classification="Reference only", facility=None, selected=Non
 
 
 @pytest.mark.parametrize("heading,section,destination", [
-    ("SERVICE REPORT\nPump inspected.", "activity", "improvements"),
+    ("SERVICE REPORT\nPump inspected.", "maintenance", "vendor_reports"),
     ("WATER TREATMENT REPORT\nConductivity 250 uS/cm.", "water", "water_reports"),
     ("MBCx REPORT\nAHU performance verified.", "mbcx", "mbcx_report"),
     ("UTILITY ANALYSIS\nEnergy use 120 kWh.", "utility", "utility_analysis"),
@@ -48,7 +48,7 @@ def test_priced_adjacent_page_and_review_or_scope_fail_closed():
     src = content("QUOTE TOTAL: $7,500", "SERVICE REPORT\nVerified chiller test.")
     first, second = route_pages((src,), profile)
     assert (first.page, first.action, first.destination) == (1, "blocked", None)
-    assert (second.page, second.action, second.destination) == (2, "ready", "improvements")
+    assert (second.page, second.action, second.destination) == (2, "ready", "vendor_reports")
     unreviewed = replace(src, source=replace(src.source, client_page_reviews=()))
     assert route_pages((unreviewed,), profile)[1].action == "review"
     foreign = replace(src, source=replace(src.source, facility="Unrelated facility"))
@@ -113,7 +113,7 @@ def test_mixed_source_foreign_page_identity_cannot_ride_same_site_metadata():
     src = content("SERVICE REPORT\nSite: " + site + "\nPump inspected.",
                   "SERVICE REPORT\nSite: Different Hospital\nMotor replaced.")
     first, second = route_pages((src,), profile)
-    assert first.action == "ready" and first.destination == "improvements"
+    assert first.action == "ready" and first.destination == "vendor_reports"
     assert second.action == "blocked" and second.destination is None
     assert second.page == 2 and "site" in second.reason
 
@@ -133,7 +133,7 @@ def test_no_empty_mbcx_or_narrative_cross_section_duplicate():
                   "UTILITY ANALYSIS\nMonthly meter consumption data.")
     result = route_pages((src,), synthetic_profiles()[0])
     assert [(item.page, item.destination, item.action) for item in result] == [
-        (1, "improvements", "ready"), (2, "utility_analysis", "ready")]
+        (1, "vendor_reports", "ready"), (2, "utility_analysis", "ready")]
     assert all(item.destination != "mbcx_report" for item in result)
 
 
@@ -218,7 +218,7 @@ st.session_state['returned'] = render_uploads(
     assert not app.exception
     _, additions, _ = app.session_state["returned"]
     assert "utility_analysis" not in additions
-    assert set(additions) == {"improvements"}
+    assert set(additions) == {"vendor_reports"}
 
 
 def test_work_order_identifier_fields_are_not_section_headings():
@@ -227,10 +227,10 @@ def test_work_order_identifier_fields_are_not_section_headings():
     profile = synthetic_profiles()[0]
     service = content("SERVICE REPORT\nWork order: WO-123\nPump inspected.")
     route, = route_pages((service,), profile)
-    assert (route.action, route.destination) == ("ready", "improvements")
+    assert (route.action, route.destination) == ("ready", "vendor_reports")
     vendor = content("Work order # 123\nPump inspected.", classification="Vendor service")
     route, = route_pages((vendor,), profile)
-    assert (route.action, route.destination) == ("ready", "improvements")
+    assert (route.action, route.destination) == ("ready", "vendor_reports")
     summary = content("WORK ORDER SUMMARY\nPM closed.", classification="Vendor service")
     assert route_pages((summary,), profile)[0].section == "work_orders"
 
@@ -281,7 +281,7 @@ def test_unselected_retained_page_does_not_abort_another_addition(monkeypatch, t
     add.click().run()
     assert not app.exception and not app.error
     _, additions, _ = app.session_state["returned"]
-    assert set(additions) == {"improvements"}
+    assert set(additions) == {"vendor_reports"}
 
 
 def test_keep_as_reference_only_can_override_automatic_routing(monkeypatch, tmp_path):

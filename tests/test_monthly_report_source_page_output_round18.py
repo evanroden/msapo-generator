@@ -90,14 +90,14 @@ def reviewed_output(monkeypatch, tmp_path):
     reviewed = replace(content, source=source)
     decisions = route_pages((reviewed, reviewed), profile, period=period)
     assert [(d.page, d.destination, d.action) for d in decisions] == [
-        (1, "improvements", "ready"), (2, "improvements", "ready"),
+        (1, "vendor_reports", "ready"), (2, "vendor_reports", "ready"),
         (3, "water_reports", "ready"), (4, "water_reports", "ready"),
         (5, None, "blocked"),
     ]
     routes = tuple((d.source_id, d.destination, d.page)
                    for d in decisions if d.action == "ready")
     blocks = sources.prepare_pages(profile, (reviewed,), routes)
-    assert tuple(b.key for b in blocks) == ("improvements", "water_reports")
+    assert tuple(b.key for b in blocks) == ("vendor_reports", "water_reports")
     for block, numbers in zip(blocks, ((1, 2), (3, 4))):
         assert block.references == tuple(sources.source_reference(source, n) for n in numbers)
         assert block.asset_captions == tuple(CAPTIONS[n - 1] for n in numbers)
@@ -110,8 +110,9 @@ def reviewed_output(monkeypatch, tmp_path):
     draft = ReportDraft(
         profile, period, "Synthetic Reviewer",
         (SectionSpec("activity", "2", "Monthly Activity", (
-            BlockSpec("activity_summary", "rich_text", True),
-            BlockSpec("improvements", "image_grid"))),
+            BlockSpec("activity_summary", "rich_text", True),)),
+         SectionSpec("maintenance", "5", "Maintenance Schedule / In-House Maintenance", (
+            BlockSpec("vendor_reports", "pdf_pages"),)),
          SectionSpec("water", "3", "Water Treatment",
                      (BlockSpec("water_reports", "pdf_pages"),))),
         (ResolvedBlock("activity_summary", "This month", text=manual), *blocks),

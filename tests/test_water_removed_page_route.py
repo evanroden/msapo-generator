@@ -66,4 +66,6 @@ def test_retained_route_never_overrides_new_source_or_actual_attachment(monkeypa
     elif change=='block':blocks={'mbcx_report':replace(removed,key='mbcx_report')}
     elif change=='malformed':blocks={removed.key:replace(removed,references=('section-source-route:v1:water_reports:'+source.id,))}
     elif change=='actual_owner':blocks['improvements']=replace(block,key='improvements')
-    assert source_destinations((replace(content,source=source),),{},blocks)[source.id]=={'improvements'}
+    # Vendor service pages default to Section 5 (#1360); an actual attachment wins.
+    expected={'improvements'} if change=='actual_owner' else {'vendor_reports'}
+    assert source_destinations((replace(content,source=source),),{},blocks)[source.id]==expected

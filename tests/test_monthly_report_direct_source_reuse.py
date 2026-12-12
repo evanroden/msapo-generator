@@ -99,7 +99,7 @@ def test_unassigned_previous_file_is_selectable_without_nested_disclosure(
     assert not app.session_state["test_blocks"]
     app.run()
     assert app.session_state["synthetic_evidence_section_routes"] == {}
-    next(b for b in app.button if b.label == "Use in Supporting service reports").click().run()
+    next(b for b in app.button if b.label == "Use in Vendor service reports").click().run()
     assert not app.exception
     assert app.session_state["synthetic_evidence_section_routes"] == {
         before.id: "vendor_reports",
@@ -120,7 +120,7 @@ def test_mixed_unassigned_files_reuse_only_exact_chosen_source(
     choose = next(s for s in app.selectbox if s.label == "Saved file")
     choose.set_value(second.source.id).run()
     assert not app.exception
-    next(b for b in app.button if b.label == "Use in Supporting service reports").click().run()
+    next(b for b in app.button if b.label == "Use in Vendor service reports").click().run()
     assert not app.exception
     assert app.session_state["synthetic_evidence_section_routes"] == {
         second.source.id: "vendor_reports",
@@ -137,7 +137,7 @@ def test_inferred_vendor_destination_is_visible_and_cancel_never_commits(
     content = batch_source(monkeypatch, tmp_path)
     app = batch_app(monkeypatch, tmp_path, content)
     filename = content.source.filename
-    assert any(filename in value and "Monthly activity" in value
+    assert any(filename in value and "Maintenance" in value
                for value in text_lines(app))
     assert any(e.label == "Change destination (optional)" for e in app.expander)
     selector = next(s for s in app.selectbox
@@ -151,7 +151,7 @@ def test_inferred_vendor_destination_is_visible_and_cancel_never_commits(
     app.run()
     assert not app.exception
     assert app.session_state["routing_result"][1] == {}
-    assert not any(item.value.startswith(filename + " → Maintenance") for item in app.text)
+    assert not any(item.value.startswith(filename + " → Monthly activity") for item in app.text)
     assert app.session_state["routing_test_evidence"][0].source.classification == "Vendor service"
 
 
@@ -161,31 +161,31 @@ def test_explicit_destination_change_is_bound_to_same_source_and_actual_add(
     app = batch_app(monkeypatch, tmp_path, content)
     selector = next(s for s in app.selectbox
                     if s.label == "Report section for " + content.source.filename)
-    selector.set_value("vendor_reports").run()
+    selector.set_value("improvements").run()
     assert not app.exception
-    assert any(content.source.filename in value and "ENFRA onsite work only" in value
+    assert any(content.source.filename in value and "progress photos" in value
                for value in text_lines(app))
     assert app.session_state["routing_result"][1] == {}
     app.run()
     assert next(s for s in app.selectbox
-                if s.label == "Report section for " + content.source.filename).value == "vendor_reports"
+                if s.label == "Report section for " + content.source.filename).value == "improvements"
     button = next(b for b in app.button
                   if b.label == "Add selected pages and tables to report")
     assert not button.disabled
     button.click().run()
     assert not app.exception
     srcs, blocks, specs = app.session_state["routing_result"]
-    assert "vendor_reports" in blocks and "improvements" not in blocks
-    assert blocks["vendor_reports"].references == (
+    assert "improvements" in blocks and "vendor_reports" not in blocks
+    assert blocks["improvements"].references == (
         sources.source_reference(srcs[0], 1),
     )
     assert srcs[0].classification == "Vendor service"  # Routing != reclassification.
     assert srcs[0].sha256 == content.source.sha256
-    assert blocks["vendor_reports"].asset_hashes
-    before=blocks["vendor_reports"]
+    assert blocks["improvements"].asset_hashes
+    before=blocks["improvements"]
     app.run()
     assert not app.exception
-    assert app.session_state["routing_result"][1]["vendor_reports"] == before
+    assert app.session_state["routing_result"][1]["improvements"] == before
 
 
 def test_legacy_vendor_placement_is_never_auto_moved(monkeypatch, tmp_path):
@@ -261,10 +261,10 @@ def test_mixed_reuse_cancel_retry_destination_change_save_and_export(
     _add_button(app).click().run()
     assert not app.exception
     srcs, blocks, _ = app.session_state["routing_result"]
-    assert set(blocks) == {"improvements"}
-    assert blocks["improvements"].references == (
+    assert set(blocks) == {"vendor_reports"}
+    assert blocks["vendor_reports"].references == (
         sources.source_reference(srcs[0], 1),)
-    assert blocks["improvements"].asset_captions == ("CANARY-437-POPULATED-1",)
+    assert blocks["vendor_reports"].asset_captions == ("CANARY-437-POPULATED-1",)
 
     # Mixed: a fresh file arrives; its destination is changed, then the
     # Add is cancelled (no commit) — the populated placement is untouched
@@ -273,13 +273,13 @@ def test_mixed_reuse_cancel_retry_destination_change_save_and_export(
     app.run()
     assert not app.exception
     _review_file(app, fresh.source.id)
-    _destination(app, fresh.source.filename).set_value("vendor_reports").run()
+    _destination(app, fresh.source.filename).set_value("improvements").run()
     assert not app.exception
     app.run()
     assert not app.exception
     srcs, blocks, _ = app.session_state["routing_result"]
-    assert set(blocks) == {"improvements"}
-    assert blocks["improvements"].references == (
+    assert set(blocks) == {"vendor_reports"}
+    assert blocks["vendor_reports"].references == (
         sources.source_reference(populated.source, 1),)
 
     # Retry: Add commits the fresh pages to the chosen destination exactly
@@ -287,21 +287,21 @@ def test_mixed_reuse_cancel_retry_destination_change_save_and_export(
     _add_button(app).click().run()
     assert not app.exception
     srcs, blocks, _ = app.session_state["routing_result"]
-    assert set(blocks) == {"improvements", "vendor_reports"}
-    assert blocks["vendor_reports"].references == tuple(
+    assert set(blocks) == {"vendor_reports", "improvements"}
+    assert blocks["improvements"].references == tuple(
         sources.source_reference(fresh.source, n) for n in (1, 2))
-    assert blocks["vendor_reports"].asset_captions == (
+    assert blocks["improvements"].asset_captions == (
         "CANARY-437-FRESH-1", "CANARY-437-FRESH-2")
-    assert blocks["improvements"].references == (
+    assert blocks["vendor_reports"].references == (
         sources.source_reference(populated.source, 1),)
-    committed = blocks["vendor_reports"]
+    committed = blocks["improvements"]
     _add_button(app).click().run()
     assert not app.exception
     srcs, blocks, _ = app.session_state["routing_result"]
-    assert blocks["vendor_reports"] == committed
+    assert blocks["improvements"] == committed
 
     # Destination change: a third fresh file is routed to Water instead of
-    # its inferred Monthly activity home; owned pages never move.
+    # its inferred Maintenance home; owned pages never move.
     app.session_state["routing_test_evidence"] = (populated, fresh, changed)
     app.run()
     assert not app.exception
@@ -311,16 +311,16 @@ def test_mixed_reuse_cancel_retry_destination_change_save_and_export(
     _add_button(app).click().run()
     assert not app.exception
     srcs, blocks, _ = app.session_state["routing_result"]
-    assert set(blocks) == {"improvements", "vendor_reports", "water_reports"}
+    assert set(blocks) == {"vendor_reports", "improvements", "water_reports"}
     assert blocks["water_reports"].references == tuple(
         sources.source_reference(changed.source, n) for n in (1, 2, 3))
     # Owned placements are preserved exactly once; a changed selection
     # re-prepares occurrences, so placement identity is references,
     # hashes and captions rather than internal instance keys.
-    assert blocks["vendor_reports"].references == committed.references
-    assert blocks["vendor_reports"].asset_hashes == committed.asset_hashes
-    assert blocks["vendor_reports"].asset_captions == committed.asset_captions
-    assert blocks["improvements"].references == (
+    assert blocks["improvements"].references == committed.references
+    assert blocks["improvements"].asset_hashes == committed.asset_hashes
+    assert blocks["improvements"].asset_captions == committed.asset_captions
+    assert blocks["vendor_reports"].references == (
         sources.source_reference(populated.source, 1),)
     for content in (populated, fresh, changed):
         from hashlib import sha256
@@ -334,7 +334,7 @@ def test_mixed_reuse_cancel_retry_destination_change_save_and_export(
         profile, period, "Synthetic QA Operator", sections,
         (ResolvedBlock("activity_summary", "This month",
                        text="Synthetic activity notes."),
-         blocks["improvements"], blocks["vendor_reports"],
+         blocks["vendor_reports"], blocks["improvements"],
          blocks["water_reports"]),
         sources=tuple(srcs), synthetic=True)
     saved = library.save_snapshot(draft, expected_revision=0,
@@ -362,12 +362,12 @@ def test_mixed_reuse_cancel_retry_destination_change_save_and_export(
                               "Maintenance Schedule / In-House Maintenance",
                               "Water Treatment Reports")}
     placement = {
-        "CANARY-437-POPULATED-1": ("Monthly Activity Summary",
-                                   "Maintenance Schedule / In-House Maintenance"),
-        "CANARY-437-FRESH-1": ("Maintenance Schedule / In-House Maintenance",
-                               "Water Treatment Reports"),
-        "CANARY-437-FRESH-2": ("Maintenance Schedule / In-House Maintenance",
-                               "Water Treatment Reports"),
+        "CANARY-437-POPULATED-1": ("Maintenance Schedule / In-House Maintenance",
+                                   "Water Treatment Reports"),
+        "CANARY-437-FRESH-1": ("Monthly Activity Summary",
+                               "Maintenance Schedule / In-House Maintenance"),
+        "CANARY-437-FRESH-2": ("Monthly Activity Summary",
+                               "Maintenance Schedule / In-House Maintenance"),
         "CANARY-437-CHANGED-1": ("Water Treatment Reports", None),
         "CANARY-437-CHANGED-2": ("Water Treatment Reports", None),
         "CANARY-437-CHANGED-3": ("Water Treatment Reports", None),
