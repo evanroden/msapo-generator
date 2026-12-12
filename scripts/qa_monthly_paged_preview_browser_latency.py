@@ -65,11 +65,52 @@ def _idle(page):
     page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
 
 
+def _ensure_preview_gallery(page, issue, button):
+    """Reopen the Evidence gallery when the source-file rerun collapsed it.
+
+    Selecting a source file reruns the app; on a slow runner the section can
+    come back in its default closed state (12 Dec hosted chromium, PR #1526).
+    Reopening through the real controls is the user's own path; the clicks
+    are counted by the caller and their time lands in the caller's recorded
+    span. A preview button still missing with the gallery open is a genuine
+    failure, not readiness.
+    """
+    _idle(page)
+    # Scope to the expander summaries: the pair can hold several "Evidence"
+    # texts (a plain get_by_text is not unique once evidence entries render).
+    summary = issue.locator("summary").filter(has_text=re.compile(r"Evidence\s*$")).first
+    evidence_details = summary.locator("xpath=ancestor::details[1]")
+    gallery_summary = issue.locator("summary").filter(
+        has_text=re.compile(r"Choose supporting pages by preview\s*$")).first
+    details = gallery_summary.locator("xpath=ancestor::details[1]")
+    clicks = 0
+    if evidence_details.get_attribute("open") is None:
+        summary.click()
+        clicks += 1
+        expect(evidence_details).to_have_attribute("open", "", timeout=30000)
+        _idle(page)
+    if details.get_attribute("open") is None:
+        gallery_summary.evaluate("node => node.scrollIntoView({block: 'center'})")
+        gallery_summary.click()
+        clicks += 1
+        expect(issue.get_by_role("combobox", name="Source file to inspect", exact=True)
+               ).to_be_visible(timeout=30000)
+        _idle(page)
+    # With the gallery open, the chosen file's preview control must exist.
+    expect(button).to_be_visible(timeout=30000)
+    return clicks
+
+
 def _open_preview(page, issue, label):
-    """Open the gallery's large preview of `label`; return the clicks taken."""
+    """Open the gallery's large preview of `label`.
+
+    Returns (measured click attempts, gallery reopen clicks): the first is
+    the recorded gesture, the second any readiness work before it.
+    """
     button = issue.get_by_role("button", name="Preview " + label, exact=True)
     caption = issue.get_by_text(label + " · Preview only; original and issue links are unchanged.",
                                 exact=True)
+    reopens = _ensure_preview_gallery(page, issue, button)
 
     def click():
         # Click only once the run that drew the gallery has finished, so the
@@ -84,7 +125,8 @@ def _open_preview(page, issue, label):
         except AssertionError:
             return False
 
-    return click_retry.click_until_shown(click, shown, report=lambda line: print(line, flush=True))
+    return (click_retry.click_until_shown(click, shown, report=lambda line: print(line, flush=True)),
+            reopens)
 
 
 def _snapshot(page, traffic):
@@ -131,7 +173,12 @@ def _section_action(page, field, traffic, *, keyboard):
     """Time the production pager's single Next to a focused Activity editor."""
     original = field.input_value()
     _open_report_page(page, "Organizational Chart")
-    expect(field).to_have_count(0)
+    # Positive readiness for the page just opened, then require the departed
+    # page's editor to unmount: a page swap that never completes still
+    # fails, a slow prune on a loaded runner does not.
+    expect(page.locator(".st-key-epc_pair_monthly_organization")).to_be_visible(timeout=90000)
+    _idle(page)
+    expect(field).to_have_count(0, timeout=90000)
     control = _page_nav(page).get_by_role("button", name="Next", exact=True)
     control.scroll_into_view_if_needed()
     expect(control).to_be_enabled()
@@ -290,7 +337,8 @@ def _exercise(browser_type, engine):
                 issue = page.locator(gallery.ISSUES)
                 qa.scroll_pair(page, gallery.ISSUES)
                 gallery.open_gallery(issue)
-                preview_clicks = _open_preview(page, issue, "synthetic-preview-latency.pdf · page 1")
+                preview_clicks, preview_reopens = _open_preview(
+                    page, issue, "synthetic-preview-latency.pdf · page 1")
                 thumb = _decoded(issue.get_by_test_id("stImage").locator("img").first)
                 thumbnail_decoded_ns = time.monotonic_ns()
                 thumbnail_seconds = time.perf_counter() - upload_started
@@ -358,7 +406,7 @@ def _exercise(browser_type, engine):
                     page,
                     issue.get_by_role("combobox", name="Source file to inspect", exact=True),
                     "synthetic-preview-large.pdf")
-                large_first_clicks = _open_preview(
+                large_first_clicks, large_first_reopens = _open_preview(
                     page, issue, "synthetic-preview-large.pdf · page 1")
                 large_first = _decoded(issue.get_by_test_id("stImage").filter(
                     has_text="synthetic-preview-large.pdf · page 1 · Preview only; "
@@ -389,7 +437,7 @@ def _exercise(browser_type, engine):
                 page.keyboard.press("Escape")
                 assert target_range, f"No page range covers page 40: {range_labels!r}"
                 _choose_option(page, ranges, target_range)
-                large_late_clicks = _open_preview(
+                large_late_clicks, large_late_reopens = _open_preview(
                     page, issue, "synthetic-preview-large.pdf · page 40")
                 large_late = _decoded(issue.get_by_test_id("stImage").filter(
                     has_text="synthetic-preview-large.pdf · page 40 · Preview only; "
@@ -441,6 +489,9 @@ def _exercise(browser_type, engine):
                                 # More than 1 means a lost click was retried; that
                                 # sample's upload-to-thumbnail time includes the wait.
                                 "preview_click_attempts": preview_clicks,
+                                # Real-control reopen clicks before the measured
+                                # gesture; their time is inside the spans above.
+                                "gallery_reopen_clicks": preview_reopens,
                                 "edit_commit_to_current_section_seconds": round(edit_commit_seconds, 4),
                                 "edit_input_to_durable_seconds": round(edit_durable_seconds, 4),
                                 "edit_input_to_current_seconds": round(edit_current_seconds, 4),
@@ -451,7 +502,9 @@ def _exercise(browser_type, engine):
                                     "upload_to_page1_decoded_thumbnail_seconds": round(large_first_seconds, 4),
                                     "upload_to_page40_decoded_thumbnail_seconds": round(large_late_seconds, 4),
                                     "page1_preview_click_attempts": large_first_clicks,
+                                    "page1_gallery_reopen_clicks": large_first_reopens,
                                     "page40_preview_click_attempts": large_late_clicks,
+                                    "page40_gallery_reopen_clicks": large_late_reopens,
                                     "page1_thumbnail": large_first,
                                     "page40_thumbnail": large_late},
                                 "first_section_image": first, "thumbnail": thumb, "latest_section_image": latest,
