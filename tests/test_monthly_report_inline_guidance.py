@@ -48,7 +48,7 @@ def test_inline_copy_preserves_relevant_scope_and_safety():
     terms = {
         "scorecards": ("unknown capacity", "NR", "confirmed"),
         "mbcx": ("Upload this month’s MBCx report.",),
-        "maintenance": ("ENFRA", "onsite", "vendor", "Monthly Activity Summary"),
+        "maintenance": ("ENFRA", "onsite", "vendor", "subcontractor", "Water Treatment Reports"),
         "water": ("out-of-range", "follow-up"),
         "issues": ("this report only",),
         "capital": ("unknown dates blank",),
