@@ -48,8 +48,43 @@ def _request_prose(title):
     return bool(words & _REQUEST_WORDS) and not words & _REQUEST_METADATA
 
 
+# RFI Matrix status cells are checkable boxes (owner decision, 11 Dec 2026).
+# A ticked box is stored as "X", the mark the owner's reports use; any other
+# recorded status, such as "In progress", stays as written until ticked.
+DONE_MARKS = frozenset({"x", "✓", "✔", "yes", "true", "done", "complete", "completed"})
+_CHECK_TEXT = DONE_MARKS | {"", "no", "false", "in progress"}
+
+
+def _done(value) -> bool:
+    return str(value or "").strip().casefold() in DONE_MARKS
+
+
+def rfi_check_columns(spec_columns, columns, rows):
+    """Which RFI columns hold a request's status: a checkable box each.
+
+    The standard Status column is always one. An imported table's column is
+    one when every recorded value is a done mark, blank or "In progress" and
+    at least one is recorded, as in a per-site status column; a number, a
+    facility or the request's own wording never is.
+    """
+    keyed = {column.title for column in spec_columns
+             if column.key == "complete" or column.type == "boolean"}
+    result = []
+    for index, title in enumerate(columns):
+        values = [str(row[index]).strip() for row in rows if index < len(row)]
+        if title in keyed:
+            result.append(True)
+            continue
+        words = set(re.findall(r"[a-z]+|#", title.casefold()))
+        result.append(bool(index and any(values)
+                           and not words & (_REQUEST_WORDS | {"#", "facility", "site", "item", "items"})
+                           and all(value.casefold() in _CHECK_TEXT for value in values)))
+    return tuple(result)
+
+
 def _values(fields):
     return tuple(original if st.session_state.get(key, default) == default else
+                 ("X" if st.session_state.get(key) else "") if kind == "check" else
                  _cell_text(st.session_state.get(key, default))
                  for key, original, kind, default in fields)
 
@@ -262,6 +297,8 @@ def _sync_tokens(previous_rows, previous_tokens, rows):
 
 
 def _field_default(value, kind):
+    if kind == "check":
+        return _done(value)
     try:
         if kind == "date":
             parsed = date.fromisoformat(value) if value else None
@@ -394,7 +431,7 @@ def _onsite_projection(columns, rows):
     return (_ONSITE_COLUMNS if title_frame else columns), context, canonical
 
 
-def _edit_table(columns, rows, types, key, noun, add_label, field, *, onsite=False, prose=None, group=()):
+def _edit_table(columns, rows, types, key, noun, add_label, field, *, onsite=False, prose=None, group=(), checks=()):
     record = dict(st.session_state.get(key, {}))
     # A focus request belongs only to the render that follows its Add.
     entry_focus = record.pop("entry_focus", None)
@@ -463,13 +500,15 @@ def _edit_table(columns, rows, types, key, noun, add_label, field, *, onsite=Fal
         # Multiline source values keep their editor type through clears and
         # one-line edits, just as recorded unknown date/number values do.
         input_kinds[active] = tuple(
+            "check" if checked else
             kind if (kind == "date" and (isinstance(default, date) or default is None)
                      or kind in {"number", "currency"} and (isinstance(default, float) or default is None))
             else "multiline" if "\n" in str(default) or "\r" in str(default) else "text"
-            for kind, default in ((types[index] if index < len(types) else "text",
-                                   _field_default(active_values[index] if index < len(active_values) else "",
-                                                  types[index] if index < len(types) else "text"))
-                                  for index in range(len(columns))))
+            for checked, kind, default in ((index < len(checks) and checks[index],
+                                            types[index] if index < len(types) else "text",
+                                            _field_default(active_values[index] if index < len(active_values) else "",
+                                                           types[index] if index < len(types) else "text"))
+                                           for index in range(len(columns))))
         record["input_kinds"] = input_kinds
         st.session_state[key] = record
     kinds = input_kinds.get(active, ())
@@ -542,7 +581,11 @@ def _render_fields(columns, fields, args, field, queue=_queue, *, prose=None):
         label = _source_display(title) if title.strip() else f"Column {index}"
         options = dict(key=field(key, default), value=default, on_change=queue, args=args)
         keys.append(options["key"])
-        if kind == "date" and (isinstance(default, date) or default is None):
+        if kind == "check":
+            st.checkbox(label + " — complete", **options)
+            if str(original).strip() and not _done(original):
+                st.caption(f"Recorded as {_source_display(original)}. Tick when complete.")
+        elif kind == "date" and (isinstance(default, date) or default is None):
             st.date_input(label, format="YYYY-MM-DD", **options)
         elif kind in {"number", "currency"} and (isinstance(default, float) or default is None):
             st.number_input(label, **options)
@@ -608,7 +651,9 @@ def edit_row_cards(spec, block, prefix, field, *, empty=None, notice=None):
             tables.append(review_table_headings(table, key + "_headings_" + str(index), field))
             continue
         edited = _edit_table(table.columns, table.rows, (), table_key, noun, add_label, field,
-                             onsite=spec.key == "service_calls", prose=prose, group=group)
+                             onsite=spec.key == "service_calls", prose=prose, group=group,
+                             checks=rfi_check_columns(spec.columns, table.columns, table.rows)
+                             if spec.key == "rfi_matrix" else ())
         table_keys.append(table_key)
         tables.append(replace(table, rows=edited) if edited != table.rows else table)
     rows = block.rows
@@ -616,7 +661,9 @@ def edit_row_cards(spec, block, prefix, field, *, empty=None, notice=None):
         columns = tuple(column.title for column in spec.columns) or ("Facility", "Item", "Status")
         rows = _edit_table(columns, rows, tuple("text" if spec.key == "end_of_life" and column.type == "date" else column.type
                              for column in spec.columns), key + "_rows", noun, add_label, field,
-                           onsite=spec.key == "service_calls", prose=prose, group=group)
+                           onsite=spec.key == "service_calls", prose=prose, group=group,
+                           checks=rfi_check_columns(spec.columns, columns, rows)
+                           if spec.key == "rfi_matrix" else ())
         table_keys.append(key + "_rows")
     if empty and notice is not None:
         written = any(value is not None and str(value).strip()

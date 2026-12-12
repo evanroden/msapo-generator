@@ -79,10 +79,11 @@ def test_empty_report_opens_named_request_fields_without_changing_the_draft():
     assert empty_claim(app)
     add_request(app)
     assert not app.dataframe, "Add request opens named fields, not an empty grid"
-    assert {"Facility", "Requested item", "Status"} <= set(labels(app))
+    assert {"Facility", "Requested item"} <= set(labels(app))
     assert field(app, "Requested item").type == "text_area", "the request itself is multiline"
-    assert field(app, "Status").type == "text_input"
-    assert all(field(app, label).value == "" for label in ("Facility", "Requested item", "Status"))
+    status = next(item for item in app.checkbox if item.label == "Status — complete")
+    assert status.value is False, "a request's status is a checkable box"
+    assert all(field(app, label).value == "" for label in ("Facility", "Requested item"))
     assert app.session_state["draft"] == before
     assert not empty_claim(app)
     app.run()

@@ -197,6 +197,8 @@ def test_legacy_draft_fingerprint_and_saved_source_stay_unchanged(monkeypatch,tm
     s=ReportSource('id','old.pdf','digest','.pdf',actions='Reviewed human action')
     from app.monthly_report_model import ReportPeriod
     draft=replace(synthetic_draft(synthetic_profiles()[0],ReportPeriod(2026,10)),sources=(s,))
+    # The legacy draft had the RFI appendix off, its default then.
+    draft=replace(draft,sections=tuple(replace(x,included=False) if x.key=='rfi' else x for x in draft.sections))
     old=asdict(draft)
     assert old.pop('cover_recovery_request') is None
     old.pop('source_row_reviews',None)

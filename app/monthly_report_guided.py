@@ -618,8 +618,11 @@ def complete_guided_sections(draft):
     """
     from app.monthly_report_followups import confirmation
     from app.monthly_report_model import default_sections, optional_sections
+    # RFI is on by default since the owner's decision (11 Dec 2026), but older
+    # drafts had it off by default; turning it off was never a choice there.
     chosen = set(draft.profile.excluded_sections) | {
-        section.key for section in (*default_sections(), *optional_sections()) if section.included}
+        section.key for section in (*default_sections(), *optional_sections())
+        if section.included and section.key != "rfi"}
     present = {section.key: section for section in draft.sections}
     standard_specs = {section.key: section for order in ((), draft.profile.section_order)
                       for section in profile_sections(replace(draft.profile, excluded_sections=(), section_order=order))}

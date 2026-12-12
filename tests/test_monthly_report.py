@@ -43,7 +43,7 @@ def test_previous_month_and_leap_year():
 def test_skeleton_order_and_renumbering():
     sections = default_sections()
     assert len(sections) == 12
-    assert [s.number for s in included_sections(sections)] == list(map(str, range(1, 12)))
+    assert [s.number for s in included_sections(sections)] == [*map(str, range(1, 12)), "G"]
     reordered = included_sections((sections[3], replace(sections[0], included=False), sections[1], replace(sections[-1], included=True)))
     assert [(s.key, s.number) for s in reordered] == [("mbcx", "1"), ("activity", "2"), ("rfi", "G")]
 

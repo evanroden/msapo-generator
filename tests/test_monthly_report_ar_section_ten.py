@@ -48,7 +48,9 @@ def _twelve_section_draft():
     base = synthetic_draft(synthetic_profiles()[1], ReportPeriod(2026, 9))
     ar = replace(optional_sections()[0], blocks=(
         BlockSpec("accounts_receivable_notes", "rich_text"),))
-    sections = (*base.sections[:9], ar, *base.sections[9:])
+    # An Accounts Receivable design has no RFI appendix (design_profile).
+    sections = tuple(replace(s, included=False) if s.key == "rfi" else s
+                     for s in (*base.sections[:9], ar, *base.sections[9:]))
     blocks = (*base.blocks, ResolvedBlock(
         "accounts_receivable_notes", "This month",
         text="Synthetic nonfinancial status: invoice review is ongoing."))
