@@ -173,9 +173,9 @@ def test_real_mixed_streamed_batch_preserves_originals_and_safe_routes(monkeypat
     routes = {(d.filename, d.page): d for d in route_pages(contents, profile, period=period)}
     assert routes["water.pdf", 1].destination == "water_reports"
     assert routes["water.pdf", 2].action == "excluded"
-    assert routes["pm.pdf", 1].destination == "improvements"
+    assert routes["pm.pdf", 1].destination == "vendor_reports"
     assert routes["pm.pdf", 2].action == "blocked"
-    assert routes["vfd.pdf", 1].destination == "improvements"
+    assert routes["vfd.pdf", 1].destination == "vendor_reports"
     assert routes["November_vendor.pdf", 1].action == "blocked"
     assert routes["foreign.pdf", 1].action == "blocked"
     assert routes["uncertain_scan.pdf", 1].action != "ready"

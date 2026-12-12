@@ -8,15 +8,15 @@ from app.monthly_report_page_reference import page_identity
 
 
 SECTION_UPLOADS = {
-    "vendor_reports": ("Supporting service reports", "Service report files"),
-    "improvements": ("Activity service reports and photos", "Activity service report files"),
+    "vendor_reports": ("Vendor service reports", "Service report files"),
+    "improvements": ("Activity progress photos", "Activity photo files"),
     "water_reports": ("Water-treatment reports", "Water-treatment files"),
     "mbcx_report": ("System performance reports", "MBCx report files"),
     "utility_analysis": ("Monthly Scorecards", "Scorecard files"),
     "accounts_receivable_pdf": ("Accounts Receivable statement", "Accounts Receivable statement PDF"),
 }
 CLASSIFICATION_DESTINATIONS = {
-    "Vendor service": "improvements", "Water treatment": "water_reports",
+    "Vendor service": "vendor_reports", "Water treatment": "water_reports",
     "MBCx": "mbcx_report", "Utility results": "utility_analysis",
     "Improvement / training photo": "improvements",
 }

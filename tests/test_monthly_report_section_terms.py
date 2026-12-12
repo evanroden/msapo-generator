@@ -67,17 +67,17 @@ def test_plain_help_is_defined_for_all_standard_report_sections():
     assert all(section_help(key).guidance.strip() for key in expected)
 
 
-def test_onsite_calls_do_not_instruct_vendor_upload_to_maintenance():
+def test_vendor_report_pages_go_to_maintenance_not_onsite_call_rows():
     from app.monthly_report_section_uploads import CLASSIFICATION_DESTINATIONS
 
     help_text = section_help("maintenance").guidance
-    assert "ENFRA technicians onsite" in help_text
-    assert "[Monthly Activity Summary](#report-section-activity)" in help_text
+    assert "onsite ENFRA technicians" in help_text
+    assert "[Water Treatment Reports](#report-section-water)" in help_text
     # The visible empty state must not describe a facility with no verified
     # technician calls as "not applicable"; absence is not such a claim.
     assert "not applicable" not in help_text.casefold()
-    # Check the actual destination, not the presence of a particular vendor
-    # name in help text. Trane and all other vendor service reports belong in
-    # Activity; onsite service-call rows remain reserved for ENFRA technicians.
-    assert CLASSIFICATION_DESTINATIONS["Vendor service"] == "improvements"
+    # Owner, 11 Dec 2026 (#1360): vendor and subcontractor service report
+    # pages print in Section 5 (Maintenance Schedule / In-House Maintenance).
+    # The service-call table rows stay reserved for ENFRA technicians.
+    assert CLASSIFICATION_DESTINATIONS["Vendor service"] == "vendor_reports"
     assert CLASSIFICATION_DESTINATIONS["Vendor service"] != "service_calls"

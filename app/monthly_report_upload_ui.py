@@ -839,16 +839,16 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     from app.monthly_report_section_uploads import included_pages
     from collections import defaultdict
     destinations = []
-    defaults = {"Vendor service": "improvements", "Water treatment": "water_reports",
+    defaults = {"Vendor service": "vendor_reports", "Water treatment": "water_reports",
                 "MBCx": "mbcx_report", "Utility results": "utility_analysis",
                 "Improvement / training photo": "improvements"}
     labels = {AUTO_PAGE_ROUTE: "Automatic: each page by its heading, otherwise by the file type",
               "Do not embed": "Keep as reference only",
-              "vendor_reports": "Maintenance — ENFRA onsite work only",
+              "vendor_reports": "Maintenance — vendor and subcontractor service reports",
               "water_reports": "Water treatment — chemical/service pages",
               "mbcx_report": "MBCx — commissioning report pages",
               "utility_analysis": "Monthly scorecards — utility results and charts",
-              "improvements": "Monthly activity — vendor service reports and photos",
+              "improvements": "Monthly activity — progress photos",
               "accounts_receivable_pdf": "Accounts Receivable — statement pages"}
     manual_key = key + "_manual_page_routes"
     manual = dict(st.session_state.get(manual_key, {}))
@@ -1197,11 +1197,11 @@ def _move_page_controls(source, page, prefix, field, block, destination, scope, 
     Maintenance workspaces, so a page moved into any supported destination
     keeps a supported return path through that section's page controls.
     """
-    move_labels = {"vendor_reports": "Maintenance — ENFRA onsite work only",
+    move_labels = {"vendor_reports": "Maintenance — vendor and subcontractor service reports",
                    "water_reports": "Water treatment — chemical/service pages",
                    "mbcx_report": "MBCx — commissioning report pages",
                    "utility_analysis": "Monthly scorecards — utility results and charts",
-                   "improvements": "Monthly activity — vendor service reports and photos",
+                   "improvements": "Monthly activity — progress photos",
                    "accounts_receivable_pdf": "Accounts Receivable — statement pages"}
     move_options = tuple(name for name in sources.PAGE_DESTINATIONS if name != destination)
     p = prefix + "_" + source.id

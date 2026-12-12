@@ -31,10 +31,14 @@ _HEADINGS = (
     ("utility", "utility_analysis", re.compile(
         r"^(?:utility(?:\s+(?:analysis|results?|scorecard|report|usage|consumption))|"
         r"monthly (?:utility|energy) (?:report|scorecard|analysis))\b", re.I)),
-    ("activity", "improvements", re.compile(
+    # Vendor and subcontractor service report pages print in Section 5,
+    # Maintenance Schedule / In-House Maintenance (owner, 11 Dec 2026, #1360).
+    # Water-treatment reports stay in Section 7; Section 6 is the contact table.
+    ("maintenance", "vendor_reports", re.compile(
         r"^(?:(?:vendor|service|maintenance|technical)\s+(?:service |visit |activity |activities )?report|"
-        r"service visit|monthly activity(?: summary)?)\b", re.I)),
-    ("activity", "improvements", SERVICE_SUMMARY_HEADING),
+        r"service visit)\b", re.I)),
+    ("maintenance", "vendor_reports", SERVICE_SUMMARY_HEADING),
+    ("activity", "improvements", re.compile(r"^monthly activity(?: summary)?\b", re.I)),
     ("photos", "improvements", re.compile(
         r"^(?:progress (?:photos?|images?)|site work photos?)\b", re.I)),
     ("proposals", None, re.compile(
@@ -52,7 +56,7 @@ _HEADINGS = (
         r"thermal capacity|standing (?:data|information))\b", re.I)),
 )
 _CLASSIFICATION = {
-    "Vendor service": ("activity", "improvements"),
+    "Vendor service": ("maintenance", "vendor_reports"),
     "Water treatment": ("water", "water_reports"),
     "MBCx": ("mbcx", "mbcx_report"),
     "Utility results": ("utility", "utility_analysis"),

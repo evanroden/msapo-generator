@@ -224,7 +224,10 @@ def test_step6_selected_pages_all_reach_output(tmp_path, monkeypatch):
         assert len(dests) == 6
         prepared = sources.prepare_pages(profile, contents, tuple(dests))
         by_key = {b.key: b for b in prepared}
-        assert len(by_key["improvements"].asset_hashes) == 5
+        # The reviewed Vendor service page prints in Section 5 (#1360); reviewed
+        # pages of unclassified files keep the general Activity home.
+        assert len(by_key["vendor_reports"].asset_hashes) == 1
+        assert len(by_key["improvements"].asset_hashes) == 4
         assert len(by_key["water_reports"].asset_hashes) == 1
 
         blocks = dict(blocks0)

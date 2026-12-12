@@ -196,7 +196,7 @@ args = synthetic_profiles()[0], ReportPeriod(2026, 9), "synthetic", field
 if view == "Batch":
     render_uploads(*args)
 else:
-    render_section_uploads(*args, "improvements")
+    render_section_uploads(*args, "vendor_reports")
 ''', default_timeout=20).run()
     button(app, "Read monthly files").click().run()
     next(w for w in app.selectbox if w.label == "Classification").set_value("Vendor service").run()
