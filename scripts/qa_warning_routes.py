@@ -272,8 +272,11 @@ def verify_outputs(directory,scenario,state,*,original,baseline_images=()):
         import posixpath
         with fitz.open(stream=original,filetype='pdf') as source:
             assert len(source)==1
-            expected=open_image(BytesIO(source[0].get_pixmap(dpi=150,alpha=False).tobytes('png')), formats=("PNG",)).convert('RGB')
-            expected.thumbnail((1050,1350),Image.Resampling.LANCZOS)
+            # Printed pages fill the 7 x 9 inch frame at 200 dpi (#1418).
+            import math
+            dpi=max(1,math.floor(200*min(7*72/source[0].rect.width,9*72/source[0].rect.height)))
+            expected=open_image(BytesIO(source[0].get_pixmap(dpi=dpi,alpha=False).tobytes('png')), formats=("PNG",)).convert('RGB')
+            expected.thumbnail((1400,1800),Image.Resampling.LANCZOS)
         def identity(image):return image.size,sha256(image.convert('RGB').tobytes()).hexdigest()
         expected_images={identity(open_image(BytesIO(data), formats=("JPEG", "PNG"))):open_image(BytesIO(data), formats=("JPEG", "PNG")).convert('RGB') for data in baseline_images}
         expected_images[identity(expected)]=expected

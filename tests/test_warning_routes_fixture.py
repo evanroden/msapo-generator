@@ -220,8 +220,10 @@ def test_real_output_oracle_rejects_missing_or_wrong_material(tmp_path,scenario)
     original=_pdf('ENFRA client report. Verified savings: $125.',financial=True)
     def pixels(raw):
         with fitz.open(stream=raw,filetype='pdf') as source:
-            image=Image.open(BytesIO(source[0].get_pixmap(dpi=150,alpha=False).tobytes('png'))).convert('RGB')
-            image.thumbnail((1050,1350),Image.Resampling.LANCZOS)
+            import math
+            dpi=max(1,math.floor(200*min(7*72/source[0].rect.width,9*72/source[0].rect.height)))
+            image=Image.open(BytesIO(source[0].get_pixmap(dpi=dpi,alpha=False).tobytes('png'))).convert('RGB')
+            image.thumbnail((1400,1800),Image.Resampling.LANCZOS)
         out=BytesIO();image.save(out,format='PNG');return out.getvalue()
     picture=pixels(original)
     changed=pixels(_pdf('ENFRA client report. Verified savings: $999.',financial=True))
