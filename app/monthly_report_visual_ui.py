@@ -820,6 +820,12 @@ def edit_photos(draft, block, prefix, assets, field, *, show_preview=True):
                     outcome = read_photo_upload_detailed(upload)
                     normalized = normalize_report_image(outcome.data, Path(upload.name).suffix)
                     reference = library.asset_reference(normalized.data, normalized.extension)
+                    if outcome.original_name:
+                        # Only this report's project may read the kept original back (#1418).
+                        from app.monthly_report_image_upload import link_original
+                        link_original(outcome.original_name, contract=draft.profile.contract,
+                                      key=draft.profile.key, used=outcome.data,
+                                      asset_reference=reference)
                     if not has_human_asset(block, reference):
                         pending[reference] = normalized.data
                 additions = pending
