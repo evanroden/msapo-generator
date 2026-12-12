@@ -3,7 +3,7 @@ from dataclasses import asdict, replace
 import json
 
 from app.monthly_report_model import ReportTable, ResolvedBlock, used_block_keys
-from app.monthly_report_non_pm_maintenance import project_completed_non_pm
+from app.monthly_report_non_pm_maintenance import PERFORMER_CHOICES, project_completed_non_pm
 
 
 def _table(value):
@@ -90,7 +90,7 @@ def classify_unknown(draft, bundle, *, index, site, performer, confirmed):
     """One explicit site-scoped decision; never replace a recorded performer."""
     from app import monthly_report_work_order_review_flow as flow
     if (confirmed is not True or site not in {s.key for s in draft.profile.facilities}
-            or performer not in ('ENFRA onsite', 'Vendor/leased')):
+            or performer not in PERFORMER_CHOICES):
         raise ValueError('Confirm the site and performer category before applying it.')
     state = _state(bundle, index)
     projection = preview(draft, bundle, index, state=state)
