@@ -14,6 +14,7 @@ from streamlit.runtime import media_file_manager
 from streamlit.runtime.memory_media_file_storage import MemoryMediaFileStorage
 
 from app import monthly_report_upload_ui as ui
+from app.monthly_report_print_pages import PRINT_CACHE_PURPOSE
 from test_monthly_report_section_uploads import button
 from test_monthly_report_sources import pdf_bytes
 from test_monthly_report_water_auto_include import _water_app
@@ -124,7 +125,7 @@ def test_docx_thumbnail_is_bounded_without_changing_original_or_print(monkeypatc
         # The prior implementation cached a print-sized DOCX image under its
         # preview name. An already-open source must recover after deployment.
         library._atomic_write(directory / f"{number}-preview.json",
-                              (directory / f"{number}-print.json").read_bytes())
+                              (directory / f"{number}-{PRINT_CACHE_PURPOSE}.json").read_bytes())
     thumbnail = sources.page_image(profile, content, number, preview=True)
     assert thumbnail.width <= 384 and thumbnail.height <= 480
     delivered = b64decode(source_thumbnail_uri(thumbnail).split(",", 1)[1], validate=True)

@@ -131,11 +131,17 @@ def test_output_oracle_uses_input_page_identity_not_report_asset_claims(tmp_path
     from scripts.workspace_financial_pages import make_source
     from scripts.qa_financial_pages import independent_page_pixels,verify_outputs
     source=make_source(tmp_path,vendor=True);images=independent_page_pixels(source)
-    doc=Document();pdf=fitz.open()
-    for number in ((0,2) if mutation=='word_vendor' else (0,1)):
-        raw=BytesIO();images[number].save(raw,format='PNG');doc.add_picture(BytesIO(raw.getvalue()))
-    if mutation=='word_text':doc.add_paragraph('Vendor invoice Total: $450.')
-    for name in ('preview.docx','report.docx'):doc.save(tmp_path/name)
+    from PIL import Image
+    pdf=fitz.open()
+    for name,size in (('preview.docx',(1050,1350)),('report.docx',None)):
+        # The preview copy is the print page scaled to the 150 dpi frame.
+        doc=Document()
+        for number in ((0,2) if mutation=='word_vendor' else (0,1)):
+            image=images[number].copy()
+            if size:image.thumbnail(size,Image.Resampling.LANCZOS)
+            raw=BytesIO();image.save(raw,format='PNG');doc.add_picture(BytesIO(raw.getvalue()))
+        if mutation=='word_text':doc.add_paragraph('Vendor invoice Total: $450.')
+        doc.save(tmp_path/name)
     choices=(0,2) if mutation=='pdf_vendor' else (0,0) if mutation=='pdf_duplicate' else (0,1)
     for number in choices:
         raw=BytesIO();images[number].save(raw,format='PNG')

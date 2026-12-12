@@ -18,7 +18,7 @@ import tempfile
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageOps
 
 from docx import Document
 from docx.enum.section import WD_SECTION_START
@@ -55,7 +55,8 @@ def normalize_report_image(raw: bytes, suffix: str, *, line_art: bool = False,
                            frame: tuple[float, float] = (7, 9), dpi: int = 200,
                            preserve_transparency: bool = False, cover_photo: bool = False,
                            frame_index: int | None = None,
-                           use_original: bool = False) -> ReportImage:
+                           use_original: bool = False,
+                           exact_gray: bool = False) -> ReportImage:
     """Print normalization; vision still uses the stricter OCR request budgets.
 
     Line art must stay lossless, so the JPEG-only vision encoder is unsuitable
@@ -146,8 +147,15 @@ def normalize_report_image(raw: bytes, suffix: str, *, line_art: bool = False,
             else:
                 normalized = Image.new("RGB", rgba.size, "white")
                 normalized.paste(rgba, mask=rgba.getchannel("A"))
-        output = BytesIO()
         lossless = line_art or preserve_transparency
+        if exact_gray and lossless and normalized.mode == "RGB":
+            # A page whose three channels are identical loses nothing as a
+            # single-channel PNG, and it takes about a third of the bytes.
+            red, green, blue = normalized.split()
+            if (ImageChops.difference(red, green).getbbox() is None
+                    and ImageChops.difference(green, blue).getbbox() is None):
+                normalized = red
+        output = BytesIO()
         normalized.save(output, format="PNG" if lossless else "JPEG",
                         **({"optimize": True} if lossless else
                            {"quality": 92 if use_original else 82, "optimize": True}))

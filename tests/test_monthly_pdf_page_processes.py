@@ -11,6 +11,7 @@ import pytest
 from app import monthly_report_parallel_pages as parallel, monthly_report_sources as sources
 from app import monthly_report_library as library, ocr
 from app.monthly_report_docx import normalize_report_image
+from app.monthly_report_print_pages import PRINT_PAGE_DPI, print_page_image
 from app.monthly_report_model import synthetic_profiles
 from app.monthly_report_content_policy import page_fingerprint
 
@@ -30,12 +31,15 @@ def synthetic_pdf(count, marks=8):
         return pdf.tobytes(no_new_id=True)
 
 
-def serial_images(raw, numbers):
+def serial_images(raw, numbers, dpi=150):
     with fitz.open(stream=raw, filetype="pdf") as pdf:
         for number in numbers:
             page = pdf[number - 1]
-            png = page.get_pixmap(dpi=150, alpha=False).tobytes("png")
-            yield number, normalize_report_image(png, ".png", line_art=True, dpi=150)
+            if dpi == PRINT_PAGE_DPI:
+                yield number, print_page_image(page, max_pixels=ocr._MAX_PIXELS_PER_FRAME)
+                continue
+            png = page.get_pixmap(dpi=dpi, alpha=False).tobytes("png")
+            yield number, normalize_report_image(png, ".png", line_art=True, dpi=dpi)
 
 
 def result_fingerprints(results):
@@ -43,15 +47,16 @@ def result_fingerprints(results):
                   hashlib.sha256(img.data).hexdigest()) for n, img in results)
 
 
+@pytest.mark.parametrize("dpi", [150, PRINT_PAGE_DPI])
 @pytest.mark.parametrize("count", [24, 96])
-def test_independent_workers_match_serial_byte_hashes_and_rotated_geometry(tmp_path, count):
+def test_independent_workers_match_serial_byte_hashes_and_rotated_geometry(tmp_path, count, dpi):
     raw = synthetic_pdf(count)
     path = tmp_path / "synthetic.pdf"
     path.write_bytes(raw)
     pages = tuple(range(1, count + 1))
-    reference = result_fingerprints(serial_images(raw, pages))
+    reference = result_fingerprints(serial_images(raw, pages, dpi))
     delivered = result_fingerprints(parallel.parallel_pages(
-        path, hashlib.sha256(raw).hexdigest(), pages, dpi=150,
+        path, hashlib.sha256(raw).hexdigest(), pages, dpi=dpi,
         max_pixels=ocr._MAX_PIXELS_PER_FRAME, max_source_bytes=30 * 1024 * 1024))
     assert delivered == reference
     assert delivered[0][1] < delivered[0][2]
