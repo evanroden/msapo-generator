@@ -348,8 +348,12 @@ def suggest_facts(source: ReportSource, profile: ReportProfile) -> ReportSource:
     # mentions a quote or a water reading in its body is still a service
     # report; the body words alone made it "Reference only", which left its
     # completed work unrouted. Conflicting titles keep the word count rule.
-    from app.monthly_report_pre_model_routing import title_source_type
+    from app.monthly_report_pre_model_routing import structured_service_job_summary, title_source_type
     titled, titles = title_source_type(text)
+    if (not titled and not titles and not uncertain_pdf_pages
+            and set(hits) <= {"Vendor service", "Proposal / quote"}
+            and structured_service_job_summary(source.page_texts)):
+        titled = "Vendor service"
     title_text = "\n".join(titles).casefold()
     # A title that itself names two types ("Utility analysis and maintenance
     # report") is still mixed and waits for a person to choose.
@@ -1089,7 +1093,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
         # Every derived cache and parse checkpoint records these extraction
         # policies. Raising any of them invalidates both, never an original.
         policies = {"client_page_policy": 1, "native_action_policy": 1, "vendor_passage_policy": 8,
-            "native_header_policy": 1,
+            "native_header_policy": 1, "job_summary_policy": 1,
             **({"pdf_scan_policy": 1, "pdf_reader_policy": 1} if suffix == ".pdf" else {}),
             **({"xlsx_currency_policy": 1, "xlsx_provenance_policy": 2} if suffix == ".xlsx" else {}),
             **({"csv_unicode_policy": 1} if unicode_csv else {}),
@@ -1163,6 +1167,17 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                         enumerate(source.page_texts, 1)
                         if passage_notice(number, reason="geometry") not in source.notices)
                     source = replace(source, service_date=_labeled_service_date(metadata_text))
+                if (data.get("job_summary_policy") != 1
+                        and source.classification in {"Reference only", "Proposal / quote"}
+                        and source.page_texts
+                        and any(line.strip().rstrip(":").strip().casefold() == "job summary"
+                                for line in source.page_texts[0].splitlines()[:12])):
+                    # Recompute the suggestion on the warm disposable extraction,
+                    # never the operator's saved source metadata or placements.
+                    suggestion = suggest_facts(replace(source, filename=filename), profile)
+                    if suggestion.classification == "Vendor service":
+                        source = replace(source, classification=suggestion.classification,
+                                         confidence=suggestion.confidence)
                 parse_manifest.qa_stage("extraction", cache_started, "hit", artifact=cache)
                 return replace(content, source=replace(source, filename=filename)), ()
             rebuild_cache = True
