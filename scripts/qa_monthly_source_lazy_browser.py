@@ -195,16 +195,13 @@ def exercise(browser, label):
             record["steps"]["cold_wire"] = dict(wire)
             record["steps"]["cold_panel_elements"] = page.locator(PANEL).locator("[data-testid]").count()
             # The source workspace opens with the report, with or without
-            # files (open-by-default), and one visited source form mounts
-            # immediately. Unit tests, AppTest and the live app cover the
-            # open-by-default render; the hosted CI runner deterministically
-            # seeds this fixture closed, so reopen it and run the same
-            # lazy-mount assertions from there.
+            # files (open-by-default); no Manage click is needed to reach
+            # the files, and one visited source form mounts immediately.
+            # #1473: the Dec 9-10 CI failures were stale merge refs whose
+            # branches carried the pre-#1429 closed-by-default manager seed
+            # (or the reverse script mismatch), not a runner difference, so
+            # this cold check stays strict and catches that regression.
             record["steps"]["cold_opened"] = page.locator(PANEL).is_visible()
-            if not record["steps"]["cold_opened"]:
-                page.get_by_role("button", name="Manage source files", exact=True).click()
-                settled(page)
-                wait_receipt(page, lambda r: r["opened"], "Manage source files reopens the panel")
             expect(page.locator(PANEL)).to_be_visible()
             assert receipt(page)["sources"] == 50
             wait_receipt(page, lambda r: r["residents"] == 1, "opening mounts one visited source form")
