@@ -242,6 +242,17 @@ def rehydrate_original(name, *, contract: str, key: str,
     return load_original(name)
 
 
+def bind_photo_original(outcome, *, contract: str | None, key: str | None) -> None:
+    """Bind a kept photo original to the project that used it (#1418).
+
+    No-op unless the upload was compressed (so an original was kept) and the
+    project is known. The binding is what later authorizes project-scoped
+    rehydration; without it the kept original is unreadable by any project.
+    """
+    if outcome.original_name and contract and key:
+        link_original(outcome.original_name, contract=contract, key=key, used=outcome.data)
+
+
 from dataclasses import dataclass
 
 

@@ -347,6 +347,7 @@ def _block_editor(spec: BlockSpec, state: library.LibraryState, previous: dict[s
             if st.session_state.get(once_key + "_digest") != digest:
                 try:
                     normalized = normalize_report_image(uploaded.getvalue(), Path(uploaded.name).suffix,
+                                                        contract=state.profile.contract, key=state.profile.key,
                                                         line_art=spec.key in ("org_chart", "contact_matrix", "business_hours_workflow", "after_hours_workflow"),
                                                         preserve_transparency=spec.key in ("brand_logo", "client_logo"))
                     reference = library.asset_reference(normalized.data, normalized.extension)
