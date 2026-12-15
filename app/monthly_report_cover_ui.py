@@ -93,7 +93,7 @@ def render_cover_photograph(blocks, prefix, assets, asset_loader, *, scope, repo
         st.session_state[cycle_key] = cycle
     identity = _signature((scope, cycle["token"], block.fingerprint))
     st.markdown('<span id="report-cover-photograph"></span>', unsafe_allow_html=True)
-    with st.expander("Change cover photograph", expanded=False):
+    with st.expander("Change cover photograph", expanded=False, key=prefix + "_cover_photo_panel"):
         st.caption("Changes this report’s photograph. Logos and saved report designs stay unchanged.")
         if block.source == "Omit" or not block.asset_hashes:
             st.caption("No cover photograph in this report (optional).")
