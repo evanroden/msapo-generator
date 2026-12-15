@@ -189,6 +189,7 @@ def test_contact_table_centers_inside_asymmetric_side_margin():
         column.width = Twips(2000)
     for row in table.rows:
         for cell in row.cells:
+            cell.width = Twips(2000)
             cell.text = 'A'
     plan = SimpleNamespace(owner={table._tbl: 0},
                            regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
@@ -626,3 +627,44 @@ def test_simple_contact_table_fills_body_with_proportional_editable_columns():
     assert [cell.text for cell in table.rows[1].cells] == ['Column 0', 'Column 1', 'Column 2']
     assert all(int(cell._tc.tcPr.tcW.get(qn('w:w'))) == widths[index]
                for row in table.rows for index, cell in enumerate(row.cells))
+
+
+def test_conflicting_contact_grid_and_cell_widths_stay_in_flow():
+    from types import SimpleNamespace
+    from docx.shared import Twips
+    from app.monthly_report_native_organization_balance import balance_organization
+    doc = Document()
+    doc.add_paragraph().paragraph_format.page_break_before = True
+    table = doc.add_table(rows=2, cols=3)
+    for column in table.columns:
+        column.width = Twips(2000)
+    for row in table.rows:
+        for cell in row.cells:
+            cell.width = Twips(4000)
+            cell.text = 'Synthetic'
+    plan = SimpleNamespace(owner={table._tbl: 0}, regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (), (table._tbl,))
+    assert table._tbl.tblPr.find(qn('w:tblpPr')) is None
+    assert [int(column.get(qn('w:w'))) for column in table._tbl.tblGrid] == [2000] * 3
+
+
+def test_binding_gutter_keeps_artwork_and_tables_in_original_flow():
+    from types import SimpleNamespace
+    from app.monthly_report_native_organization_balance import balance_organization
+    doc = Document()
+    doc.sections[0]._sectPr.find(qn('w:pgMar')).set(qn('w:gutter'), str(Inches(1).twips))
+    source = BytesIO()
+    Image.new('RGB', (400, 200), 'blue').save(source, format='PNG')
+    paragraph = doc.add_paragraph()
+    shape = paragraph.add_run().add_picture(BytesIO(source.getvalue()), width=Inches(3))
+    doc.add_paragraph().paragraph_format.page_break_before = True
+    table = doc.add_table(rows=2, cols=3)
+    for row in table.rows:
+        for cell in row.cells:
+            cell.text = 'Synthetic'
+    plan = SimpleNamespace(owner={paragraph._p: 0, table._tbl: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (paragraph._p,), (table._tbl,), fit=(paragraph._p,))
+    assert shape.width.inches == pytest.approx(3)
+    assert paragraph.alignment is None
+    assert table._tbl.tblPr.find(qn('w:tblpPr')) is None

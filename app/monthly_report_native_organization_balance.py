@@ -103,7 +103,12 @@ def _geometry(plan, root):
     try:
         width, height = int(size.get(qn('w:w'))), int(size.get(qn('w:h')))
         left, right, top, bottom = (int(margin.get(qn('w:' + side))) for side in ('left', 'right', 'top', 'bottom'))
+        gutter = int(margin.get(qn('w:gutter'), '0'))
     except (ValueError, TypeError):
+        return None
+    # Gutter placement depends on mirrored/RTL section settings. Without a
+    # proved side, preserve the source rather than cross a binding margin.
+    if gutter != 0:
         return None
     if min(width, height) <= 0 or min(left, right, top, bottom) < 0:
         return None
@@ -465,6 +470,31 @@ def _stretch_simple_table(table, props, columns, rows, widths, body_width):
         props.insert(index, layout)
 
 
+def _proved_table_widths(props, rows, widths, body_width):
+    """Reject conflicting grid, cell or table widths before floating."""
+    table_width = props.find(qn('w:tblW'))
+    if table_width is None or table_width.get(qn('w:type')) not in ('auto', 'dxa'):
+        return False
+    try:
+        declared = int(table_width.get(qn('w:w'), '0'))
+        if declared < 0 or table_width.get(qn('w:type')) == 'dxa' and declared > body_width:
+            return False
+        indent = props.find(qn('w:tblInd'))
+        if indent is not None and (indent.get(qn('w:type'), 'dxa') != 'dxa'
+                                   or int(indent.get(qn('w:w'), '0')) != 0):
+            return False
+        for row in rows:
+            for index, cell in enumerate(row.findall(qn('w:tc'))):
+                cell_props = cell.find(qn('w:tcPr'))
+                cell_width = cell_props.find(qn('w:tcW')) if cell_props is not None else None
+                if (cell_width is None or cell_width.get(qn('w:type')) != 'dxa'
+                        or int(cell_width.get(qn('w:w'))) != widths[index]):
+                    return False
+    except (TypeError, ValueError, IndexError):
+        return False
+    return True
+
+
 def _center_contact_table(document, plan, table):
     """Center a short, isolated table within the section's body margins."""
     if table.tag != qn('w:tbl') or not _page_end_after(table):
@@ -514,7 +544,8 @@ def _center_contact_table(document, plan, table):
                     return
             except (ValueError, TypeError):
                 return
-    if not _bounded_contact_height(document, table, rows, widths, geometry):
+    if (not _proved_table_widths(props, rows, widths, geometry[0] - geometry[2] - geometry[3])
+            or not _bounded_contact_height(document, table, rows, widths, geometry)):
         return
     _stretch_simple_table(table, props, columns, rows, widths,
                           geometry[0] - geometry[2] - geometry[3])
