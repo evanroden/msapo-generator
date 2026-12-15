@@ -354,6 +354,26 @@ def test_chart_in_vertically_centered_section_keeps_existing_layout():
     assert paragraph.paragraph_format.space_before is None
 
 
+def test_chart_cannot_cross_asymmetric_side_margin_when_page_centered():
+    from types import SimpleNamespace
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    doc.sections[0].left_margin = Inches(3)
+    doc.sections[0].right_margin = Inches(0.5)
+    data = BytesIO()
+    Image.new('RGB', (400, 200), 'blue').save(data, format='PNG')
+    paragraph = doc.add_paragraph()
+    paragraph.add_run().add_picture(BytesIO(data.getvalue()), width=Inches(4))
+    plan = SimpleNamespace(owner={paragraph._p: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (paragraph._p,), ())
+    assert paragraph.paragraph_format.space_before is None
+    doc.sections[0].left_margin = Inches(1)
+    balance_organization(doc, plan, (paragraph._p,), ())
+    assert paragraph.alignment == WD_ALIGN_PARAGRAPH.CENTER
+
+
 def _contact_image_source(tmp_path):
     from app.monthly_report_import import inspect_docx, read_import_image
 

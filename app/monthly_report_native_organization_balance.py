@@ -314,7 +314,8 @@ def _center_chart(document, plan, root):
     if occupied is None:
         return
     available = height - top - bottom - heading
-    if min(picture_width, picture_height) <= 0 or picture_width > width - left - right or occupied > available:
+    if (min(picture_width, picture_height) <= 0
+            or picture_width > width - 2 * max(left, right) or occupied > available):
         return
     before = max(0, min((height - picture_height) // 2 - top - heading,
                         available - occupied))
