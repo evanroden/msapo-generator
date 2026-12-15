@@ -1129,7 +1129,8 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
                 if photo and st.button("Add this photo", key=key + "_add_photo_save"):
                     from pathlib import Path
                     try:
-                        normalized = normalize_report_image(photo.getvalue(), Path(photo.name).suffix)
+                        normalized = normalize_report_image(photo.getvalue(), Path(photo.name).suffix,
+                                                            contract=state.profile.contract, key=state.profile.key)
                         reference = library.asset_reference(normalized.data, normalized.extension)
                         assets[reference] = normalized.data
                         from app.monthly_report_asset_instances import append_human_asset
@@ -1157,6 +1158,7 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
         if upload and st.button("Add page to this report" if adding_page else "Use this replacement in this report", key=key + "_replace"):
             from pathlib import Path
             image = normalize_report_image(upload.getvalue(), Path(upload.name).suffix,
+                                           contract=state.profile.contract, key=state.profile.key,
                                            line_art=spec.key in ("org_chart", "contact_matrix", "business_hours_workflow", "after_hours_workflow"),
                                            preserve_transparency=spec.key in ("brand_logo", "client_logo"))
             reference = library.asset_reference(image.data, image.extension)
