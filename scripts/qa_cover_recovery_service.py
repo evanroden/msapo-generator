@@ -285,6 +285,9 @@ def main(args):
                 'stages':[], 'acceptance':'pending'}
     parsed = urlparse(args.url)
     assert parsed.scheme == 'http' and parsed.hostname == '127.0.0.1'
+    from scripts import qa_stage_receipts
+    emit_stage = qa_stage_receipts.journal('cover_browser', url=args.url, path=args.output/'cover-browser-stages.jsonl')
+    diagnostic = qa_stage_receipts.enabled(args.url)
     def checkpoint(stage, state=None):
         measured = resources(args.container); assert_resources(measured)
         with urlopen(args.url + '/_stcore/health', timeout=10) as response:
@@ -307,6 +310,47 @@ def main(args):
                     else: request.abort()
                 context.route('**/*',route)
                 page=context.new_page(); page.set_default_timeout(120000)
+                if diagnostic and i == 0:
+                    from streamlit.proto.BackMsg_pb2 import BackMsg
+                    from streamlit.proto.ForwardMsg_pb2 import ForwardMsg
+                    generate_ids = set()
+                    seen = set()
+                    def once(stage):
+                        if stage not in seen:
+                            seen.add(stage)
+                            emit_stage(stage)
+                    def sent(data):
+                        if not isinstance(data, bytes):
+                            return
+                        try:
+                            msg = BackMsg.FromString(data)
+                            if msg.HasField('rerun_script') and any(
+                                    w.id in generate_ids and w.WhichOneof('value') == 'trigger_value' and w.trigger_value
+                                    for w in msg.rerun_script.widget_states.widgets):
+                                once('trigger_sent')
+                        except Exception:
+                            pass  # Observation must never break the real click.
+                    def received(data):
+                        if not isinstance(data, bytes):
+                            return
+                        try:
+                            msg = ForwardMsg.FromString(data)
+                            if msg.HasField('delta') and msg.delta.HasField('new_element'):
+                                elem = msg.delta.new_element
+                                if elem.HasField('button') and elem.button.label == 'Generate QA Word and PDF':
+                                    generate_ids.add(elem.button.id)
+                                    once('trigger_registered')
+                        except Exception:
+                            pass
+                    def observe_socket(connection):
+                        connection.on('framesent', sent)
+                        connection.on('framereceived', received)
+                    page.on('websocket', observe_socket)
+                    page.expose_binding('_qaCoverTrustedReceipt', lambda _: once('click_trusted'))
+                    page.add_init_script("""document.addEventListener('click', (e) => {
+                        if (e.isTrusted && e.target.closest('button')?.textContent.trim() === 'Generate QA Word and PDF')
+                            window._qaCoverTrustedReceipt().catch(() => {});
+                    }, true);""")
                 page.goto(args.url+'/?workflow=monthly&monthly_qa=isolated', wait_until='domcontentloaded')
                 wait(page, revision=0)
                 # Real fixture button only; no session-state or report injection.
@@ -370,12 +414,17 @@ def main(args):
             same_content(baseline,ready)
             # This newly prepared art is NOT selected; generate last-good output.
             checkpoint('pending-resumes-without-auto-applying',ready)
+            emit_stage('click_begin')
             page.get_by_role('button',name='Generate QA Word and PDF',exact=True).click()
+            emit_stage('click_returned')
             for label,filename in (('Download isolated QA DOCX','last-good.docx'),('Download isolated QA PDF','last-good.pdf')):
                 button=page.get_by_role('button',name=label,exact=True)
                 button.wait_for(timeout=180000)
+                fmt = 'docx' if filename.endswith('.docx') else 'pdf'
+                emit_stage(fmt + '_visible')
                 with page.expect_download(timeout=120000) as downloaded:button.click()
                 downloaded.value.save_as(str(args.output/filename))
+                emit_stage(fmt + '_saved')
             with ZipFile(args.output/'last-good.docx') as archive:
                 selected=baseline['working']['cover']['asset_hashes'][0]
                 assert any(sha256(archive.read(n)).hexdigest()==selected.split('.')[0]

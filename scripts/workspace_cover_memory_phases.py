@@ -77,6 +77,63 @@ def _wrap(owner, name, label, predicate=None):
     setattr(owner,name,observed)
 
 
+_EXPORT_OBSERVED = '_cover_service_export_stage_observed'
+
+
+def _install_export_observations():
+    import streamlit as st
+    from app import monthly_report_docx as docx
+    from app import monthly_report_testing_ui as qa_ui
+    from scripts import qa_stage_receipts
+
+    emit = qa_stage_receipts.journal('cover_service')
+    queue = qa_ui._queue_generation_request
+    finish = qa_ui._finish_generation
+
+    @wraps(queue)
+    def observe_queue(*args, **kwargs):
+        watched = st.session_state.get(_EXPORT_OBSERVED, False)
+        queued = st.session_state.get('monthly_qa_generate_queued') if watched else None
+        result = queue(*args, **kwargs)
+        if watched and not queued and st.session_state.get('monthly_qa_generate_queued'):
+            emit('accepted')
+        return result
+
+    @wraps(finish)
+    def observe_finish(request, status, *args, **kwargs):
+        result = finish(request, status, *args, **kwargs)
+        if _ACTIVE.get() is not None and st.session_state.get(_EXPORT_OBSERVED, False):
+            if status == 'completed':
+                emit('completed')
+            elif status == 'rejected':
+                # The existing context/fingerprint rejection enriches the
+                # request with part_changes. Never write the contents of it.
+                emit('rejected_context' if 'part_changes' in request else 'rejected_generation')
+        return result
+
+    qa_ui._queue_generation_request = observe_queue
+    qa_ui._finish_generation = observe_finish
+
+    def instrument(name, begin, end=None):
+        original = getattr(docx, name)
+
+        @wraps(original)
+        def observed(*args, **kwargs):
+            watched = (_ACTIVE.get() is not None and st.session_state.get(_EXPORT_OBSERVED, False)
+                       and bool(st.session_state.get('monthly_qa_generate_queued')))
+            if watched:
+                emit(begin)
+            result = original(*args, **kwargs)
+            if watched and end is not None:
+                emit(end)
+            return result
+        setattr(docx, name, observed)
+
+    instrument('generate_report', 'dispatch_begin', 'dispatch_returned')
+    instrument('_generate_report', 'slot_entered')
+    instrument('_convert_report_pdf', 'pdf_begin', 'pdf_returned')
+
+
 def _install():
     global _INSTALLED
     with _LOCK:
@@ -91,12 +148,16 @@ def _install():
         _wrap(ui,'read_picture_upload','immutable-upload-read')
         _wrap(originals,'store_cover_original','original-archive')
         _wrap(recovery,'_normal_candidate','normal-admission')
+        from scripts import qa_stage_receipts
+        if qa_stage_receipts.enabled():
+            _install_export_observations()
         _INSTALLED=True
 
 
 @contextmanager
 def observe(base,token):
     from scripts.workspace_cover_service_observations import require
+    from app import monthly_report_testing as testing
     try:
         require(base,token)  # Must fail before installing anything outside QA.
     except ValueError as exc:
@@ -110,12 +171,22 @@ def observe(base,token):
         # that first access. Every emitted phase still runs full require().
         if str(exc) != 'Cover service QA namespace mismatch':
             raise
-        from app import monthly_report_testing as testing
         from scripts.workspace_history_observations import namespace
         _, identity, _ = namespace(base,token)
         if testing.scope() != identity or testing.generation() is not None:
             raise
     _install()
+    from scripts import qa_stage_receipts
     marker=_ACTIVE.set((base,token))
-    try:yield
-    finally:_ACTIVE.reset(marker)
+    try:
+        yield
+        if qa_stage_receipts.enabled() and testing.generation() is not None:
+            try:
+                require(base, token)
+            except (ValueError, OSError):
+                pass
+            else:
+                import streamlit as st
+                st.session_state[_EXPORT_OBSERVED] = True
+    finally:
+        _ACTIVE.reset(marker)
