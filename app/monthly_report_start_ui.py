@@ -318,16 +318,16 @@ def starting_choice(profile, profiles, period, prepared, field, *,
     master = master_state()
     if master.get("default"):
         selected = "Use the general ENFRA monthly report template"
-        st.caption("No starting report is needed. ENFRA master design version " + str(master["revision"]) + " is applied automatically.")
+        st.caption(f'Using ENFRA template (version {master["revision"]}).')
     elif len(choices) == 1:
         # When no saved design exists, there is nothing to choose between.
         # Show attribution and Start immediately; retain real design choices.
         selected = choices[0]
-        st.caption("ENFRA template selected. Enter your name to start.")
+        st.caption("ENFRA template selected.")
     else:
         choice_key = field("report_start_choice_" + profile.key, "")
         selected = st.session_state[choice_key]
-        st.caption("No report file? Start from a saved contract design or the standard template.")
+        st.caption("Choose a saved design or the ENFRA template.")
         for column, choice in zip(st.columns(len(choices)), choices):
             label = "Use a contract report" if choice.startswith("Use another") else "Use ENFRA template"
             if column.button(label, key="report_start_card_" + _key(choice) + "_" + profile.key,
@@ -339,19 +339,14 @@ def starting_choice(profile, profiles, period, prepared, field, *,
         return
     source = None
     if selected.startswith("Use another"):
-        st.caption("Suggested order: shared sites first, then the same report scope, then the most recent saved month. This copies the design; it does not add sites to your report.")
         if len(available) == 1:
             st.write("Starting design: " + literal(available[0].title))
             source = library.load_profile(profile.contract, available[0].key)
         else:
             key = st.radio("Report design to reuse", [p.key for p in available], format_func=lambda k: literal(next(p.title for p in available if p.key == k)), key="report_start_from_" + profile.key)
             source = library.load_profile(profile.contract, key)
-        st.caption("Reuses the section layout, table headings and saved contract logos. You’ll supply this site's org chart, contacts, photos and current work.")
-    else:
-        st.caption("The available ENFRA and client logos are filled in. Check your org chart, contacts and site information; the tool remembers the design for next time.")
-    st.caption("All report sections are included. Add the information available now and continue unfinished sections later. "
-               + ("Next step: check your name, then press Next to open the report." if setup_nav is not None
-                  else "Next step: enter your name, then press Start this report."))
+        st.caption("Reuses the design and logos, not another site's work or contacts.")
+    st.caption("All report sections are included. You can leave unfinished sections for later.")
     actor = st.text_input("Your name", key=field("report_start_actor_" + profile.key, prepared))
     pending_key = "report_start_pending_" + profile.key
     ready = bool(actor.strip()) and not st.session_state.get(pending_key, False)
