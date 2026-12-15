@@ -171,6 +171,9 @@ def test_successor_initial_page_is_prepared_without_claiming_visible_readiness(m
         future.set_result(fn(*args))
         assert store.prepared_pages(s['owner'], following) == (2,)
         assert not ui._pending(s, 'water')
+        ui._advance_raster_preparation(s)
+        assert not submitted, 'The unopened section must not consume the rest of the raster budget'
+        assert not ui._background_preparation_pending(s, 'activity')
         s['wanted']['activity'] = 'edited'
         assert not args[-1](), 'Visible edits must cancel speculative work'
         s['wanted']['activity'] = 'a'

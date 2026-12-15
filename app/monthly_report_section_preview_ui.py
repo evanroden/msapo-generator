@@ -209,7 +209,8 @@ def _advance_raster_preparation(state):
             continue
         dpi = _preparation_dpi(state, key, ticket)
         warm = STORE.prepared_pages(state['owner'], ticket, dpi=dpi)
-        if warm is None or len(warm) == ticket.pages:
+        if (warm is None or (speculative and ticket.initial_page in warm)
+                or (not speculative and len(warm) == ticket.pages)):
             continue
         if not _PREVIEW_SLOT.acquire(False):
             return
@@ -266,7 +267,9 @@ def _background_preparation_pending(state, section):
             continue
         dpi = _preparation_dpi(state, key, ticket)
         warm = STORE.prepared_pages(state['owner'], ticket, dpi=dpi)
-        if warm is not None and len(warm) < ticket.pages:
+        speculative = not state.get('visible', {}).get(key)
+        if (warm is not None and ((speculative and ticket.initial_page not in warm)
+                or (not speculative and len(warm) < ticket.pages))):
             return True
     return False
 
