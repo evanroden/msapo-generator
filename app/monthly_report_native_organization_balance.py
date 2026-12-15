@@ -65,21 +65,18 @@ def _chart_start(root):
     if _active_page_break(anchor):
         return title
     node = anchor.getprevious()
-    while node is not None:
-        if node.tag == qn('w:sectPr'):
-            return None
-        if not _empty_paragraph(node):
-            return None
-        if _active_page_break(node):
-            return title
-        section = node.find('./' + qn('w:pPr') + '/' + qn('w:sectPr'))
-        if section is not None:
-            kind = section.find(qn('w:type'))
-            return title if kind is None or kind.get(qn('w:val'), 'nextPage') in {'nextPage', 'oddPage', 'evenPage'} else None
-        if any(br.get(qn('w:type')) == 'page' for br in node.iter(qn('w:br'))):
-            return title
-        node = node.getprevious()
-    return title
+    if node is None:
+        return title
+    if not _empty_paragraph(node):
+        return None
+    section = node.find('./' + qn('w:pPr') + '/' + qn('w:sectPr'))
+    if section is not None and not _active_page_break(node):
+        # A next-page section break ends the preceding page after this empty
+        # paragraph. Other empty paragraphs, including pageBreakBefore, can
+        # occupy unknown space on the chart's page, so leave them untouched.
+        kind = section.find(qn('w:type'))
+        return title if kind is None or kind.get(qn('w:val'), 'nextPage') in {'nextPage', 'oddPage', 'evenPage'} else None
+    return None
 
 
 def _geometry(plan, root):

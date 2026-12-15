@@ -130,6 +130,27 @@ def test_diagram_with_an_authored_caption_keeps_its_original_position():
     assert paragraph.paragraph_format.space_before is None
 
 
+@pytest.mark.parametrize('extra_blank', [False, True])
+def test_diagram_with_unmeasured_preceding_spacer_is_not_repositioned(extra_blank):
+    from types import SimpleNamespace
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    separator = doc.add_paragraph()
+    separator.paragraph_format.page_break_before = True
+    if extra_blank:
+        doc.add_paragraph()
+    doc.add_heading('ORGANIZATIONAL CHART', 1)
+    data = BytesIO()
+    Image.new('RGB', (300, 150), 'blue').save(data, format='PNG')
+    paragraph = doc.add_paragraph()
+    paragraph.add_run().add_picture(BytesIO(data.getvalue()), width=Inches(3))
+    plan = SimpleNamespace(owner={paragraph._p: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (paragraph._p,), ())
+    assert paragraph.paragraph_format.space_before is None
+
+
 @requires_libreoffice
 def test_preview_and_full_word_render_the_same_balanced_pages(tmp_path, monkeypatch):
     import pymupdf as fitz
