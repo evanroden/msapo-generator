@@ -97,15 +97,20 @@ def test_other_months_and_other_classifications_do_not_draft():
     assert propose_water_update(_draft(sources=(by_date,))) is not None
 
 
-def test_new_report_refreshes_only_an_untouched_legacy_fill():
+def test_new_report_offers_a_proposal_without_refreshing_legacy_printable_text():
     first = _water_source()
     second = _water_source(id="b" * 64, vendor="Synthetic Water Co Two",
                            findings="Second visit findings.", page_texts=("Second visit findings.",))
     filled = _legacy_fill(_draft(sources=(first,)))
-    refreshed = auto_water_update(replace(filled, sources=(first, second)))
-    text = _update(refreshed).text
-    assert "Synthetic Water Co" in text and "Synthetic Water Co Two" in text
-    assert "Second visit findings." in text
+    with_new_report = replace(filled, sources=(first, second))
+    assert auto_water_update(with_new_report) == with_new_report
+    assert "Second visit findings." not in _update(with_new_report).text
+    proposal = propose_water_update(with_new_report)
+    assert "Second visit findings." in proposal.text
+    assert "Synthetic Water Co" in proposal.text and "Synthetic Water Co Two" in proposal.text
+    withdrawn = auto_water_update(replace(filled, sources=(second,)))
+    assert _update(withdrawn).text == ""
+    assert "Second visit findings." in propose_water_update(withdrawn).text
     # A reviewed/applied draft is operator-owned and never refreshed.
     proposal = propose_water_update(_draft(sources=(first,)))
     applied = apply_water_draft(_draft(sources=(first,)), proposal.text, proposal.references)
