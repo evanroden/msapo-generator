@@ -432,7 +432,16 @@ def _section_preview_docx(draft, section_key, asset_loader=None, *, source_view=
 
     raw = _build_docx(scope, asset_loader=image_asset if asset_loader else None)
     index = next((n for n, value in enumerate(scope.sections) if value.key == section_key), 0)
-    return _slice_document_sections(raw, 2 + 2 * index if section else 0, 2 if section else 1)
+    if section is None:
+        return _slice_document_sections(raw, 0, 1)
+    from app.monthly_report_docx import _divider_asset
+    blocks = {block.key: block for block in scope.blocks}
+    # The generic assembler emits a divider section only when that section
+    # actually has selected artwork. Empty scaffold sections still occupy one
+    # body section, preserving the selected section's real numbering.
+    first = 2 + sum(1 + bool(_divider_asset(item, blocks)) for item in scope.sections[:index])
+    count = 1 + bool(_divider_asset(scope.sections[index], blocks))
+    return _slice_document_sections(raw, first, count)
 
 
 @measured("section_preview_total_including_queue")
