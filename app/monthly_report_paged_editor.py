@@ -150,17 +150,17 @@ def render_navigation(draft, prefix: str, page: str, *, where: str) -> None:
     previous, following = neighbours(draft, page)
     select_key = prefix + "_editor_page_select_" + where
     st.session_state[select_key] = page
-    with st.container(key="monthly_page_navigation_" + where, horizontal=True,
+    with st.container(key="monthly_page_navigation_" + where, horizontal=True, width="content",
                       vertical_alignment="center"):
         st.button("Back", key=prefix + "_editor_page_back_" + where, disabled=previous is None,
                   on_click=_request, args=(prefix, previous),
                   help=("Save this page and open " + page_title(draft, previous)) if previous else None)
-        st.selectbox("Report page", keys, key=select_key, label_visibility="collapsed", width=320,
+        st.selectbox("Report page", keys, key=select_key, label_visibility="collapsed", width=210,
                      format_func=lambda key: (page_title(draft, key) if key in (SOURCES, REVIEW) else
                          f"{page_keys(draft).index(key) + 1} of {len(page_keys(draft))} · {page_title(draft, key)}"),
                      on_change=_choose, args=(prefix, select_key))
         st.button("Next", key=prefix + "_editor_page_next_" + where, disabled=following is None,
-                  type="primary", on_click=_request, args=(prefix, following),
+                  on_click=_request, args=(prefix, following),
                   help=("Save this page and open " + page_title(draft, following)) if following else None)
     if where == "top":
         # The optional scroll nonce must not move the native delta paths of
@@ -193,11 +193,11 @@ def render_setup_navigation(slot, *, ready: bool, help: str | None = None) -> bo
     """Fill the setup slot; True when Next was pressed. Safe with a None slot."""
     if slot is None:
         return False
-    with slot.container(key="monthly_page_navigation_setup", horizontal=True,
+    with slot.container(key="monthly_page_navigation_setup", horizontal=True, width="content",
                         vertical_alignment="center"):
         st.button("Back", key="monthly_setup_back", disabled=True)
         st.markdown("**Report setup**")
-        return st.button("Next", key="monthly_setup_next", type="primary", disabled=not ready,
+        return st.button("Next", key="monthly_setup_next", disabled=not ready,
                          help=help or "Choose the contract, sites and month, and enter your name.")
 
 
