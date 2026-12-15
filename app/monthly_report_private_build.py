@@ -147,7 +147,8 @@ def _prepared_inputs(draft, uploads, *, reference_assets=(), page_destinations=(
             current = replace(draft, blocks=tuple(blocks.values()))
         from app.monthly_report_text_cleanup import clean_draft
         from app.monthly_report_asset_site_scope import scope_asset_tables_to_report
-        current = scope_asset_tables_to_report(clean_draft(current)[0])
+        before_scope = clean_draft(current)[0]
+        current = scope_asset_tables_to_report(before_scope)
         assets = dict(reference_assets)
         for reference in used_asset_references(current).intersection(assets):
             _, ext = reference.rsplit('.', 1)
@@ -157,22 +158,30 @@ def _prepared_inputs(draft, uploads, *, reference_assets=(), page_destinations=(
         def load(ref):
             return assets[ref] if ref in assets else library.read_asset(draft.profile.contract, draft.profile.key, ref)
 
-        yield current, load
+        yield current, load, before_scope
 
 def review_prepared(draft, uploads, *, reference_assets=(), page_destinations=(), intake=None):
     """Expose exact output checks without keeping a writable candidate alive."""
     from app.monthly_report_checks import preflight
     with _prepared_inputs(draft, uploads, reference_assets=reference_assets,
-                          page_destinations=page_destinations, intake=intake) as (current, _):
-        return current.fingerprint, preflight(current)
+                          page_destinations=page_destinations, intake=intake) as (current, _, before_scope):
+        checks = list(preflight(before_scope))
+        for check in preflight(current):
+            if check not in checks:
+                checks.append(check)
+        return current.fingerprint, tuple(checks)
 
 
 def generate_reviewed(draft, uploads, *, acknowledged_fingerprint='', expected_fingerprint='',
                       reference_assets=(), page_destinations=(), intake=None):
     """Regenerate the exact reviewed candidate; no shared or global cached output."""
+    from app.monthly_report_checks import preflight
     from app.monthly_report_docx import generate_report
     with _prepared_inputs(draft, uploads, reference_assets=reference_assets,
-                          page_destinations=page_destinations, intake=intake) as (current, load):
+                          page_destinations=page_destinations, intake=intake) as (current, load, before_scope):
+        blockers = [check.message for check in preflight(before_scope) if check.blocking]
+        if blockers:
+            raise ValueError(' '.join(blockers))
         if expected_fingerprint and current.fingerprint != expected_fingerprint:
             raise ValueError('The private draft changed after review. Check the current files before creating Word and PDF.')
         return generate_report(current, acknowledged_fingerprint=acknowledged_fingerprint, asset_loader=load)
