@@ -270,7 +270,7 @@ def test_opaque_generated_ids_are_not_mistaken_for_cad_prices():
     fact = replace(source.facts[0], id=fact_id, source_id=source_id)
     source = replace(source, id=source_id, facts=(fact,))
     _, payload, selected = ai.drafting_request("activity_summary", (source,), PERIOD)
-    sent = json.loads(payload[0]["text"].split("\\n")[-1])
+    sent = json.loads(payload[0]["text"].splitlines()[-1])
     assert selected == (fact,)
     assert sent["facts"][0]["id"] == fact_id
     assert sent["facts"][0]["source_id"] == source_id
@@ -286,7 +286,8 @@ def test_opaque_generated_ids_are_not_mistaken_for_cad_prices():
 ])
 def test_opaque_id_exception_does_not_exempt_other_fact_fields(change):
     source, _ = prepared()
-    fact = replace(source.facts[0], id="fact-abcdefabcdefabcd9cad", **change) if "id" not in change else replace(source.facts[0], **change)
+    values = {"id": "fact-abcdefabcdefabcd9cad", **change}
+    fact = replace(source.facts[0], **values)
     source = replace(source, facts=(fact,))
     with pytest.raises(ValueError, match="pricing"):
         ai.drafting_request("activity_summary", (source,), PERIOD)
