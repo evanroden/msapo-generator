@@ -137,7 +137,16 @@ def _is_visible(state, section):
 
 def _preparation_dpi(state, section, ticket):
     view = _current_page_request(state, section, ticket)
-    return view['dpi'] if view and view.get('dpi') in (96, 120, 150) else 120
+    if view and view.get('dpi') in (96, 120, 150):
+        return view['dpi']
+    # A hidden successor has no viewport yet. Its pane has the same width as
+    # the visible section, so use that validated viewport's resolution rather
+    # than warming 120 dpi and missing the cache on typical 96/150 dpi screens.
+    for key in reversed(state.get('preparation_order', ())):
+        current = state.get('page_requests', {}).get(key, {})
+        if state.get('visible', {}).get(key) and current.get('dpi') in (96, 120, 150):
+            return current['dpi']
+    return 120
 
 
 def _prepare_raster_page(owner, ticket, dpi, is_current):
