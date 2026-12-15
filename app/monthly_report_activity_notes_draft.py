@@ -227,8 +227,13 @@ def render_activity_notes(draft, blocks, prefix, field, *, enabled: bool):
     job_key = prefix + "_activity_notes_job"
     with st.expander("Draft Activity from notes (optional)", expanded=False):
         st.caption("Paste notes or use a Word/text note. This does not add a source or change your report. Review a draft before using it.")
-        pasted = st.text_area("Paste Activity notes", key=field(prefix + "_activity_notes_text", ""), height=110)
+        from app.monthly_report_native_loading import reserve_text_area
+        notes_key = field(prefix + "_activity_notes_text", "")
+        reserve_text_area(notes_key, 110)
+        pasted = st.text_area("Paste Activity notes", key=notes_key, height=110)
         with st.expander("Use a Word/text note instead"):
+            from app.monthly_report_native_loading import reserve_empty_uploader
+            reserve_empty_uploader(prefix + "_activity_notes_file", "Notes file (TXT or DOCX)")
             uploaded = st.file_uploader("Notes file (TXT or DOCX)", type=["txt", "docx"],
                                         key=prefix + "_activity_notes_file")
         file_text = ""

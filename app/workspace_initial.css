@@ -55,3 +55,49 @@
 .st-key-epc_workspace_expense [data-testid="stElementContainer"][data-stale="true"] {opacity:1;transition:none;}
 .st-key-epc_workspace_purchase [data-testid="stExpander"] summary {opacity:1;}
 .st-key-epc_workspace_expense [data-testid="stExpander"] summary {opacity:1;}
+
+/* Paged Monthly: these native buttons back section links; the picker is
+   the only visible section list. Programmatic native click still works. */
+.st-key-epc_workspace_monthly .st-key-monthly_page_jumps,
+.st-key-epc_workspace_monthly [data-testid="stLayoutWrapper"]:has(> .st-key-monthly_page_jumps) {display:none !important;}
+.st-key-epc_workspace_monthly [data-testid="stLayoutWrapper"]:has(> .st-key-monthly_page_navigation_top) {
+    position:sticky;top:var(--epc-nav-top,3rem);z-index:15;
+}
+.st-key-epc_workspace_monthly .st-key-monthly_page_navigation_top {
+    min-width:0;background:var(--enfra-workspace-surface,var(--background-color,#fff));
+}
+/* First-paint Cover must never show two sub-phone-width columns. The
+   ready workspace adapter subsequently owns the normal compact toggle. */
+@media (max-width: 729px) {
+    .st-key-epc_workspace_monthly:not(.epc-workspace) .st-key-epc_pair_monthly_cover [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-epc_reference_monthly_cover) {
+        flex-direction:column !important;
+    }
+    .st-key-epc_workspace_monthly:not(.epc-workspace) .st-key-epc_pair_monthly_cover [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-epc_reference_monthly_cover) > [data-testid="stColumn"] {
+        width:100% !important;flex:0 0 auto !important;min-width:0;
+    }
+}
+
+/* Keep one phone work surface visible: on opening a preview the adapter
+   retains the same native editor controls but shows only its reference. */
+.st-key-epc_workspace_monthly[data-epc-mode="compact"]:has(.st-key-monthly_page_navigation_top)
+    .epc-workspace-pair[data-epc-preview-open="true"] .epc-editor-column {display:none;}
+
+.st-key-epc_workspace_monthly:has(.st-key-monthly_page_navigation_top) {
+    scroll-margin-top:var(--epc-nav-top,3rem);
+}
+.st-key-epc_workspace_monthly:has(.st-key-monthly_page_navigation_top) [id^="report-section-"],
+[data-testid="stMainBlockContainer"]:has(.st-key-monthly_page_navigation_top) :is(#report-review,#monthly-step-sources) {
+    scroll-margin-top:calc(var(--epc-nav-top,3rem) + 3.5rem);
+}
+
+/* While Streamlit retires the prior page, do not let its native body become
+   visible or focusable behind Sources/Review. The current pager stays mounted. */
+.st-key-epc_workspace_monthly:has([data-epc-monthly-surface="sources"], [data-epc-monthly-surface="report_review"])
+    [class*="st-key-epc_pair_monthly_"],
+.st-key-epc_workspace_monthly:has([data-epc-monthly-surface]):not(:has([data-epc-monthly-surface="sources"]))
+    [class*="_source_manager_panel"] {display:none !important;}
+
+/* An interrupted native full run can retain a second whole Monthly root at
+   its previous path, including widgets Streamlit still calls fresh. */
+.st-key-epc_workspace_monthly[data-epc-retired-monthly],
+[data-testid="stLayoutWrapper"]:has(> .st-key-epc_workspace_monthly[data-epc-retired-monthly]) {display:none !important;}

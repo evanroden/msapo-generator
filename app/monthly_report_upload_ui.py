@@ -459,6 +459,28 @@ def _source_month_notice(contents, period):
             f"This report remains set to {period.label}; no files were moved.")
 
 
+def _remaining_image_budget(profile, attached_blocks, scope_draft, accepted):
+    """Image budget left for a new Add, counting the pages the report already holds (#1418).
+
+    Every add path checks against what remains, not a fresh full allowance, so
+    two additions cannot together pass the limit. The outgoing accepted batch
+    is freed only where its page refs are part of the held set; an accepted
+    batch that was never saved into those blocks stays counted, so replacing
+    it can never push the report over the cap.
+    """
+    from app.monthly_report_section_uploads import report_page_bytes, _report_page_refs
+    held = attached_blocks if attached_blocks is not None else (
+        {block.key: block for block in scope_draft.blocks} if scope_draft is not None else {})
+    used = report_page_bytes(profile, held)
+    if accepted:
+        held_refs = set(_report_page_refs(held))
+        freeable = {key: replace(block, asset_hashes=tuple(
+            ref for ref in block.asset_hashes if ref in held_refs))
+            for key, block in accepted[1].items()}
+        used = max(0, used - report_page_bytes(profile, freeable))
+    return max(0, MAX_PREPARED_IMAGES_BYTES - used)
+
+
 def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, field, *, retain_accepted=False,
                    attached_blocks=None, included_source_ids=(), show_intake=True, selected_source_id=None,
                    visible=True, scope_draft=None, shown_source_page=None, section_page_owners=()):
@@ -987,7 +1009,11 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                  disabled=not destinations and not blocks):
         try:
             with st.spinner("Adding reviewed pages and tables…"):
-                prepared = sources.prepare_pages(profile, contents, tuple(destinations)) if destinations else ()
+                prepared = sources.prepare_pages(
+                    profile, contents, tuple(destinations),
+                    remaining_image_bytes=_remaining_image_budget(
+                        profile, attached_blocks, scope_draft,
+                        accepted)) if destinations else ()
             if retain_accepted and accepted and accepted[0] == signature:
                 # Retrying the exact accepted selection keeps its occurrences.
                 # A real remove/re-add clears that batch and allocates new IDs.
