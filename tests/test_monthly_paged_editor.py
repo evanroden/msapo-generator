@@ -189,3 +189,28 @@ assert.equal(claimWorkspace(roots,old,41),false);
 assert.equal(current.attrs.has('data-epc-retired-monthly'),false);
 """
     subprocess.run(["node", "-e", node_test], cwd=ROOT, check=True)
+
+
+def test_page_jump_does_not_scroll_on_marker_present_before_opening_picker():
+    import subprocess
+    node_test = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+let interval, scrolled = 0;
+const workspace = {scrollIntoView(){scrolled++}};
+const marker = {dataset:{epcPageOpen:'review-already-open'},
+  closest(selector){return selector === '.st-key-epc_workspace_monthly' ? workspace : null}};
+const listeners = {};
+const context = {setInterval(fn){interval=fn;return 1},clearInterval(){},
+  document:{querySelectorAll(){return [marker]},addEventListener(k,fn){listeners[k]=fn}}};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync('app/monthly_report_page_jump.js','utf8'),context);
+listeners.click({button:0,target:{closest(s){return s.includes('monthly_page_navigation') ? {} : null}}});
+interval();
+assert.equal(scrolled,0,'opening the picker must not move it for an earlier page transition');
+marker.dataset.epcPageOpen='cover-newly-open';
+interval();
+assert.equal(scrolled,1,'the actual new page still scrolls into position');
+"""
+    subprocess.run(["node", "-e", node_test], cwd=ROOT, check=True)
