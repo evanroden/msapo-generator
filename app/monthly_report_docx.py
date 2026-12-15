@@ -261,9 +261,25 @@ def create_shell(path: Path) -> None:
     path.write_bytes(_save(document))
 
 
+def _divider_asset(section, blocks):
+    """An explicit current divider is a design choice; an empty one is not."""
+    divider = blocks.get('divider_' + section.key)
+    if divider is not None:
+        return divider.asset_hashes[0] if divider.source != 'Omit' and divider.asset_hashes else ''
+    return section.divider_asset
+
+
 def outline(draft: ReportDraft) -> tuple[tuple[str, tuple[str, ...], int], ...]:
     """Include dedicated image pages; text/table overflow remains an estimate."""
-    blocks = {b.key: b for b in draft.blocks if b.source != "Omit"}
+    from app.monthly_report_designs import _digest
+    try:
+        native_design = bool(_digest(draft.profile))
+    except (OSError, ValueError):
+        # An unresolvable design still gets the previous conservative estimate;
+        # the actual generator reports the design problem separately.
+        native_design = True
+    all_blocks = {b.key: b for b in draft.blocks}
+    blocks = {key: block for key, block in all_blocks.items() if block.source != "Omit"}
     result = []
     def image_count(spec, block):
         from app.monthly_report_visuals import org_groups, photo_count
@@ -275,8 +291,9 @@ def outline(draft: ReportDraft) -> tuple[tuple[str, tuple[str, ...], int], ...]:
     for section in included_sections(draft.sections):
         images = sum(image_count(b, blocks[b.key]) for b in section.blocks if b.key in blocks)
         has_other = any(blocks[b.key].text or blocks[b.key].rows or blocks[b.key].extra_tables for b in section.blocks if b.key in blocks)
+        divider = int(native_design or bool(_divider_asset(section, all_blocks)))
         result.append((f"{section.number}. {section.title}",
-                       tuple(b.key for b in section.blocks if b.key in blocks), 1 + max(1, images + int(has_other))))
+                       tuple(b.key for b in section.blocks if b.key in blocks), divider + max(1, images + int(has_other))))
     return tuple(result)
 
 
@@ -738,16 +755,19 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
     document.add_paragraph("Confidential — intended for the report recipients. Do not distribute without permission.")
     document.add_paragraph("Create. Sustain. Empower.")
     for section in sections:
-        _configure_section(document.add_section(WD_SECTION_START.NEW_PAGE), content=False)
-        divider = blocks.get("divider_" + section.key)
-        divider_asset = (divider.asset_hashes[0] if divider.source != "Omit" and divider.asset_hashes else "") if divider else section.divider_asset
+        divider_asset = _divider_asset(section, blocks)
         if divider_asset:
+            _configure_section(document.add_section(WD_SECTION_START.NEW_PAGE), content=False)
             if asset_loader is None:
                 raise ValueError("The divider image could not be resolved.")
             _divider_background(document, asset_loader(divider_asset))
-        _display_page(document, label=f"Section {section.number}" if not section.appendix else f"Appendix {section.number}", title=section.title, light=bool(divider_asset))
+            _display_page(document, label=f"Section {section.number}" if not section.appendix else f"Appendix {section.number}", title=section.title, light=True)
         configure_content(document.add_section(WD_SECTION_START.NEW_PAGE))
         heading = document.add_heading(f"{section.number}. {section.title}", 1)
+        # An explicit body-page heading starts at the printable top in both
+        # the full report and a standalone section preview. Inherited before
+        # spacing is treated differently at a document start by renderers.
+        heading.paragraph_format.space_before = Pt(0)
         mark_target(heading, section.key, sections.index(section))
         chart_emitted = False
         diagram_emitted = False

@@ -67,7 +67,7 @@ def test_docx_contents_dividers_and_headings_renumber_and_omit_whole_sections():
     assert '1. Monthly Activity Summary' in xml
     assert 'Organizational Chart' not in xml
     assert 'Training Summary' not in xml
-    assert 'Section 1' in text
+    assert 'Section 1' not in text  # The generic shell has no selected divider artwork.
     assert '1. Monthly Activity Summary' in text
     assert '2. Monthly Activity Summary' not in text
 

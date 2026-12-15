@@ -116,10 +116,10 @@ def test_cover_toc_dividers_filename_and_deterministic_bytes(draft):
     assert [p.text for p in document.paragraphs if p.text.startswith(("1. ", "2. "))] == [
         "1. Monthly Scorecards\t", "2. Organizational Chart\t", "1. Monthly Scorecards", "2. Organizational Chart",
     ]
-    assert len(document.sections) == 6  # Cover, contents, two divider/content pairs.
+    assert len(document.sections) == 4  # Cover, contents, two content sections.
     for index, section in enumerate(document.sections):
         assert section.page_width.inches == 8.5 and section.page_height.inches == 11
-        if index % 2 == 0:
+        if index == 0:
             assert not section.header.paragraphs[0].text
             assert not section.footer.paragraphs[0].text
         else:
@@ -206,4 +206,4 @@ def test_real_pdf_has_expected_pages_cover_and_chrome(draft):
         assert draft.period.label in pdf[0].get_text()
         assert "SYNTHETIC" in pdf[0].get_text()
         for index, page in enumerate(pdf):
-            assert "Page " not in page.get_text() if index % 2 == 0 else "Page " in page.get_text()
+            assert "Page " not in page.get_text() if index == 0 else "Page " in page.get_text()
