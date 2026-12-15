@@ -24,13 +24,6 @@
    active after a jump), so it shrinks with an ellipsis like the progress. */
 .st-key-epc_workspace_monthly .epc-navigation-attention {flex:0 1 auto;min-width:0;max-width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.85rem;}
 
-/* Keep the native pager together on narrow screens without a full-width picker. */
-@media (max-width: 420px) {
-  .st-key-epc_workspace_monthly [class*="st-key-monthly_page_navigation_"] > [class*="_editor_page_select_"] {
-    width:min(210px,calc(100vw - 172px)) !important; min-width:0; flex:0 1 auto;
-  }
-}
-
 /* Streamlit 1.61.1 gives a tagged multiselect input 3rem only while focused.
    Keep that native minimum for linked-paragraph evidence on blur too: removing
    its wrapped input row otherwise moves Return to Review during a click. */

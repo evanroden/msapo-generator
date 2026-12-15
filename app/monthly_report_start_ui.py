@@ -360,7 +360,7 @@ def starting_choice(profile, profiles, period, prepared, field, *,
         # report and opens its Cover, so there is no separate Start step.
         top = render_setup_navigation(setup_nav, ready=ready,
                                       help="Start this report and open its Cover." if ready else "Enter your name.")
-        bottom = st.button("Next", key="report_start_save_" + profile.key, disabled=not ready,
+        bottom = st.button("Next", key="report_start_save_" + profile.key, disabled=not ready, type="primary",
                            help="Start this report and open its Cover.")
         start = top or bottom
     else:
