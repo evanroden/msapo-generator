@@ -1742,6 +1742,25 @@ def _prepared_page_images(profile, planned):
             yield record_content, slot, number, page_image(profile, record_content, number)
 
 
+def _visually_blank_pdf_raster(normalized):
+    """Ignore invisible PDF text: a nearly white raster cannot be report evidence."""
+    from app.image_open import open_image
+    with open_image(BytesIO(normalized.data), formats=("JPEG", "PNG")) as image:
+        # This is the actual print raster, not OCR, text counts, or file size.
+        # Use a conservative threshold: even one genuinely dark pixel keeps
+        # a sparse marked page eligible. Fully transparent pixels show white.
+        if "A" in image.getbands():
+            from PIL import Image
+            opaque = Image.new("RGBA", image.size, "white")
+            opaque.alpha_composite(image.convert("RGBA"))
+            extrema = opaque.convert("RGB").getextrema()
+        elif image.mode == "L":
+            return image.getextrema()[0] >= 248
+        else:
+            extrema = (image if image.mode == "RGB" else image.convert("RGB")).getextrema()
+        return all(darkest >= 248 for darkest, _ in extrema)
+
+
 def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
                   destinations: tuple[tuple[str, str], ...], *,
                   only_pages: frozenset[tuple[str, int]] | None = None,
@@ -1818,6 +1837,8 @@ def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
         # The read scope closes last: each used original is reverified on exit.
         with _page_read_scope(), closing(_prepared_page_images(profile, planned)) as prepared:
             for content, slot, number, normalized in prepared:
+                if content.source.suffix == ".pdf" and _visually_blank_pdf_raster(normalized):
+                    raise ValueError(f"Page {number} of {content.source.filename} is visually blank and was not added. Exclude that page or upload the complete source.")
                 if total + len(normalized.data) > budget:
                     from app.monthly_report_image_shrink import shrink_image_bytes
                     smaller = shrink_image_bytes(normalized.data, budget - total)
