@@ -138,3 +138,29 @@ render(synthetic_profiles()[0], ReportPeriod(2026, 9))
     assert [item.value for item in details.caption] == ["Duplicate skipped: duplicate.txt."]
     assert not any("Accepted accepted.txt." in item.value for item in app.caption)
     assert any(item.value == "1 supporting file ready." for item in app.caption)
+
+
+def test_supporting_files_are_available_while_word_review_blocks_start(
+        monkeypatch, tmp_path, designs_single_choice):
+    from app import monthly_report_library as library
+    from app import monthly_report_section_ui as sections
+    from app import monthly_report_setup_intake as intake
+    from app.contracts import RRH_CONTRACT
+
+    monkeypatch.setenv("EPC_MONTHLY_PAGED_EDITOR", "1")
+    review = {"needed": True}
+    monkeypatch.setattr(sections, "render_section_setup", lambda *a, **kw: review["needed"])
+    app = monthly(monkeypatch, tmp_path, saved=False)
+    next(field for field in app.text_input if field.label == "Site name").set_value(
+        "Synthetic Setup Site").run()
+    assert not app.exception
+    assert next(b for b in app.button if b.key == "monthly_setup_next").disabled
+    files = next(w for w in app.get("file_uploader") if w.label == intake.FILES_LABEL)
+    answer = next(w for w in app.text_area if w.label == intake.PASTE_LABEL)
+    answer.set_value("09/15 Synthetic activity pending review.").run()
+    assert library.list_profiles(RRH_CONTRACT) == ()
+    review["needed"] = False
+    app.run()
+    assert not app.exception
+    assert app.text_area(answer.key).value == "09/15 Synthetic activity pending review."
+    assert next(w for w in app.get("file_uploader") if w.label == intake.FILES_LABEL).key == files.key
