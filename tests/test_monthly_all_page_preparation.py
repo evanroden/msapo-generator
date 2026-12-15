@@ -6,6 +6,25 @@ from app import monthly_report_preview_store as module
 from test_monthly_report_preview_store import sample
 
 
+def test_preview_batches_prefetch_short_panes_without_refetching_loaded_pages():
+    import subprocess
+    from app.monthly_report_preview_view import JS
+    helper = JS.split('export default function(component)', 1)[0]
+    check = r'''
+const assert = require('node:assert/strict');
+const figures = [0, 1, 2].map(index => ({dataset:{index:String(index)},
+  loaded:false, querySelector(){return this.loaded ? {} : null}}));
+const visible = [{index:1}];
+assert.deepEqual(previewBatch(visible, figures, true), [1, 0]);
+figures[1].loaded = figures[0].loaded = true;
+assert.deepEqual(previewBatch(visible, figures, true), [2]);
+figures[2].loaded = true;
+assert.deepEqual(previewBatch(visible, figures, true), [1]);
+assert.deepEqual(previewBatch(visible, figures, false), [1]);
+'''
+    subprocess.run(['node', '-e', helper + check], check=True)
+
+
 def test_all_pages_prepare_incrementally_and_reuse_without_pdf_reopens():
     cache = module.PreviewStore()
     try:
@@ -22,6 +41,48 @@ def test_all_pages_prepare_incrementally_and_reuse_without_pdf_reopens():
             for n in range(10):
                 assert cache.pages('owner',ticket,(n,))
             assert opened.call_count == 0
+    finally:
+        cache.close()
+
+
+def test_next_section_warms_its_initial_content_page_first():
+    cache = module.PreviewStore()
+    try:
+        ticket = cache.put('owner', replace(sample(3), initial_page=2))
+        assert cache.prepare_next_page('owner', ticket, preferred=ticket.initial_page) == 'preparing'
+        assert cache.prepared_pages('owner', ticket) == (2,)
+    finally:
+        cache.close()
+
+
+def test_hidden_successor_warming_is_cancellable(monkeypatch):
+    from concurrent.futures import Future
+    from threading import BoundedSemaphore
+    from app import monthly_report_section_preview_ui as ui
+    cache = module.PreviewStore()
+    jobs = []
+    class Worker:
+        def submit(self, fn, *args):
+            jobs.append((fn, args))
+            return Future()
+    monkeypatch.setattr(ui, 'STORE', cache)
+    monkeypatch.setattr(ui, '_PREVIEW_WORKER', Worker())
+    monkeypatch.setattr(ui, '_PREVIEW_SLOT', BoundedSemaphore(1))
+    cover = cache.put('owner', sample(1))
+    successor = cache.put('owner', replace(sample(3), initial_page=2))
+    state = {'owner': 'owner', 'visible': {'cover': True, 'activity': False},
+             'wanted': {'cover': 'a', 'activity': 'b'},
+             'generations': {'cover': 1, 'activity': 2},
+             'cache': {'cover': {'fingerprint': 'a', 'ticket': cover},
+                       'activity': {'fingerprint': 'b', 'ticket': successor}},
+             'preparing': ('activity',), 'preparation_order': ('cover', 'activity'), 'queue': {}}
+    try:
+        ui._advance_raster_preparation(state)
+        assert jobs and jobs[0][1][1] == successor
+        current = jobs[0][1][-1]
+        assert current()
+        state['preparing'] = ()
+        assert not current()
     finally:
         cache.close()
 
