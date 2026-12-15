@@ -134,7 +134,7 @@ def test_diagram_with_an_authored_caption_keeps_its_original_position():
 def test_preview_and_full_word_render_the_same_balanced_pages(tmp_path, monkeypatch):
     import pymupdf as fitz
     from app import monthly_report_designs as designs, pdf_converter
-    from app.monthly_report_preview import section_preview_docx
+    from app.monthly_report_preview import preview_section, section_preview_docx
 
     source, draft = sample(tmp_path)
     monkeypatch.setattr(designs, 'source_for', lambda profile: source)
@@ -160,3 +160,13 @@ def test_preview_and_full_word_render_the_same_balanced_pages(tmp_path, monkeypa
             assert 'Synthetic' in contacts.get_text() and '555' in contacts.get_text()
             results.append((tuple(round(v, 1) for v in chart[1]), round((bounds.y0 + bounds.y1) / 2, 1)))
     assert results[0] == results[1]
+    with fitz.open(stream=preview_section(draft, 'organization').pdf, filetype='pdf') as pdf:
+        chart = next(page for page in pdf if page.get_image_info())
+        contacts = next(page for page in pdf if '555' in page.get_text())
+        words = contacts.get_text('words')
+        bounds = fitz.Rect(words[0][:4])
+        for word in words[1:]:
+            bounds.include_rect(word[:4])
+        actual = (tuple(round(v, 1) for v in chart.get_image_info()[0]['bbox']),
+                  round((bounds.y0 + bounds.y1) / 2, 1))
+    assert actual == results[1]
