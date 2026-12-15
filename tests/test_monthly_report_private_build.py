@@ -60,6 +60,43 @@ def test_private_scratch_is_removed_after_rejection(tmp_path, monkeypatch):
     assert not files(tmp_path)
 
 
+def test_private_review_keeps_preflight_findings_before_site_filter(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from app import monthly_report_checks as checks, monthly_report_directory as directory
+    from app.monthly_report_designs import BUILTIN_PREFIX
+    from app.monthly_report_model import (BlockSpec, Facility, ReportDraft, ReportPeriod,
+                                          ReportProfile, ReportTable, ResolvedBlock, SectionSpec)
+    from app.monthly_report_private_build import generate_reviewed, review_prepared
+
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    north, south = Facility('north', 'North Campus'), Facility('south', 'South Campus')
+    profile = ReportProfile('Synthetic contract', 'synthetic', 'Synthetic report', (north,),
+                            template=BUILTIN_PREFIX + 'standard')
+    sites = tuple(directory.DirectorySite(site.key, site.title, site.aliases) for site in (north, south))
+    monkeypatch.setattr(directory, 'load_directory', lambda *args, **kwargs:
+                        directory.DirectoryState(profile.contract, 1, sites, 'Reviewer', '2026-09-01T00:00:00Z'))
+    monkeypatch.setattr(library, 'list_profiles', lambda contract: ())
+    table = ReportTable(('Item', 'Asset'), (('South Campus', ''), ('Mystery Annex', ''), ('1', 'Pump')))
+    section = SectionSpec('capital', '9', 'Capital', (BlockSpec('end_of_life', 'table'),))
+    draft = ReportDraft(profile, ReportPeriod(2026, 9), 'Reviewer', (section,),
+                        (ResolvedBlock('end_of_life', 'Library', extra_tables=(table,)),))
+    original_preflight = checks.preflight
+
+    def preflight_with_source_gate(candidate, *args, **kwargs):
+        result = list(original_preflight(candidate, *args, **kwargs))
+        if any('Mystery Annex' in row for block in candidate.blocks
+               for item in block.extra_tables for row in item.rows):
+            result.append(checks.ReportCheck('synthetic_scope', 'Resolve the source site', True, 'end_of_life'))
+        return tuple(result)
+
+    monkeypatch.setattr(checks, 'preflight', preflight_with_source_gate)
+    _, review_checks = review_prepared(draft, ())
+    assert any(item.code == 'synthetic_scope' and item.blocking for item in review_checks)
+    with pytest.raises(ValueError, match='Resolve the source site'):
+        generate_reviewed(draft, ())
+    assert draft.blocks[0].extra_tables == (table,)
+
+
 def test_current_reviewed_uploads_generate_real_pair_no_history(tmp_path, monkeypatch):
     from dataclasses import replace
     from io import BytesIO
