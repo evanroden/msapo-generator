@@ -2110,8 +2110,9 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         setup_pages.render_workflow_actions(step_spine, prefix)
     else:
         step_spine.markdown(_monthly_step_markup(draft, prefix), unsafe_allow_html=True)
+    price_notice = st.empty()
     if removed_prices:
-        st.info("Price columns were left out of this working report: " + ", ".join(removed_prices) + ". The saved original remains available. Check the remaining wording and images for prices before download.")
+        price_notice.info("Price columns were left out of this working report: " + ", ".join(removed_prices) + ". The saved original remains available. Check the remaining wording and images for prices before download.")
     # The native preparer renderer owns the unique in-page anchor and
     # correction marker immediately before the actual native input.
     from app.monthly_report_preparer_ui import render_preparer
@@ -2189,8 +2190,9 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             st.session_state.pop(undo_key, None)
             st.session_state[prefix + "_directory_undo_unavailable"] = str(exc)
         _resume_contacts(draft, prefix)
+    directory_notice = st.empty()
     if st.session_state.pop(prefix + "_directory_undo_unavailable", ""):
-        st.warning("This directory Apply cannot safely be undone automatically. "
+        directory_notice.warning("This directory Apply cannot safely be undone automatically. "
                    "The report contacts remain available for manual editing.")
     from app.monthly_report_save_status import SaveStatus
     save_status = SaveStatus(prefix, recovery_available=recovery_available)
@@ -2233,31 +2235,33 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     _with_setup = setup_intake.consume(profile, period, prefix, st.session_state.get(prefix + "_evidence", ()))
     if _with_setup is not st.session_state.get(prefix + "_evidence", ()):
         st.session_state[prefix + "_evidence"] = _with_setup
-    for _note in st.session_state.pop(prefix + "_setup_intake_notes", ()):
-        st.info(_note)
+    with st.container(key="monthly_setup_intake_notices"):
+        for _note in st.session_state.pop(prefix + "_setup_intake_notes", ()):
+            st.info(_note)
     available_ids = {content.source.id for content in st.session_state.get(prefix + "_evidence", ())}
     missing = tuple(source for source in st.session_state.get(prefix + "_unavailable_sources", ())
                     if source.id not in available_ids)
     st.session_state[prefix + "_unavailable_sources"] = missing
-    if missing:
-        names = ", ".join(safe_source_name(source) for source in missing)
-        st.warning(f"Could not read saved file: {names}. Other sections remain editable. "
-                   "Re-upload a good copy or remove linked content before downloading.")
-        if st.button("Retry reading saved files", key=prefix + "_retry_missing_source"):
-            st.session_state.pop(prefix + "_evidence", None)
-            st.session_state.pop(prefix + "_unavailable_sources", None)
-            st.rerun()
-        unused = tuple(source for source in missing if source not in used_missing_sources(draft, missing))
-        if unused:
-            selected_missing = st.selectbox("Unused file to remove from this working report",
-                unused, format_func=safe_source_name, key=prefix + "_unused_source")
-            if st.button("Remove this unused file", key=prefix + "_remove_unused_source"):
-                draft = replace(draft, sources=tuple(source for source in draft.sources
-                                                     if source.id != selected_missing.id))
-                st.session_state[prefix + "_unavailable_sources"] = tuple(
-                    source for source in missing if source.id != selected_missing.id)
-                st.session_state[draft_key] = draft
+    with st.container(key="monthly_unavailable_source_notices"):
+        if missing:
+            names = ", ".join(safe_source_name(source) for source in missing)
+            st.warning(f"Could not read saved file: {names}. Other sections remain editable. "
+                       "Re-upload a good copy or remove linked content before downloading.")
+            if st.button("Retry reading saved files", key=prefix + "_retry_missing_source"):
+                st.session_state.pop(prefix + "_evidence", None)
+                st.session_state.pop(prefix + "_unavailable_sources", None)
                 st.rerun()
+            unused = tuple(source for source in missing if source not in used_missing_sources(draft, missing))
+            if unused:
+                selected_missing = st.selectbox("Unused file to remove from this working report",
+                    unused, format_func=safe_source_name, key=prefix + "_unused_source")
+                if st.button("Remove this unused file", key=prefix + "_remove_unused_source"):
+                    draft = replace(draft, sources=tuple(source for source in draft.sources
+                                                         if source.id != selected_missing.id))
+                    st.session_state[prefix + "_unavailable_sources"] = tuple(
+                        source for source in missing if source.id != selected_missing.id)
+                    st.session_state[draft_key] = draft
+                    st.rerun()
     from app.workspace_layout import workspace, workspace_section, workspace_columns
     landing_section = "monthly_cover"
     landing = landing_section if st.session_state.pop(prefix + "_land_on_editor", False) else ""
@@ -2286,7 +2290,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     page = paged_editor.current_page(draft, prefix) if paged else None
     show_review = not paged or page == paged_editor.REVIEW
     with workspace("monthly", prefix, navigation_key="monthly_report_navigation" if not paged else "",
-                   landing="" if paged else landing):
+                   landing="" if paged else landing, paged=paged):
         st.markdown('<span id="monthly-step-sections" class="po-step-anchor" aria-hidden="true"></span>',
                     unsafe_allow_html=True)
         if paged:
