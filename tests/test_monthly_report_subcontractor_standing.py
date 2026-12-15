@@ -509,6 +509,8 @@ def test_standing_and_table_rosters_have_independent_approved_history(
 
 @pytest.mark.parametrize(("headings", "native_match"), (
     (("Vendor", "Phone", "Facility", "MSA", "Contact", "Discipline"), True),
+    (("Vendor", "Phone", "Facility", "MSA (5)", "Contact", "Discipline"), True),
+    (("Vendor", "Phone", "Facility", "MSA", "MSA (5)", "Discipline"), False),
     (("Facility", "Vendor", "Phone"), False),
 ))
 def test_imported_headings_remain_correct_for_approved_standing_contacts(
@@ -548,8 +550,9 @@ def test_imported_headings_remain_correct_for_approved_standing_contacts(
     assert rendered_headings == expected_headings
     first_contact = dict(zip(rendered_headings,
                              (cell.text for cell in contact_table.rows[1].cells)))
+    agreement_heading = "MSA (5)" if "MSA (5)" in rendered_headings else "MSA"
     assert first_contact == {
         "Facility": "Site North", "Discipline": "Mechanical / HVAC",
         "Vendor": "Synthetic Mechanical", "Contact": "Shared technician",
-        "Phone": "555-0101", "MSA": "Agreement on file"}
+        "Phone": "555-0101", agreement_heading: "Agreement on file"}
     assert status_table.rows[1].cells[5].text == "Available"
