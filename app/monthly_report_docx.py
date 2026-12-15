@@ -56,7 +56,9 @@ def normalize_report_image(raw: bytes, suffix: str, *, line_art: bool = False,
                            preserve_transparency: bool = False, cover_photo: bool = False,
                            frame_index: int | None = None,
                            use_original: bool = False,
-                           exact_gray: bool = False) -> ReportImage:
+                           exact_gray: bool = False,
+                           contract: str | None = None,
+                           key: str | None = None) -> ReportImage:
     """Print normalization; vision still uses the stricter OCR request budgets.
 
     Line art must stay lossless, so the JPEG-only vision encoder is unsuitable
@@ -74,8 +76,10 @@ def normalize_report_image(raw: bytes, suffix: str, *, line_art: bool = False,
         raise ValueError(image_size_error(cover_photo=cover_photo))
     if photo and not cover_photo and len(raw) > image_byte_limit():
         # Oversized originals are re-encoded below; keep the uploaded bytes.
+        # When the using project is known, bind the kept original to it at
+        # write time so only that project can read it back (#1418).
         from app.monthly_report_image_upload import keep_original
-        if keep_original(raw) is None:
+        if keep_original(raw, contract=contract, key=key) is None:
             raise ValueError(image_size_error(cover_photo=cover_photo))
     if suffix.lower() not in SUPPORTED_IMAGE_SUFFIXES:
         raise ValueError("Choose a supported image format, such as PNG or JPEG.")
