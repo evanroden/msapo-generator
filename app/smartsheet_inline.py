@@ -113,7 +113,7 @@ def render_inline_smartsheet_handoff(context: POContext) -> None:
     if blockers:
         st.markdown(safe_status_detail(summary))
     else:
-        st.success("Review both files and the prefilled form before submitting. " + safe_status_detail(summary))
+        st.success(safe_status_detail(summary))
     st.caption(
         f"Review Object Account: {fields.get('object_account') or '—'} · "
         f"Agreement Type: {fields.get('agreement_type') or '—'} · "
@@ -127,7 +127,7 @@ def render_inline_smartsheet_handoff(context: POContext) -> None:
         )
         return
 
-    st.markdown("##### 1. Save both files")
+    st.markdown("##### 1. Download both files")
     renamed_files = download_names(context.attachments, context.attachment_base)
     # Exactly two, not "at least two". download_names labels positionally
     # (1 = the unchanged vendor quote, 2 = the generated MSAPO form PDF) and the
@@ -151,32 +151,8 @@ def render_inline_smartsheet_handoff(context: POContext) -> None:
             key=f"{prefix}download_{index}",
             width="stretch",
         )
-        # The filename is repeated as a caption because the button label shows
-        # only the kind ("Quote · PDF"); on a phone the operator has to match
-        # what landed in Files against what the form asks for.
-        columns[index].caption("Check the downloaded filename: " + safe_status_detail(filename))
-    st.warning(
-        "Keep both files. Near the end of the Smartsheet form, upload the original quote "
-        "and the MSAPO form PDF."
-    )
-    st.caption(
-        "Save both files. On Windows Chrome/Edge, open the Downloads folder in "
-        "File Explorer, select both, and drag them together onto Smartsheet's "
-        "attachment box. On iPhone/iPad, choose both files from Files."
-    )
 
     st.markdown("##### 2. Open the prefilled Smartsheet form")
-    # These three sentences are the answer to the most common support question:
-    # the link opened the right form and every box was empty. That is what an
-    # EXPIRED Smartsheet session looks like -- the form loads, the query values
-    # are discarded, and nothing reports an error. Signing back in and reusing
-    # the same button fixes it. Phrases here are asserted by the entrypoint test.
-    st.caption(
-        "Open or sign into Smartsheet within the last few hours before using the link. "
-        "The button opens a new browser tab; on iPhone or iPad, iOS may "
-        "hand the same link to the signed-in Smartsheet app. If the values do "
-        "not appear, sign back in, return here, and use the same button again."
-    )
     if not manual_enabled(config):
         st.error("Configure the Smartsheet form link before continuing.")
         return
@@ -223,7 +199,7 @@ def render_inline_smartsheet_handoff(context: POContext) -> None:
         st.warning(
             "Enter these optional values manually in Smartsheet: "
             + ", ".join(prefilled.skipped)
-            + ". Add them manually in Smartsheet using the values below."
+            + ". Copy them from the options below."
         )
     render_prefilled_link(prefilled.url)
     # Stated explicitly because the opposite is the natural assumption once the
@@ -231,7 +207,7 @@ def render_inline_smartsheet_handoff(context: POContext) -> None:
     # opening it never submits anything -- an operator who believes otherwise
     # closes the tab and the request never reaches purchasing.
     st.caption(
-        "Submit the form and attach both files yourself; the link fills the form but does not submit it or attach the two files."
+        "Check the prefilled form, attach the original quote and MSAPO form PDF, then submit in Smartsheet."
     )
 
     # Collapsed by default and deliberately labelled as troubleshooting. Showing
@@ -243,8 +219,9 @@ def render_inline_smartsheet_handoff(context: POContext) -> None:
         expanded=bool(prefilled.skipped),
     ):
         st.caption(
-            "Use these copy controls only if a field remains blank after reopening "
-            "Smartsheet and tapping the link again."
+            "Form blank? Sign in to Smartsheet and use the link again. "
+            "Copy any fields still missing. Attach the two downloads from File Explorer "
+            "(Windows) or Files (iPhone/iPad)."
         )
         render_manual_handoff(
             rows,
