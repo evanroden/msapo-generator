@@ -375,7 +375,9 @@ def render(browser_token: str, browser_timezone: str, field, move, live_storage_
                 # The old sequence removed storage before touching cache and
                 # could claim the fixture was "kept" after rmtree had started.
                 from app.monthly_report_preview_store import STORE
+                from app.monthly_report_final_preview_store import FINAL_STORE
                 STORE.reset_scope()
+                FINAL_STORE.reset_scope()
                 testing.reset(live_storage_root)
             except (ValueError, OSError):
                 st.session_state.pop("monthly_qa_reset_pending", None)

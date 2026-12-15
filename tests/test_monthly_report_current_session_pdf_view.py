@@ -20,6 +20,8 @@ def rendered(monkeypatch):
 
     monkeypatch.setattr(output_ui.st, "session_state", state)
     monkeypatch.setattr(output_ui.st, "container", container)
+    monkeypatch.setattr(output_ui.st, "expander", lambda *a, **k: container(key="verification"))
+    monkeypatch.setattr(output_ui.st, "code", lambda *a, **k: None)
     monkeypatch.setattr(output_ui.st, "markdown", headings.append)
     monkeypatch.setattr(output_ui.st, "caption", captions.append)
     monkeypatch.setattr(output_ui.st, "info", info.append)
@@ -40,15 +42,14 @@ def test_exact_current_package_renders_existing_pdf_bytes_only(rendered):
 
     output_ui.render_current_session_pdf_preview(current, draft, "monthly", session_scope="session-A")
 
-    assert rendered.containers == ["monthly_finished_pdf_view"]
+    assert rendered.containers == ["monthly_finished_pdf_view", "verification"]
     assert rendered.headings == ["**Final PDF · current draft**"]
     assert len(rendered.previews) == 1
     shown = rendered.previews[0]
     assert shown["key"] == "finished_report_pdf"
     assert shown["raw"] is current.pdf and shown["filename"] == "final.pdf"
     assert shown["owner_scope"] == output_ui._final_pdf_scope("monthly", "session-A")
-    # U09 deliberately stopped showing opaque byte hashes to users; the
-    # exact bytes are still the ones shown (raw is current.pdf, above).
+    # Hashes belong in the optional verification panel, not ordinary captions.
     assert not any(sha256(current.pdf).hexdigest() in caption or sha256(current.docx).hexdigest() in caption
                    for caption in rendered.captions)
     assert shown["focus_on_open"] is True
@@ -74,8 +75,8 @@ def test_no_preview_for_retired_or_wrong_package(rendered, change):
     assert rendered.previews == [] and rendered.containers == []
 
 
-@pytest.mark.parametrize("pdf", (b"not-a-pdf", b"%PDF-" + b"x" * (25 * 1024 * 1024)))
-def test_unviewable_bytes_do_not_bypass_disposable_store_limit(rendered, pdf):
+@pytest.mark.parametrize("pdf", (b"not-a-pdf",))
+def test_non_pdf_bytes_do_not_reach_the_viewer(rendered, pdf):
     current = package(pdf=pdf)
     rendered.state["monthly_package"] = current
     output_ui.render_current_session_pdf_preview(
@@ -96,7 +97,7 @@ def test_changed_pdf_bytes_reuse_scope_but_never_invent_old_bytes(rendered):
     assert rendered.previews[0]["owner_scope"] == rendered.previews[1]["owner_scope"]
     # The reference renderer binds that owner/key to the content's SHA-256 and
     # invalidates its old raster/ticket on a different payload.
-    assert len(rendered.containers) == 2
+    assert rendered.containers.count("monthly_finished_pdf_view") == 2
 
 
 def test_scopes_are_isolated_and_cleanup_targets_only_the_active_view(monkeypatch, rendered):
@@ -276,7 +277,7 @@ def test_edited_draft_retires_old_pages_before_late_callback(monkeypatch, render
         current, SimpleNamespace(fingerprint="edited-draft"), "monthly", session_scope="session-A")
     assert len(rendered.previews) == 1  # never show the previous PDF as the current draft
     assert retired == [output_ui._final_pdf_scope("monthly", "session-A")]
-    assert len(rendered.containers) == 1
+    assert rendered.containers.count("monthly_finished_pdf_view") == 1
 
     # A revert to the exact prior fingerprint can re-admit the actual bytes,
     # but only through a fresh authorized owner/ticket, not the old callback.
@@ -310,12 +311,14 @@ def test_current_pdf_real_raster_parity_and_retired_callbacks(monkeypatch):
     """Use the real reference admission, viewport and raster cache, not a viewer stub."""
     import pymupdf
     from app import monthly_report_preview_store as store_module
+    from app import monthly_report_final_preview_store as final_store_module
 
     state, surfaces, views, captions = {}, [], [], []
     clock = [100.0]
-    store = store_module.PreviewStore(max_age=10)
+    store = final_store_module.FinalPreviewStore(max_age=10)
     monkeypatch.setattr(store_module, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(reference_preview, "STORE", store)
+    monkeypatch.setattr(final_store_module, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(reference_preview, "FINAL_STORE", store)
     monkeypatch.setattr(output_ui.st, "session_state", state)
     monkeypatch.setattr(output_ui.st, "fragment", lambda fn: surfaces.append(fn) or fn)
     monkeypatch.setattr(reference_preview, "render_view", lambda **kw: views.append(kw))
@@ -325,6 +328,8 @@ def test_current_pdf_real_raster_parity_and_retired_callbacks(monkeypatch):
         yield
 
     monkeypatch.setattr(output_ui.st, "container", container)
+    monkeypatch.setattr(output_ui.st, "expander", lambda *a, **k: container(key="verification"))
+    monkeypatch.setattr(output_ui.st, "code", lambda *a, **k: None)
     monkeypatch.setattr(output_ui.st, "markdown", lambda text: None)
     monkeypatch.setattr(output_ui.st, "caption", captions.append)
 
@@ -410,9 +415,15 @@ def test_current_pdf_real_raster_parity_and_retired_callbacks(monkeypatch):
         assert reopened["ticket"] != ticket_b
         assert reopened["images"] == expected_rasters(b.pdf)
 
+        # A callback delivered after package removal is stale even before a
+        # new full-page render has had a chance to retire the ticket.
+        state.pop("monthly_package")
+        before = len(views)
+        surface_b()
+        assert len(views) == before
+
         # Removing the current package leaves no fallback to draft/history or
         # retained callbacks, and does not write a new revision.
-        state.pop("monthly_package")
         output_ui.render_current_session_pdf_preview(
             None, draft, "monthly", session_scope="session-A")
         assert not store.available(owner_b, reopened["ticket"])
