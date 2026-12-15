@@ -22,6 +22,7 @@ from app.monthly_report_size_limits import limit_bytes
 MAX_FINAL_PDF_BYTES = limit_bytes('MSAPO_MAX_FINISHED_PDF_MB', 500)
 MAX_FINAL_CACHE_BYTES = limit_bytes('MSAPO_MAX_FINISHED_PREVIEW_CACHE_MB', 512)
 MAX_FINAL_PAGES = 1000
+MAX_LINKS_PER_PAGE = 100
 _CHUNK = 1024 * 1024
 
 
@@ -136,6 +137,52 @@ class FinalPreviewStore(PreviewStore):
                     cancelled.set()
             super().discard_owner_prefix(prefix)
 
+    def links(self, owner, ticket, indexes):
+        """Read bounded internal link targets from the same private final PDF."""
+        if (not isinstance(indexes, (list, tuple)) or len(indexes) > 2
+                or any(type(index) is not int or index < 0 for index in indexes)):
+            raise ValueError('Choose at most two existing preview pages.')
+        indexes = tuple(dict.fromkeys(indexes))
+        with self._lock:
+            entry = self._get(owner, ticket)
+            if entry is None:
+                return None
+            if any(index >= entry.ticket.pages for index in indexes):
+                raise ValueError('Choose at most two existing preview pages.')
+            result = []
+            with fitz.open(entry.path) as document:
+                for index in indexes:
+                    page = document[index]
+                    bounds = page.rect
+                    page_links = []
+                    for link in page.get_links():
+                        destination = link.get('page')
+                        rect = link.get('from')
+                        point = link.get('to')
+                        if (link.get('kind') != fitz.LINK_GOTO or type(destination) is not int
+                                or not 0 <= destination < ticket.pages or rect is None):
+                            continue  # Never turn external/remote/PDF action links into navigation.
+                        try:
+                            coordinates = tuple(float(value) for value in (rect.x0, rect.y0, rect.x1, rect.y1))
+                            target_y = float(point.y) if point is not None else 0.0
+                        except (TypeError, ValueError, AttributeError):
+                            continue
+                        if (not all(math.isfinite(value) for value in (*coordinates, target_y))
+                                or not 0 <= coordinates[0] < coordinates[2] <= bounds.width
+                                or not 0 <= coordinates[1] < coordinates[3] <= bounds.height):
+                            continue
+                        target_height = ticket.sizes[destination][1]
+                        page_links.append({
+                            'page': destination,
+                            'rect': (coordinates[0] / bounds.width, coordinates[1] / bounds.height,
+                                     coordinates[2] / bounds.width, coordinates[3] / bounds.height),
+                            'targetY': min(1.0, max(0.0, target_y / target_height)),
+                        })
+                        if len(page_links) >= MAX_LINKS_PER_PAGE:
+                            break
+                    result.append((index, tuple(page_links)))
+            return tuple(result)
+
     def close(self):
         with self._lock:
             self._closing = True
@@ -170,6 +217,9 @@ class _ScopedFinalPreviewStore(_ScopedPreviewStore):
             store.discard(scoped_owner, ticket)
             raise
         return ticket
+
+    def links(self, owner, ticket, indexes):
+        return self._active().links(self._scoped_owner(owner), ticket, indexes)
 
     def reset_scope(self):
         from app.monthly_report_testing import scope

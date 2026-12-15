@@ -73,6 +73,34 @@ def test_file_backed_view_reads_exact_large_pdf_and_isolates_owners(large_pdf):
         store.close()
 
 
+def test_final_view_internal_links_use_the_owned_pdf_and_rotated_geometry():
+    with fitz.open() as document:
+        document.new_page(width=300, height=400)
+        target = document.new_page(width=200, height=500)
+        target.set_rotation(90)
+        first = document[0]
+        first.insert_link({'kind': fitz.LINK_GOTO, 'from': fitz.Rect(20, 30, 100, 50),
+                           'page': 1, 'to': fitz.Point(25, 100)})
+        first.insert_link({'kind': fitz.LINK_URI, 'from': fitz.Rect(20, 80, 100, 100),
+                           'uri': 'https://example.invalid/'})
+        first.set_rotation(90)
+        raw = document.tobytes()
+    store = FinalPreviewStore(disk_bytes=len(raw) * 2)
+    try:
+        ticket = store.put('owner', SimpleNamespace(pdf=raw))
+        assert store.links('other', ticket, (0,)) is None
+        (index, links), = store.links('owner', ticket, (0,))
+        assert index == 0 and len(links) == 1  # No external browser navigation.
+        assert links[0]['page'] == 1
+        assert links[0]['rect'] == pytest.approx((350 / 400, 20 / 300, 370 / 400, 100 / 300))
+        assert links[0]['targetY'] == pytest.approx(25 / 200)
+        assert store.links('owner', ticket, (1,)) == ((1, ()),)
+        store.discard('owner', ticket)
+        assert store.links('owner', ticket, (0,)) is None
+    finally:
+        store.close()
+
+
 def test_failed_or_mismatched_write_is_not_available_and_does_not_consume_budget(large_pdf):
     store = FinalPreviewStore(disk_bytes=len(large_pdf) + 1, pdf_bytes=len(large_pdf))
     try:

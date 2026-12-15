@@ -36,6 +36,13 @@ def pdf(label: str) -> bytes:
     with fitz.open() as doc:
         page = doc.new_page()
         page.insert_text((72, 92), "SYNTHETIC FINISHED PDF " + label, fontsize=24)
+        if os.environ.get("EPC_FINISHED_LINK_QA") == "1":
+            doc.new_page().insert_text((72, 92), "SYNTHETIC SECOND PAGE")
+            doc.new_page().insert_text((72, 92), "SYNTHETIC LINK TARGET " + label)
+            page = doc[0]
+            page.insert_text((72, 150), "Open page three")
+            page.insert_link({"kind": fitz.LINK_GOTO, "from": fitz.Rect(70, 135, 170, 155),
+                              "page": 2, "to": fitz.Point(0, 60)})
         return doc.tobytes(garbage=3, deflate=True)
 
 

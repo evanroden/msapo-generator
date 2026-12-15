@@ -166,6 +166,8 @@ def render_reference(*, key: str, owner_scope: str, title: str, raw: bytes = b''
         ticket=entry.get('ticket')
         view=entry.get('view',{'visible':False,'pages':(0,),'dpi':96})
         images=()
+        links=()
+        link_error=False
         status=''
         if ticket and not store.available(state['owner'],ticket):
             ticket=None
@@ -188,6 +190,16 @@ def render_reference(*, key: str, owner_scope: str, title: str, raw: bytes = b''
                     loaded=store.pages(state['owner'],ticket,indexes,dpi=view['dpi'])
                     if loaded:
                         images=loaded
+                        if exact_final:
+                            try:
+                                links=store.links(state['owner'], ticket, indexes)
+                            except (OSError, ValueError, RuntimeError):
+                                # A damaged annotation must not hide otherwise
+                                # readable pages of the exact downloaded file.
+                                links=()
+                                link_error=True
+                            if links is None:
+                                raise OSError('The source preview cache expired. Retry this preview.')
                     else:
                         # Available and pages are separate cache acquisitions.
                         # Eviction between them previously rendered a valid
@@ -202,6 +214,8 @@ def render_reference(*, key: str, owner_scope: str, title: str, raw: bytes = b''
                     entry['error']=str(exc)[:240] or 'The source page could not be displayed.'
         if not current():
             return
+        if link_error:
+            status += ' · Some links unavailable; scroll to read the pages'
         if entry['error']:
             status='Preview unavailable — retry'
             st.warning('Preview unavailable: ' + entry['error'])
@@ -209,7 +223,7 @@ def render_reference(*, key: str, owner_scope: str, title: str, raw: bytes = b''
                 entry['error']=''
                 st.rerun(scope='fragment')
         render_view(key=widget_key,generation=generation,title=title,ticket=ticket,
-                    images=images,status=status,on_change=changed,
+                    images=images,links=links,status=status,on_change=changed,
                     acknowledged_viewport=view,
                     view_scope=state['owner']+'|'+key+'|'+fingerprint+'|'+incarnation,
                     focus_on_open=focus_on_open)
