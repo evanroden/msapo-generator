@@ -134,3 +134,29 @@ def test_real_history_controls_generate_without_saving(case):
     assert not at.error
     assert library.load_snapshot(draft.profile.contract, draft.profile.key, draft.period) == saved
     assert len(at.get('download_button')) == 2
+
+
+def test_history_controls_export_render_projection_of_saved_version(case):
+    from streamlit.testing.v1 import AppTest
+    _, draft, saved = case
+    changed = replace(draft, blocks=(replace(draft.blocks[0], text=draft.blocks[0].text + '\nInsert image\n'),
+                                    *draft.blocks[1:]))
+    saved = library.save_snapshot(changed, expected_revision=saved.revision, entered_editor='Synthetic Operator')
+    def app():
+        import streamlit as st
+        from app import monthly_report_library as library
+        from app.monthly_report_history_ui import render_snapshot_history
+        from app.monthly_report_model import ReportPeriod, synthetic_profiles
+        profile = synthetic_profiles()[0]
+        period = ReportPeriod(2026, 9)
+        version = library.load_snapshot(profile.contract, profile.key, period)
+        render_snapshot_history(version.draft, 'private-history-projection', {}, version)
+    at = AppTest.from_function(app, default_timeout=25).run()
+    next(w for w in at.selectbox if w.label == 'Inspect a saved version').set_value(saved.revision).run()
+    for warning in at.checkbox:
+        if warning.label.startswith('I checked these warnings'):
+            warning.check().run()
+    next(w for w in at.button if w.label == 'Create private Word and PDF').click().run()
+    assert not at.exception and not at.error
+    assert len(at.get('download_button')) == 2
+    assert library.load_snapshot(draft.profile.contract, draft.profile.key, draft.period) == saved
