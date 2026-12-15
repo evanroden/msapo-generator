@@ -506,13 +506,22 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                and source_reference(source, n) in issue_page_refs
                for n, _ in source.client_page_reviews)
     }
+    from app.monthly_report_sources import _native_site_evidence
     for source in draft.sources:
         facility = source.facility.strip().casefold()
+        primary = _native_site_evidence(source, draft.profile) if source.id in included_sources else None
+        primary_outside = bool(primary and primary.strip().casefold().replace("’", "'") not in
+                               {name.replace("’", "'") for name in names})
         foreign_included = bool(facility and facility not in names and source.id in included_sources)
         from app.monthly_report_source_scope import included_scope_valid
         unknown_included = ((not facility or source.scope_review) and source.id in included_sources
                             and not included_scope_valid(draft, source))
-        if foreign_included:
+        if primary_outside:
+            checks.append(ReportCheck("source_facility",
+                f"{source.filename} names {primary} outside this report's selected sites. "
+                "Remove the linked content or open the report for the correct site.",
+                True, source.id, (source_target(draft, source),)))
+        elif foreign_included:
             checks.append(ReportCheck("source_facility",
                 f"{source.filename} is marked for {source.facility}, outside this report's selected sites. "
                 "Correct its source details or remove the linked content.", True, source.id,(source_target(draft,source),)))

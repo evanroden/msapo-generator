@@ -294,27 +294,89 @@ def action_evidence(source: ReportSource):
     return tuple(accepted), tuple(needs_review)
 
 
-def _labeled_facility(text, profile):
-    """None means no label; an empty value keeps conflicting labels unresolved."""
-    values = [value.strip() for value in re.findall(
-        r"(?im)^[ \t]*(?:facility|site|building)[ \t]*[:=][ \t]*([^\r\n]{1,160})", text)
-        if value.strip()]
-    if not values:
-        return None
-    normalize = lambda value: " ".join(value.casefold().split())
+def _native_site_evidence(source, profile, *, tables=()):
+    """Return primary identity, empty for conflict, None for no evidence.
+
+    A site's name in comparison prose or in a filename never sets scope.
+    Native labels and a bounded, standalone document masthead can. Do not
+    choose a site if those sources conflict, even on a one-site report.
+    """
+    from itertools import islice
+    from app.monthly_report_vendor_passages import passage_notice
+
+    def norm(value):
+        return " ".join(value.casefold().replace("’", "'").split())
+
     names = {}
+    titles = {}
     for site in profile.facilities:
         for name in (site.key, site.title, *site.aliases):
-            names.setdefault(normalize(name), set()).add(site.key)
-    identities = set()
-    for value in values:
-        label = normalize(value)
-        matches = names.get(label, ())
-        identities.add(("site", next(iter(matches))) if len(matches) == 1 else ("label", label))
-    return values[0] if len(identities) == 1 else ""
+            names.setdefault(norm(name), set()).add(site.key)
+        titles[norm(site.title)] = site.title
+    contract = norm(profile.contract)
+    evidence = {}
+
+    def record(value, *, canonical=False):
+        key = norm(value)
+        matches = names.get(key, ())
+        if len(matches) == 1:
+            identity = ("site", next(iter(matches)))
+        elif not matches:
+            identity = ("external", key)
+        else:
+            identity = ("ambiguous", key)
+        if canonical and len(matches) == 1:
+            value = next(site.title for site in profile.facilities if site.key == identity[1])
+        evidence.setdefault(identity, value.strip())
+
+    if source.suffix in (".csv", ".xlsx"):
+        if not tables:
+            return None
+        for table in tables:
+            indexes = [i for i, title in enumerate(table.columns) if norm(title) in
+                       {"facility", "site", "building", "campus", "service site", "service location"}]
+            if len(indexes) != 1 or table.hidden:
+                return None
+            col, = indexes
+            for row in table.rows:
+                if col >= len(row) or not row[col].strip():
+                    return ""
+                record(row[col])
+
+    for number, text in enumerate(source.page_texts, 1):
+        if source.suffix in (".csv", ".xlsx"):
+            break
+        if source.suffix == ".pdf" and passage_notice(number, reason="geometry") in source.notices:
+            continue
+        for match in re.finditer(
+            r"(?im)^[ \t]*(?:facility|site|building|service (?:site|location))"
+            r"[ \t]*[:=][ \t]*([^\r\n]{1,160})", text
+        ):
+            if match[1].strip():
+                record(match[1].strip())
+        # Physical mastheads occupy their own line, not prose around a name.
+        # A contract-qualified heading also identifies an out-of-scope site
+        # even when the active profile lacks that site's aliases entirely.
+        lines = (line.strip() for line in text.splitlines() if line.strip())
+        for line in islice(lines, 6):
+            if len(line) > 160:
+                continue
+            header = norm(line)
+            if header in titles:
+                record(titles[header])
+            elif header in names and (" " in header or line.isupper() and len(line) >= 3):
+                record(line, canonical=True)
+            qualified = re.fullmatch(r"([^/|]+?)\s*[/|]\s*([^/|]+)", line)
+            if qualified and norm(qualified[1]) == contract:
+                record(qualified[2], canonical=True)
+    if not evidence:
+        return None
+    if len(evidence) != 1 or next(iter(evidence))[0] == "ambiguous":
+        return ""
+    return next(iter(evidence.values()))
 
 
-def suggest_facts(source: ReportSource, profile: ReportProfile) -> ReportSource:
+def suggest_facts(source: ReportSource, profile: ReportProfile, *, tables=()) -> ReportSource:
     text = "\n".join(source.page_texts)
     from app.monthly_report_vendor_passages import passage_notice
     # Never infer date/site/vendor from page furniture next to unrelated
@@ -367,14 +429,7 @@ def suggest_facts(source: ReportSource, profile: ReportProfile) -> ReportSource:
         match = re.search(r"(?im)^[ \t]*(?:" + label + r")[ \t]*[:=][ \t]*([^\r\n]{1,160})", metadata_text)
         return match[1].strip() if match else ""
     service_date = _labeled_service_date(metadata_text)
-    facility = _labeled_facility(metadata_text, profile)
-    if facility is None:
-        # Filenames can suggest a document type, but cannot establish which
-        # site's facts its contents describe. Scope needs native source text
-        # or the user's explicit item-specific correction.
-        scope_text = metadata_text[:30_000].casefold()
-        matches = [f.title for f in profile.facilities if any(re.search(r"(?<!\w)" + re.escape(n.casefold()) + r"(?!\w)", scope_text) for n in (f.title, *f.aliases))]
-        facility = matches[0] if len(matches) == 1 else ""
+    facility = _native_site_evidence(source, profile, tables=tables) or ""
     source = replace(source, classification=classification)
     from app.monthly_report_vendor_passages import read_vendor_document
     limit_pages = set()
@@ -1147,10 +1202,9 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                 if data.get("native_action_policy", 0) < 1:
                     # This is the original extraction cache, never a reviewed draft.
                     source = replace(source, actions="\n".join(line for line, _ in native_action_lines(source))[:6000])
-                if _labeled_facility("\n".join(source.page_texts), profile) == "":
-                    # Correct only the disposable extraction view. Saved/manual
-                    # sources are overlaid by restore_sources and remain unchanged.
-                    source = replace(source, facility="")
+                # This is only disposable extraction, not any reviewed draft.
+                # Refresh a warm cache without re-reading the original bytes.
+                source = replace(source, facility=_native_site_evidence(source, profile, tables=content.tables) or "")
                 if suffix == ".pdf" and data.get("native_header_policy") != 1:
                     # Refresh old disposable suggestions without decoding the
                     # original again. Saved report reviews are overlaid by the
@@ -1356,7 +1410,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
         if suffix not in (".csv", ".xlsx"):
             source = replace(source, selected_pages=suggested_pages(source))
         with measure_span("source_mapping"):
-            source = suggest_facts(source, profile)
+            source = suggest_facts(source, profile, tables=tables)
         content = SourceContent(source, tables, tuple(image_items), tuple(pdf_ocr_spans))
         if staged is not None:
             # Publish only after extraction and aggregate-text validation.
