@@ -87,6 +87,21 @@ def test_hidden_successor_warming_is_cancellable(monkeypatch):
         cache.close()
 
 
+def test_hidden_successor_uses_visible_pane_resolution():
+    from app import monthly_report_section_preview_ui as ui
+    cache = module.PreviewStore()
+    try:
+        ticket = cache.put('owner', sample(1))
+        state = {'visible': {'cover': True, 'activity': False},
+                 'page_requests': {'cover': {'dpi': 96}},
+                 'preparation_order': ('cover', 'activity'), 'wanted': {}}
+        assert ui._preparation_dpi(state, 'activity', ticket) == 96
+        state['page_requests']['cover']['dpi'] = 150
+        assert ui._preparation_dpi(state, 'activity', ticket) == 150
+    finally:
+        cache.close()
+
+
 def test_preparation_at_capacity_does_not_decode_or_evict_other_visitors():
     cache = module.PreviewStore(disk_bytes=module.MAX_PAGE_BYTES)
     try:
