@@ -8,6 +8,7 @@ from datetime import date, datetime
 import re
 
 from app.monthly_report_sources import SourceContent, source_reference
+from app.monthly_report_cross_source_conflicts import work_order_identity
 from app.monthly_report_model import ReportPeriod, ReportProfile
 from app.monthly_report_work_order_normalized import source_header_positions
 
@@ -148,7 +149,7 @@ def work_order_evidence(content: SourceContent, period: ReportPeriod,
             # Different case at the same site is an ambiguous duplicate,
             # not a new work order. Retain the literal ID in each recorded
             # value so conflicting source spellings cannot pick a winner.
-            scoped_identity = (site_key, identity.casefold())
+            scoped_identity = work_order_identity(site_key, identity)
             value = (identity, when.isoformat(), "Completed" if state in _COMPLETE else "Open")
             if scoped_identity in observations and observations[scoped_identity] != value:
                 # Differing case, date, or status is ambiguous; do not pick a winner.

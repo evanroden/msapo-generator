@@ -146,8 +146,10 @@ def test_present_but_blank_completion_date_never_falls_back_to_closed_status():
     complete, approvals = approved_coverage(
         ("n", "pm_received", "2026-12", "has-date"),
         ("n", "pm_closed", "2026-12", "has-date"))
-    assert count((source,), coverage=complete, coverage_approvals=approvals).cell(
-        "n", "pm_closed", "2026-12").value == "0"
+    result = count((source,), coverage=complete, coverage_approvals=approvals)
+    assert result.cell("n", "pm_closed", "2026-12").value is None
+    assert result.cell("n", "pm_received", "2026-12").value == "1"
+    assert not result.review_notices
 
 
 def test_missing_pm_selection_leaves_pm_unknown_including_explicit_coverage():
@@ -218,6 +220,23 @@ def test_overlapping_identical_rows_count_once_but_retain_both_sources():
     cell = result.cell("n", "non_pm_received", "2026-12")
     assert cell.value == "1"
     assert cell.source_rows == ("one#r1", "two#r2")
+
+
+def test_same_site_id_with_different_dates_is_unknown_not_two_orders_or_zero():
+    first = review("one", (Row("a", "n", "WO-1", "2026-12-09", "", "Open", "Non-PM"),))
+    second = review("two", (
+        Row("b", "n", "wo-1", "2027-01-02", "", "Open", "Non-PM"),
+        Row("c", "s", "WO-1", "2026-12-09", "", "Open", "Non-PM"),
+    ))
+    coverage, approvals = approved_coverage(
+        ("n", "non_pm_received", "2026-12", "one"),
+        ("n", "non_pm_received", "2027-01", "one"),
+        ("s", "non_pm_received", "2026-12", "two"))
+    result = count((first, second), coverage=coverage, coverage_approvals=approvals)
+    assert result.cell("n", "non_pm_received", "2026-12").value is None
+    assert result.cell("n", "non_pm_received", "2027-01").value is None
+    assert result.cell("s", "non_pm_received", "2026-12").value == "1"
+    assert any("conflicting updates" in notice for notice in result.review_notices)
 
 
 def test_conflicting_sources_exclude_ambiguous_identity_and_keep_other_site():
