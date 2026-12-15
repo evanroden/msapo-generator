@@ -255,6 +255,91 @@ def panel(page):
         has=page.locator('summary').get_by_text('Change cover photograph', exact=True))
 
 
+_VISIBLE_PAGER_POINT = r"""(scrollPlan = false) => {
+    const buttons = [...document.querySelectorAll('.st-key-monthly_page_navigation_top button[aria-haspopup=listbox]')]
+        .filter(b => !b.disabled && b.offsetParent !== null && !b.closest('[inert],[data-stale=true],[data-epc-retired-monthly]'));
+    if (buttons.length !== 1) return null;
+    const b = buttons[0], r = b.getBoundingClientRect();
+    const x = r.left+r.width/2, y = r.top+r.height/2;
+    if (!scrollPlan) return b.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
+    const main = b.closest('[data-testid=stMain]');
+    if (!main || main.scrollHeight <= main.clientHeight) return null;
+    const bounds = main.getBoundingClientRect();
+    const left = Math.max(0, bounds.left), right = Math.min(innerWidth, bounds.right);
+    const top = Math.max(0, bounds.top), bottom = Math.min(innerHeight, bounds.bottom);
+    if (right <= left || bottom <= top) return null;
+    const wheelX = (left + right)/2, wheelY = (top + bottom)/2;
+    if (!main.contains(document.elementFromPoint(wheelX,wheelY))) return null;
+    const delta = Math.max(-main.scrollTop,
+        Math.min(y-wheelY, main.scrollHeight-main.clientHeight-main.scrollTop));
+    return {x: wheelX, y: wheelY, delta};
+}"""
+_VISIBLE_COVER_POINT = r"""() => {
+    const boxes = [...document.querySelectorAll('[role=listbox]')].filter(b => b.getClientRects().length);
+    if (boxes.length !== 1) return null;
+    const box = boxes[0], bounds = box.getBoundingClientRect();
+    const options = [...box.querySelectorAll('[role=option]')].filter(o => /^\d+ of \d+ · Cover$/.test(o.textContent.trim()));
+    if (options.length !== 1) return null;
+    const o=options[0], r=o.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2;
+    return x>=bounds.left&&x<bounds.right&&y>=bounds.top&&y<bounds.bottom&&o.contains(document.elementFromPoint(x,y))
+        ? {x,y} : null;
+}"""
+
+
+_STABLE_VISIBLE_COVER_POINT = r"""() => {
+    const point = (""" + _VISIBLE_COVER_POINT + r""")();
+    if (!point) { delete window.qaCoverPoint; return null; }
+    const hit = document.elementFromPoint(point.x, point.y).closest('[role=option]');
+    const now = performance.now(), prev = window.qaCoverPoint;
+    if (!prev || prev.hit !== hit || prev.x !== point.x || prev.y !== point.y) {
+        window.qaCoverPoint = {...point, hit, since: now};
+        return null;
+    }
+    return now - prev.since >= 150 ? point : null;
+}"""
+
+
+def select_visible_cover(page):
+    """No locator auto-scroll on a virtualized option and no selection retry."""
+    point = page.evaluate(_VISIBLE_PAGER_POINT)
+    if point is None:
+        # The pager can be above or below the viewport after a revision save.
+        # Scroll the real report pane toward its center, not blindly to the top.
+        plan = page.evaluate(_VISIBLE_PAGER_POINT, True)
+        if plan and plan['delta']:
+            page.mouse.move(plan['x'], plan['y'])
+            page.mouse.wheel(0, plan['delta'])
+        point = page.wait_for_function(_VISIBLE_PAGER_POINT, timeout=3000).json_value()
+    page.mouse.click(point['x'], point['y'])
+    menu = page.get_by_role('listbox')
+    menu.wait_for(timeout=3000)
+    if page.evaluate(_VISIBLE_COVER_POINT) is None:
+        box = menu.bounding_box()
+        assert box, 'Opened pager listbox has no bounds'
+        page.mouse.move(box['x'] + box['width']/2, box['y'] + box['height']/2)
+        page.mouse.wheel(0, -1000)
+    # Opening and scrolling the virtual list can remount rows after the first
+    # hittable sample. Require one stable native target before sending input.
+    page.evaluate('delete window.qaCoverPoint')
+    point = page.wait_for_function(_STABLE_VISIBLE_COVER_POINT, timeout=3000).json_value()
+    page.mouse.move(point['x'], point['y'])
+    page.evaluate(r"""() => {
+        window.qaCoverInput = [];
+        for (const name of ['pointerdown','click']) document.addEventListener(name, e => {
+            const option=e.target.closest('[role=option]');
+            window.qaCoverInput.push([name,e.isTrusted,option?.textContent.trim()??null]);
+        },{capture:true,once:true});
+    }""")
+    # Recheck the actual hit after the viewport/list scrolled, then send one
+    # coordinate click without giving Playwright another reason to scroll.
+    assert page.evaluate(_VISIBLE_COVER_POINT) == point, 'Cover moved before the click'
+    page.mouse.click(point['x'], point['y'])
+    hits = page.evaluate('window.qaCoverInput')
+    assert [h[:2] for h in hits] == [['pointerdown',True],['click',True]] and all(
+        h[2] and re.fullmatch(r'\d+ of \d+ · Cover', h[2]) for h in hits), ('Cover pointer target changed', hits)
+    return hits
+
+
 def open_panel(page):
     p = panel(page)
     if not p.evaluate("n => n.matches('details') ? n.open : n.querySelector('details').open"):
@@ -285,6 +370,9 @@ def main(args):
                 'stages':[], 'acceptance':'pending'}
     parsed = urlparse(args.url)
     assert parsed.scheme == 'http' and parsed.hostname == '127.0.0.1'
+    from scripts import qa_stage_receipts
+    emit_stage = qa_stage_receipts.journal('cover_browser', url=args.url, path=args.output/'cover-browser-stages.jsonl')
+    diagnostic = qa_stage_receipts.enabled(args.url)
     def checkpoint(stage, state=None):
         measured = resources(args.container); assert_resources(measured)
         with urlopen(args.url + '/_stcore/health', timeout=10) as response:
@@ -307,6 +395,47 @@ def main(args):
                     else: request.abort()
                 context.route('**/*',route)
                 page=context.new_page(); page.set_default_timeout(120000)
+                if diagnostic and i == 0:
+                    from streamlit.proto.BackMsg_pb2 import BackMsg
+                    from streamlit.proto.ForwardMsg_pb2 import ForwardMsg
+                    generate_ids = set()
+                    seen = set()
+                    def once(stage):
+                        if stage not in seen:
+                            seen.add(stage)
+                            emit_stage(stage)
+                    def sent(data):
+                        if not isinstance(data, bytes):
+                            return
+                        try:
+                            msg = BackMsg.FromString(data)
+                            if msg.HasField('rerun_script') and any(
+                                    w.id in generate_ids and w.WhichOneof('value') == 'trigger_value' and w.trigger_value
+                                    for w in msg.rerun_script.widget_states.widgets):
+                                once('trigger_sent')
+                        except Exception:
+                            pass  # Observation must never break the real click.
+                    def received(data):
+                        if not isinstance(data, bytes):
+                            return
+                        try:
+                            msg = ForwardMsg.FromString(data)
+                            if msg.HasField('delta') and msg.delta.HasField('new_element'):
+                                elem = msg.delta.new_element
+                                if elem.HasField('button') and elem.button.label == 'Generate QA Word and PDF':
+                                    generate_ids.add(elem.button.id)
+                                    once('trigger_registered')
+                        except Exception:
+                            pass
+                    def observe_socket(connection):
+                        connection.on('framesent', sent)
+                        connection.on('framereceived', received)
+                    page.on('websocket', observe_socket)
+                    page.expose_binding('_qaCoverTrustedReceipt', lambda _: once('click_trusted'))
+                    page.add_init_script("""document.addEventListener('click', (e) => {
+                        if (e.isTrusted && e.target.closest('button')?.textContent.trim() === 'Generate QA Word and PDF')
+                            window._qaCoverTrustedReceipt().catch(() => {});
+                    }, true);""")
                 page.goto(args.url+'/?workflow=monthly&monthly_qa=isolated', wait_until='domcontentloaded')
                 wait(page, revision=0)
                 # Real fixture button only; no session-state or report injection.
@@ -340,10 +469,19 @@ def main(args):
                 history.get_by_role('button',name='Save shared version',exact=True).click()
                 used=wait(page,revision=2)
                 if paged:
-                    pager.get_by_role('combobox', name='Report page', exact=True).click()
-                    page.get_by_role('option', name=re.compile(r'^\d+ of \d+ · Cover$')).click()
-                    panel(page).wait_for()
-                    wait(page, revision=2)
+                    try:
+                        hits = select_visible_cover(page)
+                        print('COVER_RETURN_INPUT', i, hits, flush=True)
+                        panel(page).wait_for()
+                        wait(page, revision=2)
+                    except Exception:
+                        try:
+                            visible = page.locator('.st-key-monthly_page_navigation_top [role=combobox]').filter(visible=True)
+                            print('COVER_RETURN_BOUNDARY', i, visible.evaluate_all('nodes=>nodes.map(n=>[n.value,n.getAttribute("aria-expanded")])'), flush=True)
+                            page.screenshot(path=str(args.output/f'visitor-{i}-cover-return-failure.png'), timeout=2000)
+                        except Exception:
+                            pass  # Preserve the first assertion or timeout.
+                        raise
                 contexts.append(context);pages.append(page);tokens.append(token)
                 checkpoint('visitor-'+str(i)+'-last-good-saved',used)
             other_before=inventory(args.container,tokens[1])
@@ -370,12 +508,17 @@ def main(args):
             same_content(baseline,ready)
             # This newly prepared art is NOT selected; generate last-good output.
             checkpoint('pending-resumes-without-auto-applying',ready)
+            emit_stage('click_begin')
             page.get_by_role('button',name='Generate QA Word and PDF',exact=True).click()
+            emit_stage('click_returned')
             for label,filename in (('Download isolated QA DOCX','last-good.docx'),('Download isolated QA PDF','last-good.pdf')):
                 button=page.get_by_role('button',name=label,exact=True)
                 button.wait_for(timeout=180000)
+                fmt = 'docx' if filename.endswith('.docx') else 'pdf'
+                emit_stage(fmt + '_visible')
                 with page.expect_download(timeout=120000) as downloaded:button.click()
                 downloaded.value.save_as(str(args.output/filename))
+                emit_stage(fmt + '_saved')
             with ZipFile(args.output/'last-good.docx') as archive:
                 selected=baseline['working']['cover']['asset_hashes'][0]
                 assert any(sha256(archive.read(n)).hexdigest()==selected.split('.')[0]

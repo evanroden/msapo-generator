@@ -199,6 +199,7 @@ jobs:
             --publish 127.0.0.1:8556:8501 \
             --env EPC_DATA_DIR=/qa-data --env EPC_MONTHLY_DOM_FIXTURE=1 \
             --env EPC_MONTHLY_COVER_SERVICE_TASK=1 --env ANTHROPIC_API_KEY=test-key-not-used \
+            --env MSAPO_CI_STAGE_RECEIPTS=1 --env GITHUB_SHA \
             --volume "$PWD/test-artifacts/cover-service-data:/qa-data" \
             --volume "$PWD/tests/fixtures/workspaces:/app/tests/fixtures/workspaces:ro" \
             msapo-cover-service-check streamlit run tests/fixtures/workspaces/monthly_app.py \
@@ -207,6 +208,8 @@ jobs:
           timeout 120 bash -c 'until curl --fail --silent http://127.0.0.1:8556/_stcore/health; do sleep 2; done'
       - name: Native two-visitor upload, automatic preparation, explicit Use, recovery and real output
         timeout-minutes: 12
+        env:
+          MSAPO_CI_STAGE_RECEIPTS: '1'
         run: |
           timeout 660 python scripts/qa_cover_recovery_service.py \
             --container msapo-cover-service --url http://127.0.0.1:8556 \
