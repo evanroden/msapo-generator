@@ -57,7 +57,8 @@ def test_setup_files_and_copilot_answer_join_the_new_report(monkeypatch, tmp_pat
     next(field for field in app.text_input if field.label == "Site name").set_value(
         "Synthetic Setup Site").run()
     assert not app.exception
-    assert any("supporting file(s) ready" in c.value for c in app.caption)
+    assert any(c.value == "1 supporting file ready." for c in app.caption)
+    assert not any("Accepted:" in c.value for c in app.caption)
     answer = ("WORK COMPLETED\n"
               "09/15 Synthetic chiller inspection completed at Synthetic Setup Site [email: Synthetic visit, 09/15]\n")
     next(w for w in app.text_area if w.label == intake.PASTE_LABEL).set_value(answer).run()
@@ -76,3 +77,64 @@ def test_setup_files_and_copilot_answer_join_the_new_report(monkeypatch, tmp_pat
     evidence_again = next(v for k, v in app.session_state.filtered_state.items()
                           if k.startswith("report_guided_") and k.endswith("_evidence"))
     assert len(evidence_again) == len(evidence)
+
+
+def test_first_use_upload_suggestions_are_visible_and_editable_without_a_click(
+        monkeypatch, tmp_path, designs_single_choice):
+    from types import SimpleNamespace
+
+    from app import monthly_report_entry_upload as entry
+    from app import monthly_report_section_ui as sections
+    from app import monthly_report_start_import as imports
+    from app import monthly_report_start_ui as start
+    from app import monthly_report_library as library
+    from app.contracts import RRH_CONTRACT
+
+    sites = start.site_choices(RRH_CONTRACT, ())
+    assert sites
+    monkeypatch.setattr(entry, "entry_surface_needed", lambda *args: True)
+    monkeypatch.setattr(entry, "render_first_upload", lambda *args: (
+        None, (None, None, SimpleNamespace(sha256="f" * 64)), (RRH_CONTRACT,)))
+    monkeypatch.setattr(imports, "source_sites", lambda *args: sites[:1])
+    # This test is about setup's presentation. Import confirmation and
+    # source-scope guards are covered through the real review in other tests.
+    monkeypatch.setattr(sections, "render_section_setup", lambda *a, **kw: False)
+    app = monthly(monkeypatch, tmp_path, saved=False)
+    chooser = next(d for d in app.expander if d.label == "Change report sites")
+    assert chooser.proto.expanded
+    site = next(field for field in chooser.checkbox if field.label == sites[0].title)
+    assert site.value
+    assert library.list_profiles(RRH_CONTRACT) == ()
+    site.uncheck().run()
+    assert not app.exception
+    assert not app.checkbox(site.key).value
+    assert library.list_profiles(RRH_CONTRACT) == ()
+
+
+def test_setup_keeps_file_errors_visible_and_folds_only_routine_receipts(monkeypatch):
+    from io import BytesIO
+
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+
+    from app import monthly_report_streamed_upload as streamed
+
+    picked = BytesIO(b"x")
+    picked.name, picked.size, picked.file_id = "stub.txt", 1, "synthetic"
+    monkeypatch.setattr(st, "file_uploader", lambda *a, **kw: [picked])
+    monkeypatch.setattr(streamed, "ingest_uploaded_selection", lambda *a: (
+        ("staged",), (), (("accepted.txt", "accepted", "Accepted accepted.txt."),
+                        ("duplicate.txt", "duplicate", "Duplicate skipped: duplicate.txt."),
+                        ("bad.txt", "rejected", "Choose a readable file: bad.txt."))))
+    app = AppTest.from_string("""
+from app.monthly_report_model import ReportPeriod, synthetic_profiles
+from app.monthly_report_setup_intake import render
+render(synthetic_profiles()[0], ReportPeriod(2026, 9))
+""").run()
+    assert not app.exception
+    assert [item.value for item in app.error] == ["Choose a readable file: bad.txt."]
+    details = next(item for item in app.expander if item.label == "Restored or duplicate files")
+    assert not details.proto.expanded
+    assert [item.value for item in details.caption] == ["Duplicate skipped: duplicate.txt."]
+    assert not any("Accepted accepted.txt." in item.value for item in app.caption)
+    assert any(item.value == "1 supporting file ready." for item in app.caption)
