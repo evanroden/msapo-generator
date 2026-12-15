@@ -198,6 +198,8 @@ jobs:
       - name: Measure real browser against production image at 512MiB and 0.5 CPU
         timeout-minutes: 12
         env:
+          MSAPO_CI_STAGE_RECEIPTS: '1'
+          QA491_STAGE_LANE: capped
           MSAPO_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           qa_root="$(mktemp -d -t qa491-capped-XXXXXXXX)"
@@ -240,6 +242,8 @@ jobs:
       - name: Measure same image native browser with 1024MiB and 1 CPU
         timeout-minutes: 12
         env:
+          MSAPO_CI_STAGE_RECEIPTS: '1'
+          QA491_STAGE_LANE: larger
           MSAPO_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           qa_root="$(mktemp -d -t qa491-larger-XXXXXXXX)"
