@@ -36,6 +36,8 @@ def render_mbcx(status, pages, prefix, field, edit_pages):
         # The shared source editor owns the linked paragraphs and their review.
         # Editing a second text copy here would leave those paragraphs unchanged
         # and bring their old wording back when the shared editor next runs.
+        if status.source != "Omit":
+            st.caption("Edit under wording and sources.")
         # The source-linked editor above is authoritative when included.
         # Excluded legacy wording remains visible before the user chooses to
         # include it, without creating another competing text editor.
