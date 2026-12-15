@@ -8,14 +8,32 @@
    Nothing observes the page between navigations: a short check starts only
    after a page control is used, so ordinary reruns pay nothing. */
 if (!globalThis.ENFRAMonthlyPageJump) {
-    globalThis.ENFRAMonthlyPageJump = true;
+    const monthlyRoots = '.st-key-epc_workspace_monthly';
+    function claimWorkspace(app, candidate, serial) {
+        const prior = app._epcPagedMonthlyOwner;
+        if (prior?.node?.isConnected && prior.node !== candidate && prior.serial > serial) {
+            candidate.setAttribute('data-epc-retired-monthly', '');
+            return false;
+        }
+        app._epcPagedMonthlyOwner = {node:candidate, serial};
+        candidate.removeAttribute('data-epc-retired-monthly');
+        for (const root of app.querySelectorAll(monthlyRoots)) {
+            if (root === candidate) continue;
+            root.setAttribute('data-epc-retired-monthly', '');
+            // Stop the parked browser adapter observing scroll/preview work.
+            root._epcWorkspace?.cleanup?.();
+        }
+        return true;
+    }
+    globalThis.ENFRAMonthlyPageJump = {claimWorkspace};
+    const current = node => !node.closest('[data-stale="true"], [inert], [data-epc-retired-monthly]');
     let opened = '';
     let timer = 0;
     let destination = '';
     const currentAnchor = id => [...document.querySelectorAll('[id="' + id + '"]')]
-        .filter(n => !n.closest('[data-stale="true"], [inert]'));
+        .filter(current);
     const settle = () => {
-        const marker = document.querySelector('[data-epc-page-open]');
+        const marker = [...document.querySelectorAll('[data-epc-page-open]')].find(current);
         const nonce = marker?.dataset?.epcPageOpen || '';
         if (!nonce || nonce === opened || marker.closest('[data-stale="true"]')) return false;
         const targets = destination ? currentAnchor(destination) : [];
@@ -70,7 +88,7 @@ if (!globalThis.ENFRAMonthlyPageJump) {
         if (link.classList.contains('enfra-source-review-return') &&
             link.textContent.trim().toLowerCase() !== 'return to review') return;
         const buttons = [...document.querySelectorAll('.st-key-monthly_page_jump_' + key + ' button')]
-            .filter(n=>!n.closest('[data-stale="true"], [inert]'));
+            .filter(current);
         const button = buttons.length === 1 ? buttons[0] : null;
         if (!button || button.disabled) return;
         event.preventDefault();
