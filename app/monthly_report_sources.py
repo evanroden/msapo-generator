@@ -1279,7 +1279,8 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                 count = frame_count(raw)
                 for index in range(count):
                     try:
-                        normalize_report_image(raw, suffix, frame_index=index)
+                        normalize_report_image(raw, suffix, frame_index=index,
+                                               contract=profile.contract, key=profile.key)
                     except (OSError, EOFError, SyntaxError) as exc:
                         # Pillow can report truncated MPO raster data only when a
                         # selected frame is decoded, after its header inventory.
@@ -1288,7 +1289,8 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                 notices.append("MPO pictures are separate source pages in their original order; review each picture before inclusion.")
             else:
                 try:
-                    normalize_report_image(raw, suffix)  # Validate before caching or paid work.
+                    normalize_report_image(raw, suffix,  # Validate before caching or paid work.
+                                           contract=profile.contract, key=profile.key)
                 except (OSError, EOFError, SyntaxError) as exc:
                     # These exceptions originate inside the bounded image decoder,
                     # not the surrounding original/cache storage operations. Do not
@@ -1655,6 +1657,7 @@ def page_image(profile: ReportProfile, content: SourceContent, number: int, *, p
                         result = print_page_image(page, max_pixels=ocr._MAX_PIXELS_PER_FRAME)
     elif source.suffix in ocr.SUPPORTED_IMAGE_SUFFIXES:
         result = normalize_report_image(raw, source.suffix, dpi=96 if preview else 200,
+                                        contract=profile.contract, key=profile.key,
                                         **({"frame_index": number - 1} if source.suffix == ".mpo" else {}))
     elif source.suffix == ".docx":
         item_id = dict(content.image_items).get(number)

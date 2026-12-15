@@ -131,7 +131,7 @@ def _use_new_cover_photo(key, digest):
     st.session_state[key] = digest
 
 
-def _replacement_pictures(section, p, plan):
+def _replacement_pictures(section, p, plan, *, profile=None):
     """Keep each replacement tied to a named report part across reruns."""
     if section.key == "cover":
         labels = {"cover_photo": "New cover photograph"}
@@ -168,6 +168,9 @@ def _replacement_pictures(section, p, plan):
                     # compressed silently and used; the original is kept
                     # internally. No notice and no Use-original prompt.
                     outcome = read_photo_upload_detailed(upload)
+                    from app.monthly_report_image_upload import bind_photo_original
+                    bind_photo_original(outcome, contract=profile.contract if profile else None,
+                                        key=profile.key if profile else None)
                     line_art = section.key == "organization" or slot.endswith("logo")
                     replacements[slot] = normalize_report_image(outcome.data, Path(upload.name).suffix, line_art=line_art)
             except (ValueError, OSError) as exc:
@@ -379,7 +382,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 plan["auto_native_diagrams"] = False
                 plan["captured_word_sections"] = ()
                 if action == actions[1]:
-                    _replacement_pictures(section, p, plan)
+                    _replacement_pictures(section, p, plan, profile=profile)
                 elif plan["new_assets"]:
                     from app.monthly_report_sections import readable_label
                     for slot, image in plan["new_assets"]:
@@ -609,7 +612,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                             " These images will not be silently dropped or assigned a guessed role."
                         )
             if action == actions[1] and section.key != "other":
-                _replacement_pictures(section, p, plan)
+                _replacement_pictures(section, p, plan, profile=profile)
             elif plan["new_assets"]:
                 from app.monthly_report_sections import readable_label
                 for slot, image in plan["new_assets"]:
