@@ -88,6 +88,9 @@ def _geometry(plan, root):
         node = node.getnext()
     if properties is None:
         return None
+    alignment = properties.find(qn('w:vAlign'))
+    if alignment is not None and alignment.get(qn('w:val'), 'top') != 'top':
+        return None
     size, margin = properties.find(qn('w:pgSz')), properties.find(qn('w:pgMar'))
     if size is None or margin is None:
         return None

@@ -284,6 +284,25 @@ def test_chart_uses_final_header_clearance_instead_of_stale_source_margin():
     assert paragraph.paragraph_format.space_before is None
 
 
+def test_chart_in_vertically_centered_section_keeps_existing_layout():
+    from types import SimpleNamespace
+    from docx.oxml import OxmlElement
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    alignment = OxmlElement('w:vAlign')
+    alignment.set(qn('w:val'), 'center')
+    doc.sections[0]._sectPr.append(alignment)
+    data = BytesIO()
+    Image.new('RGB', (300, 150), 'blue').save(data, format='PNG')
+    paragraph = doc.add_paragraph()
+    paragraph.add_run().add_picture(BytesIO(data.getvalue()), width=Inches(3))
+    plan = SimpleNamespace(owner={paragraph._p: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (paragraph._p,), ())
+    assert paragraph.paragraph_format.space_before is None
+
+
 def _contact_image_source(tmp_path):
     from app.monthly_report_import import inspect_docx, read_import_image
 
