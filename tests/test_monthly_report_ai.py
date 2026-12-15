@@ -301,6 +301,7 @@ def test_noncanonical_source_id_and_private_instructions_remain_blocked():
     with pytest.raises(ValueError, match="pricing"):
         ai.drafting_request("activity_summary", (source,), PERIOD)
     source, _ = prepared()
+    source = replace(source, facts=(replace(source.facts[0], id="fact-" + "a" * 20),))
     with pytest.raises(ValueError, match="private contacts"):
         ai.drafting_request("activity_summary", (source,), PERIOD,
                             instruction="Contact tech@example.com")
