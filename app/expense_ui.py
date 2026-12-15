@@ -1049,8 +1049,6 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
                         render_reference(key='expense_packet', owner_scope=report_memory_context,
                                          title='Generated expense packet', raw=package.pdf_bytes,
                                          filename=package.basename + '.pdf')
-                    else:
-                        st.caption('The PDF is unavailable. The editable workbook remains available.')
         pages.close()
         pages.navigation("bottom")
 
