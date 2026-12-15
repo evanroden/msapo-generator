@@ -18,11 +18,9 @@ MONTHLY_BLOCKS = frozenset({"work_orders", "activity_summary", "improvements", "
                           "vendor_reports", "water_monthly_update", "water_reports", "training_summary", "accounts_receivable", "accounts_receivable_notes"})
 PAGE_BLOCKS = frozenset({"vendor_reports", "water_reports", "mbcx_report"})
 PERIOD_REVIEW_BLOCKS = frozenset({"utility_analysis", "mbcx_status", "equipment_issues", "equipment_issues_evidence"})
-# Monthly (Type 4) content never carries into a new report — hard rule, not
-# a default: work orders, activity summaries, progress pictures, training,
-# subcontractor and chemical reports, quotes and measurement/MBCx data belong
-# to the starting report's month and start fresh, even if selected. Standing
-# (Type 2/3) blocks keep their defaults.
+# This set controls starting-report import. Its proposal handling still needs
+# an item-level, review-bound carry path; saved-report rollover handles that
+# register separately. Ordinary monthly work starts fresh.
 MONTHLY_CARRYOVER_BLOCKS = MONTHLY_BLOCKS | PERIOD_REVIEW_BLOCKS | {"proposals"}
 DECISIONS = ("Needs review", "Keep in report", "Save for reference", "Exclude from this draft")
 
@@ -536,15 +534,17 @@ def start_report_month(draft: ReportDraft, period: ReportPeriod, *, profile=None
         draft = replace(draft, blocks=tuple(
             ResolvedBlock(block.key, "Omit" if block.source == "Omit" else "This month")
             if block.key == "utility_analysis" else block for block in draft.blocks))
-    return new_month_draft(draft, period, profile=profile, fresh_proposals=True)
+    # Pending/declined proposals are an explicitly allowed carryover register.
+    # Their existing decision confirmation gate remains period-bound.
+    return new_month_draft(draft, period, profile=profile)
 
 
 def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, fresh_proposals: bool = False) -> ReportDraft:
     """Carry a month forward only for the *same* saved contract and site set.
 
-    ``fresh_proposals`` starts Pending & Declined Proposals empty, as a new
-    month's report holds only that month's proposals. Only left-out proposals
-    stay as tombstones so a later import cannot recreate them.
+    ``fresh_proposals`` is an explicit fresh-register option. By default,
+    carried proposals remain available for a new period's decision review;
+    left-out proposals remain tombstones so imports cannot recreate them.
 
     A changed title, confirmed alias or pinned design may be carried forward;
     a reused key with changed membership may not. Validate before the same-month
