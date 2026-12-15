@@ -425,6 +425,46 @@ def _bounded_contact_height(document, table, rows, widths, geometry):
     return total <= geometry[1] - geometry[4] - geometry[5]
 
 
+def _stretch_simple_table(table, props, columns, rows, widths, body_width):
+    """Expand a uniform proved grid, preserving row text and column proportions."""
+    target = body_width - 120  # small edge gap for borders and rounding
+    if target <= sum(widths):
+        return
+    layout = props.find(qn('w:tblLayout'))
+    table_width = props.find(qn('w:tblW'))
+    if (layout is not None and layout.get(qn('w:type')) != 'fixed'
+            or table_width is None or table_width.get(qn('w:type')) not in ('auto', 'dxa')):
+        return
+    cells = []
+    for row in rows:
+        row_cells = row.findall(qn('w:tc'))
+        for index, cell in enumerate(row_cells):
+            cell_props = cell.find(qn('w:tcPr'))
+            cell_width = cell_props.find(qn('w:tcW')) if cell_props is not None else None
+            try:
+                if (cell_width is None or cell_width.get(qn('w:type')) != 'dxa'
+                        or int(cell_width.get(qn('w:w'))) != widths[index]):
+                    return
+            except (TypeError, ValueError):
+                return
+            cells.append((index, cell_width))
+    original = sum(widths)
+    adjusted = [target * width // original for width in widths]
+    adjusted[-1] += target - sum(adjusted)
+    for column, width in zip(columns, adjusted):
+        column.set(qn('w:w'), str(width))
+    for index, cell_width in cells:
+        cell_width.set(qn('w:w'), str(adjusted[index]))
+    table_width.set(qn('w:type'), 'dxa')
+    table_width.set(qn('w:w'), str(target))
+    if layout is None:
+        layout = OxmlElement('w:tblLayout')
+        layout.set(qn('w:type'), 'fixed')
+        later = {qn('w:' + name) for name in ('tblCellMar', 'tblLook', 'tblCaption', 'tblDescription', 'tblPrChange')}
+        index = next((i for i, child in enumerate(props) if child.tag in later), len(props))
+        props.insert(index, layout)
+
+
 def _center_contact_table(document, plan, table):
     """Center a short, isolated table within the section's body margins."""
     if table.tag != qn('w:tbl') or not _page_end_after(table):
@@ -476,6 +516,8 @@ def _center_contact_table(document, plan, table):
                 return
     if not _bounded_contact_height(document, table, rows, widths, geometry):
         return
+    _stretch_simple_table(table, props, columns, rows, widths,
+                          geometry[0] - geometry[2] - geometry[3])
     placement = OxmlElement('w:tblpPr')
     for name, value in {'vertAnchor': 'margin', 'horzAnchor': 'margin',
                         'tblpXSpec': 'center', 'tblpYSpec': 'center'}.items():

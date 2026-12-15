@@ -599,3 +599,30 @@ def test_cropped_contact_image_is_centered_but_not_enlarged():
     assert shape.width.inches == pytest.approx(3)
     assert crop.get('l') == '10000'
     assert paragraph.alignment == WD_ALIGN_PARAGRAPH.CENTER
+
+
+def test_simple_contact_table_fills_body_with_proportional_editable_columns():
+    from types import SimpleNamespace
+    from docx.shared import Twips
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    separator = doc.add_paragraph()
+    separator.paragraph_format.page_break_before = True
+    table = doc.add_table(rows=2, cols=3)
+    for index, width in enumerate((1600, 2000, 2400)):
+        table.columns[index].width = Twips(width)
+        for row in table.rows:
+            row.cells[index].width = Twips(width)
+            row.cells[index].text = f'Column {index}'
+    plan = SimpleNamespace(owner={table._tbl: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (), (table._tbl,))
+    widths = [int(column.get(qn('w:w'))) for column in table._tbl.tblGrid]
+    body = (doc.sections[0].page_width.twips - doc.sections[0].left_margin.twips
+            - doc.sections[0].right_margin.twips)
+    assert sum(widths) == body - 120
+    assert widths[0] / widths[2] == pytest.approx(2/3, abs=.002)
+    assert [cell.text for cell in table.rows[1].cells] == ['Column 0', 'Column 1', 'Column 2']
+    assert all(int(cell._tc.tcPr.tcW.get(qn('w:w'))) == widths[index]
+               for row in table.rows for index, cell in enumerate(row.cells))
