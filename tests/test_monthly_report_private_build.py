@@ -176,3 +176,91 @@ def test_private_attached_source_page_keeps_normal_review_gate(tmp_path, monkeyp
         assert any(len(page.get_image_info()) for page in actual)
         assert any('service.pdf' in page.get_text() for page in actual)
     assert not any('objects' in p.parts or 'library' in p.parts for p in files(tmp_path))
+
+
+def test_private_starting_ui_makes_real_downloads_and_discards_stale_scope(tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    def app():
+        from dataclasses import replace
+        import streamlit as st
+        from app.monthly_report_designs import BUILTIN_PREFIX
+        from app.monthly_report_model import ReportPeriod, synthetic_draft, synthetic_profiles
+        from app.monthly_report_staged_private_ui import begin, finish, render
+
+        profile = replace(synthetic_profiles()[0], template=BUILTIN_PREFIX + 'standard')
+        period = ReportPeriod(2026, 9)
+        def seed():
+            return replace(synthetic_draft(profile, period), prepared_by='Synthetic Operator'), ()
+
+        begin(st)
+        try:
+            if not st.checkbox('Leave starting review', key='leave'):
+                scope = st.radio('Review scope', ['current-approval', 'new-approval'], key='scope')
+                render(st, scope, seed)
+        finally:
+            finish(st)
+
+    at = AppTest.from_function(app, default_timeout=20).run()
+    assert not at.exception
+    button = lambda text: next(b for b in at.button if b.label == text)
+    button('Start a private copy').click().run()
+    button('Check this private copy').click().run()
+    assert not at.exception
+    if any(c.label == 'I checked these warnings' for c in at.checkbox):
+        next(c for c in at.checkbox if c.label == 'I checked these warnings').check().run()
+    button('Create private Word and PDF').click().run()
+    assert not at.exception
+    prefix = at.session_state['_monthly_staged_private_active']['prefix']
+    package = at.session_state[prefix + '_package']
+    assert package.pdf.startswith(b'%PDF-') and package.docx.startswith(b'PK')
+    assert len(at.get('download_button')) == 2
+    at.radio(key='scope').set_value('new-approval').run()
+    assert len(at.get('download_button')) == 0
+    assert '_monthly_staged_private_active' not in at.session_state
+    assert prefix + '_package' not in at.session_state
+    button('Start a private copy').click().run()
+    assert at.session_state['_monthly_staged_private_active']['prefix'] != prefix
+    at.checkbox(key='leave').check().run()
+    assert '_monthly_staged_private_active' not in at.session_state
+    assert not any('objects' in p.parts or 'library' in p.parts for p in files(tmp_path))
+
+
+def test_private_intake_verifies_current_bytes_without_reextracting(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from io import BytesIO
+    from app import monthly_report_streamed_upload as streaming
+    from app.monthly_report_designs import BUILTIN_PREFIX
+    from app.monthly_report_model import ReportPeriod, synthetic_draft
+    from app.monthly_report_private_build import generate_reviewed, read_reviewed_intake, review_prepared
+    from app.monthly_report_staged_private_ui import _selected_pages
+
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    profile = replace(synthetic_profiles()[0], template=BUILTIN_PREFIX + 'standard')
+    period = ReportPeriod(2026, 9)
+    def upload(raw=b'Inspected the meter.'):
+        result = BytesIO(raw)
+        result.name = 'service.txt'
+        return result
+    intake = read_reviewed_intake(profile, (upload(),))
+    source = replace(intake.contents[0].source, classification='Reference only')
+    draft = replace(synthetic_draft(profile, period), sources=(source,))
+    def no_second_parse(*args, **kwargs):
+        pytest.fail('exact, already reviewed originals were parsed twice')
+    monkeypatch.setattr(streaming, 'ingest_uploaded_selection', no_second_parse)
+    fingerprint, checks = review_prepared(draft, (upload(),), intake=intake)
+    assert not any(check.blocking for check in checks)
+    artifact = generate_reviewed(draft, (upload(),), intake=intake,
+                                 expected_fingerprint=fingerprint, acknowledged_fingerprint=fingerprint)
+    assert artifact.pdf.startswith(b'%PDF-')
+    with pytest.raises(ValueError, match='differ from the reviewed files'):
+        review_prepared(draft, (upload(b'Altered evidence'),), intake=intake)
+    with pytest.raises(ValueError, match='different report'):
+        review_prepared(replace(draft, profile=replace(profile, key='another-report')), (upload(),), intake=intake)
+    with pytest.raises(ValueError, match='changed after review'):
+        generate_reviewed(replace(draft, prepared_by='Another label'), (upload(),), intake=intake,
+                          expected_fingerprint=fingerprint, acknowledged_fingerprint=fingerprint)
+    assert _selected_pages('1, 3-5, 4', (1, 3, 4, 5)) == (1, 3, 4, 5)
+    with pytest.raises(ValueError, match='Choose only readable'):
+        _selected_pages('1-5', (1, 3, 4, 5))

@@ -58,22 +58,64 @@ def inspect_sources(profile, uploads):
         return ingest_uploaded_selection(profile, uploads)
 
 
-def generate_reviewed(draft, uploads, *, acknowledged_fingerprint='', reference_assets=(),
-                      page_destinations=()):
-    """Produce real downloads for a reviewed, built-in staged draft.
+@dataclass(frozen=True)
+class _ReviewedIntake:
+    profile: object
+    contents: tuple
+    messages: tuple
+    receipts: tuple
+
+
+def read_reviewed_intake(profile, uploads):
+    """Keep only this session's immutable extraction, not a shared parse cache."""
+    return _ReviewedIntake(profile, *inspect_sources(profile, uploads))
+
+
+def _read_current_evidence(profile, uploads, intake):
+    from app.monthly_report_streamed_upload import ingest_uploaded_selection
+    if intake is None:
+        return ingest_uploaded_selection(profile, uploads)
+    if type(intake) is not _ReviewedIntake or intake.profile != profile:
+        raise ValueError('This private source review belongs to a different report.')
+    if any(state == 'rejected' for _, state, _ in intake.receipts):
+        raise ValueError('One or more reviewed files were rejected. Read the current files again.')
+    # Duplicate and email-attachment inventories use the ordinary bounded
+    # parser. Simple originals need only a fresh byte match, not a second or
+    # third extraction of a large PDF batch to check the exact same contents.
+    if (len(intake.contents) != len(uploads)
+            or any(c.source.attachment_parent_sha256 for c in intake.contents)
+            or any(state != 'accepted' for _, state, _ in intake.receipts)):
+        return ingest_uploaded_selection(profile, uploads)
+    from app.monthly_report_sources import _path, file_size_limit
+    from app.monthly_report_streamed_upload import publish_staged_original, stage_upload
+    pending = {(c.source.filename, c.source.sha256): c.source for c in intake.contents}
+    for upload in uploads:
+        filename = Path(upload.name.replace('\\', '/')).name
+        suffix = Path(filename).suffix.casefold()
+        with stage_upload(upload, file_size_limit(suffix)) as staged:
+            source = pending.pop((filename, staged.sha256), None)
+            if source is None or source.suffix != suffix:
+                raise ValueError('The current source files differ from the reviewed files. Read the private source list again.')
+            publish_staged_original(_path(profile, source.sha256, source.suffix), staged)
+    if pending:
+        raise ValueError('The current source files differ from the reviewed files. Read the private source list again.')
+    return intake.contents, intake.messages, intake.receipts
+
+
+@contextmanager
+def _prepared_inputs(draft, uploads, *, reference_assets=(), page_destinations=(), intake=None):
+    """Construct one exact temporary candidate from reviewed staged inputs.
 
     The caller must supply a draft that passed its ordinary reporting scope
-    and content review. Reparse the selected originals in fresh scratch rather
-    than accepting a path/digest or reading a shared copy. Reviewed metadata
+    and content review. Verify the original bytes in fresh scratch rather than
+    accepting a path/digest or reading a shared copy. Reviewed metadata
     can change a label or route, never the extracted native evidence.
     """
     from dataclasses import replace
     from app import monthly_report_library as library
     from app.monthly_report_designs import BUILTIN_PREFIX
-    from app.monthly_report_docx import generate_report
     from app.monthly_report_model import used_asset_references, used_block_keys
     from app.monthly_report_sources import prepare_pages
-    from app.monthly_report_streamed_upload import ingest_uploaded_selection
 
     if (not draft.prepared_by.strip() or not draft.profile.facilities
             or not draft.profile.template.startswith(BUILTIN_PREFIX)):
@@ -84,7 +126,7 @@ def generate_reviewed(draft, uploads, *, acknowledged_fingerprint='', reference_
            for destination in page_destinations):
         raise ValueError('Include each selected destination in the private report before output.')
     with temporary_library():
-        extracted, _, receipts = ingest_uploaded_selection(draft.profile, uploads)
+        extracted, _, receipts = _read_current_evidence(draft.profile, uploads, intake)
         if any(state == 'rejected' for _, state, _ in receipts):
             raise ValueError('One or more current files could not be read. Review the private source list again.')
         originals = {c.source.id: c for c in extracted}
@@ -100,8 +142,12 @@ def generate_reviewed(draft, uploads, *, acknowledged_fingerprint='', reference_
             from app.monthly_report_setup import merge_blocks
             blocks = {b.key: b for b in draft.blocks}
             for block in inserted:
+                block = _stable_prepared_occurrences(block, draft.fingerprint)
                 blocks[block.key] = merge_blocks(blocks[block.key], block) if block.key in blocks else block
             current = replace(draft, blocks=tuple(blocks.values()))
+        from app.monthly_report_text_cleanup import clean_draft
+        from app.monthly_report_asset_site_scope import scope_asset_tables_to_report
+        current = scope_asset_tables_to_report(clean_draft(current)[0])
         assets = dict(reference_assets)
         for reference in used_asset_references(current).intersection(assets):
             _, ext = reference.rsplit('.', 1)
@@ -111,8 +157,37 @@ def generate_reviewed(draft, uploads, *, acknowledged_fingerprint='', reference_
         def load(ref):
             return assets[ref] if ref in assets else library.read_asset(draft.profile.contract, draft.profile.key, ref)
 
-        # No process-global final-PDF reuse owner is set for this disposable job.
+        yield current, load
+
+def review_prepared(draft, uploads, *, reference_assets=(), page_destinations=(), intake=None):
+    """Expose exact output checks without keeping a writable candidate alive."""
+    from app.monthly_report_checks import preflight
+    with _prepared_inputs(draft, uploads, reference_assets=reference_assets,
+                          page_destinations=page_destinations, intake=intake) as (current, _):
+        return current.fingerprint, preflight(current)
+
+
+def generate_reviewed(draft, uploads, *, acknowledged_fingerprint='', expected_fingerprint='',
+                      reference_assets=(), page_destinations=(), intake=None):
+    """Regenerate the exact reviewed candidate; no shared or global cached output."""
+    from app.monthly_report_docx import generate_report
+    with _prepared_inputs(draft, uploads, reference_assets=reference_assets,
+                          page_destinations=page_destinations, intake=intake) as (current, load):
+        if expected_fingerprint and current.fingerprint != expected_fingerprint:
+            raise ValueError('The private draft changed after review. Check the current files before creating Word and PDF.')
         return generate_report(current, acknowledged_fingerprint=acknowledged_fingerprint, asset_loader=load)
+
+
+def _stable_prepared_occurrences(block, draft_fingerprint):
+    """Rebuilding the same reviewed action must not make a different candidate."""
+    from dataclasses import replace
+    from hashlib import sha256
+    from app.monthly_report_asset_instances import asset_instances, with_asset_instances
+    from app.monthly_report_asset_review import approve_all_assets
+    items = tuple(replace(item, key=sha256(repr((draft_fingerprint, block.key, index, item.asset,
+                                                item.references, item.source_caption)).encode()).hexdigest())
+                  for index, item in enumerate(asset_instances(block)))
+    return approve_all_assets(with_asset_instances(block, items))
 
 
 def _native_evidence(source):
