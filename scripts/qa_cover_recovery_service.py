@@ -255,13 +255,24 @@ def panel(page):
         has=page.locator('summary').get_by_text('Change cover photograph', exact=True))
 
 
-_VISIBLE_PAGER_POINT = r"""() => {
+_VISIBLE_PAGER_POINT = r"""(scrollPlan = false) => {
     const buttons = [...document.querySelectorAll('.st-key-monthly_page_navigation_top button[aria-haspopup=listbox]')]
         .filter(b => !b.disabled && b.offsetParent !== null && !b.closest('[inert],[data-stale=true],[data-epc-retired-monthly]'));
     if (buttons.length !== 1) return null;
     const b = buttons[0], r = b.getBoundingClientRect();
     const x = r.left+r.width/2, y = r.top+r.height/2;
-    return b.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
+    if (!scrollPlan) return b.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
+    const main = b.closest('[data-testid=stMain]');
+    if (!main || main.scrollHeight <= main.clientHeight) return null;
+    const bounds = main.getBoundingClientRect();
+    const left = Math.max(0, bounds.left), right = Math.min(innerWidth, bounds.right);
+    const top = Math.max(0, bounds.top), bottom = Math.min(innerHeight, bounds.bottom);
+    if (right <= left || bottom <= top) return null;
+    const wheelX = (left + right)/2, wheelY = (top + bottom)/2;
+    if (!main.contains(document.elementFromPoint(wheelX,wheelY))) return null;
+    const delta = Math.max(-main.scrollTop,
+        Math.min(y-wheelY, main.scrollHeight-main.clientHeight-main.scrollTop));
+    return {x: wheelX, y: wheelY, delta};
 }"""
 _VISIBLE_COVER_POINT = r"""() => {
     const boxes = [...document.querySelectorAll('[role=listbox]')].filter(b => b.getClientRects().length);
@@ -275,13 +286,29 @@ _VISIBLE_COVER_POINT = r"""() => {
 }"""
 
 
+_STABLE_VISIBLE_COVER_POINT = r"""() => {
+    const point = (""" + _VISIBLE_COVER_POINT + r""")();
+    if (!point) { delete window.qaCoverPoint; return null; }
+    const hit = document.elementFromPoint(point.x, point.y).closest('[role=option]');
+    const now = performance.now(), prev = window.qaCoverPoint;
+    if (!prev || prev.hit !== hit || prev.x !== point.x || prev.y !== point.y) {
+        window.qaCoverPoint = {...point, hit, since: now};
+        return null;
+    }
+    return now - prev.since >= 150 ? point : null;
+}"""
+
+
 def select_visible_cover(page):
     """No locator auto-scroll on a virtualized option and no selection retry."""
     point = page.evaluate(_VISIBLE_PAGER_POINT)
     if point is None:
-        viewport = page.viewport_size
-        page.mouse.move(viewport['width']/2, viewport['height']/2)
-        page.mouse.wheel(0, -2400)
+        # The pager can be above or below the viewport after a revision save.
+        # Scroll the real report pane toward its center, not blindly to the top.
+        plan = page.evaluate(_VISIBLE_PAGER_POINT, True)
+        if plan and plan['delta']:
+            page.mouse.move(plan['x'], plan['y'])
+            page.mouse.wheel(0, plan['delta'])
         point = page.wait_for_function(_VISIBLE_PAGER_POINT, timeout=3000).json_value()
     page.mouse.click(point['x'], point['y'])
     menu = page.get_by_role('listbox')
@@ -291,7 +318,11 @@ def select_visible_cover(page):
         assert box, 'Opened pager listbox has no bounds'
         page.mouse.move(box['x'] + box['width']/2, box['y'] + box['height']/2)
         page.mouse.wheel(0, -1000)
-        page.wait_for_function(_VISIBLE_COVER_POINT, timeout=3000)
+    # Opening and scrolling the virtual list can remount rows after the first
+    # hittable sample. Require one stable native target before sending input.
+    page.evaluate('delete window.qaCoverPoint')
+    point = page.wait_for_function(_STABLE_VISIBLE_COVER_POINT, timeout=3000).json_value()
+    page.mouse.move(point['x'], point['y'])
     page.evaluate(r"""() => {
         window.qaCoverInput = [];
         for (const name of ['pointerdown','click']) document.addEventListener(name, e => {
@@ -301,8 +332,7 @@ def select_visible_cover(page):
     }""")
     # Recheck the actual hit after the viewport/list scrolled, then send one
     # coordinate click without giving Playwright another reason to scroll.
-    point = page.evaluate(_VISIBLE_COVER_POINT)
-    assert point, 'Cover moved out of the hittable listbox before the click'
+    assert page.evaluate(_VISIBLE_COVER_POINT) == point, 'Cover moved before the click'
     page.mouse.click(point['x'], point['y'])
     hits = page.evaluate('window.qaCoverInput')
     assert [h[:2] for h in hits] == [['pointerdown',True],['click',True]] and all(
