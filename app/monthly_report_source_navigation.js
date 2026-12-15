@@ -7,6 +7,11 @@ globalThis.ENFRASourceReviewNavigation = {
         const loadingText = 'Loading correction controls…';
         const workspaceSelector = '[class*="st-key-epc_workspace_monthly"]';
         const reportIdentity = state.identity;
+        function currentAnchor(id) {
+            const current = [...app.querySelectorAll('#' + CSS.escape(id))].filter(node =>
+                node.isConnected && !node.closest('[data-stale="true"], [inert]') && node.getClientRects().length);
+            return current.length === 1 ? current[0] : null;
+        }
         function correctionWorkspace(node, source, kind) {
             if (!node?.isConnected || !app.contains(node) || node.closest('[data-stale="true"]')) return null;
             const enclosing = node.closest(workspaceSelector);
@@ -361,7 +366,7 @@ globalThis.ENFRASourceReviewNavigation = {
                 }
             }
             const warning=button?.closest?.('[class*="st-key-monthly_source_warning_"]')?.querySelector?.('.enfra-source-warning');
-            const reviewTarget=app.querySelector('#report-review');
+            const reviewTarget=currentAnchor('report-review');
             if (warning?.dataset.navigationOwner === 'exact-manager-page') {
                 // This native callback may still be rejected. Do not create
                 // a second legacy task or retire an earlier valid Return.
@@ -387,11 +392,15 @@ globalThis.ENFRASourceReviewNavigation = {
             }
             if (link.classList.contains('enfra-source-review-return')) {
                 const prior = state.sourceReviewReturn;
-                const review = app.querySelector('#'+(prior?.target || 'report-review'));
+                const review = currentAnchor(prior?.target || 'report-review');
                 if (!prior || !review) return;
                 event.preventDefault();
                 cancelPending();
-                const original = prior.link?.isConnected ? prior.link : (prior.anchor ? document.getElementById(prior.anchor) : null) || review;
+                const origin = prior.link;
+                const originCurrent = origin?.isConnected &&
+                    !origin.closest('[data-stale="true"], [inert]') &&
+                    Boolean(origin.getClientRects().length);
+                const original = originCurrent ? origin : (prior.anchor ? currentAnchor(prior.anchor) : null) || review;
                 const scroll = owner(original);
                 const top = original === review ? prior.reviewTop : prior.linkTop;
                 // Retire our own affordance before measuring the destination.
@@ -409,7 +418,7 @@ globalThis.ENFRASourceReviewNavigation = {
             event.preventDefault();
             const workspace = correctionWorkspace(link, match[1], match[2]);
             const boundary = sourceBoundary(match[1], workspace);
-            const review = app.querySelector('#report-review');
+            const review = currentAnchor('report-review');
             if (!boundary || !review) return;
             const field = fieldFor(boundary, match[2]);
             if (field?.disabled || field?.closest('[data-stale="true"]')) return;
@@ -449,4 +458,3 @@ globalThis.ENFRASourceReviewNavigation = {
         };
     },
 };
-

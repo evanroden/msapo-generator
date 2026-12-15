@@ -10,7 +10,8 @@ function fixture() {
     const frames=new Map(),timers=new Map(),observers=new Set();let seq=0;
     const state={identity:'current-report'},workspace={dataset:{epcMode:'wide'},closest(){return this.stale?this:null;}};workspace._epcWorkspace=state;
     const scroll={scrollTop:800,scrollHeight:5000,clientHeight:750,parentElement:null};
-    const review={parentElement:scroll,top:80,isConnected:true,focuses:0,getBoundingClientRect(){return{top:this.top};},setAttribute(){},focus(o){assert.equal(o.preventScroll,true);this.focuses++;}};
+    const review={parentElement:scroll,top:80,isConnected:true,focuses:0,closest(){return this.stale?this:null;},getClientRects(){return [{}];},getBoundingClientRect(){return{top:this.top};},setAttribute(){},focus(o){assert.equal(o.preventScroll,true);this.focuses++;}};
+    const anchors={"#report-review":[review]};
     const entries={};
     for(const id of ['first','second']) {
         // Streamlit's native summary owns both its expanded state and the
@@ -47,7 +48,7 @@ function fixture() {
             remove(){if(this.alert.link===this)this.alert.link=null;}};
     }
     const app={request:null,listeners:new Map(),workspaces:[workspace],extraMarkers:[],contains:node=>node.insideApp!==false,querySelector:s=>s.startsWith('#')?review:s==='.enfra-source-review-target'?app.request:null,
-        querySelectorAll:s=>s.includes('epc_workspace_monthly')?app.workspaces:s==='.enfra-source-correction'?correctionMarkers:s==='[id^="source-details-"]'?[...Object.values(entries).map(v=>v.marker),...app.extraMarkers]:Object.values(entries).map(v=>v.back),
+        querySelectorAll:s=>s.startsWith('#')?(anchors[s] || (app.querySelector(s) ? [app.querySelector(s)] : [])):s.includes('epc_workspace_monthly')?app.workspaces:s==='.enfra-source-correction'?correctionMarkers:s==='[id^="source-details-"]'?[...Object.values(entries).map(v=>v.marker),...app.extraMarkers]:Object.values(entries).map(v=>v.back),
         addEventListener(k,fn){this.listeners.set(k,fn);},removeEventListener(k,fn){if(this.listeners.get(k)===fn)this.listeners.delete(k);}};
     const addCorrection=id=>{
         const alert={querySelector:s=>s==='a[data-enfra-correction-link]'?alert.link:null,
@@ -64,9 +65,15 @@ function fixture() {
         observe(target){this.target=target;observers.add(this);}
         disconnect(){observers.delete(this);}
     }
-    const context={document:{getElementById:id=>entries[id.replace('source-details-','')]?.marker,scrollingElement:scroll,createElement:inline},getComputedStyle:()=>({overflowY:'auto'}),Promise,MutationObserver:Observer,
+    const context={CSS:{escape:s=>s},document:{getElementById:id=>entries[id.replace('source-details-','')]?.marker,scrollingElement:scroll,createElement:inline},getComputedStyle:()=>({overflowY:'auto'}),Promise,MutationObserver:Observer,
         setTimeout:(fn,ms)=>{assert.ok(ms>0&&ms<=120000);timers.set(++seq,fn);return seq;},clearTimeout:id=>timers.delete(id),
         requestAnimationFrame:fn=>{frames.set(++seq,fn);return seq;},cancelAnimationFrame:id=>frames.delete(id)};
+    // Nonvisual mocks lack layout; their ordinary targets are laid out.
+    for(const a of Object.values(entries)) {
+        a.link.getClientRects=()=>[{}];
+        const closest=a.link.closest;
+        a.link.closest=function(s){return s.includes('data-stale')?(this.stale?this:null):closest.call(this,s);};
+    }
     vm.runInNewContext(fs.readFileSync('app/monthly_report_source_navigation.js','utf8'),context);
     const install=()=>context.ENFRASourceReviewNavigation.install(app,state);
     const click=(target,other={})=>{const e={button:0,target,prevented:false,preventDefault(){this.prevented=true;},...other};app.listeners.get('click')(e);return e;};
@@ -74,7 +81,7 @@ function fixture() {
     const changed=boundary=>{for(const observer of [...observers])if(observer.target===boundary||observer.target===app)observer.callback([]);};
     const expire=()=>{for(const [id,fn]of [...timers]){timers.delete(id);fn();}};
     const pendingObservers=()=>[...observers].filter(observer=>observer.target!==app);
-    return{entries,app,state,workspace,review,scroll,install,click,flush,changed,expire,observers,timers,pendingObservers,addCorrection,context};
+    return{entries,app,state,workspace,review,anchors,scroll,install,click,flush,changed,expire,observers,timers,pendingObservers,addCorrection,context};
 }
 
 test('one correction opens its outer and exact source disclosure and focuses its native field',async()=>{
@@ -165,6 +172,19 @@ test('corrected warning/form may disappear across rerun without losing Return to
     cleanup=h.install();assert.equal(a.back.hidden,false);
     h.review.top=220;h.click(a.back);
     assert.equal(h.scroll.scrollTop,940);assert.equal(h.review.focuses,1);assert.equal(h.state.sourceReviewReturn,null);
+    cleanup();
+});
+
+test('Return ignores stale heading and origin during a report rerun',async()=>{
+    const h=fixture(),a=h.entries.first,cleanup=h.install();
+    h.click(a.link);await h.flush();
+    a.link.stale=true;
+    const stale={...h.review,stale:true};
+    h.anchors['#report-review'].unshift(stale);
+    h.click(a.back);
+    assert.equal(stale.focuses,0);
+    assert.equal(a.link.focused,undefined);
+    assert.equal(h.review.focuses,1);
     cleanup();
 });
 
@@ -338,7 +358,7 @@ test('native warning action retains its callback and a new target focuses once a
     const h=fixture(),a=h.entries.first;let cleanup=h.install();
     const warning={dataset:{sourceId:'first'}};
     const wrapper={querySelector:()=>warning};
-    const button={isConnected:true,parentElement:h.scroll,getBoundingClientRect:()=>({top:420}),closest:()=>wrapper,setAttribute(){},focus(){this.focused=true;}};
+    const button={isConnected:true,parentElement:h.scroll,getBoundingClientRect:()=>({top:420}),getClientRects:()=>[{}],closest:s=>s.includes("data-stale")?null:wrapper,setAttribute(){},focus(){this.focused=true;}};
     const target={closest:s=>s==='button'?button:null};
     assert.equal(h.click(target).prevented,false,'the native selection/open callback must still run');
     assert.equal(a.field.focuses,0);assert.equal(h.state.sourceReviewReturn.source,'first');
@@ -520,7 +540,7 @@ test(`page correction keeps its native callback and returns to the same page tas
     // View-scoped container key: st-key-<scope>_source_page_correction_<id>.
     const wrapper={className:`st-key-${scope}_source_page_correction_first`,
         querySelector:s=>s==='.enfra-source-page-correction'?context:null};
-    const button={isConnected:true,parentElement:h.scroll,top:420,getBoundingClientRect(){return{top:this.top};},
+    const button={isConnected:true,parentElement:h.scroll,top:420,getClientRects:()=>[{}],getBoundingClientRect(){return{top:this.top};},
         closest:s=>classMatch(wrapper,s)?wrapper:null,setAttribute(){},focus(){this.focused=true;}};
     const originalQuery=h.app.querySelector;
     h.app.querySelector=s=>s==='#report-section-water'?h.review:originalQuery(s);
