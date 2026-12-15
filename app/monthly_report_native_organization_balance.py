@@ -90,6 +90,87 @@ def _geometry(plan, root):
     return width, height, left, right, top, bottom
 
 
+def _heading_budget(document, root, available_width):
+    """Conservatively budget a simple one-line heading; reject unknown layout."""
+    node = root.getprevious()
+    paragraph = Paragraph(node, document._body)
+    if any(item.tag in {qn('w:hyperlink'), qn('w:sdt'), qn('w:fldSimple'), qn('w:br')}
+           for item in node.iter()):
+        return None
+    styles, seen = [], set()
+    style = paragraph.style
+    while style is not None and style.style_id not in seen:
+        styles.append(style)
+        seen.add(style.style_id)
+        style = style.base_style
+    formats = [paragraph.paragraph_format, *(style.paragraph_format for style in styles)]
+    fonts = [style.font.size.twips for style in styles if style.font.size is not None]
+    for run in paragraph.runs:
+        if run.font.size is not None:
+            fonts.append(run.font.size.twips)
+        character_style, visited = run.style, set()
+        while character_style is not None and character_style.style_id not in visited:
+            visited.add(character_style.style_id)
+            if character_style.font.size is not None:
+                fonts.append(character_style.font.size.twips)
+            character_style = character_style.base_style
+    defaults = document.styles.element.find('./' + qn('w:docDefaults'))
+    if defaults is not None:
+        default_size = defaults.find('./' + qn('w:rPrDefault') + '/' + qn('w:rPr') + '/' + qn('w:sz'))
+        if default_size is not None:
+            try:
+                fonts.append(int(default_size.get(qn('w:val'))) * 10)
+            except (ValueError, TypeError):
+                return None
+    if not fonts or max(fonts) > 360 or min(fonts) <= 0:
+        return None
+    font = max(fonts)
+    # A short recognized title must fit on one line even with a conservative
+    # per-character width. Stretched, raised, or lowered text is not proved.
+    if len(paragraph.text) * font * 1.2 > available_width:
+        return None
+    character_properties = [properties for run in paragraph.runs
+                            for properties in run._r.findall(qn('w:rPr'))]
+    character_properties += [style.element.rPr for style in styles if style.element.rPr is not None]
+    if any(item.tag in {qn('w:w'), qn('w:position'), qn('w:spacing')}
+           for properties in character_properties for item in properties):
+        return None
+    paragraph_properties = [node.pPr] + [style.element.pPr for style in styles]
+    for properties in (value for value in paragraph_properties if value is not None):
+        spacing_node = properties.find(qn('w:spacing'))
+        if spacing_node is not None and any(spacing_node.get(qn('w:' + key)) in {'1', 'true', 'on'}
+                                            for key in ('beforeAutospacing', 'afterAutospacing')):
+            return None
+    default_spacing = (defaults.find('./' + qn('w:pPrDefault') + '/' + qn('w:pPr') + '/' + qn('w:spacing'))
+                       if defaults is not None else None)
+    if default_spacing is not None and any(default_spacing.get(qn('w:' + key)) in {'1', 'true', 'on'}
+                                           for key in ('beforeAutospacing', 'afterAutospacing')):
+        return None
+    def spacing(name, default_name):
+        value = next((getattr(form, name) for form in formats if getattr(form, name) is not None), None)
+        if value is not None:
+            return value.twips
+        return int(default_spacing.get(qn('w:' + default_name), '0')) if default_spacing is not None else 0
+    try:
+        before, after = spacing('space_before', 'before'), spacing('space_after', 'after')
+        if min(before, after) < 0:
+            return None
+        line = next((form.line_spacing for form in formats if form.line_spacing is not None), None)
+        if line is None and default_spacing is not None and default_spacing.get(qn('w:line')):
+            raw = int(default_spacing.get(qn('w:line')))
+            rule = default_spacing.get(qn('w:lineRule'), 'auto')
+            line = raw / 240 if rule == 'auto' else Twips(raw)
+        if line is None:
+            line_height = font * 2
+        elif hasattr(line, 'twips'):
+            line_height = max(font * 2, line.twips)
+        else:
+            line_height = font * 2 * max(1, float(line))
+        return round(before + line_height + after)
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        return None
+
+
 def _center_chart(document, plan, root):
     if root.tag != qn('w:p') or root.find('.//' + qn('w:sectPr')) is not None:
         return
@@ -113,12 +194,16 @@ def _center_chart(document, plan, root):
     except (ValueError, TypeError):
         return
     width, height, left, right, top, bottom = geometry
-    heading = 480 if titled else 0  # Reserve 24 pt for the proven short heading.
+    heading = _heading_budget(document, root, width - left - right) if titled else 0
+    if heading is None:
+        return
     available = height - top - bottom - heading
     if min(picture_width, picture_height) <= 0 or picture_width > width - left - right or picture_height > available:
         return
     before = max(0, min((height - picture_height) // 2 - top - heading,
                         available - picture_height))
+    if not before:
+        return
     paragraph = Paragraph(root, document._body)
     paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
     paragraph.paragraph_format.left_indent = Twips((right - left) // 2)

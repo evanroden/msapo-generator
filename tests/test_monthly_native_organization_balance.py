@@ -170,6 +170,26 @@ def test_diagram_with_unmeasured_trailing_spacer_is_not_repositioned():
     assert spacer.paragraph_format.space_before.inches == 4
 
 
+def test_diagram_after_tall_heading_is_not_pushed_to_another_page():
+    from types import SimpleNamespace
+    from docx.enum.text import WD_LINE_SPACING
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    heading = doc.add_heading('ORGANIZATIONAL CHART', 1)
+    heading.paragraph_format.line_spacing = Inches(3)
+    heading.paragraph_format.line_spacing_rule = WD_LINE_SPACING.EXACTLY
+    data = BytesIO()
+    Image.new('RGB', (400, 400), 'blue').save(data, format='PNG')
+    paragraph = doc.add_paragraph()
+    paragraph.add_run().add_picture(BytesIO(data.getvalue()), width=Inches(5))
+    plan = SimpleNamespace(owner={paragraph._p: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (paragraph._p,), ())
+    assert paragraph.paragraph_format.space_before is None
+    assert heading.paragraph_format.line_spacing.inches == 3
+
+
 @requires_libreoffice
 def test_preview_and_full_word_render_the_same_balanced_pages(tmp_path, monkeypatch):
     import pymupdf as fitz
