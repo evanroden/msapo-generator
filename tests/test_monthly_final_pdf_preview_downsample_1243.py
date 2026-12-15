@@ -85,3 +85,71 @@ def test_failed_or_mismatched_write_is_not_available_and_does_not_consume_budget
         assert store.stats()['pdf_bytes'] == 0
     finally:
         store.close()
+
+
+def test_slow_final_file_write_does_not_block_another_owner(monkeypatch):
+    from threading import Event, Thread
+    from app import monthly_report_final_preview_store as module
+    with fitz.open() as document:
+        document.new_page().insert_text((20, 40), 'Synthetic existing preview')
+        raw = document.tobytes()
+    store = FinalPreviewStore(disk_bytes=len(raw) * 3)
+    first = store.put('one', SimpleNamespace(pdf=raw))
+    started, release, page_done = Event(), Event(), Event()
+    original = module._write_exact_pdf
+    errors = []
+    def slow_write(path, data, cancelled):
+        started.set()
+        assert release.wait(5)
+        return original(path, data, cancelled)
+    def add():
+        try:
+            store.put('two', SimpleNamespace(pdf=raw))
+        except BaseException as exc:
+            errors.append(exc)
+    monkeypatch.setattr(module, '_write_exact_pdf', slow_write)
+    worker = Thread(target=add)
+    worker.start()
+    try:
+        assert started.wait(5)
+        reader = Thread(target=lambda: (store.pages('one', first, (0,), dpi=96), page_done.set()))
+        reader.start()
+        assert page_done.wait(2), 'another owner was blocked by the slow file write'
+        reader.join()
+    finally:
+        release.set()
+        worker.join(5)
+        store.close()
+    assert not worker.is_alive() and not errors
+
+
+def test_reset_cancels_an_inflight_private_file_without_republishing(monkeypatch):
+    from threading import Event, Thread
+    from app import monthly_report_final_preview_store as module
+    with fitz.open() as document:
+        document.new_page()
+        raw = document.tobytes()
+    store = FinalPreviewStore(disk_bytes=len(raw) * 2)
+    started, release = Event(), Event()
+    original = module._write_exact_pdf
+    errors = []
+    def slow_write(path, data, cancelled):
+        started.set()
+        assert release.wait(5)
+        return original(path, data, cancelled)
+    def add():
+        try:
+            store.put('qa:test:lease:owner', SimpleNamespace(pdf=raw))
+        except OSError as exc:
+            errors.append(exc)
+    monkeypatch.setattr(module, '_write_exact_pdf', slow_write)
+    worker = Thread(target=add)
+    worker.start()
+    try:
+        assert started.wait(5)
+        store.discard_owner_prefix('qa:test:')
+    finally:
+        release.set()
+        worker.join(5)
+    assert errors and store.stats()['pdf_entries'] == 0 and store.stats()['pdf_bytes'] == 0
+    store.close()
