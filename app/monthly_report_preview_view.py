@@ -30,18 +30,34 @@ CSS = """
 """
 HTML = '<div class="report-preview"><div class="report-preview-header"><span class="report-preview-status" role="status" aria-live="polite"></span><span class="report-preview-position" aria-label="Visible page"></span><button type="button" class="report-preview-retry" data-action="retry-request" hidden>Retry preview</button></div><div class="report-preview-scroll" tabindex="0" aria-label="Report preview — scroll to read all pages"></div></div>'
 JS = r"""
-function previewBatch(visible, figures, eager) {
+export default function(component) {
+// Keep compressed page images under a fixed per-pane budget. The DOM below
+// materializes only the visible page and its neighbors, not every decoded page.
+const PREVIEW_CACHE_CHARS = 24 * 1024 * 1024;
+function rememberPreviewPages(cache, pages, dpi, limit=PREVIEW_CACHE_CHARS) {
+    for (const page of pages) {
+        if (!Number.isInteger(page.index) || page.index < 0 || typeof page.image !== 'string') continue;
+        const old = cache.pages.get(page.index);
+        if (old && old.dpi === dpi && old.image === page.image) continue;
+        const size = cache.size - (old?.image.length || 0) + page.image.length;
+        if (size > limit) {cache.full = true; continue;}
+        cache.pages.set(page.index, {image:page.image, dpi});
+        cache.size = size;
+    }
+}
+function previewBatch(visible, figures, eager, cache=null, dpi=null) {
     let shown = visible.slice(0,2).map(page => page.index);
-    if (eager) {
-        const missing = figures.filter(figure => !figure.querySelector('img'))
-            .map(figure => Number(figure.dataset.index));
+    if (eager && !cache?.full) {
+        const missing = figures.filter(figure => {
+            const index = Number(figure.dataset.index);
+            return cache ? cache.pages.get(index)?.dpi !== dpi : !figure.querySelector('img');
+        }).map(figure => Number(figure.dataset.index));
         const needed = shown.filter(index => missing.includes(index));
         const next = [...needed, ...missing.filter(index => !needed.includes(index))].slice(0,2);
         if (next.length) shown = next;
     }
     return shown;
 }
-export default function(component) {
     const {parentElement, data, setStateValue} = component;
     const panel = parentElement.querySelector('.report-preview');
     // V2 may invoke the render function again on the same mounted element.
@@ -289,11 +305,16 @@ export default function(component) {
         state.restore = true;
     }
     const layout = JSON.stringify([data.generation, data.ticketKey, sizes, data.ready, data.stale]);
-    // Short paged Monthly previews can be delivered in bounded two-page
-    // batches and retained while the user reads. Long reports keep the
-    // viewport limit so one browser cannot accumulate unbounded rasters.
-    const eager = Boolean(data.ready && !data.stale && sizes.length <= 6 &&
+    // Deliver pages in bounded batches while the editor is in view. Keep
+    // compressed JPEGs only up to a per-pane limit; a large report then
+    // falls back to visible-page requests instead of growing without bound.
+    const eager = Boolean(data.ready && !data.stale &&
         workspace?.querySelector('.st-key-monthly_page_navigation_top'));
+    if (state.cacheLayout !== layout) {
+        state.cacheLayout = layout;
+        state.pageCache = {pages:new Map(), size:0, full:false};
+    }
+    const pageCache = state.pageCache;
     status.textContent = state.requestFailed ? 'Preview request interrupted — retry.' : (data.status || '');
     if (state.layout !== layout) {
         const position = scroll.scrollTop;
@@ -321,30 +342,42 @@ export default function(component) {
         state.restore = true;
     }
     const supplied = new Map((data.pages || []).map(page => [page.index, page]));
-    scroll.querySelectorAll('figure').forEach(figure => {
-        const index = Number(figure.dataset.index);
-        const page = figure.querySelector('.report-preview-page');
-        const wanted = supplied.get(index);
-        let image = page.querySelector('img');
-        if (!wanted) {
-            // A rapid compact -> book transition can receive the outgoing
-            // hidden-view response after this same page is visible again.
-            // Keep its already decoded image until the current view returns.
-            // There is no second image cache: at most the selected old page
-            // survives, and only when it fits beside fewer than two supplied
-            // images. A generation/layout change already replaces this DOM.
-            const retain = eager || (index === state.page && visibleNow() && supplied.size < 2);
-            if (image && !retain) image.remove();
-            return;
+    if (eager) rememberPreviewPages(pageCache, data.pages || [], ack?.dpi || 96);
+    function materializePages() {
+        const figures = Array.from(scroll.querySelectorAll('figure'));
+        const bounds = scroll.getBoundingClientRect();
+        const inView = figures.filter(figure => {
+            const rect = figure.getBoundingClientRect();
+            return rect.bottom > bounds.top && rect.top < bounds.bottom;
+        }).map(figure => Number(figure.dataset.index));
+        const nearby = new Set();
+        for (const index of inView.length ? inView : [state.page]) {
+            for (const value of [index - 1, index, index + 1]) if (value >= 0 && value < sizes.length) nearby.add(value);
         }
-        if (!image) {
-            image = document.createElement('img');
-            image.alt = data.title + ' — page ' + (index + 1);
-            page.append(image);
-        }
-        const src = 'data:image/jpeg;base64,' + wanted.image;
-        if (image.getAttribute('src') !== src) image.setAttribute('src', src);
-    });
+        figures.forEach(figure => {
+            const index = Number(figure.dataset.index);
+            const page = figure.querySelector('.report-preview-page');
+            const wanted = supplied.get(index) || (eager ? pageCache.pages.get(index) : null);
+            const placeholder = page.querySelector('.report-preview-placeholder');
+            if (eager && pageCache.full && !wanted && placeholder)
+                placeholder.textContent = 'Page ' + (index + 1) + ' · available when opened';
+            let image = page.querySelector('img');
+            const keep = eager ? nearby.has(index) : Boolean(wanted ||
+                (index === state.page && visibleNow() && supplied.size < 2));
+            if (!keep || !wanted) {
+                if (image && !keep) image.remove();
+                return;
+            }
+            if (!image) {
+                image = document.createElement('img');
+                image.alt = data.title + ' — page ' + (index + 1);
+                page.append(image);
+            }
+            const src = 'data:image/jpeg;base64,' + wanted.image;
+            if (image.getAttribute('src') !== src) image.setAttribute('src', src);
+        });
+    }
+    materializePages();
     function sizePages() {
         if (!active) return;
         if (!scroll.clientWidth || !scroll.clientHeight) {
@@ -427,14 +460,15 @@ export default function(component) {
             const rect = figure.getBoundingClientRect();
             return {index:Number(figure.dataset.index), height:Math.max(0,Math.min(rect.bottom,bounds.bottom)-Math.max(rect.top,bounds.top))};
         }).filter(page => page.height > 0);
-        const shown = previewBatch(visible, figures, eager && visibleNow());
+        const pixels = Math.max(1, scroll.clientWidth) * Math.min(window.devicePixelRatio || 1, 2);
+        const dpi = pixels > 1100 ? 150 : pixels > 850 ? 120 : 96;
+        materializePages();
+        const shown = previewBatch(visible, figures, eager && visibleNow(), eager ? pageCache : null, dpi);
         // A clamped final page can leave a sliver of the preceding caption visible
         // when scrolling clamps at the end. Keep the dominant page selected.
         if (pagesKnown && !state.restore && scroll.clientWidth && scroll.clientHeight && visible.length)
             state.page = visible.reduce((best,page) => page.height > best.height ? page : best).index;
         remember();
-        const pixels = Math.max(1, scroll.clientWidth) * Math.min(window.devicePixelRatio || 1, 2);
-        const dpi = pixels > 1100 ? 150 : pixels > 850 ? 120 : 96;
         const value = {visible:visibleNow(), pages:pagesKnown && shown.length ? shown : [state.page], dpi, generation:data.generation, ticketKey:data.ticketKey || null};
         const serialized = JSON.stringify(value);
         if (state.requestSignature !== serialized || serialized === applied) {
@@ -507,7 +541,8 @@ export default function(component) {
         });
     });
     resize.observe(scroll);
-    scroll.addEventListener('scroll', changed, {passive:true});
+    function scrolled() {materializePages(); changed();}
+    scroll.addEventListener('scroll', scrolled, {passive:true});
     function layoutChanged() {sizePages();changed();}
     workspace?.addEventListener('epc-workspace-layout', layoutChanged);
     document.addEventListener('visibilitychange', changed);
@@ -541,7 +576,7 @@ export default function(component) {
         resize.disconnect();
         if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
         resizeFrame = null;
-        scroll.removeEventListener('scroll', changed);
+        scroll.removeEventListener('scroll', scrolled);
         if (timer !== null) clearTimeout(timer);
         timer = null;
         if (pollTimer !== null) clearTimeout(pollTimer);

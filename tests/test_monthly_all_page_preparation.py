@@ -9,7 +9,7 @@ from test_monthly_report_preview_store import sample
 def test_preview_batches_prefetch_short_panes_without_refetching_loaded_pages():
     import subprocess
     from app.monthly_report_preview_view import JS
-    helper = JS.split('export default function(component)', 1)[0]
+    helper = JS.split('export default function(component) {', 1)[1].split('    const {parentElement', 1)[0]
     check = r'''
 const assert = require('node:assert/strict');
 const figures = [0, 1, 2].map(index => ({dataset:{index:String(index)},
@@ -22,6 +22,27 @@ figures[2].loaded = true;
 assert.deepEqual(previewBatch(visible, figures, true), [1]);
 assert.deepEqual(previewBatch(visible, figures, false), [1]);
 '''
+    subprocess.run(['node', '-e', helper + check], check=True)
+
+
+def test_long_preview_cache_is_bounded_and_invalidates_changed_resolution():
+    import subprocess
+    from app.monthly_report_preview_view import JS
+    helper = JS.split('export default function(component) {', 1)[1].split('    const {parentElement', 1)[0]
+    check = r"""
+const assert = require('node:assert/strict');
+const figures = Array.from({length:10}, (_,index) => ({dataset:{index:String(index)}}));
+const cache = {pages:new Map(), size:0, full:false};
+rememberPreviewPages(cache, [{index:0,image:'aaaa'}, {index:1,image:'bbbb'}], 96, 12);
+assert.equal(cache.size, 8);
+assert.deepEqual(previewBatch([{index:1}], figures, true, cache, 96), [2,3]);
+assert.deepEqual(previewBatch([{index:8}], figures, true, cache, 96), [8,2]);
+assert.deepEqual(previewBatch([{index:1}], figures, true, cache, 120), [1,0]);
+rememberPreviewPages(cache, [{index:2,image:'ccccc'}], 96, 12);
+assert.equal(cache.size, 8); assert.equal(cache.full, true);
+assert.deepEqual(previewBatch([{index:8}], figures, true, cache, 96), [8]);
+assert.equal(cache.pages.has(2), false);
+"""
     subprocess.run(['node', '-e', helper + check], check=True)
 
 
