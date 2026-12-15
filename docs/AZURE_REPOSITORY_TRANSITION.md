@@ -58,11 +58,15 @@ the served build after deployment. Do not enable two-way mirroring.
    pipeline specifically. The prior automatic attempt failed on role-assignment
    permissions; check for an orphaned registration before creating another.
 2. Give the deployment identity access to update the app and backup job, check
-   their state, and push/pull images in the current registry. On registries
-   using registry-level RBAC, Contributor alone is not an image-push grant;
-   `AcrPush` is one applicable data-plane role. Retain the app identity's
-   existing pull access. Do not broaden Key Vault or customer-data access
-   merely to deploy an unchanged image configuration.
+   their state, and push/pull images in the current registry. For a registry
+   using RBAC Registry Permissions, an effective Contributor grant at a scope
+   covering the registry includes image push and pull; `AcrPush` is a narrower
+   option when that access is otherwise absent. Registries using repository
+   ABAC have different data-plane role requirements. Check the registry mode,
+   effective role assignments and deny assignments before adding a role; see
+   [Azure Container Registry built-in roles](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-rbac-built-in-roles-directory-reference).
+   Retain the app identity's existing pull access. Do not broaden Key Vault or
+   customer-data access merely to deploy an unchanged image configuration.
 3. Authorize the GitHub app and the sync identity for only the required
    repository. Keep production credentials away from untrusted pull requests.
 4. Port the required checks to Azure Pipelines and publish results back to
