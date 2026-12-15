@@ -17,6 +17,13 @@ def scope(draft):
             tuple(sorted(site.key for site in draft.profile.facilities)), draft.period.key)
 
 
+def render_candidate(draft):
+    """Freeze the same report projection used by the ordinary generator."""
+    from app.monthly_report_text_cleanup import clean_draft
+    from app.monthly_report_asset_site_scope import scope_asset_tables_to_report
+    return scope_asset_tables_to_report(clean_draft(draft)[0])
+
+
 def export_reviewed_snapshot(current, saved, *, acknowledged_fingerprint='', owner):
     """Use exact saved content and verified library assets; never save or adopt it."""
     if not current.prepared_by.strip() or type(saved.revision) is not int or saved.revision < 1:
@@ -24,9 +31,13 @@ def export_reviewed_snapshot(current, saved, *, acknowledged_fingerprint='', own
     if not owner or scope(current) != scope(saved.draft):
         raise ValueError('That saved version belongs to different report sites or month.')
     d = saved.draft
+    blockers = [item.message for item in preflight(d) if item.blocking]
+    if blockers:
+        raise ValueError(' '.join(blockers))
+    candidate = render_candidate(d)
     contract, key, _, _ = scope(d)
     return generate_report(
-        d, acknowledged_fingerprint=acknowledged_fingerprint, reuse_owner=owner,
+        candidate, acknowledged_fingerprint=acknowledged_fingerprint, reuse_owner=owner,
         asset_loader=lambda ref: library.read_asset(contract, key, ref),
     )
 
@@ -65,13 +76,23 @@ def render_private_export(st, current, saved, active):
     # Late callbacks must not retake the scope after another version is selected.
     if active is None or st.session_state.get('_monthly_private_export_active') != active:
         return
+    identity = (scope(saved.draft), saved.revision, saved.draft.fingerprint)
+    if active[2] != identity or scope(current) != scope(saved.draft) or not current.prepared_by.strip():
+        return
     from app.monthly_report_output_ui import (MAX_INLINE_FINAL_PDF_BYTES,
         render_current_session_pdf_preview, replace_current_session_pdf_package)
-    d = saved.draft
+    try:
+        d = render_candidate(saved.draft)
+    except (ValueError, OSError) as exc:
+        st.error(str(exc))
+        return
     output_prefix, owner = active[:2]
     with st.expander('Export this saved version without saving'):
         st.caption('Creates new Word and PDF files from this saved version. Does not restore it, change the open draft, or save a new shared version.')
-        checks = preflight(d)
+        checks = list(preflight(saved.draft))
+        for check in preflight(d):
+            if check not in checks:
+                checks.append(check)
         for check in checks:
             (st.error if check.blocking else st.warning)(check.message)
         warnings_ok = (not any(not check.blocking for check in checks) or
@@ -83,6 +104,8 @@ def render_private_export(st, current, saved, active):
             try:
                 package = export_reviewed_snapshot(current, saved,
                     acknowledged_fingerprint=d.fingerprint, owner=owner)
+                if st.session_state.get('_monthly_private_export_active') != active:
+                    return  # A later selection retired this run while it was rendering.
                 if package.fingerprint != d.fingerprint:
                     raise ValueError('The saved version needs to be reviewed again before it can be exported.')
                 replace_current_session_pdf_package(output_prefix, owner, package)

@@ -178,6 +178,82 @@ def test_private_attached_source_page_keeps_normal_review_gate(tmp_path, monkeyp
     assert not any('objects' in p.parts or 'library' in p.parts for p in files(tmp_path))
 
 
+def test_private_source_site_confirmation_is_bound_to_original_and_scope(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from io import BytesIO
+    import pymupdf
+    from app.monthly_report_designs import BUILTIN_PREFIX
+    from app.monthly_report_model import ReportDraft, ReportPeriod, ResolvedBlock, default_sections
+    from app.monthly_report_private_build import inspect_sources, review_prepared
+    from app.monthly_report_source_scope import reviewed_scope
+    from app.monthly_report_staged_private_ui import _active_draft
+
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    profile = replace(synthetic_profiles()[1], template=BUILTIN_PREFIX + 'standard')
+    period = ReportPeriod(2026, 9)
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((50, 90), 'Synthetic service report. Pump inspected this month.')
+        raw = pdf.tobytes()
+    def upload():
+        item = BytesIO(raw)
+        item.name = 'synthetic-service.pdf'
+        return item
+    extracted, _, _ = inspect_sources(profile, (upload(),))
+    original = replace(extracted[0].source, facility='', service_date='2026-09-15')
+    evidence = (replace(extracted[0], source=original),)
+    activity = next(section for section in default_sections() if section.key == 'activity')
+    base = ReportDraft(profile, period, 'Synthetic editor', (activity,),
+                       (ResolvedBlock('activity_summary', 'This month', text='Reviewed synthetic activity.'),))
+    draft, routes = _active_draft(base, evidence,
+        {original.id: ('improvements', (1,), ('north', 'south'))}, '')
+    record = reviewed_scope(draft.sources[0], profile)
+    assert record and set(record['facilities']) == {'north', 'south'}
+    assert reviewed_scope(replace(draft.sources[0], page_texts=('Changed evidence',)), profile) is None
+    _, checks = review_prepared(draft, (upload(),), page_destinations=routes)
+    assert not any(item.code == 'source_facility' and item.blocking for item in checks)
+    foreign = replace(original, facility='Unrelated Hospital')
+    with pytest.raises(ValueError, match='outside the selected report'):
+        _active_draft(base, (replace(extracted[0], source=foreign),),
+                      {foreign.id: ('improvements', (1,), ('north',))}, '')
+    assert not any('objects' in path.parts or 'library' in path.parts for path in files(tmp_path))
+
+
+def test_private_pdf_controls_keep_explicit_site_choice_with_reviewed_pages(monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from app import reference_preview
+    from app.monthly_report_model import ReportPeriod, ReportSource, default_sections, synthetic_draft
+    from app.monthly_report_source_scope import reviewed_scope
+    from app.monthly_report_sources import SourceContent
+    from app.monthly_report_staged_private_ui import _active_draft, _review_pdf
+
+    raw = b'synthetic PDF selection bytes'
+    digest = sha256(raw).hexdigest()
+    profile = synthetic_profiles()[1]
+    source = ReportSource(digest, 'synthetic.pdf', digest, '.pdf', facility='',
+                          page_texts=('SERVICE REPORT\nSynthetic pump inspected.',))
+    evidence = (SourceContent(source),)
+    base = replace(synthetic_draft(profile, ReportPeriod(2026, 9)), sections=default_sections())
+    state = {'prefix': 'synthetic', 'selections': {}}
+    clicked = []
+    class Column:
+        def __init__(self, first): self.first = first
+        def button(self, label, *, disabled, **kwargs):
+            clicked.append((label, disabled))
+            return self.first and not disabled
+    st = SimpleNamespace(selectbox=lambda label, choices, **kwargs: choices[0],
+        multiselect=lambda label, options, **kwargs: ('north', 'south'),
+        text_input=lambda *args, **kwargs: '1', columns=lambda n: (Column(True), Column(False)),
+        caption=lambda *args: None, warning=lambda *args: None)
+    monkeypatch.setattr(reference_preview, 'render_reference', lambda **kwargs: None)
+    upload = SimpleNamespace(name='synthetic.pdf', getvalue=lambda: raw)
+    _review_pdf(st, state, base, evidence, (upload,))
+    assert clicked[0] == ('Use these reviewed pages', False)
+    draft, routes = _active_draft(base, evidence, state['selections'], '')
+    assert routes == ((source.id, 'improvements', 1),)
+    assert set(reviewed_scope(draft.sources[0], profile)['facilities']) == {'north', 'south'}
+
+
 def test_private_starting_ui_makes_real_downloads_and_discards_stale_scope(tmp_path, monkeypatch):
     from streamlit.testing.v1 import AppTest
 
