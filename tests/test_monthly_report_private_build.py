@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from contextvars import copy_context
 from hashlib import sha256
 
@@ -388,3 +389,34 @@ def test_private_intake_verifies_current_bytes_without_reextracting(tmp_path, mo
     assert _selected_pages('1, 3-5, 4', (1, 3, 4, 5)) == (1, 3, 4, 5)
     with pytest.raises(ValueError, match='Choose only readable'):
         _selected_pages('1-5', (1, 3, 4, 5))
+
+
+def test_builtin_plans_split_design_from_content_gates(tmp_path):
+    from app.monthly_report_private_build import builtin_plans
+
+    photo_item = SimpleNamespace(kind='image', part='word/document.xml', word_section=1, position=1, suggested_slot='cover_photo', text='', note='', image_part='m.jpg', image_width=800, image_height=600, id='photo-item', section='cover', image_role='', image_digest='', drawing_labels=())
+    sections = (SimpleNamespace(key='cover', items=(photo_item,)), SimpleNamespace(key='capital', items=()))
+    base = {'source_sha256': 'a' * 64, 'questions': None, 'selected': (), 'destinations': {},
+            'new_assets': (), 'approved': True, 'automatic': True}
+    cover = {**base, 'key': 'cover',
+             'questions': ('Other cover artwork has no confirmed photograph or logo role.',),
+             'selected': ('photo-item',), 'destinations': {'photo-item': 'cover_photo'},
+             'approved': False}
+    capital = {**base, 'key': 'capital', 'approved': False,
+               'questions': ('Check the reporting month for this work; the cover shows an earlier month.',)}
+    inspection = SimpleNamespace(sha256='a' * 64, items=())
+    plans = {'cover': cover, 'capital': capital}
+    # Native/period gates still block unrelated sections.
+    assert builtin_plans(sections, plans, inspection, 'same') is None
+    plans['capital'] = {**capital, 'approved': True, 'questions': ()}
+    adapted = builtin_plans(sections, plans, inspection, 'same')
+    assert adapted is not None
+    private_cover = next(p for p in adapted if p['key'] == 'cover')
+    assert private_cover['selected'] == ('photo-item',)
+    assert private_cover['approved'] and not private_cover['questions']
+    # A photo that was never chosen still blocks the private path.
+    plans['cover'] = {**cover, 'selected': (), 'destinations': {}}
+    plans['cover'] = {**cover, 'selected': (), 'destinations': {}, 'cover_photo_omitted': True, 'cover_photo_source_ids': ('photo-item',)}
+    assert builtin_plans(sections, plans, inspection, 'same') is not None
+    plans['cover'] = {**cover, 'selected': (), 'destinations': {}}
+    assert builtin_plans(sections, plans, inspection, 'same') is None

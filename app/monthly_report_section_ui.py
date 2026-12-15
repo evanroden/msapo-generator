@@ -2005,30 +2005,30 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             st.info(message)
     if not todo:
         st.success("Your sites and sections are ready. Continue to add this month’s files and finish the report.")
-    # Only this session's uploaded source can start the no-shared-save path.
-    # Saved originals, failed site review, and unresolved native-art decisions
-    # cannot be turned into another way around the normal starting gates.
-    if (not todo and staged[0] is not None and actor.strip()
-            and analysis.site_relation in ("same", "subset") and native_art_review is None):
-        from app.monthly_report_staged_private_ui import active_on_this_render, render as render_private_copy
+    # The private built-in layout does not inherit native furniture. Review
+    # the same evidence, but do not require unrelated native-art decisions.
+    if not missing and staged[0] is not None and actor.strip():
+        from app.monthly_report_private_build import builtin_plans
+        private_plans = builtin_plans(sections, plans, inspection, analysis.site_relation, source_view=source_view)
         from app.monthly_report_testing import scope as testing_scope
-        if testing_scope() is None:
+        if private_plans is not None and testing_scope() is None:
+            from app.monthly_report_staged_private_ui import active_on_this_render, render as render_private_copy
             def private_seed():
+                from app.monthly_report_branding import apply_defaults
                 from app.monthly_report_designs import BUILTIN_PREFIX
                 from app.monthly_report_private_build import starting_draft
                 from app.monthly_report_render_jobs import work_slot
                 source_period = ReportPeriod(*analysis.source_period) if analysis.source_period else None
-                cover_plan = plans.get("cover", {})
+                cover = next((plan for plan in private_plans if plan.get("key") == "cover"), {})
                 with work_slot(preview=True):
-                    return starting_draft(path, inspection,
+                    draft, assets = starting_draft(path, inspection,
                         replace(candidate, template=BUILTIN_PREFIX + "standard", imported_from=""),
-                        period, actor, (plans[section.key] for section in sections),
-                        source_period=source_period, source_view=source_view,
-                        cover_choice_explicit=bool(cover_plan.get("cover_choice_explicit")
-                                                   or cover_plan.get("cover_photo_omitted")))
+                        period, actor, private_plans, source_period=source_period, source_view=source_view,
+                        cover_choice_explicit=bool(cover.get("cover_choice_explicit") or cover.get("cover_photo_omitted")))
+                reviewed_assets = dict(assets)
+                return apply_defaults(draft, reviewed_assets), tuple(reviewed_assets.items())
             render_private_copy(st, _signature((p, review_scope, incarnation,
-                                tuple((section.key, plan_signature(plans[section.key]),
-                                       plans[section.key].get("approved")) for section in sections))), private_seed)
+                                tuple(plan_signature(plan) for plan in private_plans))), private_seed)
             if active_on_this_render(st):
                 return True  # Do not offer a shared save alongside the active private copy.
     st.caption("Saving remembers this design and its site information for next month. Saved content is shared in this public internal-testing app. Your entered name records the change; it is not a login.")
