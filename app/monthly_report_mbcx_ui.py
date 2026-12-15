@@ -36,10 +36,6 @@ def render_mbcx(status, pages, prefix, field, edit_pages):
         # The shared source editor owns the linked paragraphs and their review.
         # Editing a second text copy here would leave those paragraphs unchanged
         # and bring their old wording back when the shared editor next runs.
-        if status.source == "Omit":
-            st.caption("Include this update to edit and check its wording with its supporting evidence.")
-        else:
-            st.caption("Edit and check this update in the wording and sources box above, where its supporting evidence is shown.")
         # The source-linked editor above is authoritative when included.
         # Excluded legacy wording remains visible before the user chooses to
         # include it, without creating another competing text editor.
@@ -53,12 +49,10 @@ def render_mbcx(status, pages, prefix, field, edit_pages):
         if pages.source == "Omit":
             st.info("Retained page notes are left out of this report.")
             if pages.ai_paragraphs:
-                st.caption("These source-linked notes remain below for reference. Use the separate update above to change the report.")
+                st.caption("Reference only. Edit the separate update to change the report.")
                 st.text(pages.text)
             else:
-                st.caption("Edit Retained page notes (left out) below. Editing keeps them left out; use the separate update above to change the report.")
+                st.caption("Editing these notes does not include them.")
         elif pages.ai_paragraphs:
-            st.caption("Edit the included page notes in their wording and sources editor above.")
-        else:
-            st.caption("Edit Page notes included in this report below. The separate update above keeps its own inclusion choice.")
+            st.caption("Edit these notes under Wording and sources.")
     return status, edit_pages(pages)
