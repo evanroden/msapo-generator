@@ -60,12 +60,21 @@ def _active_draft(base, evidence, selections, notes):
         if not choice:
             sources.append(replace(source, classification='Reference only'))
             continue
-        slot, pages = choice
+        slot, pages, *reviewed_sites = choice
         # Exact preview review authorizes only this source's named current
         # pages. Site/period, unreadable pages and pricing keep normal gates.
         classifications = {'improvements': 'Vendor service', 'water_reports': 'Water treatment',
                            'mbcx_report': 'MBCx', 'utility_analysis': 'Utility results'}
         reviewed = replace(source, classification=classifications[slot], selected_pages=pages)
+        if reviewed_sites and reviewed_sites[0]:
+            from app.monthly_report_source_details import KEEP_FACILITY, facility_choice
+            from app.monthly_report_source_scope import correct_scope
+            existing = facility_choice(source, base.profile)
+            if existing == KEEP_FACILITY:
+                raise ValueError('This source names a site outside the selected report. Review its original scope first.')
+            if existing and existing not in reviewed_sites[0]:
+                raise ValueError('The confirmed sites do not include the source’s named site.')
+            reviewed = correct_scope(reviewed, base.profile, reviewed_sites[0])
         sources.append(replace(reviewed, client_page_reviews=tuple(
             (page, page_fingerprint(reviewed, page)) for page in pages)))
         routes.extend((source.id, slot, page) for page in pages)
@@ -139,6 +148,7 @@ def _review_pdf(st, state, draft, contents, uploads):
     from app.monthly_report_sources import PAGE_DESTINATIONS
     from app.reference_preview import render_reference
     from app.monthly_report_content_policy import page_status
+    from app.monthly_report_source_details import KEEP_FACILITY, facility_choice
 
     prefix = state['prefix']
     pdfs = {c.source.id: c.source for c in contents if c.source.suffix == '.pdf'
@@ -168,6 +178,14 @@ def _review_pdf(st, state, draft, contents, uploads):
         return
     route = st.selectbox('Add checked pages to', choices, format_func=routes.__getitem__,
                          key=prefix + '_route_' + selected)
+    existing_site = facility_choice(source, draft.profile)
+    selected_sites = ()
+    if existing_site == KEEP_FACILITY:
+        st.warning('This file names a site outside the selected report. Review its original scope first.')
+    elif not existing_site:
+        facilities = {facility.key: facility.title for facility in draft.profile.facilities}
+        selected_sites = tuple(st.multiselect('Sites this PDF covers', tuple(facilities),
+            format_func=facilities.__getitem__, key=prefix + '_sites_' + selected))
     available = tuple(i for i, text in enumerate(source.page_texts, 1)
                       if page_status(text, unreadable=i in source.needs_vision)[0] == 'technical')
     page_text = st.text_input('Checked pages', placeholder='1, 3-5', max_chars=1000, key=prefix + '_pages_' + selected)
@@ -177,8 +195,9 @@ def _review_pdf(st, state, draft, contents, uploads):
         st.caption(str(exc))
         pages = ()
     left, right = st.columns(2)
-    if left.button('Use these reviewed pages', key=prefix + '_use_' + selected, disabled=not pages):
-        state['selections'][selected] = (route, pages)
+    if left.button('Use these reviewed pages', key=prefix + '_use_' + selected,
+                   disabled=not pages or existing_site == KEEP_FACILITY or not (existing_site or selected_sites)):
+        state['selections'][selected] = (route, pages, selected_sites)
         state.pop('checked', None)
     if right.button('Keep this file as reference only', key=prefix + '_omit_' + selected,
                     disabled=selected not in state['selections']):
@@ -256,6 +275,8 @@ def render(st, scope, seed):
             except (ValueError, OSError) as exc:
                 st.error(str(exc))
             else:
+                if st.session_state.get(_KEY) is not state or state['identity'] != scope:
+                    return
                 state['checked'] = (key, fingerprint, checks)
         if state.get('checked', (None,))[0] == key:
             _, fingerprint, checks = state['checked']
@@ -272,6 +293,8 @@ def render(st, scope, seed):
                 except (ValueError, OSError) as exc:
                     st.error(str(exc))
                 else:
+                    if st.session_state.get(_KEY) is not state or state['identity'] != scope:
+                        return
                     replace_current_session_pdf_package(prefix, owner, package)
                     state['output_key'] = key
         if package is not None and state.get('output_key') == key:

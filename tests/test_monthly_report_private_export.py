@@ -7,7 +7,7 @@ import pytest
 
 from app import monthly_report_library as library
 from app.monthly_report_model import ReportPeriod, synthetic_draft, synthetic_profiles
-from app.monthly_report_private_export import export_reviewed_snapshot, prepare_private_export, render_private_export
+from app.monthly_report_private_export import export_reviewed_snapshot, prepare_private_export, render_candidate, render_private_export
 
 
 @pytest.fixture
@@ -58,6 +58,21 @@ def test_export_refuses_foreign_scope_and_unready_history(case):
             export_reviewed_snapshot(other, saved, owner='isolated-visitor')
 
 
+def test_saved_export_uses_reviewed_render_projection_without_changing_saved_version(case):
+    root, draft, saved = case
+    changed = replace(draft, blocks=(replace(draft.blocks[0], text=draft.blocks[0].text + '\nInsert image\n'),
+                                    *draft.blocks[1:]))
+    saved = library.save_snapshot(changed, expected_revision=saved.revision, entered_editor='Synthetic Operator')
+    candidate = render_candidate(saved.draft)
+    assert candidate.fingerprint != saved.draft.fingerprint
+    before = file_snapshot(root)
+    package = export_reviewed_snapshot(draft, saved, owner='isolated-visitor',
+                                       acknowledged_fingerprint=candidate.fingerprint)
+    assert package.fingerprint == candidate.fingerprint and package.pdf
+    assert library.load_snapshot(draft.profile.contract, draft.profile.key, draft.period) == saved
+    assert {path: file_snapshot(root)[path] for path in before} == before
+
+
 def test_late_fragment_cannot_reactivate_previous_selection(case):
     _, draft, saved = case
     from types import SimpleNamespace
@@ -67,6 +82,33 @@ def test_late_fragment_cannot_reactivate_previous_selection(case):
     assert history1 != history2
     render_private_export(st, draft, saved, history1)
     assert st.session_state['_monthly_private_export_active'] == history2
+
+
+def test_private_export_cannot_publish_after_selection_changes_mid_generation(case, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from app import monthly_report_output_ui as output
+    from app import monthly_report_private_export as private
+
+    _, draft, saved = case
+    active = ('old-prefix', 'old-owner', (private.scope(draft), saved.revision, draft.fingerprint))
+    newer = ('new-prefix', 'new-owner', ('different-selection',))
+    st = SimpleNamespace(session_state={'_monthly_private_export_active': active},
+                         expander=lambda *args, **kwargs: nullcontext(),
+                         caption=lambda *args: None, button=lambda *args, **kwargs: True,
+                         error=lambda *args: pytest.fail('Unexpected private export error'))
+    monkeypatch.setattr(private, 'preflight', lambda _: ())
+    monkeypatch.setattr(private, 'render_candidate', lambda value: value)
+    monkeypatch.setattr(private, '_retire', lambda ui, _: ui.session_state.pop('_monthly_private_export_active', None))
+    def changed_selection(*args, **kwargs):
+        st.session_state['_monthly_private_export_active'] = newer
+        return SimpleNamespace(fingerprint=draft.fingerprint)
+    monkeypatch.setattr(private, 'export_reviewed_snapshot', changed_selection)
+    published = []
+    monkeypatch.setattr(output, 'replace_current_session_pdf_package', lambda *args: published.append(args))
+    private.render_private_export(st, draft, saved, active)
+    assert st.session_state['_monthly_private_export_active'] == newer
+    assert not published
 
 
 def test_real_history_controls_generate_without_saving(case):
@@ -92,3 +134,29 @@ def test_real_history_controls_generate_without_saving(case):
     assert not at.error
     assert library.load_snapshot(draft.profile.contract, draft.profile.key, draft.period) == saved
     assert len(at.get('download_button')) == 2
+
+
+def test_history_controls_export_render_projection_of_saved_version(case):
+    from streamlit.testing.v1 import AppTest
+    _, draft, saved = case
+    changed = replace(draft, blocks=(replace(draft.blocks[0], text=draft.blocks[0].text + '\nInsert image\n'),
+                                    *draft.blocks[1:]))
+    saved = library.save_snapshot(changed, expected_revision=saved.revision, entered_editor='Synthetic Operator')
+    def app():
+        import streamlit as st
+        from app import monthly_report_library as library
+        from app.monthly_report_history_ui import render_snapshot_history
+        from app.monthly_report_model import ReportPeriod, synthetic_profiles
+        profile = synthetic_profiles()[0]
+        period = ReportPeriod(2026, 9)
+        version = library.load_snapshot(profile.contract, profile.key, period)
+        render_snapshot_history(version.draft, 'private-history-projection', {}, version)
+    at = AppTest.from_function(app, default_timeout=25).run()
+    next(w for w in at.selectbox if w.label == 'Inspect a saved version').set_value(saved.revision).run()
+    for warning in at.checkbox:
+        if warning.label.startswith('I checked these warnings'):
+            warning.check().run()
+    next(w for w in at.button if w.label == 'Create private Word and PDF').click().run()
+    assert not at.exception and not at.error
+    assert len(at.get('download_button')) == 2
+    assert library.load_snapshot(draft.profile.contract, draft.profile.key, draft.period) == saved
