@@ -56,6 +56,17 @@ def test_exact_current_package_renders_existing_pdf_bytes_only(rendered):
     assert shown["focus_on_open"] is True
 
 
+def test_saved_version_caller_can_label_the_same_exact_view(rendered):
+    current = package()
+    rendered.state["monthly_package"] = current
+    output_ui.render_current_session_pdf_preview(
+        current, SimpleNamespace(fingerprint="draft-1"), "monthly", session_scope="session-A",
+        heading="Final PDF · selected saved version")
+    assert rendered.headings == ["**Final PDF · selected saved version**"]
+    assert rendered.previews[0]["raw"] is current.pdf
+    assert output_ui.MAX_INLINE_FINAL_PDF_BYTES > 25 * 1024 * 1024
+
+
 @pytest.mark.parametrize("change", ("retired", "different_package", "different_draft", "no_pdf"))
 def test_no_preview_for_retired_or_wrong_package(rendered, change):
     current = package()

@@ -94,6 +94,11 @@ def matches_retry(request, package, scope, revision):
 # The finished bytes exist only in the current browser session. Shared report
 # history persists a draft, not an immutable PDF, so this viewer must never
 # imply that a saved revision can be reopened or silently regenerated.
+# Existing saved-version export callers use this as their preview admission
+# bound. It now follows the exact-file store, not the former 25 MiB proxy cap.
+from app.monthly_report_final_preview_store import MAX_FINAL_PDF_BYTES as MAX_INLINE_FINAL_PDF_BYTES
+
+
 def _final_pdf_scope(prefix: str, session_scope: str) -> str:
     """Bind disposable page tickets to the active browser/report incarnation."""
     if not isinstance(prefix, str) or not prefix or not isinstance(session_scope, str) or not session_scope:
@@ -135,7 +140,8 @@ def replace_current_session_pdf_package(prefix: str, session_scope: str, package
     st.session_state[prefix + "_package"] = package
 
 
-def render_current_session_pdf_preview(package, draft, prefix: str, *, session_scope: str) -> None:
+def render_current_session_pdf_preview(package, draft, prefix: str, *, session_scope: str,
+                                       heading="Final PDF · current draft", description=None) -> None:
     """Inspect the exact current package, never a saved draft or another session.
 
     The common bounded source viewer rasterizes only visible pages behind a
@@ -149,9 +155,9 @@ def render_current_session_pdf_preview(package, draft, prefix: str, *, session_s
         return
     identity = final_pdf_artifact_identity(package)
     with st.container(key=prefix + "_finished_pdf_view"):
-        st.markdown("**Final PDF · current draft**")
-        st.caption("This session's generated PDF only; shared history stores the draft, not PDF bytes. "
-                   "The preview uses the same PDF as your download; PDF inspection does not certify native Word layout.")
+        st.markdown(f"**{heading}**")
+        st.caption(description or ("This session's generated PDF only; shared history stores the draft, not PDF bytes. "
+                   "The preview uses the same PDF as your download; PDF inspection does not certify native Word layout."))
         view = package.pdf if identity is not None and package.pdf.startswith(b"%PDF-") else None
         if view is None:
             st.info("In-app PDF preview unavailable. Download PDF remains available.")
