@@ -160,6 +160,30 @@ def test_explicit_exclusions_require_current_source_period_and_element():
     assert source_coverage(result, result.sources[0], content).items[0].reason.startswith("Irrelevant")
 
 
+def test_exclusion_is_scoped_to_report_sites_and_legacy_needs_confirmation():
+    import json
+    from app.monthly_report_model import Facility
+    draft, content = fixture(pages=("A synthetic reference passage.",))
+    item = source_coverage(draft, content.source, content).items[0]
+    saved = exclude_from_coverage(draft, item, "Outside the current report scope.")
+    different_report = replace(saved, profile=replace(saved.profile, key="other-report"))
+    different_site = replace(saved, profile=replace(saved.profile,
+        facilities=(Facility("other", "Other synthetic site"),)))
+    assert source_coverage(different_report, content.source, content).items[0].state == "review"
+    assert source_coverage(different_site, content.source, content).items[0].state == "review"
+
+    legacy = json.loads(saved.source_coverage_receipts[0])
+    legacy["version"] = 1
+    legacy.pop("profile")
+    legacy.pop("sites")
+    old = replace(saved, source_coverage_receipts=(json.dumps(legacy),))
+    old_item = source_coverage(old, content.source, content).items[0]
+    assert old_item.state == "review" and "without report-site scope" in old_item.reason
+    confirmed = exclude_from_coverage(old, old_item, "Outside the current report scope.")
+    assert source_coverage(confirmed, content.source, content).items[0].state == "excluded"
+    assert len(confirmed.source_coverage_receipts) == 1
+
+
 def test_all_observed_elements_have_one_state_randomized():
     rnd = Random(17)
     for _ in range(60):

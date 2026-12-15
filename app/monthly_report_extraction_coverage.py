@@ -12,7 +12,7 @@ import json
 
 
 STATES = frozenset({"applied", "review", "excluded", "blocked"})
-RECEIPT_VERSION = 1
+RECEIPT_VERSION = 2
 MAX_RECEIPTS = 2500
 
 
@@ -81,6 +81,8 @@ def _digest(value):
 
 def _receipt(item, draft, reason):
     return json.dumps({"version": RECEIPT_VERSION, "contract": draft.profile.contract,
+                       "profile": draft.profile.key,
+                       "sites": sorted(site.key for site in draft.profile.facilities),
                        "period": draft.period.key, "source": item.source_id,
                        "sha256": item.source_sha256, "revision": item.source_fingerprint,
                        "item": item.item_id, "digest": item.digest, "reason": reason},
@@ -88,11 +90,14 @@ def _receipt(item, draft, reason):
 
 
 def _exclusion_reason(draft, item):
+    site_keys = sorted(site.key for site in draft.profile.facilities)
     for raw in getattr(draft, "source_coverage_receipts", ()):
         try:
             receipt = json.loads(raw)
             if (isinstance(receipt, dict) and receipt.get("version") == RECEIPT_VERSION
                     and receipt.get("contract") == draft.profile.contract
+                    and receipt.get("profile") == draft.profile.key
+                    and receipt.get("sites") == site_keys
                     and receipt.get("period") == draft.period.key
                     and receipt.get("source") == item.source_id
                     and receipt.get("sha256") == item.source_sha256
@@ -128,12 +133,16 @@ def exclude_from_coverage(draft, item, reason, *, content=None):
         raise ValueError("The coverage item changed. Review it again.")
     record = _receipt(item, draft, reason)
     kept = []
+    site_keys = sorted(site.key for site in draft.profile.facilities)
     for value in getattr(draft, "source_coverage_receipts", ()):
         try:
             prior = json.loads(value)
-            if (prior.get("source"), prior.get("item"), prior.get("contract"),
-                prior.get("period")) == (item.source_id, item.item_id,
-                                          draft.profile.contract, draft.period.key):
+            if ((prior.get("source"), prior.get("item"), prior.get("contract"),
+                 prior.get("period")) == (item.source_id, item.item_id,
+                                           draft.profile.contract, draft.period.key)
+                    and (prior.get("version") == 1
+                         or (prior.get("profile") == draft.profile.key
+                             and prior.get("sites") == site_keys))):
                 continue
         except (AttributeError, ValueError, TypeError):
             pass
@@ -179,11 +188,13 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
     # Parse a report's persisted exclusions once, not once for every table
     # row. An otherwise valid 2,500-receipt workbook must remain bounded.
     exclusions = {}
+    legacy_exclusions = set()
+    site_keys = sorted(site.key for site in draft.profile.facilities)
     for raw in getattr(draft, "source_coverage_receipts", ()):
         try:
             receipt = json.loads(raw)
             if (isinstance(receipt, dict)
-                    and receipt.get("version") == RECEIPT_VERSION
+                    and receipt.get("version") in (1, RECEIPT_VERSION)
                     and receipt.get("contract") == draft.profile.contract
                     and receipt.get("period") == draft.period.key
                     and receipt.get("source") == source.id
@@ -193,7 +204,12 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
                     and isinstance(receipt.get("digest"), str)
                     and isinstance(receipt.get("reason"), str)
                     and 8 <= len(receipt["reason"].strip()) <= 300):
-                exclusions[(receipt["item"], receipt["digest"])] = receipt["reason"]
+                identity = (receipt["item"], receipt["digest"])
+                if receipt["version"] == 1:
+                    legacy_exclusions.add(identity)
+                elif (receipt.get("profile") == draft.profile.key
+                      and receipt.get("sites") == site_keys):
+                    exclusions[identity] = receipt["reason"]
         except (TypeError, ValueError):
             continue
     items = []
@@ -211,6 +227,8 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
             exclusion = exclusions.get((item.item_id, item.digest))
             if exclusion:
                 item = replace(item, state="excluded", reason=exclusion)
+            elif (item.item_id, item.digest) in legacy_exclusions:
+                item = replace(item, reason="Previous exclusion was recorded without report-site scope; confirm it for this report.")
         items.append(item)
 
     if stale_content:
