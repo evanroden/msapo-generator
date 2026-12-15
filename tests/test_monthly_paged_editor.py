@@ -160,3 +160,32 @@ def test_paged_scroll_nonce_keeps_native_navigation_slots_stable(monkeypatch):
                          'monthly_page_jump_cover', 'monthly_page_jump_report_review']
         assert 'r_editor_page_scroll_top' not in fake_st.session_state
         calls.clear()
+
+
+def test_retained_monthly_root_cannot_reclaim_native_pager():
+    import subprocess
+    node_test = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+let retired = 0;
+const root = () => ({isConnected:true, attrs:new Set(),
+  setAttribute(k){this.attrs.add(k)}, removeAttribute(k){this.attrs.delete(k)}});
+const old = root(), current = root();
+old._epcWorkspace = {cleanup(){retired++}};
+const roots = {querySelectorAll:()=>[old,current]};
+const context = {document:{addEventListener(){}}};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync('app/monthly_report_page_jump.js','utf8'),context);
+const {claimWorkspace} = context.ENFRAMonthlyPageJump;
+assert.equal(claimWorkspace(roots,old,41),true);
+assert.equal(claimWorkspace(roots,current,42),true);
+assert.equal(old.attrs.has('data-epc-retired-monthly'),true);
+assert.equal(current.attrs.has('data-epc-retired-monthly'),false);
+assert.equal(retired,1);
+// Streamlit still considers both native trees fresh. A delayed old adapter
+// can neither restore the Cover pager nor retire the new Sources pager.
+assert.equal(claimWorkspace(roots,old,41),false);
+assert.equal(current.attrs.has('data-epc-retired-monthly'),false);
+"""
+    subprocess.run(["node", "-e", node_test], cwd=ROOT, check=True)
