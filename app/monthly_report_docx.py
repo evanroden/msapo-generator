@@ -749,7 +749,6 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
         configure_content(document.add_section(WD_SECTION_START.NEW_PAGE))
         heading = document.add_heading(f"{section.number}. {section.title}", 1)
         mark_target(heading, section.key, sections.index(section))
-        chart_emitted = False
         diagram_emitted = False
         for spec in section.blocks:
             block = blocks.get(spec.key)
@@ -765,10 +764,10 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                 # must be evaluated separately, never rewritten by this path.
                 heading = document.add_heading("Facility contacts", 2)
                 heading.paragraph_format.page_break_before = True
-            # A short landscape workflow must not occupy the chart's page.
+            # Each outage diagram has its own page after any earlier diagram.
             # Place authored text on the new page, or attach the break to
             # the first diagram when the block has no authored text.
-            workflow_starts_page = (section.key == "organization" and chart_emitted
+            workflow_starts_page = (section.key == "organization" and diagram_emitted
                                     and spec.key in ("business_hours_workflow", "after_hours_workflow")
                                     and bool(block.text.strip() or block.asset_hashes))
             text_start = len(_body_items(document))
@@ -818,9 +817,9 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                 # The page break belongs to the next image paragraph. A
                 # standalone break paragraph can consume an unwanted page
                 # when a large preceding source page nearly fills the sheet.
-                if partner is not None and _stacked_pair(raw, partner):
-                    # Two slides of one deck (such as the two outage workflows)
-                    # share a page, one above the other, as in the source report.
+                if (spec.key not in ("business_hours_workflow", "after_hours_workflow")
+                        and partner is not None and _stacked_pair(raw, partner)):
+                    # Other matching slides may share a page, as in the source.
                     _picture(document, raw, height=3.95,
                              page_break_before=page > 0 or (workflow_starts_page and not text_items),
                              alt_text=diagram_alt)
@@ -911,8 +910,6 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                 placed_tables.append(((getattr(imported, "anchor", ""), _body_items(document)[table_start:]), imported))
             _follow_anchors(text_items, placed_tables)
             _after_pictures(text_items, picture_items, placed_tables)
-            if spec.key == "org_chart" and (block.org_nodes or block.asset_hashes):
-                chart_emitted = True
             if spec.key in ("org_chart", "business_hours_workflow", "after_hours_workflow") and (
                     block.org_nodes or block.asset_hashes):
                 diagram_emitted = True
