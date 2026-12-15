@@ -284,7 +284,7 @@ def test_chart_uses_final_header_clearance_instead_of_stale_source_margin():
     assert paragraph.paragraph_format.space_before is None
 
 
-def test_native_contact_matrix_image_centers_after_assembly_inserts_page_break(tmp_path):
+def _contact_image_source(tmp_path):
     from app.monthly_report_import import inspect_docx, read_import_image
 
     source = Document()
@@ -304,12 +304,42 @@ def test_native_contact_matrix_image_centers_after_assembly_inserts_page_break(t
     block = ResolvedBlock('contact_matrix', 'This month', asset_hashes=(reference,),
                           references=(f'docx:{inspection.sha256}:{item.id}',))
     draft = ReportDraft(profile, ReportPeriod(2026, 9), 'Tester', default_sections(), (block,), synthetic=True)
+    return path, draft, {reference: picture.data}
+
+
+def test_native_contact_matrix_image_centers_after_assembly_inserts_page_break(tmp_path):
+    path, draft, assets = _contact_image_source(tmp_path)
     output = build_native_docx(draft, path, section_key='organization', master=True,
-                               asset_loader={reference: picture.data}.__getitem__)
+                               asset_loader=assets.__getitem__)
     result = Document(BytesIO(output))
     image = next(p for p in result.paragraphs if p._p.xpath('.//*[local-name()="blip"]'))
     assert image.alignment == WD_ALIGN_PARAGRAPH.CENTER
     assert image.paragraph_format.space_before.pt > 0
+
+
+@requires_libreoffice
+def test_contact_image_preview_matches_centered_word_export(tmp_path, monkeypatch):
+    import pymupdf as fitz
+    from app import monthly_report_designs as designs, pdf_converter
+    from app.monthly_report_preview import section_preview_docx
+
+    source, draft, assets = _contact_image_source(tmp_path)
+    monkeypatch.setattr(designs, 'source_for', lambda profile: source)
+    monkeypatch.setattr(designs, 'is_master', lambda profile: True)
+    monkeypatch.setattr(pdf_converter, 'OUTPUT_DIR', tmp_path)
+    preview = section_preview_docx(draft, 'organization', asset_loader=assets.__getitem__)
+    full = build_native_docx(draft, source, master=True, asset_loader=assets.__getitem__)
+    bounds = []
+    for label, raw in (('preview', preview), ('full', full)):
+        word = tmp_path / (label + '.docx')
+        word.write_bytes(raw)
+        with fitz.open(pdf_converter.convert_to_pdf(word)) as pdf:
+            page, box = next((page, page.get_image_info()[0]['bbox']) for page in pdf if page.get_image_info())
+            x0, y0, x1, y1 = box
+            assert abs((x0 + x1) / 2 - page.rect.width / 2) < 15
+            assert abs((y0 + y1) / 2 - page.rect.height / 2) < 25
+            bounds.append(tuple(round(value, 1) for value in box))
+    assert bounds[0] == bounds[1]
 
 
 def test_diagram_after_tall_heading_is_not_pushed_to_another_page():
