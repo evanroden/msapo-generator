@@ -385,7 +385,9 @@ def _bounded_contact_height(document, table, rows, widths, geometry):
         for height in row.iter(qn('w:trHeight')):
             row_height = max(row_height, int(height.get(qn('w:val'))))
         total += row_height
-    return total <= geometry[1] - geometry[4] - geometry[5]
+    # Page-centered placement must fit between both finalized margins, even
+    # when the header/footer reservation makes those margins asymmetric.
+    return total <= geometry[1] - 2 * max(geometry[4], geometry[5])
 
 
 def _center_contact_table(document, plan, table):
@@ -408,7 +410,7 @@ def _center_contact_table(document, plan, table):
         widths = [int(column.get(qn('w:w'))) for column in columns]
     except (ValueError, TypeError):
         return
-    if min(widths) < 1200 or sum(widths) > geometry[0] - 720:
+    if min(widths) < 1200 or sum(widths) > geometry[0] - 2 * max(geometry[2], geometry[3]):
         return
     if (next(table.iter(qn('w:vMerge')), None) is not None
             or next(table.iter(qn('w:gridSpan')), None) is not None):

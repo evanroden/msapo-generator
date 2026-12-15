@@ -150,6 +150,57 @@ def test_contact_table_with_inherited_tall_lines_keeps_flow_layout():
     assert table._tbl.tblPr.find(qn('w:tblpPr')) is None
 
 
+def test_page_centered_contact_table_cannot_overlap_asymmetric_header_margin():
+    from types import SimpleNamespace
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    doc.sections[0].top_margin = Inches(4.6)
+    doc.sections[0].bottom_margin = Inches(1)
+    separator = doc.add_paragraph()
+    separator.paragraph_format.page_break_before = True
+    table = doc.add_table(rows=2, cols=5)
+    for row in table.rows:
+        for cell in row.cells:
+            cell.text = 'A'
+            paragraph = cell.paragraphs[0]
+            paragraph.paragraph_format.line_spacing = Inches(0.75)
+            paragraph.paragraph_format.space_before = Inches(0)
+            paragraph.paragraph_format.space_after = Inches(0)
+    plan = SimpleNamespace(owner={table._tbl: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (), (table._tbl,))
+    assert table._tbl.tblPr.find(qn('w:tblpPr')) is None
+    doc.sections[0].top_margin = Inches(1)
+    balance_organization(doc, plan, (), (table._tbl,))
+    assert table._tbl.tblPr.find(qn('w:tblpPr')) is not None
+
+
+def test_page_centered_contact_table_cannot_cross_asymmetric_side_margin():
+    from types import SimpleNamespace
+    from docx.shared import Twips
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    doc.sections[0].left_margin = Inches(3)
+    doc.sections[0].right_margin = Inches(0.5)
+    separator = doc.add_paragraph()
+    separator.paragraph_format.page_break_before = True
+    table = doc.add_table(rows=2, cols=3)
+    for column in table.columns:
+        column.width = Twips(2000)
+    for row in table.rows:
+        for cell in row.cells:
+            cell.text = 'A'
+    plan = SimpleNamespace(owner={table._tbl: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (), (table._tbl,))
+    assert table._tbl.tblPr.find(qn('w:tblpPr')) is None
+    doc.sections[0].left_margin = Inches(1)
+    balance_organization(doc, plan, (), (table._tbl,))
+    assert table._tbl.tblPr.find(qn('w:tblpPr')) is not None
+
+
 def test_diagram_with_an_authored_caption_keeps_its_original_position():
     from types import SimpleNamespace
     from app.monthly_report_native_organization_balance import balance_organization
