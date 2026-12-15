@@ -76,6 +76,24 @@ def test_next_section_warms_its_initial_content_page_first():
         cache.close()
 
 
+def test_scoped_store_forwards_preferred_page_and_cancellation(monkeypatch):
+    cache = module.PreviewStore()
+    proxy = module._ScopedPreviewStore()
+    monkeypatch.setattr(proxy, '_active', lambda: cache)
+    monkeypatch.setattr(proxy, '_scoped_owner', lambda owner: owner)
+    try:
+        ticket = proxy.put('owner', replace(sample(3), initial_page=2))
+        assert proxy.prepare_next_page('owner', ticket, preferred_index=2,
+                                       is_current=lambda: False) == 'obsolete'
+        assert proxy.prepared_pages('owner', ticket) == ()
+        assert proxy.prepare_next_page('owner', ticket, preferred_index=2) == 'preparing'
+        assert proxy.prepared_pages('owner', ticket) == (2,)
+        with pytest.raises(ValueError, match='existing preview page'):
+            proxy.prepare_next_page('owner', ticket, preferred_index=3)
+    finally:
+        cache.close()
+
+
 def test_hidden_successor_warming_is_cancellable(monkeypatch):
     from concurrent.futures import Future
     from threading import BoundedSemaphore
