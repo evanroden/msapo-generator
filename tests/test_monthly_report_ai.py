@@ -260,3 +260,46 @@ def test_request_is_strict_json_and_uses_retry_policy(monkeypatch):
     monkeypatch.setattr(ai.anthropic, "Anthropic", Client)
     assert ai.request_json([{"type": "text", "text": "synthetic"}]) == {"facts": []}
     assert seen[0]["timeout"] and seen[0]["model"] == ai.ANTHROPIC_MODEL
+
+
+def test_opaque_generated_ids_are_not_mistaken_for_cad_prices():
+    source, _ = prepared()
+    fact_id = "fact-abcdefabcdefabcd9cad"
+    source_id = "a" * 60 + "9cad"
+    assert ai.contains_price(fact_id) and ai.contains_price(source_id)
+    fact = replace(source.facts[0], id=fact_id, source_id=source_id)
+    source = replace(source, id=source_id, facts=(fact,))
+    _, payload, selected = ai.drafting_request("activity_summary", (source,), PERIOD)
+    sent = json.loads(payload[0]["text"].split("\\n")[-1])
+    assert selected == (fact,)
+    assert sent["facts"][0]["id"] == fact_id
+    assert sent["facts"][0]["source_id"] == source_id
+
+
+@pytest.mark.parametrize("change", [
+    {"id": "fact-abcdefabcdefabcd9cad Cost: 2500 CAD"},
+    {"text": "Cost: 2500 CAD"},
+    {"quote": "Call tech@example.com"},
+    {"status": "Cost: 2500 CAD"},
+    {"flags": ("Contact: tech@example.com",)},
+    {"tags": ("Cost: 2500 CAD",)},
+])
+def test_opaque_id_exception_does_not_exempt_other_fact_fields(change):
+    source, _ = prepared()
+    fact = replace(source.facts[0], id="fact-abcdefabcdefabcd9cad", **change) if "id" not in change else replace(source.facts[0], **change)
+    source = replace(source, facts=(fact,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
+def test_noncanonical_source_id_and_private_instructions_remain_blocked():
+    source, _ = prepared()
+    bad_id = "source Cost: 2500 CAD"
+    fact = replace(source.facts[0], source_id=bad_id)
+    source = replace(source, id=bad_id, facts=(fact,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+    source, _ = prepared()
+    with pytest.raises(ValueError, match="private contacts"):
+        ai.drafting_request("activity_summary", (source,), PERIOD,
+                            instruction="Contact tech@example.com")
