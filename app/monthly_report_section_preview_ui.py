@@ -156,7 +156,7 @@ def _prepare_raster_page(owner, ticket, dpi, is_current):
         # memory admission. Each lease decodes only one bounded page.
         with work_slot(preview=True, wait_seconds=0):
             return STORE.prepare_next_page(owner, ticket, dpi=dpi, is_current=is_current,
-                                           preferred=ticket.initial_page)
+                                           preferred_index=ticket.initial_page)
     except RenderBusy:
         return 'busy'
     except (OSError, ValueError):
