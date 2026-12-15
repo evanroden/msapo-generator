@@ -253,7 +253,7 @@ def render_first_upload(field, contracts, browser_token=""):
         st.session_state[ENTRY_TOKEN] = browser_token
     token = browser_token or st.session_state.get(ENTRY_TOKEN, "")
     st.subheader("Start with a report")
-    st.caption("Upload last month's Word report or a partly finished report for this month. The source stays unchanged.")
+    st.caption("Optional: add last month's or an unfinished Word report. The original stays unchanged.")
     upload = st.file_uploader("Starting report", type=["docx"],
         key=entry_upload_key(), on_change=_mark_uploader_changed,
         **starting_upload_options())
@@ -312,8 +312,7 @@ def render_first_upload(field, contracts, browser_token=""):
         periods = mentioned_periods("\n".join(prior[2].title_candidates))
         source_period = (next(iter(periods)) if len(periods) == 1 else None)
         if source_period:
-            st.caption(f"Detected source month: {source_period[0]}-{source_period[1]:02d}. Choose the month you are preparing below.")
-        st.caption("File read. Detected sites and sections will be checked against the selected report before import.")
+            st.caption(f"Source month: {source_period[0]}-{source_period[1]:02d}. Check your new report month below.")
         return None, prior, contracts
     st.session_state.pop(ENTRY_CHANGED, None)
     digest = hashlib.sha256(upload.getvalue()).hexdigest()
@@ -424,6 +423,5 @@ def render_first_upload(field, contracts, browser_token=""):
     periods = mentioned_periods("\n".join(prior[2].title_candidates))
     source_period = (next(iter(periods)) if len(periods) == 1 else None)
     if source_period:
-        st.caption(f"Detected source month: {source_period[0]}-{source_period[1]:02d}. Choose the month you are preparing below.")
-    st.caption("File read. Detected sites and sections will be checked against the selected report before import.")
+        st.caption(f"Source month: {source_period[0]}-{source_period[1]:02d}. Check your new report month below.")
     return upload, prior, contracts
