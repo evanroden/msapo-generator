@@ -325,6 +325,11 @@ def main(args):
                 unchanged(before,inventory(args.container,token),token=token,original_digest=sha256(chosen_raw).hexdigest(),allow_derivatives=(derivative,))
                 # The new chosen synthetic photograph still requires the normal
                 # explicit client-picture review; no backend approval injection.
+                pager = page.locator('.st-key-monthly_page_navigation_top')
+                paged = pager.get_by_role('combobox', name='Report page', exact=True).is_visible()
+                if paged:
+                    page.locator('.st-key-monthly_workflow_actions').get_by_role(
+                        'button', name='Review and download', exact=True).click()
                 review=page.get_by_role('button',name='Confirm this picture is ready (unless left for correction)',exact=True)
                 review.click()
                 used=wait(page,after=used['sequence'])
@@ -334,6 +339,11 @@ def main(args):
                     history.locator('summary').click()
                 history.get_by_role('button',name='Save shared version',exact=True).click()
                 used=wait(page,revision=2)
+                if paged:
+                    pager.get_by_role('combobox', name='Report page', exact=True).click()
+                    page.get_by_role('option', name=re.compile(r'^\d+ of \d+ · Cover$')).click()
+                    panel(page).wait_for()
+                    wait(page, revision=2)
                 contexts.append(context);pages.append(page);tokens.append(token)
                 checkpoint('visitor-'+str(i)+'-last-good-saved',used)
             other_before=inventory(args.container,tokens[1])

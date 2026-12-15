@@ -434,6 +434,14 @@ def click_native_checkbox_label(scope, name):
 
 def correct_replay_source_scope(page):
     """An explicit synthetic reviewer choice, never an extraction assertion."""
+    review = page.locator('#report-review:not([data-stale="true"] *)')
+    await_editor_idle(page)
+    if not review.is_visible():
+        open_review = page.locator('.st-key-monthly_workflow_actions').get_by_role(
+            "button", name="Review and download", exact=True)
+        if open_review.is_visible():
+            open_review.click()
+    expect(review).to_be_visible(timeout=25000)
     warning = page.locator('[data-testid="stAlert"]').filter(has_text=
         "Establish the site scope of synthetic-activity.txt before including its content.")
     expect(warning).to_have_count(1, timeout=25000)
@@ -445,8 +453,8 @@ def correct_replay_source_scope(page):
     # journey the reviewer chooses Demo North explicitly; the original TXT
     # stays unchanged and the later 18/18 check still verifies its byte digest.
     correction = page.locator('[class*="st-key-monthly_source_warning_"]').filter(has=warning)
-    correction.get_by_role("button", name="Correct site", exact=True).click()
     source_id = correction.locator('.enfra-source-warning').get_attribute('data-source-id')
+    correction.get_by_role("button", name="Correct site", exact=True).click()
     assert source_id and re.fullmatch(r"[0-9a-f]{64}", source_id)
     owner = page.locator('[class*="_managed_source_' + source_id + '"]')
     details = owner.locator('[data-testid="stForm"]').filter(has=
@@ -497,11 +505,10 @@ def correct_replay_source_scope(page):
           selected_site="Demo North", before=before[:12], after=after[:12])
     checkpoint("replay targeted source correction persisted", after != before)
     back = page.get_by_role("link", name="Return to review", exact=True).filter(visible=True)
-    review = page.locator('#report-review:not([data-stale="true"] *)')
     await_editor_idle(page)
-    expect(review).to_have_count(1, timeout=25000)
     expect(back).to_have_count(1, timeout=25000)
     back.click()
+    expect(review).to_have_count(1, timeout=25000)
     expect(review).to_be_focused()
     # The existing issue retains its old provenance until the reviewer picks
     # the current source. A site correction must not silently waive that gate.

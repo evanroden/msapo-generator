@@ -71,8 +71,12 @@ def test_converted_contacts_render_in_pdf(imported, tmp_path):
     path.write_bytes(_build_docx(draft))
     with fitz.open(pdf_converter.convert_to_pdf(path)) as pdf:
         text = "\n".join(page.get_text() for page in pdf)
+    # LibreOffice builds wrap narrow columns differently; the check is for the
+    # exact cell content, not one renderer's line breaking.
+    import re
+    compact = re.sub(r"\s+", "", text)
     for value in ("Facility", "Invented Contact", "202-555-0100"):
-        assert value in text
+        assert re.sub(r"\s+", "", value) in compact
 
 
 def test_contact_rows_on_block_generate_with_standard_geometry(imported):
