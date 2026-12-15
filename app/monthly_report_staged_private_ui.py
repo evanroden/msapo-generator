@@ -62,18 +62,19 @@ def _active_draft(base, evidence, selections, notes, facility_choices=None):
 
     sources, routes = [], []
     facility_choices = facility_choices or {}
+    known_sites = {facility.title.casefold() for facility in base.profile.facilities}
     for c in evidence:
         source = c.source
         scope_choice = facility_choices.get(source.id, '')
-        if scope_choice == 'reference':
-            source = replace(source, classification='Reference only')
-        elif scope_choice:
+        if scope_choice == 'reference' or (scope_choice or source.facility).strip().casefold() not in known_sites:
+            selections.pop(source.id, None)
+            sources.append(replace(source, classification='Reference only', selected_pages=(), client_page_reviews=()))
+            continue
+        if scope_choice:
             source = replace(source, facility=scope_choice)
         choice = selections.get(source.id)
         if not choice:
-            if scope_choice != 'reference':
-                source = replace(source, classification='Reference only')
-            sources.append(source)
+            sources.append(replace(source, classification='Reference only', selected_pages=(), client_page_reviews=()))
             continue
         slot, pages, *reviewed_sites = choice
         # Exact preview review authorizes only this source's named current
@@ -158,7 +159,7 @@ def _selected_pages(value, available):
     return tuple(sorted(pages))
 
 
-def _review_pdf(st, state, draft, contents, uploads):
+def _review_pdf(st, state, draft, contents, uploads, facility_choices):
     from hashlib import sha256
     from app.monthly_report_sources import PAGE_DESTINATIONS
     from app.reference_preview import render_reference
@@ -184,6 +185,11 @@ def _review_pdf(st, state, draft, contents, uploads):
         return
     render_reference(key='private_source_' + selected, owner_scope=prefix,
                      title='Current source PDF', raw=raw, filename=source.filename, focus_on_open=True)
+    scope_choice = facility_choices.get(source.id, source.facility)
+    if scope_choice == 'reference' or scope_choice.strip().casefold() not in {
+            facility.title.casefold() for facility in draft.profile.facilities}:
+        st.caption('Confirm the site to use pages from this file in the report.')
+        return
     slots = {spec.key for section in draft.sections for spec in section.blocks}
     routes = {'improvements': 'Monthly activity', 'water_reports': 'Water treatment',
               'mbcx_report': 'MBCx', 'utility_analysis': 'Monthly scorecards'}
@@ -286,7 +292,7 @@ def render(st, scope, seed, *, container_key):
                 if picked:
                     facility_choices[source.id] = ('reference' if picked == 'Keep as reference only' else picked)
         notes = st.text_area('Reviewed notes for Monthly Activity (optional)', key=prefix + '_notes')
-        _review_pdf(st, state, state['draft'], evidence, uploads)
+        _review_pdf(st, state, state['draft'], evidence, uploads, facility_choices)
         draft, routes = _active_draft(state['draft'], evidence, state['selections'], notes, facility_choices)
         key = (draft.fingerprint, routes, upload_key)
         if state.get('output_key') != key:

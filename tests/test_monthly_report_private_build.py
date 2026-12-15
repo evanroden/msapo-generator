@@ -449,3 +449,58 @@ def test_private_site_scope_choice_feeds_output_gate(tmp_path, monkeypatch):
     assert draft.sources[0].facility == site
     draft, routes = _active_draft(base, evidence, {}, '', {evidence[0].source.id: 'reference'})
     assert draft.sources[0].classification == 'Reference only' and draft.sources[0].facility == ''
+
+
+def test_private_reference_override_drops_previously_reviewed_pages(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from io import BytesIO
+    from zipfile import ZipFile
+    import pymupdf
+    from app.monthly_report_designs import BUILTIN_PREFIX
+    from app.monthly_report_model import ReportPeriod, default_sections, synthetic_draft
+    from app.monthly_report_private_build import generate_reviewed, read_reviewed_intake, review_prepared
+    from app.monthly_report_staged_private_ui import _active_draft
+
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    profile = replace(synthetic_profiles()[0], template=BUILTIN_PREFIX + 'standard')
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((40, 90), 'September 15, 2026: Invented exclusion marker for a pump inspection.')
+        raw = pdf.tobytes()
+
+    def upload():
+        result = BytesIO(raw)
+        result.name = 'excluded-synthetic.pdf'
+        return result
+
+    intake = read_reviewed_intake(profile, (upload(),))
+    source = intake.contents[0].source
+    assert not source.facility
+    base = synthetic_draft(profile, ReportPeriod(2026, 9))
+    site = profile.facilities[0].title
+    slot = next(b for s in default_sections() for b in s.blocks if b.key == 'improvements')
+    base = replace(base, sections=(replace(base.sections[0], blocks=(*base.sections[0].blocks, slot)),
+                                  *base.sections[1:]))
+    selections = {source.id: ('improvements', (1,))}
+    chosen, stale_routes = _active_draft(base, intake.contents, selections, '', {source.id: site})
+    assert chosen.sources[0].selected_pages == (1,) and stale_routes
+    assert chosen.sources[0].client_page_reviews
+
+    for scope in ({source.id: 'reference'}, {}):
+        draft, routes = _active_draft(base, intake.contents, selections.copy(), '', scope)
+        assert routes == () and draft.sources[0].classification == 'Reference only'
+        assert not draft.sources[0].selected_pages and not draft.sources[0].client_page_reviews
+        with pytest.raises(ValueError, match='no longer selected'):
+            generate_reviewed(draft, (upload(),), page_destinations=stale_routes, intake=intake)
+        fp, checks = review_prepared(draft, (upload(),), intake=intake)
+        assert not any(check.blocking for check in checks)
+        package = generate_reviewed(draft, (upload(),), intake=intake, expected_fingerprint=fp,
+                                    acknowledged_fingerprint=fp)
+        with ZipFile(BytesIO(package.docx)) as word:
+            xml = word.read('word/document.xml')
+            assert b'excluded-synthetic.pdf' not in xml and b'Invented exclusion marker' not in xml
+            assert not any(name.startswith('word/media/') for name in word.namelist())
+        with pymupdf.open(stream=package.pdf, filetype='pdf') as final:
+            assert not any('excluded-synthetic.pdf' in p.get_text() or 'Invented exclusion marker' in p.get_text()
+                           or p.get_image_info() for p in final)
+    _active_draft(base, intake.contents, selections, '', {source.id: 'reference'})
+    assert not selections

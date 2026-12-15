@@ -220,24 +220,22 @@ def _finish_generation(request, status, message=""):
 
 def _record_rejection_diagnostic(exc):
     """Bounded synthetic-CI cause capture; ordinary sessions never reach this."""
-    import json
-    import os
-    if os.getenv("MSAPO_CI_STAGE_RECEIPTS") != "1" or testing.scope() is None:
-        return
-    # OSError text can carry storage paths; keep only its type and errno.
-    # ValueError text is app-authored, and the scope guard above restricts it
-    # to the synthetic namespace, never ordinary report content.
-    if isinstance(exc, OSError) and not isinstance(exc, ValueError):
-        detail = type(exc).__name__ + (f" errno={exc.errno}" if exc.errno is not None else "")
-    else:
-        text = str(exc).splitlines()[0].strip()
-        detail = text or type(exc).__name__
-    detail = "".join(ch if 32 <= ord(ch) < 127 else " " for ch in detail)[:240]
     try:
+        import json
+        import os
+        if (os.getenv("MSAPO_CI_STAGE_RECEIPTS") != "1"
+                or os.getenv("EPC_MONTHLY_COVER_SERVICE_TASK") != "1"
+                or os.getenv("EPC_MONTHLY_DOM_FIXTURE") != "1"
+                or testing.scope() is None):
+            return
+        # Do not emit arbitrary exception text or subclass names.
+        detail = "ValueError" if isinstance(exc, ValueError) else "OSError"
+        if isinstance(exc, OSError) and type(exc.errno) is int and 0 <= exc.errno <= 4095:
+            detail += f" errno={exc.errno}"
         print("MSAPO_QA_DIAG " + json.dumps(
             {"schema": 1, "kind": "generation_rejected", "detail": detail},
             separators=(",", ":")), flush=True)
-    except (OSError, ValueError):
+    except Exception:
         pass  # A diagnostic failure must never change the gate result.
 
 

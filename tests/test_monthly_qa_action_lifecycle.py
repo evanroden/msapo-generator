@@ -148,30 +148,30 @@ def test_known_value_activity_input_is_hydrated_before_live_edit():
 
 
 def test_rejection_diagnostic_is_bounded_synthetic_and_path_free(monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
-    cause = ValueError("Synthetic preflight refused one invented block. Review the current report.")
-    ui._record_rejection_diagnostic(cause)
-    assert capsys.readouterr().out == ""  # no CI flag, no output
+    import json
 
-    monkeypatch.setenv("MSAPO_CI_STAGE_RECEIPTS", "1")
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    for flag in ("MSAPO_CI_STAGE_RECEIPTS", "EPC_MONTHLY_COVER_SERVICE_TASK", "EPC_MONTHLY_DOM_FIXTURE"):
+        monkeypatch.delenv(flag, raising=False)
+    cause = ValueError("/invented/private/client-name.docx")
+    with qa.isolated(COOKIE):
+        for flag in ("MSAPO_CI_STAGE_RECEIPTS", "EPC_MONTHLY_DOM_FIXTURE", "EPC_MONTHLY_COVER_SERVICE_TASK"):
+            ui._record_rejection_diagnostic(cause)
+            assert capsys.readouterr().out == ""
+            monkeypatch.setenv(flag, "1")
     ui._record_rejection_diagnostic(cause)
-    assert capsys.readouterr().out == ""  # outside the synthetic namespace
+    assert capsys.readouterr().out == ""  # all flags, but no isolated scope
 
     with qa.isolated(COOKIE):
-        ui._record_rejection_diagnostic(cause)
-        out = capsys.readouterr().out
-        assert "MSAPO_QA_DIAG " in out and "Synthetic preflight refused" in out
+        for exc, expected in ((ValueError(), "ValueError"), (cause, "ValueError"),
+                              (OSError(28, "invented/private/path.docx"), "OSError errno=28")):
+            ui._record_rejection_diagnostic(exc)
+            tag, payload = capsys.readouterr().out.strip().split(" ", 1)
+            assert tag == "MSAPO_QA_DIAG"
+            assert json.loads(payload) == {"schema": 1, "kind": "generation_rejected", "detail": expected}
 
-        import json
-        path_text = "/qa-data/hidden/synthetic-name.docx"
-        ui._record_rejection_diagnostic(OSError(28, "No space left on device: " + path_text))
-        line = capsys.readouterr().out.strip().splitlines()[-1]
-        detail = json.loads(line.split(" ", 1)[1])["detail"]
-        assert path_text not in detail and "No space left" not in detail
-        assert detail == "OSError errno=28"
+        def broken_print(*args, **kwargs):
+            raise RuntimeError("receipt sink unavailable")
 
-        long_cause = ValueError("x" * 400 + "\nsecond line")
-        ui._record_rejection_diagnostic(long_cause)
-        line = capsys.readouterr().out.strip().splitlines()[-1]
-        detail = json.loads(line.split(" ", 1)[1])["detail"]
-        assert len(detail) == 240 and "second line" not in detail
+        monkeypatch.setattr(ui, "print", broken_print, raising=False)
+        ui._record_rejection_diagnostic(ValueError())  # emission cannot change the rejection
