@@ -218,6 +218,27 @@ def _finish_generation(request, status, message=""):
     st.session_state.pop("monthly_qa_generate_queued", None)
 
 
+def _record_rejection_diagnostic(exc):
+    """Bounded synthetic-CI cause capture; ordinary sessions never reach this."""
+    try:
+        import json
+        import os
+        if (os.getenv("MSAPO_CI_STAGE_RECEIPTS") != "1"
+                or os.getenv("EPC_MONTHLY_COVER_SERVICE_TASK") != "1"
+                or os.getenv("EPC_MONTHLY_DOM_FIXTURE") != "1"
+                or testing.scope() is None):
+            return
+        # Do not emit arbitrary exception text or subclass names.
+        detail = "ValueError" if isinstance(exc, ValueError) else "OSError"
+        if isinstance(exc, OSError) and type(exc.errno) is int and 0 <= exc.errno <= 4095:
+            detail += f" errno={exc.errno}"
+        print("MSAPO_QA_DIAG " + json.dumps(
+            {"schema": 1, "kind": "generation_rejected", "detail": detail},
+            separators=(",", ":")), flush=True)
+    except Exception:
+        pass  # A diagnostic failure must never change the gate result.
+
+
 def _render_generation_receipt(generation):
     receipt = st.session_state.get("monthly_qa_generation_receipt")
     if not isinstance(receipt, dict) or receipt.get("generation") != generation:
@@ -594,6 +615,7 @@ def render(browser_token: str, browser_timezone: str, field, move, live_storage_
                                 asset_loader=_qa_asset_loader(working, live_storage_root))
                     except (ValueError, OSError) as exc:
                         _finish_generation(request, "rejected", str(exc))
+                        _record_rejection_diagnostic(exc)
                     else:
                         st.session_state["monthly_qa_package"] = (working.fingerprint, package)
                         _finish_generation(request, "completed")

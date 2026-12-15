@@ -237,3 +237,51 @@ def starting_draft(path, inspection, profile, period, prepared_by, plans, *,
             if file_digest(original, 'sha256').hexdigest() != inspection.sha256:
                 raise ValueError('The starting report changed while mapping it. Analyze the current upload again.')
         return projected, mapped.assets
+
+
+def builtin_plans(sections, plans, inspection, relation, *, source_view=None):
+    """Adapt only design furniture for a built-in copy of the exact reviewed content."""
+    from app.monthly_report_native_art_review import native_cover_furniture_ids
+    from app.monthly_report_start_import import cover_photo_choice_pending
+
+    if relation not in ('same', 'subset'):
+        return None
+    result = []
+    for section in sections:
+        plan = plans.get(section.key)
+        if not plan or plan.get('source_sha256') != inspection.sha256:
+            return None
+        if section.key != 'cover':
+            if not plan.get('approved') or plan.get('questions'):
+                return None
+            result.append(plan)
+            continue
+        # Only the cover photo carries across. Built-in formatting cannot
+        # approve, inherit, or publish rejected native art, logos or footers.
+        # Still require this exact review's current photo or No-photo choice.
+        design_only = ('Other cover artwork has no confirmed photograph or logo role.',
+                       'A Word diagram or image in this section needs preservation.')
+        questions = plan.get('questions') or ()
+        if any(not message.startswith(design_only) for message in questions):
+            return None
+        if any(plan.get(key) for key in ('content_role_required', 'table_role_required')):
+            return None
+        furniture = native_cover_furniture_ids(inspection.items) if source_view is not None else ()
+        if cover_photo_choice_pending(section.items, plan, native_furniture_ids=furniture):
+            return None
+        selected = tuple(item for item in plan.get('selected', ())
+                         if plan.get('destinations', {}).get(item) == 'cover_photo')
+        # Deliberate replacement in this scoped review remains allowed but a
+        # previously accepted whole-page/native asset cannot stand in for it.
+        additions = tuple(item for item in plan.get('new_assets', ()) if item[0] == 'cover_photo')
+        if plan.get('omit'):
+            selected, additions = (), ()
+        # Same left-behind contract as a content-only import: the built-in
+        # design and library logos supply the cover; other source artwork
+        # stays in the original file and is never guessed or dropped silently.
+        clean = dict(plan, selected=selected, destinations=dict.fromkeys(selected, 'cover_photo'),
+                     new_assets=additions, preserved_assets=(), questions=(), approved=True,
+                     texts={}, tables={}, cover_art_left_behind=True)
+        clean.pop('native_art_review', None)
+        result.append(clean)
+    return tuple(result)

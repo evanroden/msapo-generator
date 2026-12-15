@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from contextvars import copy_context
 from hashlib import sha256
 
@@ -249,9 +250,9 @@ def test_private_source_site_confirmation_is_bound_to_original_and_scope(tmp_pat
     _, checks = review_prepared(draft, (upload(),), page_destinations=routes)
     assert not any(item.code == 'source_facility' and item.blocking for item in checks)
     foreign = replace(original, facility='Unrelated Hospital')
-    with pytest.raises(ValueError, match='outside the selected report'):
-        _active_draft(base, (replace(extracted[0], source=foreign),),
-                      {foreign.id: ('improvements', (1,), ('north',))}, '')
+    stale = {foreign.id: ('improvements', (1,), ('north',))}
+    excluded, routes = _active_draft(base, (replace(extracted[0], source=foreign),), stale, '')
+    assert not routes and not stale and excluded.sources[0].classification == 'Reference only'
     assert not any('objects' in path.parts or 'library' in path.parts for path in files(tmp_path))
 
 
@@ -289,6 +290,11 @@ def test_private_pdf_controls_keep_explicit_site_choice_with_reviewed_pages(monk
     draft, routes = _active_draft(base, evidence, state['selections'], '')
     assert routes == ((source.id, 'improvements', 1),)
     assert set(reviewed_scope(draft.sources[0], profile)['facilities']) == {'north', 'south'}
+    st.columns = lambda n: (Column(False), Column(True))
+    _review_pdf(st, state, base, evidence, (upload,))
+    excluded, routes = _active_draft(base, evidence, state['selections'], '')
+    assert not routes and excluded.sources[0].classification == 'Reference only'
+
 
 
 def test_retiring_old_staged_scope_preserves_new_private_session():
@@ -322,7 +328,7 @@ def test_private_starting_ui_makes_real_downloads_and_discards_stale_scope(tmp_p
         try:
             if not st.checkbox('Leave starting review', key='leave'):
                 scope = st.radio('Review scope', ['current-approval', 'new-approval'], key='scope')
-                render(st, scope, seed)
+                render(st, scope, seed, container_key='synthetic_private_stage')
         finally:
             finish(st)
 
@@ -346,8 +352,10 @@ def test_private_starting_ui_makes_real_downloads_and_discards_stale_scope(tmp_p
     assert prefix + '_package' not in at.session_state
     button('Start a private copy').click().run()
     assert at.session_state['_monthly_staged_private_active']['prefix'] != prefix
+    # A view that does not render the starting block keeps the session; only a
+    # closed gate or identity change retires it.
     at.checkbox(key='leave').check().run()
-    assert '_monthly_staged_private_active' not in at.session_state
+    assert '_monthly_staged_private_active' in at.session_state
     assert not any('objects' in p.parts or 'library' in p.parts for p in files(tmp_path))
 
 
@@ -388,3 +396,88 @@ def test_private_intake_verifies_current_bytes_without_reextracting(tmp_path, mo
     assert _selected_pages('1, 3-5, 4', (1, 3, 4, 5)) == (1, 3, 4, 5)
     with pytest.raises(ValueError, match='Choose only readable'):
         _selected_pages('1-5', (1, 3, 4, 5))
+
+
+def test_builtin_plans_split_design_from_content_gates(tmp_path):
+    from app.monthly_report_private_build import builtin_plans
+
+    photo_item = SimpleNamespace(kind='image', part='word/document.xml', word_section=1, position=1, suggested_slot='cover_photo', text='', note='', image_part='m.jpg', image_width=800, image_height=600, id='photo-item', section='cover', image_role='', image_digest='', drawing_labels=())
+    sections = (SimpleNamespace(key='cover', items=(photo_item,)), SimpleNamespace(key='capital', items=()))
+    base = {'source_sha256': 'a' * 64, 'questions': None, 'selected': (), 'destinations': {},
+            'new_assets': (), 'approved': True, 'automatic': True}
+    cover = {**base, 'key': 'cover',
+             'questions': ('Other cover artwork has no confirmed photograph or logo role.',),
+             'selected': ('photo-item',), 'destinations': {'photo-item': 'cover_photo'},
+             'approved': False}
+    capital = {**base, 'key': 'capital', 'approved': False,
+               'questions': ('Check the reporting month for this work; the cover shows an earlier month.',)}
+    inspection = SimpleNamespace(sha256='a' * 64, items=())
+    plans = {'cover': cover, 'capital': capital}
+    # Native/period gates still block unrelated sections.
+    assert builtin_plans(sections, plans, inspection, 'same') is None
+    plans['capital'] = {**capital, 'approved': True, 'questions': ()}
+    adapted = builtin_plans(sections, plans, inspection, 'same')
+    assert adapted is not None
+    private_cover = next(p for p in adapted if p['key'] == 'cover')
+    assert private_cover['selected'] == ('photo-item',)
+    assert private_cover['approved'] and not private_cover['questions']
+    # A photo that was never chosen still blocks the private path.
+    plans['cover'] = {**cover, 'selected': (), 'destinations': {}}
+    plans['cover'] = {**cover, 'selected': (), 'destinations': {}, 'cover_photo_omitted': True, 'cover_photo_source_ids': ('photo-item',)}
+    assert builtin_plans(sections, plans, inspection, 'same') is not None
+    plans['cover'] = {**cover, 'selected': (), 'destinations': {}}
+    assert builtin_plans(sections, plans, inspection, 'same') is None
+
+
+def test_private_reference_override_drops_previously_reviewed_pages(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from io import BytesIO
+    from zipfile import ZipFile
+    import pymupdf
+    from app.monthly_report_designs import BUILTIN_PREFIX
+    from app.monthly_report_model import ReportPeriod, default_sections, synthetic_draft
+    from app.monthly_report_private_build import generate_reviewed, read_reviewed_intake, review_prepared
+    from app.monthly_report_staged_private_ui import _REFERENCE_ONLY, _active_draft
+
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    profile = replace(synthetic_profiles()[0], template=BUILTIN_PREFIX + 'standard')
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((40, 90), 'September 15, 2026: Invented exclusion marker for a pump inspection.')
+        raw = pdf.tobytes()
+
+    def upload():
+        result = BytesIO(raw)
+        result.name = 'excluded-synthetic.pdf'
+        return result
+
+    intake = read_reviewed_intake(profile, (upload(),))
+    source = intake.contents[0].source
+    assert not source.facility
+    base = synthetic_draft(profile, ReportPeriod(2026, 9))
+    site = profile.facilities[0].key
+    slot = next(b for s in default_sections() for b in s.blocks if b.key == 'improvements')
+    base = replace(base, sections=(replace(base.sections[0], blocks=(*base.sections[0].blocks, slot)),
+                                  *base.sections[1:]))
+    selections = {source.id: ('improvements', (1,), (site,))}
+    chosen, stale_routes = _active_draft(base, intake.contents, selections, '')
+    assert chosen.sources[0].selected_pages == (1,) and stale_routes
+    assert chosen.sources[0].client_page_reviews
+
+    for excluded in ({source.id: _REFERENCE_ONLY}, {source.id: ('improvements', (1,), ())}):
+        draft, routes = _active_draft(base, intake.contents, excluded, '')
+        assert excluded in ({source.id: _REFERENCE_ONLY}, {})
+        assert routes == () and draft.sources[0].classification == 'Reference only'
+        assert not draft.sources[0].selected_pages and not draft.sources[0].client_page_reviews
+        with pytest.raises(ValueError, match='no longer selected'):
+            generate_reviewed(draft, (upload(),), page_destinations=stale_routes, intake=intake)
+        fp, checks = review_prepared(draft, (upload(),), intake=intake)
+        assert not any(check.blocking for check in checks)
+        package = generate_reviewed(draft, (upload(),), intake=intake, expected_fingerprint=fp,
+                                    acknowledged_fingerprint=fp)
+        with ZipFile(BytesIO(package.docx)) as word:
+            xml = word.read('word/document.xml')
+            assert b'excluded-synthetic.pdf' not in xml and b'Invented exclusion marker' not in xml
+            assert not any(name.startswith('word/media/') for name in word.namelist())
+        with pymupdf.open(stream=package.pdf, filetype='pdf') as final:
+            assert not any('excluded-synthetic.pdf' in p.get_text() or 'Invented exclusion marker' in p.get_text()
+                           or p.get_image_info() for p in final)

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from app.monthly_report_private_build import generate_reviewed, read_reviewed_intake, review_prepared
 
 _KEY = '_monthly_staged_private_active'
+_REFERENCE_ONLY = 'reference'
 _PAINTED = '_monthly_staged_private_painted'
 
 
@@ -14,8 +15,14 @@ def begin(st):
 
 
 def finish(st):
-    if not st.session_state.pop(_PAINTED, False):
-        _retire(st)
+    # A render that returns before the private block (busy, transient gate)
+    # must not destroy an active session; only an observed closed gate or an
+    # identity mismatch retires it.
+    st.session_state.pop(_PAINTED, None)
+
+
+def retire_if_active(st):
+    _retire(st)
 
 
 def active_on_this_render(st):
@@ -53,29 +60,31 @@ def _active_draft(base, evidence, selections, notes):
     from app.monthly_report_content_policy import page_fingerprint
     from app.monthly_report_model import ResolvedBlock
     from app.monthly_report_setup import merge_blocks
+    from app.monthly_report_source_details import KEEP_FACILITY, facility_choice
+    from app.monthly_report_source_scope import correct_scope
 
     sources, routes = [], []
+    site_keys = {site.key for site in base.profile.facilities}
     for c in evidence:
         source = c.source
         choice = selections.get(source.id)
-        if not choice:
-            sources.append(replace(source, classification='Reference only'))
+        if not choice or choice == _REFERENCE_ONLY:
+            sources.append(replace(source, classification='Reference only', selected_pages=(), client_page_reviews=()))
             continue
-        slot, pages, *reviewed_sites = choice
-        # Exact preview review authorizes only this source's named current
-        # pages. Site/period, unreadable pages and pricing keep normal gates.
+        slot, pages, *site_review = choice
+        confirmed = set(site_review[0]) if site_review else set()
+        existing = facility_choice(source, base.profile)
+        if (existing == KEEP_FACILITY or confirmed - site_keys or not (existing or confirmed)
+                or (existing and confirmed and existing not in confirmed)):
+            selections.pop(source.id, None)
+            sources.append(replace(source, classification='Reference only', selected_pages=(), client_page_reviews=()))
+            continue
+        # Exact preview review authorizes only this source's named current pages.
         classifications = {'improvements': 'Vendor service', 'water_reports': 'Water treatment',
                            'mbcx_report': 'MBCx', 'utility_analysis': 'Utility results'}
         reviewed = replace(source, classification=classifications[slot], selected_pages=pages)
-        if reviewed_sites and reviewed_sites[0]:
-            from app.monthly_report_source_details import KEEP_FACILITY, facility_choice
-            from app.monthly_report_source_scope import correct_scope
-            existing = facility_choice(source, base.profile)
-            if existing == KEEP_FACILITY:
-                raise ValueError('This source names a site outside the selected report. Review its original scope first.')
-            if existing and existing not in reviewed_sites[0]:
-                raise ValueError('The confirmed sites do not include the source’s named site.')
-            reviewed = correct_scope(reviewed, base.profile, reviewed_sites[0])
+        if confirmed:
+            reviewed = correct_scope(reviewed, base.profile, site_review[0])
         sources.append(replace(reviewed, client_page_reviews=tuple(
             (page, page_fingerprint(reviewed, page)) for page in pages)))
         routes.extend((source.id, slot, page) for page in pages)
@@ -187,6 +196,10 @@ def _review_pdf(st, state, draft, contents, uploads):
         facilities = {facility.key: facility.title for facility in draft.profile.facilities}
         selected_sites = tuple(st.multiselect('Sites this PDF covers', tuple(facilities),
             format_func=facilities.__getitem__, key=prefix + '_sites_' + selected))
+    prior = state['selections'].get(selected)
+    if not existing_site and prior and prior != _REFERENCE_ONLY and tuple(prior[2:]) != (selected_sites,):
+        state['selections'].pop(selected, None)
+        state.pop('checked', None)
     available = tuple(i for i, text in enumerate(source.page_texts, 1)
                       if page_status(text, unreadable=i in source.needs_vision)[0] == 'technical')
     page_text = st.text_input('Checked pages', placeholder='1, 3-5', max_chars=1000, key=prefix + '_pages_' + selected)
@@ -201,12 +214,12 @@ def _review_pdf(st, state, draft, contents, uploads):
         state['selections'][selected] = (route, pages, selected_sites)
         state.pop('checked', None)
     if right.button('Keep this file as reference only', key=prefix + '_omit_' + selected,
-                    disabled=selected not in state['selections']):
-        state['selections'].pop(selected, None)
+                    disabled=state['selections'].get(selected) in (None, _REFERENCE_ONLY)):
+        state['selections'][selected] = _REFERENCE_ONLY
         state.pop('checked', None)
 
 
-def render(st, scope, seed):
+def render(st, scope, seed, *, container_key):
     from app.monthly_report_sources import MAX_FILE_BYTES, SUPPORTED
     from app.reference_preview import discard_reference_scope
     from app.monthly_report_output_ui import (MAX_INLINE_FINAL_PDF_BYTES,
@@ -219,7 +232,7 @@ def render(st, scope, seed):
     if state and state['identity'] != scope:
         _retire(st, state)
         state = None
-    with st.expander('Build a private copy without saving'):
+    with st.expander('Build a private copy without saving', key=container_key):
         st.caption('Uses the built-in layout, not the installed design. Nothing is added to the report library or unfinished drafts.')
         if state is None:
             if not st.button('Start a private copy', key='monthly_private_stage_start_' + scope):
