@@ -254,6 +254,17 @@ def test_private_pdf_controls_keep_explicit_site_choice_with_reviewed_pages(monk
     assert set(reviewed_scope(draft.sources[0], profile)['facilities']) == {'north', 'south'}
 
 
+def test_retiring_old_staged_scope_preserves_new_private_session():
+    from types import SimpleNamespace
+    from app.monthly_report_staged_private_ui import _KEY, _retire
+    old = {'identity': 'old', 'prefix': 'old', 'owner': 'old'}
+    newer = {'identity': 'new', 'prefix': 'new', 'owner': 'new'}
+    st = SimpleNamespace(session_state={_KEY: newer, 'new_package': 'kept'})
+    _retire(st, old)
+    assert st.session_state[_KEY] is newer
+    assert st.session_state['new_package'] == 'kept'
+
+
 def test_private_starting_ui_makes_real_downloads_and_discards_stale_scope(tmp_path, monkeypatch):
     from streamlit.testing.v1 import AppTest
 

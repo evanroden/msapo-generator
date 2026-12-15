@@ -99,7 +99,7 @@ def test_private_export_cannot_publish_after_selection_changes_mid_generation(ca
                          error=lambda *args: pytest.fail('Unexpected private export error'))
     monkeypatch.setattr(private, 'preflight', lambda _: ())
     monkeypatch.setattr(private, 'render_candidate', lambda value: value)
-    monkeypatch.setattr(private, '_retire', lambda ui, _: ui.session_state.pop('_monthly_private_export_active', None))
+    monkeypatch.setattr(private, '_retire', lambda ui, active, **kwargs: None)
     def changed_selection(*args, **kwargs):
         st.session_state['_monthly_private_export_active'] = newer
         return SimpleNamespace(fingerprint=draft.fingerprint)
@@ -109,6 +109,20 @@ def test_private_export_cannot_publish_after_selection_changes_mid_generation(ca
     private.render_private_export(st, draft, saved, active)
     assert st.session_state['_monthly_private_export_active'] == newer
     assert not published
+
+
+def test_retiring_old_saved_export_does_not_retire_new_selection(monkeypatch):
+    from types import SimpleNamespace
+    from app import monthly_report_output_ui as output
+    from app.monthly_report_private_export import _retire
+    old = ('old-prefix', 'old-owner', ('old',))
+    newer = ('new-prefix', 'new-owner', ('new',))
+    st = SimpleNamespace(session_state={'_monthly_private_export_active': newer,
+                                        'new-prefix_package': 'new-package'})
+    monkeypatch.setattr(output, 'discard_current_session_pdf_preview', lambda *args: None)
+    _retire(st, old)
+    assert st.session_state['_monthly_private_export_active'] == newer
+    assert st.session_state['new-prefix_package'] == 'new-package'
 
 
 def test_real_history_controls_generate_without_saving(case):

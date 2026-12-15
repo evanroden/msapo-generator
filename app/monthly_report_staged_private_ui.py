@@ -22,10 +22,11 @@ def active_on_this_render(st):
     return bool(st.session_state.get(_PAINTED) and st.session_state.get(_KEY))
 
 
-def _retire(st):
-    old = st.session_state.pop(_KEY, None)
-    if old is None:
+def _retire(st, expected=None):
+    old = st.session_state.get(_KEY)
+    if old is None or (expected is not None and old is not expected):
         return
+    st.session_state.pop(_KEY, None)
     from app.monthly_report_output_ui import discard_current_session_pdf_preview
     from app.reference_preview import discard_reference_scope
     prefix = old['prefix']
@@ -216,7 +217,7 @@ def render(st, scope, seed):
     st.session_state[_PAINTED] = True
     state = st.session_state.get(_KEY)
     if state and state['identity'] != scope:
-        _retire(st)
+        _retire(st, state)
         state = None
     with st.expander('Build a private copy without saving'):
         st.caption('Uses the built-in layout, not the installed design. Nothing is added to the report library or unfinished drafts.')
@@ -229,10 +230,12 @@ def render(st, scope, seed):
             except (ValueError, OSError) as exc:
                 st.error(str(exc))
                 return
+            if st.session_state.get(_KEY) is not None:
+                return  # A newer private scope was opened while this seed was prepared.
             st.session_state[_KEY] = state
         prefix, owner = state['prefix'], state['owner']
         if st.button('Close this private copy', key=prefix + '_close'):
-            _retire(st)
+            _retire(st, state)
             return
         uploads = tuple(st.file_uploader('This month’s source files', type=sorted(s[1:] for s in SUPPORTED),
                         accept_multiple_files=True, key=prefix + '_uploads',
