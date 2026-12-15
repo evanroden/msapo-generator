@@ -155,7 +155,7 @@ def render_navigation(draft, prefix: str, page: str, *, where: str) -> None:
         st.button("Back", key=prefix + "_editor_page_back_" + where, disabled=previous is None,
                   on_click=_request, args=(prefix, previous),
                   help=("Save this page and open " + page_title(draft, previous)) if previous else None)
-        st.selectbox("Report page", keys, key=select_key, label_visibility="collapsed",
+        st.selectbox("Report page", keys, key=select_key, label_visibility="collapsed", width=320,
                      format_func=lambda key: (page_title(draft, key) if key in (SOURCES, REVIEW) else
                          f"{page_keys(draft).index(key) + 1} of {len(page_keys(draft))} · {page_title(draft, key)}"),
                      on_change=_choose, args=(prefix, select_key))
