@@ -393,9 +393,9 @@ class _ScopedPreviewStore:
     def prepared_pages(self, owner, ticket, *, dpi=120):
         return self._active().prepared_pages(self._scoped_owner(owner), ticket, dpi=dpi)
 
-    def prepare_next_page(self, owner, ticket, *, dpi=120, is_current=lambda: True):
+    def prepare_next_page(self, owner, ticket, *, dpi=120, is_current=lambda: True, preferred=None):
         return self._active().prepare_next_page(self._scoped_owner(owner), ticket,
-                                               dpi=dpi, is_current=is_current)
+                                               dpi=dpi, is_current=is_current, preferred=preferred)
 
     def reset_scope(self):
         from app.monthly_report_testing import scope
