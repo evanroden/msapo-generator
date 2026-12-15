@@ -218,6 +218,29 @@ def _finish_generation(request, status, message=""):
     st.session_state.pop("monthly_qa_generate_queued", None)
 
 
+def _record_rejection_diagnostic(exc):
+    """Bounded synthetic-CI cause capture; ordinary sessions never reach this."""
+    import json
+    import os
+    if os.getenv("MSAPO_CI_STAGE_RECEIPTS") != "1" or testing.scope() is None:
+        return
+    # OSError text can carry storage paths; keep only its type and errno.
+    # ValueError text is app-authored, and the scope guard above restricts it
+    # to the synthetic namespace, never ordinary report content.
+    if isinstance(exc, OSError) and not isinstance(exc, ValueError):
+        detail = type(exc).__name__ + (f" errno={exc.errno}" if exc.errno is not None else "")
+    else:
+        text = str(exc).splitlines()[0].strip()
+        detail = text or type(exc).__name__
+    detail = "".join(ch if 32 <= ord(ch) < 127 else " " for ch in detail)[:240]
+    try:
+        print("MSAPO_QA_DIAG " + json.dumps(
+            {"schema": 1, "kind": "generation_rejected", "detail": detail},
+            separators=(",", ":")), flush=True)
+    except (OSError, ValueError):
+        pass  # A diagnostic failure must never change the gate result.
+
+
 def _render_generation_receipt(generation):
     receipt = st.session_state.get("monthly_qa_generation_receipt")
     if not isinstance(receipt, dict) or receipt.get("generation") != generation:
@@ -592,6 +615,7 @@ def render(browser_token: str, browser_timezone: str, field, move, live_storage_
                                 asset_loader=_qa_asset_loader(working, live_storage_root))
                     except (ValueError, OSError) as exc:
                         _finish_generation(request, "rejected", str(exc))
+                        _record_rejection_diagnostic(exc)
                     else:
                         st.session_state["monthly_qa_package"] = (working.fingerprint, package)
                         _finish_generation(request, "completed")

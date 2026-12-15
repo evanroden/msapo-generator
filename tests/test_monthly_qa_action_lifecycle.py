@@ -145,3 +145,33 @@ def test_known_value_activity_input_is_hydrated_before_live_edit():
     # A saved fixture snapshot need not have an unfinished-work journal.
     assert 'page.get_by_text(seeded, exact=True).wait_for' not in script
     assert script.index("expect(editor).to_have_value(expected_seed") < script.index("original = editor.input_value()")
+
+
+def test_rejection_diagnostic_is_bounded_synthetic_and_path_free(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    cause = ValueError("Synthetic preflight refused one invented block. Review the current report.")
+    ui._record_rejection_diagnostic(cause)
+    assert capsys.readouterr().out == ""  # no CI flag, no output
+
+    monkeypatch.setenv("MSAPO_CI_STAGE_RECEIPTS", "1")
+    ui._record_rejection_diagnostic(cause)
+    assert capsys.readouterr().out == ""  # outside the synthetic namespace
+
+    with qa.isolated(COOKIE):
+        ui._record_rejection_diagnostic(cause)
+        out = capsys.readouterr().out
+        assert "MSAPO_QA_DIAG " in out and "Synthetic preflight refused" in out
+
+        import json
+        path_text = "/qa-data/hidden/synthetic-name.docx"
+        ui._record_rejection_diagnostic(OSError(28, "No space left on device: " + path_text))
+        line = capsys.readouterr().out.strip().splitlines()[-1]
+        detail = json.loads(line.split(" ", 1)[1])["detail"]
+        assert path_text not in detail and "No space left" not in detail
+        assert detail == "OSError errno=28"
+
+        long_cause = ValueError("x" * 400 + "\nsecond line")
+        ui._record_rejection_diagnostic(long_cause)
+        line = capsys.readouterr().out.strip().splitlines()[-1]
+        detail = json.loads(line.split(" ", 1)[1])["detail"]
+        assert len(detail) == 240 and "second line" not in detail
