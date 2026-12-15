@@ -836,8 +836,6 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
                         st.write(f'{trip.destination or "Destination needed"} · {trip.transaction_date or "Date needed"} · {amount}')
                         if trip.purpose:
                             st.caption("Review trip purpose: " + safe_status_detail(trip.purpose))
-                else:
-                    st.caption('Add business mileage to review trips and reimbursement here.')
 
         total = total_reimbursement(items, mileage_items)
         summary_columns = st.columns(3)
@@ -1697,8 +1695,7 @@ def _render_detected_receipt_items(
         return
     st.markdown("**Select the reimbursable receipt items**")
     st.caption(
-        "Uncheck personal or other nonreimbursable items; all detected purchases "
-        "start selected, and the reimbursable amount below recalculates."
+        "Uncheck personal or ineligible items. The amount updates automatically."
     )
     for index, checkbox_key in _detected_item_entries(token, analysis):
         item = analysis.line_items[index]
@@ -1710,16 +1707,14 @@ def _render_detected_receipt_items(
 
     if not selected_indices:
         st.warning(
-            "Select a reimbursable item or enter a corrected description and amount "
-            "if a purchase was missed. Otherwise remove this receipt; no detected "
-            "items are currently selected."
+            "No items selected. Select an eligible item, add a missed purchase manually, "
+            "or remove this receipt."
         )
         return
     selected_count = len(selected_indices)
     current_amount = str(st.session_state.get(amount_key, "") or "").strip()
     allocation_note = (
-        " Receipt-level tax, tip, discounts, and fees are allocated "
-        "proportionally from the final charged total."
+        " Tax, tip, discounts, and fees are prorated."
         if parse_expense_amount(analysis.total_amount) is not None
         else ""
     )
