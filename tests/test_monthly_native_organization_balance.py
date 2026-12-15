@@ -130,6 +130,24 @@ def test_diagram_with_an_authored_caption_keeps_its_original_position():
     assert paragraph.paragraph_format.space_before is None
 
 
+@pytest.mark.parametrize('title', ['Contact matrix', 'Facility contact matrix', 'Facility contacts', 'Organization contacts'])
+def test_contact_matrix_image_with_a_proved_heading_is_centered(title):
+    from types import SimpleNamespace
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    doc.add_heading(title, 1)
+    data = BytesIO()
+    Image.new('RGB', (300, 150), 'blue').save(data, format='PNG')
+    paragraph = doc.add_paragraph()
+    paragraph.add_run().add_picture(BytesIO(data.getvalue()), width=Inches(3))
+    plan = SimpleNamespace(owner={paragraph._p: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (paragraph._p,), ())
+    assert paragraph.alignment == WD_ALIGN_PARAGRAPH.CENTER
+    assert paragraph.paragraph_format.space_before.pt > 0
+
+
 @pytest.mark.parametrize('extra_blank', [False, True])
 def test_diagram_with_unmeasured_preceding_spacer_is_not_repositioned(extra_blank):
     from types import SimpleNamespace
@@ -168,6 +186,72 @@ def test_diagram_with_unmeasured_trailing_spacer_is_not_repositioned():
     balance_organization(doc, plan, (paragraph._p,), ())
     assert paragraph.paragraph_format.space_before is None
     assert spacer.paragraph_format.space_before.inches == 4
+
+
+def test_contact_diagram_after_measured_page_break_spacer_is_centered():
+    from types import SimpleNamespace
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    doc.add_paragraph('Previous page')
+    separator = doc.add_paragraph()
+    separator.paragraph_format.page_break_before = True
+    data = BytesIO()
+    Image.new('RGB', (300, 150), 'blue').save(data, format='PNG')
+    paragraph = doc.add_paragraph()
+    paragraph.add_run().add_picture(BytesIO(data.getvalue()), width=Inches(3))
+    plan = SimpleNamespace(owner={paragraph._p: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (paragraph._p,), ())
+    assert paragraph.alignment == WD_ALIGN_PARAGRAPH.CENTER
+    assert paragraph.paragraph_format.space_before.pt > 0
+
+
+def test_contact_diagram_after_tall_page_break_spacer_is_not_pushed_off_page():
+    from types import SimpleNamespace
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    doc.add_paragraph('Previous page')
+    separator = doc.add_paragraph()
+    separator.paragraph_format.page_break_before = True
+    separator.paragraph_format.space_after = Inches(8)
+    data = BytesIO()
+    Image.new('RGB', (300, 150), 'blue').save(data, format='PNG')
+    paragraph = doc.add_paragraph()
+    paragraph.add_run().add_picture(BytesIO(data.getvalue()), width=Inches(3))
+    plan = SimpleNamespace(owner={paragraph._p: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (paragraph._p,), ())
+    assert paragraph.paragraph_format.space_before is None
+
+
+def test_native_contact_matrix_image_centers_after_assembly_inserts_page_break(tmp_path):
+    from app.monthly_report_import import inspect_docx, read_import_image
+
+    source = Document()
+    source.add_heading('1. ORGANIZATIONAL CHART', 1)
+    heading = source.add_heading('Facility contact matrix', 2)
+    heading.paragraph_format.page_break_before = True
+    data = BytesIO()
+    Image.new('RGB', (600, 300), 'blue').save(data, format='PNG')
+    source.add_picture(BytesIO(data.getvalue()), width=Inches(4))
+    path = tmp_path / 'contact-picture.docx'
+    source.save(path)
+    inspection = inspect_docx(path)
+    item = next(item for item in inspection.items if item.kind == 'image')
+    picture = read_import_image(path, item)
+    reference = sha256(picture.data).hexdigest() + '.' + picture.extension
+    profile = ReportProfile('Synthetic', 'north', 'North', (Facility('north', 'North'),))
+    block = ResolvedBlock('contact_matrix', 'This month', asset_hashes=(reference,),
+                          references=(f'docx:{inspection.sha256}:{item.id}',))
+    draft = ReportDraft(profile, ReportPeriod(2026, 9), 'Tester', default_sections(), (block,), synthetic=True)
+    output = build_native_docx(draft, path, section_key='organization', master=True,
+                               asset_loader={reference: picture.data}.__getitem__)
+    result = Document(BytesIO(output))
+    image = next(p for p in result.paragraphs if p._p.xpath('.//*[local-name()="blip"]'))
+    assert image.alignment == WD_ALIGN_PARAGRAPH.CENTER
+    assert image.paragraph_format.space_before.pt > 0
 
 
 def test_diagram_after_tall_heading_is_not_pushed_to_another_page():

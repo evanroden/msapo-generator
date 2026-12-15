@@ -10,8 +10,9 @@ from docx.shared import Twips
 from docx.text.paragraph import Paragraph
 
 
-_CHART_HEADINGS = {
+_DIAGRAM_HEADINGS = {
     'organizational chart', 'organization chart', 'organization and reporting lines',
+    'contact matrix', 'facility contact matrix', 'facility contacts', 'organization contacts',
 }
 _NONEMPTY = {qn('w:' + name) for name in (
     'drawing', 'pict', 'object', 'tab', 'sym', 'fldChar', 'instrText',
@@ -42,12 +43,18 @@ def _page_end_after(root):
 
 
 def _chart_start(root):
-    """Prove the page starts with this image or its short recognized heading."""
+    """Prove a page start and identify a preceding paragraph to budget."""
     anchor, title = root, False
     previous = root.getprevious()
+    if (previous is not None and _empty_paragraph(previous) and _active_page_break(previous)
+            and previous.find('.//' + qn('w:sectPr')) is None):
+        # Native assembly can insert a blank paragraph whose own page-break
+        # starts the picture page. It still occupies a line: the caller must
+        # budget its effective style and spacing before placing the image.
+        return True
     if previous is not None and previous.tag == qn('w:p'):
         text = ''.join(item.text or '' for item in previous.iter(qn('w:t'))).strip().casefold()
-        if text in _CHART_HEADINGS and not any(item.tag in _NONEMPTY for item in previous.iter()):
+        if text in _DIAGRAM_HEADINGS and not any(item.tag in _NONEMPTY for item in previous.iter()):
             anchor, title = previous, True
     if _active_page_break(anchor):
         return title
