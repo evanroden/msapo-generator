@@ -6,8 +6,8 @@ source's own extracted fields and labeled page lines — no paid reader. A
 draft is only a proposal: nothing enters the report until the operator
 reviews it and chooses to use it, after which it is ordinary editable
 monthly wording. Legacy untouched auto-fills (pre-decision saves carrying
-the water-auto marker) still refresh or withdraw with their sources, and
-are never overwritten once edited.
+the water-auto marker) are kept only while supported, never refreshed from
+new findings, and never overwritten once edited.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from hashlib import sha256
 
 from app.monthly_report_content_policy import contains_price, contains_private_contact, page_fingerprint
 from app.monthly_report_model import ReportDraft, ReportPeriod, ReportProfile, ReportSource, ResolvedBlock
+from app.monthly_report_page_reference import page_identity
 from app.monthly_report_source_details import date_in_period, explicit_service_date, facility_choice
 from app.monthly_report_source_scope import page_site_conflicts, reviewed_scope, visual_source_scope_valid
 
@@ -67,11 +68,14 @@ def _words(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
-def _evidence(sources: tuple[ReportSource, ...], period: ReportPeriod, profile: ReportProfile):
+def _evidence(sources: tuple[ReportSource, ...], period: ReportPeriod, profile: ReportProfile,
+              *, only_pages: dict[str, set[int]] | None = None):
     from app.monthly_report_sources import source_reference
 
     groups, references = [], []
     for source in sources:
+        if only_pages is not None and source.id not in only_pages:
+            continue
         if (source.classification != "Water treatment" or not _in_period(source, period)
                 or not visual_source_scope_valid(source, profile)):
             continue
@@ -83,7 +87,10 @@ def _evidence(sources: tuple[ReportSource, ...], period: ReportPeriod, profile: 
         page_profile = replace(profile, facilities=facilities)
         pages = {}
         excluded = dict(source.client_page_exclusions)
-        for number in sorted(set(source.selected_pages)):
+        selected = set(source.selected_pages)
+        if only_pages is not None:
+            selected &= only_pages[source.id]
+        for number in sorted(selected):
             if not 1 <= number <= len(source.page_texts) or number in source.needs_vision:
                 continue
             page = source.page_texts[number - 1]
@@ -219,6 +226,31 @@ def untouched_auto_fill(block: ResolvedBlock | None) -> bool:
     return bool(marker) and marker == _MARKER + _digest(block.text)
 
 
+def _existing_cited_wording(draft: ReportDraft, text: str, references: set[str]) -> bool:
+    """Whole-source review metadata can change without changing a cited original."""
+    pages: dict[str, set[int]] = {}
+    for ref in references:
+        identity = page_identity(ref)
+        if identity is None or not re.fullmatch(r"[0-9a-f]{64}:[0-9]{1,6}:[0-9a-f]{64}", ref):
+            return False
+        source_id, number = identity
+        numbers = pages.setdefault(source_id, set())
+        if number in numbers:
+            return False  # Ambiguous revisions of the same cited page.
+        numbers.add(number)
+
+    originals = [source for source in draft.sources if source.id in pages]
+    if (len(originals) != len(pages) or {s.id for s in originals} != pages.keys()
+            or any(source.sha256 != source.id for source in originals)):
+        return False  # Only original content-addressed sources are comparable.
+
+    # Independently revalidate the exact old pages and their exact wording.
+    # Newly added sources or pages may create a proposal, never validate old prose.
+    rebuilt, current = _evidence(tuple(originals), draft.period, draft.profile, only_pages=pages)
+    expected = {(source_id, number) for source_id, numbers in pages.items() for number in numbers}
+    return rebuilt == text and {page_identity(ref) for ref in current} == expected
+
+
 def auto_water_update(draft: ReportDraft) -> ReportDraft:
     """Withdraw stale legacy wording, but never publish new wording automatically.
 
@@ -236,7 +268,8 @@ def auto_water_update(draft: ReportDraft) -> ReportDraft:
 
     text, current_references = _evidence(draft.sources, draft.period, draft.profile)
     old_generated = {r[len(_AUTO_PAGE):] for r in block.references if r.startswith(_AUTO_PAGE)}
-    if old_generated and old_generated.issubset(current_references):
+    if old_generated and (old_generated.issubset(current_references)
+                          or _existing_cited_wording(draft, block.text, old_generated)):
         return draft  # Adding a source can create a proposal, not printable prose.
     if not old_generated and block.text == text:
         return draft  # An older marker can lack page receipts; require exact text.

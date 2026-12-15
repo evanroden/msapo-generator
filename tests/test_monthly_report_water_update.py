@@ -2,9 +2,13 @@
 
 Owner decision (Evan, 2026-12-11): the tool drafts the update from the
 water PDF for human review. Drafting proposes; only an explicit use action
-publishes. Legacy untouched auto-fills still refresh/withdraw.
+publishes. Legacy untouched auto-fills are retained or withdrawn, never refreshed.
 """
 from dataclasses import replace
+
+import pytest
+
+from app.monthly_report_content_policy import page_fingerprint
 
 from app.monthly_report_model import (
     Facility, ReportDraft, ReportPeriod, ReportProfile, ReportSource, ResolvedBlock,
@@ -176,3 +180,39 @@ def test_water_never_promotes_a_finding_that_is_only_a_fragment_of_negation():
     source = _water_source(findings="Water was safe.", actions="", out_of_limit="", follow_ups="",
                            page_texts=("No evidence Water was safe.",))
     assert propose_water_update(_draft(sources=(source,))) is None
+
+
+@pytest.mark.parametrize("change", ["caption", "review"])
+def test_legacy_wording_survives_cited_source_metadata_edits(change):
+    source = _water_source()
+    filled = _legacy_fill(_draft(sources=(source,)))
+    if change == "caption":
+        changed = replace(source, captions=((1, "Synthetic equipment caption"),))
+    else:
+        changed = replace(source, client_page_reviews=((1, page_fingerprint(source, 1)),))
+    assert changed.fingerprint != source.fingerprint
+    second = _water_source(id="b" * 64, sha256="b" * 64, vendor="Second synthetic report",
+                           findings="New observation.", page_texts=("New observation.",))
+    draft = replace(filled, sources=(changed, second))
+    assert auto_water_update(draft) == draft
+    assert "New observation." in propose_water_update(draft).text
+    assert "New observation." not in _update(draft).text
+
+
+@pytest.mark.parametrize("change", ["excluded", "page-moved", "new-original", "prose", "ambiguous"])
+def test_legacy_wording_withdraws_without_exact_original_page_support(change):
+    source = _water_source()
+    filled = _legacy_fill(_draft(sources=(source,)))
+    if change == "excluded":
+        changed = (replace(source, client_page_exclusions=((1, page_fingerprint(source, 1)),)),)
+    elif change == "page-moved":
+        changed = (replace(source, page_texts=("", *source.page_texts), selected_pages=(2,)),)
+    elif change == "new-original":
+        changed = (replace(source, id="b" * 64, sha256="b" * 64),)
+    elif change == "prose":
+        changed = (replace(source, page_texts=("Site: Synthetic North\nFindings: Unchanged pressure.",)),)
+    else:
+        revised = replace(source, captions=((1, "Synthetic caption"),))
+        changed = (revised, revised)
+    result = auto_water_update(replace(filled, sources=changed))
+    assert not _update(result).text and not _update(result).references

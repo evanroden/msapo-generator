@@ -131,18 +131,25 @@ def test_legacy_water_never_prints_new_findings_before_explicit_review():
     second = _water_source(id="b" * 64, vendor="Synthetic Water Co Two",
                            findings=finding, page_texts=(finding,))
     original = _legacy_fill(replace(_draft(sources=(first,)), sections=base.sections))
-    changed = replace(original, sources=(first, second))
+    captioned = replace(first, captions=((1, "Synthetic vendor-page caption"),))
+    changed = replace(original, sources=(captioned, second))
     still_legacy = auto_water_update(changed)
+    assert still_legacy.blocks == original.blocks
     proposal = propose_water_update(still_legacy)
     assert proposal is not None and finding in proposal.text
     approved = apply_water_draft(still_legacy, proposal.text, proposal.references)
 
-    for draft, expected in ((still_legacy, 0), (approved, 1)):
+    original_only = "Glycol within range."
+    withdrawn = auto_water_update(replace(original, sources=(second,)))
+    for draft, expected_original, expected_new in (
+        (still_legacy, 1, 0), (approved, 1, 1), (withdrawn, 0, 0),
+    ):
         package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint,
                                   asset_loader=loader)
         assert package.pdf, package.pdf_error
         word = "\n".join(p.text for p in Document(BytesIO(package.docx)).paragraphs)
         with pymupdf.open(stream=package.pdf, filetype="pdf") as pdf:
             printed = "\n".join(p.get_text() for p in pdf)
-        assert word.count(finding) == printed.count(finding) == expected
+        assert word.count(original_only) == printed.count(original_only) == expected_original
+        assert word.count(finding) == printed.count(finding) == expected_new
     assert finding not in original.blocks[0].text
