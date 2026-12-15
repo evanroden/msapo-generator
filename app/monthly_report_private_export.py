@@ -42,7 +42,7 @@ def export_reviewed_snapshot(current, saved, *, acknowledged_fingerprint='', own
     )
 
 
-def _retire(st, active):
+def _retire(st, active, *, keep_active=False):
     if active is None:
         return
     from app.monthly_report_output_ui import discard_current_session_pdf_preview
@@ -50,7 +50,8 @@ def _retire(st, active):
     discard_current_session_pdf_preview(prefix, session_scope)
     st.session_state.pop(prefix + '_package', None)
     st.session_state.pop(prefix + '_last_created_output', None)
-    st.session_state.pop('_monthly_private_export_active', None)
+    if not keep_active and st.session_state.get('_monthly_private_export_active') == active:
+        st.session_state.pop('_monthly_private_export_active', None)
 
 
 def retire_inactive_export(st, *, selected=None):
@@ -99,8 +100,9 @@ def render_private_export(st, current, saved, active):
                        st.checkbox('I checked these warnings for this saved version', key=owner + '_warnings'))
         if st.button('Create private Word and PDF', key=owner + '_create',
                      disabled=not warnings_ok or any(check.blocking for check in checks)):
-            _retire(st, active)
-            st.session_state['_monthly_private_export_active'] = active
+            if st.session_state.get('_monthly_private_export_active') != active:
+                return
+            _retire(st, active, keep_active=True)
             try:
                 package = export_reviewed_snapshot(current, saved,
                     acknowledged_fingerprint=d.fingerprint, owner=owner)
