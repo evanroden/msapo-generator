@@ -250,9 +250,9 @@ def test_private_source_site_confirmation_is_bound_to_original_and_scope(tmp_pat
     _, checks = review_prepared(draft, (upload(),), page_destinations=routes)
     assert not any(item.code == 'source_facility' and item.blocking for item in checks)
     foreign = replace(original, facility='Unrelated Hospital')
-    with pytest.raises(ValueError, match='outside the selected report'):
-        _active_draft(base, (replace(extracted[0], source=foreign),),
-                      {foreign.id: ('improvements', (1,), ('north',))}, '')
+    stale = {foreign.id: ('improvements', (1,), ('north',))}
+    excluded, routes = _active_draft(base, (replace(extracted[0], source=foreign),), stale, '')
+    assert not routes and not stale and excluded.sources[0].classification == 'Reference only'
     assert not any('objects' in path.parts or 'library' in path.parts for path in files(tmp_path))
 
 
@@ -290,6 +290,11 @@ def test_private_pdf_controls_keep_explicit_site_choice_with_reviewed_pages(monk
     draft, routes = _active_draft(base, evidence, state['selections'], '')
     assert routes == ((source.id, 'improvements', 1),)
     assert set(reviewed_scope(draft.sources[0], profile)['facilities']) == {'north', 'south'}
+    st.columns = lambda n: (Column(False), Column(True))
+    _review_pdf(st, state, base, evidence, (upload,))
+    excluded, routes = _active_draft(base, evidence, state['selections'], '')
+    assert not routes and excluded.sources[0].classification == 'Reference only'
+
 
 
 def test_retiring_old_staged_scope_preserves_new_private_session():
@@ -424,33 +429,6 @@ def test_builtin_plans_split_design_from_content_gates(tmp_path):
     assert builtin_plans(sections, plans, inspection, 'same') is None
 
 
-def test_private_site_scope_choice_feeds_output_gate(tmp_path, monkeypatch):
-    from dataclasses import replace
-    from io import BytesIO
-    from app.monthly_report_designs import BUILTIN_PREFIX
-    from app.monthly_report_model import ReportPeriod, synthetic_draft
-    from app.monthly_report_private_build import inspect_sources
-    from app.monthly_report_staged_private_ui import _active_draft
-
-    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
-    profile = replace(synthetic_profiles()[0], template=BUILTIN_PREFIX + 'standard')
-    period = ReportPeriod(2026, 9)
-    def upload():
-        result = BytesIO(b'Inspected the plant system.')
-        result.name = 'unlabeled.txt'
-        return result
-    evidence, _, _ = inspect_sources(profile, (upload(),))
-    assert evidence[0].source.facility == ''
-    base = replace(synthetic_draft(profile, period), prepared_by='Synthetic Operator')
-    draft, routes = _active_draft(base, evidence, {}, '', {})
-    assert draft.sources[0].classification == 'Reference only'
-    site = profile.facilities[0].title
-    draft, routes = _active_draft(base, evidence, {}, '', {evidence[0].source.id: site})
-    assert draft.sources[0].facility == site
-    draft, routes = _active_draft(base, evidence, {}, '', {evidence[0].source.id: 'reference'})
-    assert draft.sources[0].classification == 'Reference only' and draft.sources[0].facility == ''
-
-
 def test_private_reference_override_drops_previously_reviewed_pages(tmp_path, monkeypatch):
     from dataclasses import replace
     from io import BytesIO
@@ -459,7 +437,7 @@ def test_private_reference_override_drops_previously_reviewed_pages(tmp_path, mo
     from app.monthly_report_designs import BUILTIN_PREFIX
     from app.monthly_report_model import ReportPeriod, default_sections, synthetic_draft
     from app.monthly_report_private_build import generate_reviewed, read_reviewed_intake, review_prepared
-    from app.monthly_report_staged_private_ui import _active_draft
+    from app.monthly_report_staged_private_ui import _REFERENCE_ONLY, _active_draft
 
     monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
     profile = replace(synthetic_profiles()[0], template=BUILTIN_PREFIX + 'standard')
@@ -476,17 +454,18 @@ def test_private_reference_override_drops_previously_reviewed_pages(tmp_path, mo
     source = intake.contents[0].source
     assert not source.facility
     base = synthetic_draft(profile, ReportPeriod(2026, 9))
-    site = profile.facilities[0].title
+    site = profile.facilities[0].key
     slot = next(b for s in default_sections() for b in s.blocks if b.key == 'improvements')
     base = replace(base, sections=(replace(base.sections[0], blocks=(*base.sections[0].blocks, slot)),
                                   *base.sections[1:]))
-    selections = {source.id: ('improvements', (1,))}
-    chosen, stale_routes = _active_draft(base, intake.contents, selections, '', {source.id: site})
+    selections = {source.id: ('improvements', (1,), (site,))}
+    chosen, stale_routes = _active_draft(base, intake.contents, selections, '')
     assert chosen.sources[0].selected_pages == (1,) and stale_routes
     assert chosen.sources[0].client_page_reviews
 
-    for scope in ({source.id: 'reference'}, {}):
-        draft, routes = _active_draft(base, intake.contents, selections.copy(), '', scope)
+    for excluded in ({source.id: _REFERENCE_ONLY}, {source.id: ('improvements', (1,), ())}):
+        draft, routes = _active_draft(base, intake.contents, excluded, '')
+        assert excluded in ({source.id: _REFERENCE_ONLY}, {})
         assert routes == () and draft.sources[0].classification == 'Reference only'
         assert not draft.sources[0].selected_pages and not draft.sources[0].client_page_reviews
         with pytest.raises(ValueError, match='no longer selected'):
@@ -502,5 +481,3 @@ def test_private_reference_override_drops_previously_reviewed_pages(tmp_path, mo
         with pymupdf.open(stream=package.pdf, filetype='pdf') as final:
             assert not any('excluded-synthetic.pdf' in p.get_text() or 'Invented exclusion marker' in p.get_text()
                            or p.get_image_info() for p in final)
-    _active_draft(base, intake.contents, selections, '', {source.id: 'reference'})
-    assert not selections

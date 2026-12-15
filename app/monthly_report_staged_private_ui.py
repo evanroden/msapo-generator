@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from app.monthly_report_private_build import generate_reviewed, read_reviewed_intake, review_prepared
 
 _KEY = '_monthly_staged_private_active'
+_REFERENCE_ONLY = 'reference'
 _PAINTED = '_monthly_staged_private_painted'
 
 
@@ -55,42 +56,35 @@ def _upload_identity(uploads):
     return tuple((getattr(item, 'file_id', None), item.name, item.size) for item in uploads)
 
 
-def _active_draft(base, evidence, selections, notes, facility_choices=None):
+def _active_draft(base, evidence, selections, notes):
     from app.monthly_report_content_policy import page_fingerprint
     from app.monthly_report_model import ResolvedBlock
     from app.monthly_report_setup import merge_blocks
+    from app.monthly_report_source_details import KEEP_FACILITY, facility_choice
+    from app.monthly_report_source_scope import correct_scope
 
     sources, routes = [], []
-    facility_choices = facility_choices or {}
-    known_sites = {facility.title.casefold() for facility in base.profile.facilities}
+    site_keys = {site.key for site in base.profile.facilities}
     for c in evidence:
         source = c.source
-        scope_choice = facility_choices.get(source.id, '')
-        if scope_choice == 'reference' or (scope_choice or source.facility).strip().casefold() not in known_sites:
+        choice = selections.get(source.id)
+        if not choice or choice == _REFERENCE_ONLY:
+            sources.append(replace(source, classification='Reference only', selected_pages=(), client_page_reviews=()))
+            continue
+        slot, pages, *site_review = choice
+        confirmed = set(site_review[0]) if site_review else set()
+        existing = facility_choice(source, base.profile)
+        if (existing == KEEP_FACILITY or confirmed - site_keys or not (existing or confirmed)
+                or (existing and confirmed and existing not in confirmed)):
             selections.pop(source.id, None)
             sources.append(replace(source, classification='Reference only', selected_pages=(), client_page_reviews=()))
             continue
-        if scope_choice:
-            source = replace(source, facility=scope_choice)
-        choice = selections.get(source.id)
-        if not choice:
-            sources.append(replace(source, classification='Reference only', selected_pages=(), client_page_reviews=()))
-            continue
-        slot, pages, *reviewed_sites = choice
-        # Exact preview review authorizes only this source's named current
-        # pages. Site/period, unreadable pages and pricing keep normal gates.
+        # Exact preview review authorizes only this source's named current pages.
         classifications = {'improvements': 'Vendor service', 'water_reports': 'Water treatment',
                            'mbcx_report': 'MBCx', 'utility_analysis': 'Utility results'}
         reviewed = replace(source, classification=classifications[slot], selected_pages=pages)
-        if reviewed_sites and reviewed_sites[0]:
-            from app.monthly_report_source_details import KEEP_FACILITY, facility_choice
-            from app.monthly_report_source_scope import correct_scope
-            existing = facility_choice(source, base.profile)
-            if existing == KEEP_FACILITY:
-                raise ValueError('This source names a site outside the selected report. Review its original scope first.')
-            if existing and existing not in reviewed_sites[0]:
-                raise ValueError('The confirmed sites do not include the source’s named site.')
-            reviewed = correct_scope(reviewed, base.profile, reviewed_sites[0])
+        if confirmed:
+            reviewed = correct_scope(reviewed, base.profile, site_review[0])
         sources.append(replace(reviewed, client_page_reviews=tuple(
             (page, page_fingerprint(reviewed, page)) for page in pages)))
         routes.extend((source.id, slot, page) for page in pages)
@@ -159,7 +153,7 @@ def _selected_pages(value, available):
     return tuple(sorted(pages))
 
 
-def _review_pdf(st, state, draft, contents, uploads, facility_choices):
+def _review_pdf(st, state, draft, contents, uploads):
     from hashlib import sha256
     from app.monthly_report_sources import PAGE_DESTINATIONS
     from app.reference_preview import render_reference
@@ -185,11 +179,6 @@ def _review_pdf(st, state, draft, contents, uploads, facility_choices):
         return
     render_reference(key='private_source_' + selected, owner_scope=prefix,
                      title='Current source PDF', raw=raw, filename=source.filename, focus_on_open=True)
-    scope_choice = facility_choices.get(source.id, source.facility)
-    if scope_choice == 'reference' or scope_choice.strip().casefold() not in {
-            facility.title.casefold() for facility in draft.profile.facilities}:
-        st.caption('Confirm the site to use pages from this file in the report.')
-        return
     slots = {spec.key for section in draft.sections for spec in section.blocks}
     routes = {'improvements': 'Monthly activity', 'water_reports': 'Water treatment',
               'mbcx_report': 'MBCx', 'utility_analysis': 'Monthly scorecards'}
@@ -207,6 +196,10 @@ def _review_pdf(st, state, draft, contents, uploads, facility_choices):
         facilities = {facility.key: facility.title for facility in draft.profile.facilities}
         selected_sites = tuple(st.multiselect('Sites this PDF covers', tuple(facilities),
             format_func=facilities.__getitem__, key=prefix + '_sites_' + selected))
+    prior = state['selections'].get(selected)
+    if not existing_site and prior and prior != _REFERENCE_ONLY and tuple(prior[2:]) != (selected_sites,):
+        state['selections'].pop(selected, None)
+        state.pop('checked', None)
     available = tuple(i for i, text in enumerate(source.page_texts, 1)
                       if page_status(text, unreadable=i in source.needs_vision)[0] == 'technical')
     page_text = st.text_input('Checked pages', placeholder='1, 3-5', max_chars=1000, key=prefix + '_pages_' + selected)
@@ -221,8 +214,8 @@ def _review_pdf(st, state, draft, contents, uploads, facility_choices):
         state['selections'][selected] = (route, pages, selected_sites)
         state.pop('checked', None)
     if right.button('Keep this file as reference only', key=prefix + '_omit_' + selected,
-                    disabled=selected not in state['selections']):
-        state['selections'].pop(selected, None)
+                    disabled=state['selections'].get(selected) in (None, _REFERENCE_ONLY)):
+        state['selections'][selected] = _REFERENCE_ONLY
         state.pop('checked', None)
 
 
@@ -279,21 +272,9 @@ def render(st, scope, seed, *, container_key):
         for message in messages:
             st.caption(message)
         _review_carried_pictures(st, state)
-        names = [f.title for f in state['draft'].profile.facilities]
-        known = {name.casefold() for name in names}
-        needs_scope = [c.source for c in evidence
-                       if c.source.facility.strip().casefold() not in known]
-        facility_choices = {}
-        if needs_scope:
-            st.caption('Confirm the site for these files; unconfirmed files stay reference only.')
-            for source in needs_scope:
-                picked = st.selectbox('Site for ' + source.filename, ('', *names, 'Keep as reference only'),
-                                      key=prefix + '_facility_' + source.id)
-                if picked:
-                    facility_choices[source.id] = ('reference' if picked == 'Keep as reference only' else picked)
         notes = st.text_area('Reviewed notes for Monthly Activity (optional)', key=prefix + '_notes')
-        _review_pdf(st, state, state['draft'], evidence, uploads, facility_choices)
-        draft, routes = _active_draft(state['draft'], evidence, state['selections'], notes, facility_choices)
+        _review_pdf(st, state, state['draft'], evidence, uploads)
+        draft, routes = _active_draft(state['draft'], evidence, state['selections'], notes)
         key = (draft.fingerprint, routes, upload_key)
         if state.get('output_key') != key:
             state.pop('output_key', None)
