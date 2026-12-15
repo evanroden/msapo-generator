@@ -1,0 +1,162 @@
+"""Synthetic native organization pages retain content while balancing layout."""
+from dataclasses import replace
+from hashlib import sha256
+from io import BytesIO
+
+from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml.ns import qn
+from docx.shared import Inches
+from PIL import Image, ImageChops
+import pytest
+
+from app.monthly_report_model import (
+    Facility, OrgChartNode, ReportDraft, ReportPeriod, ReportProfile, ReportTable,
+    ResolvedBlock, default_sections,
+)
+from app.monthly_report_native_layout import build_native_docx
+from tests.conftest import requires_libreoffice
+
+
+def sample(tmp_path, *, rows=1, long_cell=False):
+    source = Document()
+    source.add_heading('ORGANIZATIONAL CHART', 1)
+    picture = BytesIO()
+    Image.new('RGB', (1200, 600), 'blue').save(picture, format='PNG')
+    source.add_picture(BytesIO(picture.getvalue()), width=Inches(6))
+    table = source.add_table(rows=2, cols=5)
+    for index, value in enumerate(('Site', 'Role', 'Name', 'Telephone', 'Email')):
+        table.cell(0, index).text = value
+        table.cell(1, index).text = 'obsolete'
+    path = tmp_path / 'synthetic-source.docx'
+    source.save(path)
+    profile = ReportProfile('Synthetic', 'north', 'North', (Facility('north', 'North'),))
+    chart = ResolvedBlock('org_chart', 'This month', org_nodes=(
+        OrgChartNode('mgr', 'Synthetic Manager', 'Manager'),
+        OrgChartNode('staff', 'Synthetic Staff', 'Engineer', 'mgr')))
+    contacts = ResolvedBlock('contact_matrix', 'This month', extra_tables=(ReportTable(
+        ('Site', 'Role', 'Name', 'Telephone', 'Email'), tuple(
+            ('North', 'Lead', 'Synthetic Person' if not long_cell else 'A' * 41,
+             str(555 + index), 'x@invalid') for index in range(rows)), 'synthetic:contacts'),))
+    draft = ReportDraft(profile, ReportPeriod(2026, 9), 'Tester', default_sections(),
+                        (chart, contacts), synthetic=True)
+    return path, draft
+
+
+def test_short_current_chart_and_contact_table_are_balanced_in_output(tmp_path):
+    source, draft = sample(tmp_path)
+    original = source.read_bytes()
+    doc = Document(BytesIO(build_native_docx(draft, source, section_key='organization', master=True)))
+    image = next(paragraph for paragraph in doc.paragraphs if paragraph._p.xpath('.//*[local-name()="blip"]'))
+    assert image.alignment == WD_ALIGN_PARAGRAPH.CENTER
+    assert image.paragraph_format.space_before.pt > 40
+    table = next(table for table in doc.tables if 'Synthetic Person' in table.cell(1, 2).text)
+    placement = table._tbl.tblPr.find(qn('w:tblpPr'))
+    assert placement is not None
+    assert placement.get(qn('w:tblpXSpec')) == 'center'
+    assert placement.get(qn('w:tblpYSpec')) == 'center'
+    assert table.cell(1, 3).text == '555'
+    assert source.read_bytes() == original
+
+
+def test_proved_retained_chart_is_centered_without_changing_its_pixels(tmp_path):
+    from app.monthly_report_import import inspect_docx, read_import_image
+    source, draft = sample(tmp_path)
+    original = source.read_bytes()
+    inspection = inspect_docx(source)
+    item = next(item for item in inspection.items if item.kind == 'image')
+    picture = read_import_image(source, item)
+    reference = sha256(picture.data).hexdigest() + '.' + picture.extension
+    chart = ResolvedBlock('org_chart', 'This month', asset_hashes=(reference,),
+                          references=(f'docx:{inspection.sha256}:{item.id}',))
+    draft = replace(draft, blocks=(chart, draft.blocks[1]))
+    output = build_native_docx(draft, source, section_key='organization', master=True,
+                               asset_loader={reference: picture.data}.__getitem__)
+    result = Document(BytesIO(output))
+    paragraph = next(p for p in result.paragraphs if p._p.xpath('.//*[local-name()="blip"]'))
+    assert paragraph.alignment == WD_ALIGN_PARAGRAPH.CENTER
+    assert paragraph.paragraph_format.space_before.pt > 100
+    shape = result.inline_shapes[0]
+    embedded = result.part.related_parts[shape._inline.graphic.graphicData.pic.blipFill.blip.embed]
+    with Image.open(BytesIO(embedded.blob)) as actual, Image.open(BytesIO(picture.data)) as expected:
+        assert actual.size == expected.size
+        assert ImageChops.difference(actual.convert('RGB'), expected.convert('RGB')).getbbox() is None
+    assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize(('rows', 'long_cell'), [(6, False), (1, True)])
+def test_long_or_large_contact_tables_keep_flow_layout(tmp_path, rows, long_cell):
+    source, draft = sample(tmp_path, rows=rows, long_cell=long_cell)
+    doc = Document(BytesIO(build_native_docx(draft, source, section_key='organization', master=True)))
+    table = next(table for table in doc.tables if table.cell(0, 0).text == 'Site')
+    assert table._tbl.tblPr.find(qn('w:tblpPr')) is None
+    assert len(table.rows) == rows + 1
+    assert table.cell(1, 3).text == '555'
+
+
+def test_merged_or_shared_page_table_keeps_its_original_position():
+    from types import SimpleNamespace
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    for merged in (True, False):
+        doc = Document()
+        separator = doc.add_paragraph()
+        separator.paragraph_format.page_break_before = True
+        table = doc.add_table(rows=2, cols=5)
+        if merged:
+            table.cell(1, 0).merge(table.cell(1, 1))
+        else:
+            doc.add_paragraph('An authored note shares this page.')
+        plan = SimpleNamespace(owner={table._tbl: 0},
+                               regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+        balance_organization(doc, plan, (), (table._tbl,))
+        assert table._tbl.tblPr.find(qn('w:tblpPr')) is None
+
+
+def test_diagram_with_an_authored_caption_keeps_its_original_position():
+    from types import SimpleNamespace
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    doc.add_heading('ORGANIZATIONAL CHART', 1)
+    data = BytesIO()
+    Image.new('RGB', (300, 150), 'blue').save(data, format='PNG')
+    paragraph = doc.add_paragraph()
+    paragraph.add_run().add_picture(BytesIO(data.getvalue()), width=Inches(3))
+    doc.add_paragraph('An authored caption shares the diagram page.')
+    plan = SimpleNamespace(owner={paragraph._p: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (paragraph._p,), ())
+    assert paragraph.paragraph_format.space_before is None
+
+
+@requires_libreoffice
+def test_preview_and_full_word_render_the_same_balanced_pages(tmp_path, monkeypatch):
+    import pymupdf as fitz
+    from app import monthly_report_designs as designs, pdf_converter
+    from app.monthly_report_preview import section_preview_docx
+
+    source, draft = sample(tmp_path)
+    monkeypatch.setattr(designs, 'source_for', lambda profile: source)
+    monkeypatch.setattr(designs, 'is_master', lambda profile: True)
+    monkeypatch.setattr(pdf_converter, 'OUTPUT_DIR', tmp_path)
+    preview = section_preview_docx(draft, 'organization')
+    full = build_native_docx(draft, source, master=True)
+    results = []
+    for label, raw in (('preview', preview), ('full', full)):
+        word = tmp_path / (label + '.docx')
+        word.write_bytes(raw)
+        with fitz.open(pdf_converter.convert_to_pdf(word)) as pdf:
+            chart = next((page, page.get_image_info()[0]['bbox']) for page in pdf if page.get_image_info())
+            contacts = next(page for page in pdf if '555' in page.get_text())
+            words = contacts.get_text('words')
+            bounds = fitz.Rect(words[0][:4])
+            for word in words[1:]:
+                bounds.include_rect(word[:4])
+            x0, y0, x1, y1 = chart[1]
+            assert abs((x0 + x1) / 2 - chart[0].rect.width / 2) < 15
+            assert abs((y0 + y1) / 2 - chart[0].rect.height / 2) < 25
+            assert abs((bounds.y0 + bounds.y1) / 2 - contacts.rect.height / 2) < 30
+            assert 'Synthetic' in contacts.get_text() and '555' in contacts.get_text()
+            results.append((tuple(round(v, 1) for v in chart[1]), round((bounds.y0 + bounds.y1) / 2, 1)))
+    assert results[0] == results[1]
