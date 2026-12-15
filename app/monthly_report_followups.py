@@ -765,7 +765,8 @@ def needs_issue_period_confirmation(item, period):
 def _carried_update_period(item, period):
     """Keep the last known month; never manufacture a new proposal date."""
     if item.category == "proposal":
-        return item.update_period
+        return (period.key if item.reviewed_fingerprint == confirmation(item, period)
+                else item.update_period)
     if item.category != "issue" or not (item.status == "updated" or item.update.strip()):
         return ""
     if item.update_period == period.key or item.reviewed_fingerprint == confirmation(item, period):

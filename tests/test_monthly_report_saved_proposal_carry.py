@@ -38,7 +38,8 @@ def test_saved_rollover_retains_original_dates_and_requires_new_decisions(monkey
     assert [(item.key, item.included) for item in october.follow_ups] == [
         ('pending-id', True), ('declined-id', True), ('excluded-id', False)]
     assert october.follow_ups[0].carried_from == '2026-08'
-    assert october.follow_ups[0].update_period == '2026-08'
+    assert october.follow_ups[0].update_period == '2026-09'  # confirmed in the saved September report
+    assert october.follow_ups[1].update_period == ''  # no confirmation was recorded
     assert not any(item.reviewed_fingerprint for item in october.follow_ups)
     assert sum(item.code == 'follow_up' and item.blocking for item in preflight(october)) >= 2
     with pytest.raises(ValueError, match='Confirm this proposal'):
@@ -55,7 +56,8 @@ def test_saved_rollover_retains_original_dates_and_requires_new_decisions(monkey
     assert start_report_month(november, november.period) == november
     assert [item.key for item in november.follow_ups] == [item.key for item in october.follow_ups]
     assert november.follow_ups[0].carried_from == '2026-08'
-    assert november.follow_ups[0].update_period == '2026-08'
+    assert november.follow_ups[0].update_period == '2026-10'
+    assert november.follow_ups[1].update_period == '2026-10'
     assert not any(item.reviewed_fingerprint for item in november.follow_ups)
     cleared, _ = clear_section(november, {block.key: block for block in november.blocks}, 'proposals', 'prior')
     assert not any(item.included for item in cleared.follow_ups)
