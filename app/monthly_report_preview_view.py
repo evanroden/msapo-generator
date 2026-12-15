@@ -30,6 +30,17 @@ CSS = """
 """
 HTML = '<div class="report-preview"><div class="report-preview-header"><span class="report-preview-status" role="status" aria-live="polite"></span><span class="report-preview-position" aria-label="Visible page"></span><button type="button" class="report-preview-retry" data-action="retry-request" hidden>Retry preview</button></div><div class="report-preview-scroll" tabindex="0" aria-label="Report preview — scroll to read all pages"></div></div>'
 JS = r"""
+function previewBatch(visible, figures, eager) {
+    let shown = visible.slice(0,2).map(page => page.index);
+    if (eager) {
+        const missing = figures.filter(figure => !figure.querySelector('img'))
+            .map(figure => Number(figure.dataset.index));
+        const needed = shown.filter(index => missing.includes(index));
+        const next = [...needed, ...missing.filter(index => !needed.includes(index))].slice(0,2);
+        if (next.length) shown = next;
+    }
+    return shown;
+}
 export default function(component) {
     const {parentElement, data, setStateValue} = component;
     const panel = parentElement.querySelector('.report-preview');
@@ -277,7 +288,12 @@ export default function(component) {
         state.positioned = true;
         state.restore = true;
     }
-    const layout = JSON.stringify([data.generation, sizes, data.ready, data.stale]);
+    const layout = JSON.stringify([data.generation, data.ticketKey, sizes, data.ready, data.stale]);
+    // Short paged Monthly previews can be delivered in bounded two-page
+    // batches and retained while the user reads. Long reports keep the
+    // viewport limit so one browser cannot accumulate unbounded rasters.
+    const eager = Boolean(data.ready && !data.stale && sizes.length <= 6 &&
+        workspace?.querySelector('.st-key-monthly_page_navigation_top'));
     status.textContent = state.requestFailed ? 'Preview request interrupted — retry.' : (data.status || '');
     if (state.layout !== layout) {
         const position = scroll.scrollTop;
@@ -293,7 +309,7 @@ export default function(component) {
             page.style.aspectRatio = String(size[0]) + ' / ' + String(size[1]);
             const placeholder = document.createElement('div');
             placeholder.className = 'report-preview-placeholder';
-            placeholder.textContent = data.ready ? 'Page ' + (index + 1) + ' · loads as you scroll' : (data.stale ? 'Older preview — changes not shown' : (data.status ? '' : 'Preview loads when this section is in view.'));
+            placeholder.textContent = data.ready ? 'Page ' + (index + 1) + (eager ? ' · preparing' : ' · loads as you scroll') : (data.stale ? 'Older preview — changes not shown' : (data.status ? '' : 'Preview loads when this section is in view.'));
             page.append(placeholder);
             const caption = document.createElement('figcaption');
             caption.textContent = data.ready ? 'Page ' + (index + 1) + ' of ' + sizes.length : (data.stale ? 'Older preview · page ' + (index + 1) + ' of ' + sizes.length : '');
@@ -317,7 +333,7 @@ export default function(component) {
             // There is no second image cache: at most the selected old page
             // survives, and only when it fits beside fewer than two supplied
             // images. A generation/layout change already replaces this DOM.
-            const retain = index === state.page && visibleNow() && supplied.size < 2;
+            const retain = eager || (index === state.page && visibleNow() && supplied.size < 2);
             if (image && !retain) image.remove();
             return;
         }
@@ -411,7 +427,7 @@ export default function(component) {
             const rect = figure.getBoundingClientRect();
             return {index:Number(figure.dataset.index), height:Math.max(0,Math.min(rect.bottom,bounds.bottom)-Math.max(rect.top,bounds.top))};
         }).filter(page => page.height > 0);
-        const shown = visible.slice(0,2).map(page => page.index);
+        const shown = previewBatch(visible, figures, eager && visibleNow());
         // A clamped final page can leave a sliver of the preceding caption visible
         // when scrolling clamps at the end. Keep the dominant page selected.
         if (pagesKnown && !state.restore && scroll.clientWidth && scroll.clientHeight && visible.length)
