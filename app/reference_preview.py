@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import streamlit as st
 
-from app.monthly_report_preview_store import STORE
+from app.monthly_report_preview_store import STORE, PreviewTicket
 from app.monthly_report_final_preview_store import FINAL_STORE
 from app.monthly_report_preview_view import render_view, viewport
 from app.monthly_report_size_limits import limit_bytes
@@ -150,7 +150,12 @@ def render_reference(*, key: str, owner_scope: str, title: str, raw: bytes = b''
         if not current():
             return
         value=st.session_state.get(widget_key,{})
-        selected=viewport(value.get('viewport'),generation) if isinstance(value,dict) else None
+        ticket = entry.get('ticket')
+        # The final-artifact store can safely admit more pages than the
+        # ordinary source viewer. Validate against this exact ticket's
+        # admitted count, not the source viewer's default page cap.
+        page_count = ticket.pages if isinstance(ticket, PreviewTicket) else 150
+        selected=viewport(value.get('viewport'),generation,pages=page_count) if isinstance(value,dict) else None
         if selected is not None:
             entry['view']=selected
 

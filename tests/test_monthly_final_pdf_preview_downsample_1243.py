@@ -176,3 +176,36 @@ def test_saved_version_uses_exact_large_pdf_view(monkeypatch, large_pdf):
     private_export.render_private_export(st, current, SimpleNamespace(draft=current), active)
     assert ('Download private PDF', large_pdf) in downloads
     assert shown == [(large_pdf, {'session_scope': 'owner', 'heading': 'Final PDF · selected saved version'})]
+
+
+def test_exact_final_viewer_accepts_a_page_beyond_source_preview_limit(monkeypatch):
+    state, surfaces, views = {}, [], []
+    store = FinalPreviewStore(disk_bytes=4 * 1024 * 1024)
+    monkeypatch.setattr(reference_preview, 'FINAL_STORE', store)
+    monkeypatch.setattr(reference_preview.st, 'session_state', state)
+    monkeypatch.setattr(reference_preview.st, 'fragment', lambda fn: surfaces.append(fn) or fn)
+    monkeypatch.setattr(reference_preview, 'render_view', lambda **kw: views.append(kw))
+    with fitz.open() as document:
+        for index in range(151):
+            page = document.new_page(width=180, height=180)
+            if index == 150:
+                page.insert_text((20, 40), 'Synthetic final page')
+        raw = document.tobytes()
+    try:
+        reference_preview.render_reference(key='long-final', owner_scope='private-session',
+                                           title='Finished PDF', raw=raw,
+                                           filename='final.pdf', exact_final=True)
+        surface, first = surfaces[-1], views[-1]
+        state[first['key']] = {'viewport': {'generation': first['generation'],
+                               'visible': True, 'pages': [0], 'dpi': 96}}
+        first['on_change']()
+        surface()
+        admitted = views[-1]
+        assert admitted['ticket'].pages == 151
+        state[admitted['key']] = {'viewport': {'generation': admitted['generation'],
+                                  'visible': True, 'pages': [150], 'dpi': 96}}
+        admitted['on_change']()
+        surface()
+        assert views[-1]['images'][0][0] == 150
+    finally:
+        store.close()
