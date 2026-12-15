@@ -96,3 +96,8 @@
     [class*="st-key-epc_pair_monthly_"],
 .st-key-epc_workspace_monthly:has([data-epc-monthly-surface]):not(:has([data-epc-monthly-surface="sources"]))
     [class*="_source_manager_panel"] {display:none !important;}
+
+/* An interrupted native full run can retain a second whole Monthly root at
+   its previous path, including widgets Streamlit still calls fresh. */
+.st-key-epc_workspace_monthly[data-epc-retired-monthly],
+[data-testid="stLayoutWrapper"]:has(> .st-key-epc_workspace_monthly[data-epc-retired-monthly]) {display:none !important;}
