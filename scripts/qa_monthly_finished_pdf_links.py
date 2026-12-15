@@ -59,6 +59,8 @@ def main():
                                 # fragment render; the existing link must keep
                                 # working after its original callback is retired.
                                 expect(page.locator('figure[data-index="1"] img')).to_be_attached(timeout=30000)
+                            assert page.locator('.report-preview').evaluate(
+                                'panel => panel._previewState.pageCache.pages.size') == 0
                             page.get_by_role('button', name='Go to page 3').click(timeout=30000)
                             try:
                                 expect(page.locator('.report-preview-position')).to_have_text('3 / 3', timeout=10000)

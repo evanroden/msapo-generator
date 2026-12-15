@@ -226,5 +226,5 @@ def render_reference(*, key: str, owner_scope: str, title: str, raw: bytes = b''
                     images=images,links=links,status=status,on_change=changed,
                     acknowledged_viewport=view,
                     view_scope=state['owner']+'|'+key+'|'+fingerprint+'|'+incarnation,
-                    focus_on_open=focus_on_open)
+                    focus_on_open=focus_on_open, preload_all=not exact_final)
     surface()

@@ -189,7 +189,7 @@ class PreviewStore:
             return tuple(index for index in range(ticket.pages)
                          if self._page_prepared(ticket.key, index, dpi))
 
-    def prepare_next_page(self, owner, ticket, *, dpi=120, is_current=lambda: True):
+    def prepare_next_page(self, owner, ticket, *, dpi=120, is_current=lambda: True, preferred=None):
         """Warm one missing page without evicting another visitor's raster.
 
         Completed pages go to the existing private temporary-file budget,
@@ -203,7 +203,11 @@ class PreviewStore:
             entry = self._get(owner, ticket)
             if entry is None or not is_current():
                 return 'obsolete'
-            missing = next((index for index in range(ticket.pages)
+            order = list(range(ticket.pages))
+            if type(preferred) is int and 0 <= preferred < ticket.pages:
+                order.remove(preferred)
+                order.insert(0, preferred)
+            missing = next((index for index in order
                             if not self._page_prepared(ticket.key, index, dpi)), None)
             if missing is None:
                 return 'ready'

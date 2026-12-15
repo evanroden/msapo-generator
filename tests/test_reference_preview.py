@@ -172,6 +172,7 @@ def test_final_page_remains_visible_when_pdf_link_metadata_is_unreadable(retaine
     target.surface()
     assert harness.rendered[-1]['images']
     assert harness.rendered[-1]['links'] == ()
+    assert harness.rendered[-1]['preload_all'] is False
     assert 'Some links unavailable' in harness.rendered[-1]['status']
 
 

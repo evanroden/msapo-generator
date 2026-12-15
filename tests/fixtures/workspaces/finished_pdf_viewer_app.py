@@ -113,8 +113,17 @@ if package and package.pdf:
     st.download_button("Download PDF", package.pdf,
                        file_name=package.pdf_name, mime="application/pdf",
                        key=prefix + "_download", on_click="ignore")
-    output_ui.render_current_session_pdf_preview(
-        package, draft, prefix, session_scope=scope)
+    if os.environ.get("EPC_FINISHED_LINK_QA") == "1":
+        # Exercise the finished viewer inside the same workspace shape as the
+        # paged editor, including its section-preview preload marker.
+        with st.container(key='epc_workspace_links_test'):
+            with st.container(key='monthly_page_navigation_top'):
+                st.caption('Synthetic section-navigation marker')
+            output_ui.render_current_session_pdf_preview(
+                package, draft, prefix, session_scope=scope)
+    else:
+        output_ui.render_current_session_pdf_preview(
+            package, draft, prefix, session_scope=scope)
 
 key = _scope_key(output_ui._final_pdf_scope(prefix, scope))
 owner = st.session_state.get("_workspace_reference_owners", {}).get(key)
