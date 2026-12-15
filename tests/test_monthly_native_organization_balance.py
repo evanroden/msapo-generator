@@ -602,6 +602,36 @@ def test_cropped_contact_image_is_centered_but_not_enlarged():
     assert paragraph.alignment == WD_ALIGN_PARAGRAPH.CENTER
 
 
+@pytest.mark.parametrize('kind', ['offset', 'effect_extent', 'effect'])
+def test_picture_with_unbounded_visual_geometry_keeps_original_flow(kind):
+    from types import SimpleNamespace
+    from docx.oxml import OxmlElement
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    source = BytesIO()
+    Image.new('RGB', (600, 300), 'blue').save(source, format='PNG')
+    paragraph = doc.add_paragraph()
+    shape = paragraph.add_run().add_picture(BytesIO(source.getvalue()), width=Inches(3))
+    if kind == 'offset':
+        shape._inline.graphic.graphicData.pic.spPr.xfrm.off.set('x', '1000')
+    elif kind == 'effect_extent':
+        effect = OxmlElement('wp:effectExtent')
+        for side in ('l', 't', 'r', 'b'):
+            effect.set(side, '1000' if side == 'r' else '0')
+        shape._inline.insert(1, effect)
+    else:
+        effects = OxmlElement('a:effectLst')
+        effects.append(OxmlElement('a:outerShdw'))
+        shape._inline.graphic.graphicData.pic.spPr.append(effects)
+    plan = SimpleNamespace(owner={paragraph._p: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (paragraph._p,), (), fit=(paragraph._p,))
+    assert shape.width.inches == pytest.approx(3)
+    assert paragraph.alignment is None
+    assert paragraph.paragraph_format.space_before is None
+
+
 def test_simple_contact_table_fills_body_with_proportional_editable_columns():
     from types import SimpleNamespace
     from docx.shared import Twips

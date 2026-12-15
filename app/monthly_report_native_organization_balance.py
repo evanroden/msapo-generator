@@ -321,6 +321,31 @@ def _fit_picture_to_body(document, root, frame, extent, picture_width, picture_h
     return lo, target_height
 
 
+def _unbounded_picture_effects(frame):
+    """Unknown offsets or effects make the visible image bounds uncertain."""
+    effect_extent = frame.find(qn('wp:effectExtent'))
+    if effect_extent is not None:
+        try:
+            if any(int(effect_extent.get(side, '0')) != 0 for side in ('l', 't', 'r', 'b')):
+                return True
+        except (TypeError, ValueError):
+            return True
+    transform = frame.find('.//' + qn('pic:spPr') + '/' + qn('a:xfrm'))
+    offset = transform.find(qn('a:off')) if transform is not None else None
+    if offset is not None:
+        try:
+            if any(int(offset.get(axis, '0')) != 0 for axis in ('x', 'y')):
+                return True
+        except (TypeError, ValueError):
+            return True
+    properties = frame.find('.//' + qn('pic:spPr'))
+    if properties is not None:
+        effects = properties.find(qn('a:effectLst'))
+        if (effects is not None and len(effects)) or properties.find(qn('a:effectDag')) is not None:
+            return True
+    return False
+
+
 def _center_chart(document, plan, root, *, enlarge=False):
     if root.tag != qn('w:p') or root.find('.//' + qn('w:sectPr')) is not None:
         return
@@ -337,7 +362,7 @@ def _center_chart(document, plan, root, *, enlarge=False):
         return
     geometry = _geometry(plan, root)
     extent = frames[0].find(qn('wp:extent'))
-    if geometry is None or extent is None:
+    if geometry is None or extent is None or _unbounded_picture_effects(frames[0]):
         return
     try:
         picture_width, picture_height = int(extent.get('cx')) // 635, int(extent.get('cy')) // 635
