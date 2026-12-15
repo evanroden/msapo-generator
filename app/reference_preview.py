@@ -209,6 +209,8 @@ def render_reference(*, key: str, owner_scope: str, title: str, raw: bytes = b''
                         entry['error']='The source preview cache expired. Retry this preview.'
                 except (OSError,ValueError) as exc:
                     store.discard(state['owner'],ticket)
+                    images=()
+                    links=()
                     entry['ticket']=None
                     ticket=None
                     entry['error']=str(exc)[:240] or 'The source page could not be displayed.'

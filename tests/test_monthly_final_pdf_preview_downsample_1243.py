@@ -239,3 +239,33 @@ def test_exact_final_viewer_accepts_a_page_beyond_source_preview_limit(monkeypat
         assert views[-1]['images'][0][0] == 150
     finally:
         store.close()
+
+
+def test_final_preview_recovers_if_ticket_expires_after_loading_page(monkeypatch):
+    state, surfaces, views, warnings = {}, [], [], []
+    store = FinalPreviewStore(disk_bytes=1024 * 1024)
+    monkeypatch.setattr(reference_preview, 'FINAL_STORE', store)
+    monkeypatch.setattr(reference_preview.st, 'session_state', state)
+    monkeypatch.setattr(reference_preview.st, 'fragment', lambda fn: surfaces.append(fn) or fn)
+    monkeypatch.setattr(reference_preview.st, 'warning', lambda message: warnings.append(message))
+    monkeypatch.setattr(reference_preview.st, 'button', lambda *args, **kwargs: False)
+    monkeypatch.setattr(reference_preview, 'render_view', lambda **kw: views.append(kw))
+    monkeypatch.setattr(store, 'links', lambda *args, **kwargs: None)
+    with fitz.open() as document:
+        document.new_page().insert_text((20, 40), 'Synthetic preview page')
+        raw = document.tobytes()
+    try:
+        reference_preview.render_reference(key='expired-final', owner_scope='private-session',
+                                           title='Finished PDF', raw=raw,
+                                           filename='final.pdf', exact_final=True)
+        surface, first = surfaces[-1], views[-1]
+        state[first['key']] = {'viewport': {'generation': first['generation'],
+                               'visible': True, 'pages': [0], 'dpi': 96}}
+        first['on_change']()
+        surface()
+        assert views[-1]['ticket'] is None
+        assert views[-1]['images'] == () and views[-1]['links'] == ()
+        assert views[-1]['status'] == 'Preview unavailable — retry'
+        assert warnings and 'expired' in warnings[-1]
+    finally:
+        store.close()
