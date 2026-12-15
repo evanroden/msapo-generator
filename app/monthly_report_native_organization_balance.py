@@ -54,15 +54,9 @@ def _chart_start(root):
     node = anchor.getprevious()
     if node is None:
         return title
-    if not _empty_paragraph(node):
-        return None
-    section = node.find('./' + qn('w:pPr') + '/' + qn('w:sectPr'))
-    if section is not None and not _active_page_break(node):
-        # A next-page section break ends the preceding page after this empty
-        # paragraph. Other empty paragraphs, including pageBreakBefore, can
-        # occupy unknown space on the chart's page, so leave them untouched.
-        kind = section.find(qn('w:type'))
-        return title if kind is None or kind.get(qn('w:val'), 'nextPage') in {'nextPage', 'oddPage', 'evenPage'} else None
+    # The previous section's type does not prove how this section begins.
+    # Blank paragraphs also occupy unknown space, so require an explicit page
+    # break on the chart/heading or the beginning of the document.
     return None
 
 
@@ -105,12 +99,14 @@ def _heading_budget(document, root, available_width):
         style = style.base_style
     formats = [paragraph.paragraph_format, *(style.paragraph_format for style in styles)]
     fonts = [style.font.size.twips for style in styles if style.font.size is not None]
+    character_styles = []
     for run in paragraph.runs:
         if run.font.size is not None:
             fonts.append(run.font.size.twips)
         character_style, visited = run.style, set()
         while character_style is not None and character_style.style_id not in visited:
             visited.add(character_style.style_id)
+            character_styles.append(character_style)
             if character_style.font.size is not None:
                 fonts.append(character_style.font.size.twips)
             character_style = character_style.base_style
@@ -131,20 +127,29 @@ def _heading_budget(document, root, available_width):
         return None
     character_properties = [properties for run in paragraph.runs
                             for properties in run._r.findall(qn('w:rPr'))]
-    character_properties += [style.element.rPr for style in styles if style.element.rPr is not None]
+    character_properties += [style.element.rPr for style in (*styles, *character_styles)
+                             if style.element.rPr is not None]
+    if defaults is not None:
+        default_rpr = defaults.find('./' + qn('w:rPrDefault') + '/' + qn('w:rPr'))
+        if default_rpr is not None:
+            character_properties.append(default_rpr)
     if any(item.tag in {qn('w:w'), qn('w:position'), qn('w:spacing')}
            for properties in character_properties for item in properties):
         return None
     paragraph_properties = [node.pPr] + [style.element.pPr for style in styles]
     for properties in (value for value in paragraph_properties if value is not None):
         spacing_node = properties.find(qn('w:spacing'))
-        if spacing_node is not None and any(spacing_node.get(qn('w:' + key)) in {'1', 'true', 'on'}
-                                            for key in ('beforeAutospacing', 'afterAutospacing')):
+        if spacing_node is not None and (any(spacing_node.get(qn('w:' + key)) in {'1', 'true', 'on'}
+                                             for key in ('beforeAutospacing', 'afterAutospacing'))
+                                         or any(spacing_node.get(qn('w:' + key)) is not None
+                                                for key in ('beforeLines', 'afterLines'))):
             return None
     default_spacing = (defaults.find('./' + qn('w:pPrDefault') + '/' + qn('w:pPr') + '/' + qn('w:spacing'))
                        if defaults is not None else None)
-    if default_spacing is not None and any(default_spacing.get(qn('w:' + key)) in {'1', 'true', 'on'}
-                                           for key in ('beforeAutospacing', 'afterAutospacing')):
+    if default_spacing is not None and (any(default_spacing.get(qn('w:' + key)) in {'1', 'true', 'on'}
+                                            for key in ('beforeAutospacing', 'afterAutospacing'))
+                                        or any(default_spacing.get(qn('w:' + key)) is not None
+                                               for key in ('beforeLines', 'afterLines'))):
         return None
     def spacing(name, default_name):
         value = next((getattr(form, name) for form in formats if getattr(form, name) is not None), None)
@@ -167,6 +172,66 @@ def _heading_budget(document, root, available_width):
         else:
             line_height = font * 2 * max(1, float(line))
         return round(before + line_height + after)
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        return None
+
+
+def _picture_paragraph_budget(document, root, picture_height):
+    """Bound the image paragraph's inherited line and after-spacing."""
+    paragraph = Paragraph(root, document._body)
+    styles, seen = [], set()
+    style = paragraph.style
+    while style is not None and style.style_id not in seen:
+        styles.append(style)
+        seen.add(style.style_id)
+        style = style.base_style
+    formats = [paragraph.paragraph_format, *(style.paragraph_format for style in styles)]
+    if next((form.keep_with_next for form in formats if form.keep_with_next is not None), False):
+        return None
+    defaults = document.styles.element.find('./' + qn('w:docDefaults') + '/' + qn('w:pPrDefault') + '/' + qn('w:pPr') + '/' + qn('w:spacing'))
+    properties = [root.pPr] + [style.element.pPr for style in styles]
+    spacings = [value.find(qn('w:spacing')) for value in properties if value is not None]
+    if defaults is not None:
+        spacings.append(defaults)
+    if any(value is not None and (any(value.get(qn('w:' + key)) in {'1', 'true', 'on'}
+           for key in ('beforeAutospacing', 'afterAutospacing'))
+           or any(value.get(qn('w:' + key)) is not None for key in ('beforeLines', 'afterLines')))
+           for value in spacings):
+        return None
+    font_roots = [root, *(style.element for style in styles)]
+    for run in paragraph.runs:
+        character_style, visited = run.style, set()
+        while character_style is not None and character_style.style_id not in visited:
+            visited.add(character_style.style_id)
+            font_roots.append(character_style.element)
+            character_style = character_style.base_style
+    font_defaults = document.styles.element.find('./' + qn('w:docDefaults') + '/' + qn('w:rPrDefault'))
+    if font_defaults is not None:
+        font_roots.append(font_defaults)
+    try:
+        font_sizes = [int(node.get(qn('w:val'))) * 10 for item in font_roots
+                      for tag in (qn('w:sz'), qn('w:szCs')) for node in item.iter(tag)]
+    except (ValueError, TypeError):
+        return None
+    if not font_sizes or max(font_sizes) * 2 > picture_height:
+        return None
+    try:
+        after = next((form.space_after.twips for form in formats if form.space_after is not None), None)
+        if after is None:
+            after = int(defaults.get(qn('w:after'), '0')) if defaults is not None else 0
+        line = next((form.line_spacing for form in formats if form.line_spacing is not None), None)
+        if line is None and defaults is not None and defaults.get(qn('w:line')):
+            if defaults.get(qn('w:lineRule'), 'auto') != 'auto':
+                return None
+            line = int(defaults.get(qn('w:line'))) / 240
+        # Exact/at-least line boxes can position an inline image anywhere in
+        # a larger retained frame. Do not infer their visual geometry.
+        if hasattr(line, 'twips'):
+            return None
+        factor = float(line) if line is not None else 1.5
+        if after < 0 or not 0 < factor <= 1.5:
+            return None
+        return round(picture_height * max(1, factor) + after)
     except (ValueError, TypeError, AttributeError, OverflowError):
         return None
 
@@ -197,11 +262,14 @@ def _center_chart(document, plan, root):
     heading = _heading_budget(document, root, width - left - right) if titled else 0
     if heading is None:
         return
+    occupied = _picture_paragraph_budget(document, root, picture_height)
+    if occupied is None:
+        return
     available = height - top - bottom - heading
-    if min(picture_width, picture_height) <= 0 or picture_width > width - left - right or picture_height > available:
+    if min(picture_width, picture_height) <= 0 or picture_width > width - left - right or occupied > available:
         return
     before = max(0, min((height - picture_height) // 2 - top - heading,
-                        available - picture_height))
+                        available - occupied))
     if not before:
         return
     paragraph = Paragraph(root, document._body)
