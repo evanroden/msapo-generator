@@ -65,7 +65,8 @@ def render_private_export(st, current, saved, active):
     # Late callbacks must not retake the scope after another version is selected.
     if active is None or st.session_state.get('_monthly_private_export_active') != active:
         return
-    from app.monthly_report_output_ui import render_current_session_pdf_preview, replace_current_session_pdf_package
+    from app.monthly_report_output_ui import (MAX_INLINE_FINAL_PDF_BYTES,
+        render_current_session_pdf_preview, replace_current_session_pdf_package)
     d = saved.draft
     output_prefix, owner = active[:2]
     with st.expander('Export this saved version without saving'):
@@ -96,7 +97,10 @@ def render_private_export(st, current, saved, active):
                 st.download_button('Download private PDF', package.pdf, package.pdf_name,
                     mime='application/pdf', key=owner + '_pdf', on_click='ignore')
                 st.caption('PDF SHA-256: ' + sha256(package.pdf).hexdigest())
-                render_current_session_pdf_preview(package, d, output_prefix, session_scope=owner,
-                                                   heading='Final PDF · selected saved version')
+                if len(package.pdf) <= MAX_INLINE_FINAL_PDF_BYTES:
+                    render_current_session_pdf_preview(package, d, output_prefix, session_scope=owner,
+                                                       heading='Final PDF · selected saved version')
+                else:
+                    st.caption('This PDF exceeds the exact in-app preview limit. Download opens the full PDF.')
             elif package.pdf_error:
                 st.warning(package.pdf_error)
