@@ -15,6 +15,8 @@ from math import ceil
 _DIAGRAM_HEADINGS = {
     'organizational chart', 'organization chart', 'organization and reporting lines',
     'contact matrix', 'facility contact matrix', 'facility contacts', 'organization contacts',
+    'business hours workflow', 'business-hours workflow', 'after hours workflow',
+    'after-hours workflow', 'workflow diagram', 'outage workflow',
 }
 _NONEMPTY = {qn('w:' + name) for name in (
     'drawing', 'pict', 'object', 'tab', 'sym', 'fldChar', 'instrText',
@@ -284,7 +286,37 @@ def _picture_paragraph_budget(document, root, picture_height):
         return None
 
 
-def _center_chart(document, plan, root):
+def _fit_picture_to_body(document, root, frame, extent, picture_width, picture_height, width, available):
+    """Enlarge a simple current image without changing its pixels or crop."""
+    transform = frame.find('.//' + qn('pic:spPr') + '/' + qn('a:xfrm'))
+    inner = transform.find(qn('a:ext')) if transform is not None else None
+    if (inner is None or any(transform.get(name) not in (None, '0', 'false')
+                            for name in ('rot', 'flipH', 'flipV'))
+            or next(frame.iter(qn('a:srcRect')), None) is not None
+            or inner.get('cx') != extent.get('cx') or inner.get('cy') != extent.get('cy')):
+        return picture_width, picture_height
+    # Work in twips and reserve a tiny rounding gap at each edge. If any
+    # inherited paragraph metric is unknown, leave the original dimensions.
+    maximum = max(picture_width, width - 120)
+    lo, hi = picture_width, maximum
+    while lo < hi:
+        candidate = (lo + hi + 1) // 2
+        target_height = round(picture_height * candidate / picture_width)
+        occupied = _picture_paragraph_budget(document, root, target_height)
+        if occupied is not None and occupied <= available:
+            lo = candidate
+        else:
+            hi = candidate - 1
+    if lo <= picture_width:
+        return picture_width, picture_height
+    target_height = round(picture_height * lo / picture_width)
+    for item in (extent, inner):
+        item.set('cx', str(lo * 635))
+        item.set('cy', str(target_height * 635))
+    return lo, target_height
+
+
+def _center_chart(document, plan, root, *, enlarge=False):
     if root.tag != qn('w:p') or root.find('.//' + qn('w:sectPr')) is not None:
         return
     if any((item.text or '').strip() for item in root.iter(qn('w:t'))):
@@ -317,6 +349,11 @@ def _center_chart(document, plan, root):
     if (min(picture_width, picture_height) <= 0
             or picture_width > width - left - right or occupied > available):
         return
+    if enlarge:
+        picture_width, picture_height = _fit_picture_to_body(
+            document, root, frames[0], extent, picture_width, picture_height,
+            width - left - right, available)
+        occupied = _picture_paragraph_budget(document, root, picture_height)
     before = max(0, min((height - top - bottom - picture_height) // 2 - heading,
                         available - occupied))
     paragraph = Paragraph(root, document._body)
@@ -447,12 +484,13 @@ def _center_contact_table(document, plan, table):
     props.insert(props.index(style) + 1 if style is not None else 0, placement)
 
 
-def balance_organization(document, plan, diagrams, tables):
+def balance_organization(document, plan, diagrams, tables, *, fit=()):
     """Apply only to exact current nodes that survived report assembly."""
     body = document.element.body
+    fit_nodes = set(fit)
     for root in dict.fromkeys(diagrams):
         if root.getparent() is body:
-            _center_chart(document, plan, root)
+            _center_chart(document, plan, root, enlarge=root in fit_nodes)
     for table in dict.fromkeys(tables):
         if table.getparent() is body:
             _center_contact_table(document, plan, table)

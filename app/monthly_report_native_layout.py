@@ -3679,8 +3679,12 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     from app.monthly_report_organization_titles import remove_excluded_organization_heading
     remove_excluded_organization_heading(document, draft, original, headings, section_by_pos)
     from app.monthly_report_native_organization_balance import balance_organization
+    current_workflows = tuple(node for node, _ in workflow_nodes)
+    current_matrices = tuple(node for node in organization_contact_diagram_roots
+                             if node.getparent() is body)
     balance_organization(document, page_plan,
-                         (*chart_nodes, *organization_contact_diagram_roots), contact_nodes)
+                         (*chart_nodes, *current_matrices, *current_workflows), contact_nodes,
+                         fit=(*current_matrices, *current_workflows))
     if source_region_observer is not None:
         source_region_observer(body, page_plan)
     # Issue page links belong to the issue, not the independent Report pages

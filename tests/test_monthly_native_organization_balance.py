@@ -558,3 +558,44 @@ def test_diagram_is_centered_in_asymmetric_printable_body(tmp_path, monkeypatch)
         body_y = (section.top_margin.pt + page.rect.height - section.bottom_margin.pt) / 2
         assert abs((x0 + x1) / 2 - body_x) < 2
         assert abs((y0 + y1) / 2 - body_y) < 10
+
+
+def test_proved_contact_image_uses_available_body_without_changing_pixels():
+    from types import SimpleNamespace
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    source = BytesIO()
+    Image.new('RGB', (600, 300), 'blue').save(source, format='PNG')
+    paragraph = doc.add_paragraph()
+    paragraph.paragraph_format.line_spacing = 1
+    shape = paragraph.add_run().add_picture(BytesIO(source.getvalue()), width=Inches(3))
+    original = doc.part.related_parts[shape._inline.graphic.graphicData.pic.blipFill.blip.embed].blob
+    plan = SimpleNamespace(owner={paragraph._p: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (paragraph._p,), (), fit=(paragraph._p,))
+    assert shape.width.inches > 5.5
+    assert shape.width <= doc.sections[0].page_width - doc.sections[0].left_margin - doc.sections[0].right_margin
+    assert shape.height.inches == pytest.approx(shape.width.inches / 2, abs=.01)
+    assert doc.part.related_parts[shape._inline.graphic.graphicData.pic.blipFill.blip.embed].blob == original
+
+
+def test_cropped_contact_image_is_centered_but_not_enlarged():
+    from types import SimpleNamespace
+    from docx.oxml import OxmlElement
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    source = BytesIO()
+    Image.new('RGB', (600, 300), 'blue').save(source, format='PNG')
+    paragraph = doc.add_paragraph()
+    shape = paragraph.add_run().add_picture(BytesIO(source.getvalue()), width=Inches(3))
+    crop = OxmlElement('a:srcRect')
+    crop.set('l', '10000')
+    shape._inline.graphic.graphicData.pic.blipFill.append(crop)
+    plan = SimpleNamespace(owner={paragraph._p: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (paragraph._p,), (), fit=(paragraph._p,))
+    assert shape.width.inches == pytest.approx(3)
+    assert crop.get('l') == '10000'
+    assert paragraph.alignment == WD_ALIGN_PARAGRAPH.CENTER
