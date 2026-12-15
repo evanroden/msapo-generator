@@ -113,6 +113,43 @@ def test_merged_or_shared_page_table_keeps_its_original_position():
         assert table._tbl.tblPr.find(qn('w:tblpPr')) is None
 
 
+def test_contact_table_with_tall_cell_spacing_keeps_flow_layout():
+    from types import SimpleNamespace
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    separator = doc.add_paragraph()
+    separator.paragraph_format.page_break_before = True
+    table = doc.add_table(rows=2, cols=5)
+    table.cell(0, 0).text = 'Site'
+    table.cell(1, 0).text = 'North'
+    table.cell(1, 0).paragraphs[0].paragraph_format.line_spacing = Inches(7)
+    plan = SimpleNamespace(owner={table._tbl: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (), (table._tbl,))
+    assert table._tbl.tblPr.find(qn('w:tblpPr')) is None
+
+
+def test_contact_table_with_inherited_tall_lines_keeps_flow_layout():
+    from types import SimpleNamespace
+    from docx.enum.style import WD_STYLE_TYPE
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    style = doc.styles.add_style('Tall synthetic cells', WD_STYLE_TYPE.PARAGRAPH)
+    style.paragraph_format.line_spacing = Inches(2)
+    separator = doc.add_paragraph()
+    separator.paragraph_format.page_break_before = True
+    table = doc.add_table(rows=6, cols=5)
+    for row in table.rows:
+        row.cells[0].text = 'North'
+        row.cells[0].paragraphs[0].style = style
+    plan = SimpleNamespace(owner={table._tbl: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (), (table._tbl,))
+    assert table._tbl.tblPr.find(qn('w:tblpPr')) is None
+
+
 def test_diagram_with_an_authored_caption_keeps_its_original_position():
     from types import SimpleNamespace
     from app.monthly_report_native_organization_balance import balance_organization
@@ -222,6 +259,27 @@ def test_contact_diagram_after_tall_page_break_spacer_is_not_pushed_off_page():
     paragraph.add_run().add_picture(BytesIO(data.getvalue()), width=Inches(3))
     plan = SimpleNamespace(owner={paragraph._p: 0},
                            regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (paragraph._p,), ())
+    assert paragraph.paragraph_format.space_before is None
+
+
+def test_chart_uses_final_header_clearance_instead_of_stale_source_margin():
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from app.monthly_report_native_organization_balance import _geometry, balance_organization
+
+    doc = Document()
+    doc.sections[0].top_margin = Inches(0.5)
+    source_properties = deepcopy(doc.sections[0]._sectPr)
+    doc.sections[0].top_margin = Inches(1.5)
+    data = BytesIO()
+    Image.new('RGB', (200, 400), 'blue').save(data, format='PNG')
+    paragraph = doc.add_paragraph()
+    paragraph.paragraph_format.line_spacing = 1
+    paragraph.add_run().add_picture(BytesIO(data.getvalue()), width=Inches(4), height=Inches(8))
+    plan = SimpleNamespace(owner={paragraph._p: 0},
+                           regions=(SimpleNamespace(properties=source_properties),))
+    assert _geometry(plan, paragraph._p)[4] == Inches(1.5).twips
     balance_organization(doc, plan, (paragraph._p,), ())
     assert paragraph.paragraph_format.space_before is None
 

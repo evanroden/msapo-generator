@@ -7,7 +7,9 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Twips
+from docx.table import Table
 from docx.text.paragraph import Paragraph
+from math import ceil
 
 
 _DIAGRAM_HEADINGS = {
@@ -71,7 +73,21 @@ def _geometry(plan, root):
     index = plan.owner.get(root)
     if index is None or not 0 <= index < len(plan.regions):
         return None
-    properties = plan.regions[index].properties
+    # Section properties in Word apply to the content preceding them. Finish
+    # can reserve additional header space on the emitted copy, so the source
+    # plan's region properties are no longer reliable at this stage.
+    properties = None
+    node = root.getnext()
+    while node is not None:
+        if node.tag == qn('w:sectPr'):
+            properties = node
+        elif node.tag == qn('w:p'):
+            properties = node.find('./' + qn('w:pPr') + '/' + qn('w:sectPr'))
+        if properties is not None:
+            break
+        node = node.getnext()
+    if properties is None:
+        return None
     size, margin = properties.find(qn('w:pgSz')), properties.find(qn('w:pgMar'))
     if size is None or margin is None:
         return None
@@ -91,9 +107,8 @@ def _geometry(plan, root):
     return width, height, left, right, top, bottom
 
 
-def _heading_budget(document, root, available_width):
-    """Conservatively budget a simple one-line heading; reject unknown layout."""
-    node = root.getprevious()
+def _paragraph_budget(document, node, available_width):
+    """Budget one simple line and its surrounding space; reject unknown layout."""
     paragraph = Paragraph(node, document._body)
     if any(item.tag in {qn('w:hyperlink'), qn('w:sdt'), qn('w:fldSimple'), qn('w:br')}
            for item in node.iter()):
@@ -125,6 +140,15 @@ def _heading_budget(document, root, available_width):
                 fonts.append(int(default_size.get(qn('w:val'))) * 10)
             except (ValueError, TypeError):
                 return None
+    # Complex-script size can exceed the Latin size inherited by python-docx.
+    font_sources = [node, *(style.element for style in (*styles, *character_styles))]
+    if defaults is not None:
+        font_sources.append(defaults)
+    try:
+        fonts.extend(int(size.get(qn('w:val'))) * 10 for source in font_sources
+                     for size in source.iter(qn('w:szCs')))
+    except (ValueError, TypeError):
+        return None
     if not fonts or max(fonts) > 360 or min(fonts) <= 0:
         return None
     font = max(fonts)
@@ -145,6 +169,12 @@ def _heading_budget(document, root, available_width):
         return None
     paragraph_properties = [node.pPr] + [style.element.pPr for style in styles]
     for properties in (value for value in paragraph_properties if value is not None):
+        numbering = properties.find(qn('w:numPr'))
+        num_id = numbering.find(qn('w:numId')) if numbering is not None else None
+        if (properties.find(qn('w:ind')) is not None or properties.find(qn('w:framePr')) is not None
+                or (numbering is not None and (paragraph.text.strip() or num_id is None
+                                               or num_id.get(qn('w:val')) != '0'))):
+            return None
         spacing_node = properties.find(qn('w:spacing'))
         if spacing_node is not None and (any(spacing_node.get(qn('w:' + key)) in {'1', 'true', 'on'}
                                              for key in ('beforeAutospacing', 'afterAutospacing'))
@@ -153,6 +183,9 @@ def _heading_budget(document, root, available_width):
             return None
     default_spacing = (defaults.find('./' + qn('w:pPrDefault') + '/' + qn('w:pPr') + '/' + qn('w:spacing'))
                        if defaults is not None else None)
+    if defaults is not None and any(defaults.find('./' + qn('w:pPrDefault') + '/' + qn('w:pPr') + '/' + qn('w:' + name)) is not None
+                                    for name in ('ind', 'numPr')):
+        return None
     if default_spacing is not None and (any(default_spacing.get(qn('w:' + key)) in {'1', 'true', 'on'}
                                             for key in ('beforeAutospacing', 'afterAutospacing'))
                                         or any(default_spacing.get(qn('w:' + key)) is not None
@@ -178,9 +211,14 @@ def _heading_budget(document, root, available_width):
             line_height = max(font * 2, line.twips)
         else:
             line_height = font * 2 * max(1, float(line))
-        return round(before + line_height + after)
+        return round(before + line_height + after), font, round(line_height)
     except (ValueError, TypeError, AttributeError, OverflowError):
         return None
+
+
+def _heading_budget(document, root, available_width):
+    result = _paragraph_budget(document, root.getprevious(), available_width)
+    return result[0] if result is not None else None
 
 
 def _picture_paragraph_budget(document, root, picture_height):
@@ -287,7 +325,67 @@ def _center_chart(document, plan, root):
     paragraph.paragraph_format.space_before = Twips(before)
 
 
-def _center_contact_table(plan, table):
+def _bounded_contact_height(document, table, rows, widths, geometry):
+    """Refuse unknown styles or content that may exceed the printable page."""
+    style = Table(table, document._body).style
+    styles, seen = [], set()
+    while style is not None and style.style_id not in seen:
+        styles.append(style.element)
+        seen.add(style.style_id)
+        style = style.base_style
+    # Conditional table styles can change individual rows' fonts or spacing.
+    if any(next(item.iter(tag), None) is not None for item in styles
+           for tag in (qn('w:pPr'), qn('w:rPr'), qn('w:tblStylePr'), qn('w:tblCellSpacing'))):
+        return False
+    roots = [table, *styles]
+    if any(next(item.iter(qn('w:tblCellSpacing')), None) is not None for item in roots):
+        return False
+    margin_bound = 180
+    for item in roots:
+        for tag in (qn('w:tcMar'), qn('w:tblCellMar')):
+            for margins in item.iter(tag):
+                for side in margins:
+                    try:
+                        value = int(side.get(qn('w:w')))
+                        if side.get(qn('w:type'), 'dxa') != 'dxa' or not 0 <= value <= 360:
+                            return False
+                        margin_bound = max(margin_bound, value)
+                    except (ValueError, TypeError):
+                        return False
+        for tag in (qn('w:tblBorders'), qn('w:tcBorders')):
+            for borders in item.iter(tag):
+                for border in borders:
+                    try:
+                        if int(border.get(qn('w:sz'), '0')) > 16:
+                            return False
+                    except ValueError:
+                        return False
+    total = 0
+    for row in rows:
+        heights = []
+        for index, cell in enumerate(row.findall(qn('w:tc'))):
+            if next(cell.iter(qn('w:textDirection')), None) is not None:
+                return False
+            paragraph = cell.find(qn('w:p'))
+            metrics = _paragraph_budget(document, paragraph, 1_000_000)
+            if metrics is None:
+                return False
+            one_line, font, line_height = metrics
+            available_width = widths[index] - 2 * margin_bound
+            if available_width <= 0:
+                return False
+            text_length = sum(len(item.text or '') for item in paragraph.iter(qn('w:t')))
+            # Bound wide glyphs and under-filled wrapped lines generously.
+            lines = max(1, ceil(4 * text_length * font / available_width))
+            heights.append(lines * line_height + one_line - line_height + 2 * margin_bound)
+        row_height = max(heights)
+        for height in row.iter(qn('w:trHeight')):
+            row_height = max(row_height, int(height.get(qn('w:val'))))
+        total += row_height
+    return total <= geometry[1] - geometry[4] - geometry[5]
+
+
+def _center_contact_table(document, plan, table):
     """Use Word's page-centered floating layout for a short, isolated table."""
     if table.tag != qn('w:tbl') or not _page_end_after(table):
         return
@@ -336,6 +434,8 @@ def _center_contact_table(plan, table):
                     return
             except (ValueError, TypeError):
                 return
+    if not _bounded_contact_height(document, table, rows, widths, geometry):
+        return
     placement = OxmlElement('w:tblpPr')
     for name, value in {'vertAnchor': 'page', 'horzAnchor': 'page',
                         'tblpXSpec': 'center', 'tblpYSpec': 'center'}.items():
@@ -352,4 +452,4 @@ def balance_organization(document, plan, diagrams, tables):
             _center_chart(document, plan, root)
     for table in dict.fromkeys(tables):
         if table.getparent() is body:
-            _center_contact_table(plan, table)
+            _center_contact_table(document, plan, table)
