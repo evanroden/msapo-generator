@@ -116,3 +116,33 @@ def test_water_draft_scopes_mixed_evidence_and_applied_wording_exports():
         for text in (word, exported_pdf):
             assert (good in text) is want
             assert bad not in text and wrong_month not in text
+
+
+@requires_libreoffice
+def test_legacy_water_never_prints_new_findings_before_explicit_review():
+    from app.monthly_report_water_update import (
+        apply_water_draft, auto_water_update, propose_water_update,
+    )
+    from tests.test_monthly_report_water_update import _draft, _legacy_fill, _water_source
+
+    base, loader = water_case(False, False)
+    first = _water_source()
+    finding = "Synthetic second visit confirmed stable flow."
+    second = _water_source(id="b" * 64, vendor="Synthetic Water Co Two",
+                           findings=finding, page_texts=(finding,))
+    original = _legacy_fill(replace(_draft(sources=(first,)), sections=base.sections))
+    changed = replace(original, sources=(first, second))
+    still_legacy = auto_water_update(changed)
+    proposal = propose_water_update(still_legacy)
+    assert proposal is not None and finding in proposal.text
+    approved = apply_water_draft(still_legacy, proposal.text, proposal.references)
+
+    for draft, expected in ((still_legacy, 0), (approved, 1)):
+        package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint,
+                                  asset_loader=loader)
+        assert package.pdf, package.pdf_error
+        word = "\n".join(p.text for p in Document(BytesIO(package.docx)).paragraphs)
+        with pymupdf.open(stream=package.pdf, filetype="pdf") as pdf:
+            printed = "\n".join(p.get_text() for p in pdf)
+        assert word.count(finding) == printed.count(finding) == expected
+    assert finding not in original.blocks[0].text
