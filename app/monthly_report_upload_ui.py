@@ -531,7 +531,11 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                 st.session_state[key] = contents
                 st.session_state[key + "_messages"] = messages
                 st.session_state[key + "_upload_receipts"] = receipts
-                status.update(label=f"Finished processing {len(receipts)} file(s).", state="complete")
+                failed_count = sum(result not in _READ_RESULTS for _, result, _ in receipts)
+                if failed_count:
+                    status.update(label=f"{failed_count} file(s) need attention.", state="error")
+                else:
+                    status.update(label=f"Finished processing {len(receipts)} file(s).", state="complete")
             # Remount the native uploader; it owns the original browser bytes
             # until its widget is retired. Only small receipts survive reruns.
             # The next user rerun remounts the uploader. Do not force a
@@ -554,7 +558,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             )
         if upload and st.session_state.get(key + "_attempted_selection") == _selection_identity(upload):
             from app.monthly_report_source_recovery_ui import render_failed_file_retries
-            picked = tuple((u.name, u.getvalue()) for u in upload)
+            picked = tuple((u.name, u) for u in upload)
             retried = render_failed_file_retries(profile, period,
                 st.session_state.get(prefix + "_revision", 0), key, picked, contents,
                 messages=st.session_state.get(key + "_messages", ()))

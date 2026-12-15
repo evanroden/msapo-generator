@@ -21,10 +21,14 @@ def render_failed_file_retries(profile, period, revision, local_key, picked, con
     # Absence from the accepted inventory is not itself a parse error. A
     # deliberate Remove leaves browser-side uploader bytes selected until the
     # chooser is cleared; never offer to resurrect those removed originals.
-    requests = tuple(request for request in failed_source_retries(
-        profile, period, revision, picked, contents)
-        if any(message.startswith("Not read: " + request.filename + ". ")
-               for message in messages))
+    try:
+        requests = tuple(request for request in failed_source_retries(
+            profile, period, revision, picked, contents)
+            if any(message.startswith("Not read: " + request.filename + ". ")
+                   for message in messages))
+    except (OSError, ValueError):
+        st.warning("The selected files could not be read. Choose them again to retry.")
+        return None
     # Keep the single source workspace available while a rejected chooser
     # item still needs its own correction, even when its good siblings already
     # satisfy ordinary source-status checks. An empty chooser clears this flag.

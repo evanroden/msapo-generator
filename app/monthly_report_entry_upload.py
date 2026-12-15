@@ -316,7 +316,12 @@ def render_first_upload(field, contracts, browser_token=""):
         st.caption("File read. Detected sites and sections will be checked against the selected report before import.")
         return None, prior, contracts
     st.session_state.pop(ENTRY_CHANGED, None)
-    digest = hashlib.sha256(upload.getvalue()).hexdigest()
+    from app.monthly_report_streamed_upload import upload_sha256
+    try:
+        digest = upload_sha256(upload)
+    except (OSError, ValueError):
+        st.warning("The selected report could not be read. Choose the file again to retry.")
+        return upload, None, ()
     if digest == st.session_state.get(ENTRY_COMMITTED):
         return upload, None, ()
     if prior is None or prior[2].sha256 != digest:

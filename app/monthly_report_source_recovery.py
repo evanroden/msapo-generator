@@ -73,8 +73,10 @@ def failed_source_retries(profile, period, revision, files, contents):
     Replacing failed bytes under the same name with accepted new bytes retires
     the old failure action; content hashes, never filenames, own source data.
     """
+    from app.monthly_report_streamed_upload import upload_sha256
     selection = tuple(
-        (Path(str(name).replace("\\", "/")).name, sha256(raw).hexdigest())
+        (Path(str(name).replace("\\", "/")).name,
+         sha256(raw).hexdigest() if isinstance(raw, bytes) else upload_sha256(raw))
         for name, raw in files
     )
     accepted = tuple(item.source.id for item in contents)
@@ -103,7 +105,31 @@ def retry_failed_source(profile, period, revision, files, contents, request):
             or request not in failed_source_retries(profile, period, revision, files, contents)):
         raise ValueError("The report or selected files changed. Review the current files before retrying.")
     filename, raw = files[request.position]
-    return ingest_batch_single(profile, filename, raw, contents)
+    if isinstance(raw, bytes):
+        return ingest_batch_single(profile, filename, raw, contents)
+    # The chooser owns these bytes. Stage only the chosen failed file and
+    # compare again before any source is published, so a changed selection
+    # cannot turn an old retry into a new admission.
+    from app import monthly_report_sources as sources
+    from app.monthly_report_streamed_upload import stage_upload
+    suffix = Path(str(filename)).suffix.casefold()
+    if suffix not in sources.SUPPORTED:
+        return ingest_batch_single(profile, filename, b'', contents)
+    class SelectionChanged(ValueError):
+        pass
+    try:
+        with stage_upload(raw, sources.file_size_limit(suffix)) as staged:
+            if staged.sha256 != request.sha256:
+                raise SelectionChanged("The selected file changed. Review it before retrying.")
+            return ingest_batch_single(profile, filename, staged, contents)
+    except SelectionChanged:
+        raise
+    except (ValueError, OSError) as exc:
+        from app.monthly_report_upload_limits import source_size_error
+        reason = (source_size_error(suffix, sources.file_size_limit(suffix))
+                  if isinstance(exc, ValueError) and "File exceeds the " in str(exc)
+                  else "The file could not be staged. Retry this file.")
+        return contents, (f"Not read: {Path(str(filename).replace(chr(92), '/')).name}. {reason}",)
 
 
 def ingest_batch_single(profile, filename, raw, contents):
