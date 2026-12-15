@@ -153,3 +153,26 @@ def test_reset_cancels_an_inflight_private_file_without_republishing(monkeypatch
         worker.join(5)
     assert errors and store.stats()['pdf_entries'] == 0 and store.stats()['pdf_bytes'] == 0
     store.close()
+
+
+def test_saved_version_uses_exact_large_pdf_view(monkeypatch, large_pdf):
+    from app import monthly_report_private_export as private_export
+
+    current = SimpleNamespace(fingerprint='saved-draft')
+    package = SimpleNamespace(docx=b'synthetic word', docx_name='saved.docx', pdf=large_pdf,
+                              pdf_name='saved.pdf', fingerprint='saved-draft', pdf_error='')
+    active = ('private', 'owner', ('synthetic-scope', 1, 'saved-draft'))
+    shown, downloads = [], []
+    @contextmanager
+    def expander(*args, **kwargs):
+        yield
+    st = SimpleNamespace(session_state={'_monthly_private_export_active': active, 'private_package': package},
+                         expander=expander, caption=lambda *a, **k: None,
+                         button=lambda *a, **k: False,
+                         download_button=lambda label, data, *a, **k: downloads.append((label, data)))
+    monkeypatch.setattr(private_export, 'preflight', lambda draft: ())
+    monkeypatch.setattr(output_ui, 'render_current_session_pdf_preview',
+                        lambda package, *a, **kw: shown.append((package.pdf, kw)))
+    private_export.render_private_export(st, current, SimpleNamespace(draft=current), active)
+    assert ('Download private PDF', large_pdf) in downloads
+    assert shown == [(large_pdf, {'session_scope': 'owner', 'heading': 'Final PDF · selected saved version'})]
