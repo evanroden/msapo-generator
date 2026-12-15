@@ -499,8 +499,11 @@ def render_training(draft, blocks, prefix, field):
     # default and can otherwise be echoed back as an unintended empty edit.
     # The pinned keyed textarea retains its ID and accepts deliberate clears.
     with monthly_inputs:
+        from app.monthly_report_native_loading import reserve_text_area
+        notes_key = field(key + "_notes_" + _signature(block.references), block.text)
+        reserve_text_area(notes_key, 120)
         notes = st.text_area("Training notes", value=block.text,
-                             key=field(key + "_notes_" + _signature(block.references), block.text), height=120)
+                             key=notes_key, height=120)
     if notes != block.text:
         block = replace(block, text=notes, source="This month", reviewed_fingerprint="", client_reviewed_fingerprint="")
     from app.monthly_report_training_source_tables_ui import render_source_tables

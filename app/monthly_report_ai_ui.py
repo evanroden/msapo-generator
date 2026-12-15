@@ -46,11 +46,14 @@ status.textContent=ok?' Copied':' Copy failed. Open View prompt text below to co
 def render_copilot_copy(prompt, prefix):
     copy_prompt(prompt)
     with st.expander("View prompt text (if copying does not work)"):
+        from app.monthly_report_native_loading import reserve_text_area
+        prompt_key = prefix + "_copilot_prompt_" + ai.digest(prompt)
+        reserve_text_area(prompt_key, 100)
         st.text_area(
             "Prompt to copy manually if needed",
             prompt,
             height=100,
-            key=prefix + "_copilot_prompt_" + ai.digest(prompt),
+            key=prompt_key,
         )
 
 
@@ -977,9 +980,12 @@ def render_drafting(draft, blocks, prefix, field, allowed_keys=None, *, editor_c
             st.caption("1. Copy the prompt. 2. Ask Copilot. 3. Paste its answer below.")
             prompt = saved_copilot_prompt(draft)
             render_copilot_copy(prompt, prefix)
+            from app.monthly_report_native_loading import reserve_text_area
+            paste_key = field(prefix + "_copilot_paste", "")
+            reserve_text_area(paste_key, 150)
             pasted = st.text_area(
                 "Paste Copilot's response",
-                key=field(prefix + "_copilot_paste", ""),
+                key=paste_key,
                 height=150,
             )
             if pasted.strip():
@@ -1039,12 +1045,17 @@ def render_drafting(draft, blocks, prefix, field, allowed_keys=None, *, editor_c
             st.caption("Suggested wording will go in " + LABELS[target].lower() + ".")
         else:
             target_key = field(prefix + "_ai_target", targets[0])
+            from app.monthly_report_native_loading import reserve_period_selector
+            reserve_period_selector(target_key, "Part to help write")
             if st.session_state[target_key] not in targets:
                 st.session_state[target_key] = targets[0]
             target = st.selectbox("Part to help write", targets, format_func=LABELS.get, key=target_key)
+        instruction_key = field(prefix + "_ai_instruction", "")
+        from app.monthly_report_native_loading import reserve_period_selector
+        reserve_period_selector(instruction_key, "Optional redraft instruction")
         instruction = st.text_input(
             "Optional redraft instruction",
-            key=field(prefix + "_ai_instruction", ""),
+            key=instruction_key,
             max_chars=2000,
         )
         if st.button(
