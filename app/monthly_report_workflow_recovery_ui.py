@@ -41,7 +41,7 @@ def render_recovery(draft, block, revision, has_default, root):
     result = st.session_state.get(search_key)
     if result is None:
         return
-    st.caption("Search includes starting reports and the latest saved version of each earlier report.")
+    st.caption("Search includes starting reports and earlier saved versions in this contract.")
     if result.skipped or result.truncated:
         st.warning("Some earlier reports could not be checked or the search limit was reached. "
                    "The results may be incomplete; existing reports are unchanged.")
@@ -52,7 +52,7 @@ def render_recovery(draft, block, revision, has_default, root):
     st.caption("Choose a saved report to inspect its reviewed procedure. "
                "Only the pictures are saved as a contract default; notes stay in their report.")
     def label(item):
-        kind = "starting report" if item.kind == "import" else "saved report"
+        kind = "starting report" if item.kind == "import" else f"saved version {item.revision}"
         return literal(item.profile_title) + " · " + item.period + " · " + kind
     selected = st.selectbox("Earlier report", result.candidates, index=None, format_func=label,
                             placeholder="Choose an earlier report", key=root + "_earlier_choice")

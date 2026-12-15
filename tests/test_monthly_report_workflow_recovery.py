@@ -119,3 +119,52 @@ def test_old_preview_action_does_not_publish_after_current_report_changes():
     assert not app.exception
     assert any("changed" in warning.value for warning in app.warning)
     assert workflows.load_standards("Contract A").revision == 0
+
+
+def test_earlier_version_keeps_reviewed_picture_when_latest_removed_it():
+    first, assets = saved_source()
+    original = first.draft.blocks[0]
+    removed = replace(original, source="Omit")
+    latest = library.save_snapshot(replace(first.draft, blocks=(removed,)), expected_revision=1,
+                                   assets=tuple(assets.items()))
+    result = recovery.find_reviewed("Contract A", "business_hours_workflow")
+    assert not result.skipped and not result.truncated
+    assert len(result.candidates) == 1
+    candidate = result.candidates[0]
+    assert candidate.kind == "history" and candidate.revision == 1
+    draft, block, recovered = recovery.load_candidate("Contract A", original.key, candidate)
+    assert draft == first.draft and block == original and recovered == assets
+    assert library.load_snapshot("Contract A", "site", first.draft.period) == latest
+    published = recovery.save_candidate("Contract A", original.key, candidate,
+                                        actor="Editor", expected_revision=0)
+    assert published.workflows[0].block.asset_hashes == original.asset_hashes
+    assert library.load_snapshot("Contract A", "site", first.draft.period) == latest
+
+
+def test_identical_history_pictures_are_offered_once_and_limit_is_reported(monkeypatch):
+    first, assets = saved_source()
+    second = library.save_snapshot(replace(first.draft, prepared_by="Second editor"),
+                                   expected_revision=1, assets=tuple(assets.items()))
+    library.save_snapshot(replace(second.draft, prepared_by="Third editor"),
+                          expected_revision=2, assets=tuple(assets.items()))
+    result = recovery.find_reviewed("Contract A", "business_hours_workflow")
+    assert len(result.candidates) == 1 and result.candidates[0].revision == 3
+    monkeypatch.setattr(recovery, "MAX_HISTORY_VERSIONS", 1)
+    limited = recovery.find_reviewed("Contract A", "business_hours_workflow")
+    assert limited.truncated and len(limited.candidates) == 1
+
+
+def test_historical_candidate_is_rechecked_before_publishing():
+    first, assets = saved_source()
+    omitted = replace(first.draft.blocks[0], source="Omit")
+    library.save_snapshot(replace(first.draft, blocks=(omitted,)), expected_revision=1,
+                          assets=tuple(assets.items()))
+    candidate = recovery.find_reviewed("Contract A", "business_hours_workflow").candidates[0]
+    history = library._profile_path("Contract A", "site", snapshots=True) / "history" / f"{first.draft.period.key}-00000001.json"
+    record = library._read(history)
+    record["draft"]["prepared_by"] = "Changed historical author"
+    library._atomic_write(history, library._store_json_bytes(record))
+    with pytest.raises(ValueError, match="changed or needs review"):
+        recovery.save_candidate("Contract A", "business_hours_workflow", candidate,
+                                actor="Editor", expected_revision=0)
+    assert workflows.load_standards("Contract A").revision == 0

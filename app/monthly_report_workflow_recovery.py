@@ -14,6 +14,7 @@ from app.monthly_report_model import ReportPeriod
 
 MAX_PROFILES = 40
 MAX_SNAPSHOTS = 250
+MAX_HISTORY_VERSIONS = 300
 MAX_PAGES = 10
 
 
@@ -70,7 +71,7 @@ def _candidate(draft, contract, profile_key, key, kind, revision):
 
 
 def find_reviewed(contract, key):
-    """Find same-contract, included, reviewed pictures in saved report heads.
+    """Find same-contract reviewed pictures in imports and bounded saved history.
 
     The result is advisory. Broken records and a bounded search are reported
     separately so an incomplete search is never presented as definitive.
@@ -80,10 +81,14 @@ def find_reviewed(contract, key):
     profiles = library.list_profiles(contract)
     truncated = len(profiles) > MAX_PROFILES
     candidates = []
-    skipped = count = 0
+    seen_pictures = set()
+    skipped = count = history_count = 0
 
     def add(item):
-        if item is not None:
+        # Identical picture sets do not need separate decisions. Each offered
+        # source is still reloaded and checked immediately before adoption.
+        if item is not None and item.references not in seen_pictures:
+            seen_pictures.add(item.references)
             candidates.append(item)
 
     def add_draft(draft, profile_key, kind, revision):
@@ -113,6 +118,17 @@ def find_reviewed(contract, key):
                 saved = library.load_snapshot(contract, profile.key, period)
                 if saved is not None:
                     add_draft(saved.draft, profile.key, "snapshot", saved.revision)
+                    remaining_history = MAX_HISTORY_VERSIONS - history_count
+                    if saved.revision - 1 > remaining_history:
+                        truncated = True
+                    for revision in range(saved.revision - 1,
+                                          max(0, saved.revision - 1 - remaining_history), -1):
+                        history_count += 1
+                        try:
+                            older = library.load_snapshot_version(contract, profile.key, period, revision)
+                            add_draft(older.draft, profile.key, "history", revision)
+                        except (ValueError, OSError, KeyError, TypeError):
+                            skipped += 1
             except (ValueError, OSError, KeyError, TypeError):
                 skipped += 1
     return SearchResult(tuple(candidates), skipped, truncated)
@@ -128,6 +144,10 @@ def load_candidate(contract, key, candidate):
         saved = library.load_snapshot(contract, candidate.profile_key, _period(candidate.period))
         if saved is None or saved.revision != candidate.revision:
             raise ValueError("The saved report changed. Find earlier procedures again.")
+        draft = saved.draft
+    elif candidate.kind == "history" and candidate.revision > 0:
+        saved = library.load_snapshot_version(contract, candidate.profile_key,
+                                              _period(candidate.period), candidate.revision)
         draft = saved.draft
     else:
         raise ValueError("Find the earlier procedure again before using it.")
