@@ -255,6 +255,61 @@ def panel(page):
         has=page.locator('summary').get_by_text('Change cover photograph', exact=True))
 
 
+_VISIBLE_PAGER_POINT = r"""() => {
+    const buttons = [...document.querySelectorAll('.st-key-monthly_page_navigation_top button[aria-haspopup=listbox]')]
+        .filter(b => !b.disabled && b.offsetParent !== null && !b.closest('[inert],[data-stale=true],[data-epc-retired-monthly]'));
+    if (buttons.length !== 1) return null;
+    const b = buttons[0], r = b.getBoundingClientRect();
+    const x = r.left+r.width/2, y = r.top+r.height/2;
+    return b.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
+}"""
+_VISIBLE_COVER_POINT = r"""() => {
+    const boxes = [...document.querySelectorAll('[role=listbox]')].filter(b => b.getClientRects().length);
+    if (boxes.length !== 1) return null;
+    const box = boxes[0], bounds = box.getBoundingClientRect();
+    const options = [...box.querySelectorAll('[role=option]')].filter(o => /^\d+ of \d+ · Cover$/.test(o.textContent.trim()));
+    if (options.length !== 1) return null;
+    const o=options[0], r=o.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2;
+    return x>=bounds.left&&x<bounds.right&&y>=bounds.top&&y<bounds.bottom&&o.contains(document.elementFromPoint(x,y))
+        ? {x,y} : null;
+}"""
+
+
+def select_visible_cover(page):
+    """No locator auto-scroll on a virtualized option and no selection retry."""
+    point = page.evaluate(_VISIBLE_PAGER_POINT)
+    if point is None:
+        viewport = page.viewport_size
+        page.mouse.move(viewport['width']/2, viewport['height']/2)
+        page.mouse.wheel(0, -2400)
+        point = page.wait_for_function(_VISIBLE_PAGER_POINT, timeout=3000).json_value()
+    page.mouse.click(point['x'], point['y'])
+    menu = page.get_by_role('listbox')
+    menu.wait_for(timeout=3000)
+    if page.evaluate(_VISIBLE_COVER_POINT) is None:
+        box = menu.bounding_box()
+        assert box, 'Opened pager listbox has no bounds'
+        page.mouse.move(box['x'] + box['width']/2, box['y'] + box['height']/2)
+        page.mouse.wheel(0, -1000)
+        page.wait_for_function(_VISIBLE_COVER_POINT, timeout=3000)
+    page.evaluate(r"""() => {
+        window.qaCoverInput = [];
+        for (const name of ['pointerdown','click']) document.addEventListener(name, e => {
+            const option=e.target.closest('[role=option]');
+            window.qaCoverInput.push([name,e.isTrusted,option?.textContent.trim()??null]);
+        },{capture:true,once:true});
+    }""")
+    # Recheck the actual hit after the viewport/list scrolled, then send one
+    # coordinate click without giving Playwright another reason to scroll.
+    point = page.evaluate(_VISIBLE_COVER_POINT)
+    assert point, 'Cover moved out of the hittable listbox before the click'
+    page.mouse.click(point['x'], point['y'])
+    hits = page.evaluate('window.qaCoverInput')
+    assert [h[:2] for h in hits] == [['pointerdown',True],['click',True]] and all(
+        h[2] and re.fullmatch(r'\d+ of \d+ · Cover', h[2]) for h in hits), ('Cover pointer target changed', hits)
+    return hits
+
+
 def open_panel(page):
     p = panel(page)
     if not p.evaluate("n => n.matches('details') ? n.open : n.querySelector('details').open"):
@@ -384,10 +439,19 @@ def main(args):
                 history.get_by_role('button',name='Save shared version',exact=True).click()
                 used=wait(page,revision=2)
                 if paged:
-                    pager.get_by_role('combobox', name='Report page', exact=True).click()
-                    page.get_by_role('option', name=re.compile(r'^\d+ of \d+ · Cover$')).click()
-                    panel(page).wait_for()
-                    wait(page, revision=2)
+                    try:
+                        hits = select_visible_cover(page)
+                        print('COVER_RETURN_INPUT', i, hits, flush=True)
+                        panel(page).wait_for()
+                        wait(page, revision=2)
+                    except Exception:
+                        try:
+                            visible = page.locator('.st-key-monthly_page_navigation_top [role=combobox]').filter(visible=True)
+                            print('COVER_RETURN_BOUNDARY', i, visible.evaluate_all('nodes=>nodes.map(n=>[n.value,n.getAttribute("aria-expanded")])'), flush=True)
+                            page.screenshot(path=str(args.output/f'visitor-{i}-cover-return-failure.png'), timeout=2000)
+                        except Exception:
+                            pass  # Preserve the first assertion or timeout.
+                        raise
                 contexts.append(context);pages.append(page);tokens.append(token)
                 checkpoint('visitor-'+str(i)+'-last-good-saved',used)
             other_before=inventory(args.container,tokens[1])
