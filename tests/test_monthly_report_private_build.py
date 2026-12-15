@@ -347,8 +347,10 @@ def test_private_starting_ui_makes_real_downloads_and_discards_stale_scope(tmp_p
     assert prefix + '_package' not in at.session_state
     button('Start a private copy').click().run()
     assert at.session_state['_monthly_staged_private_active']['prefix'] != prefix
+    # A view that does not render the starting block keeps the session; only a
+    # closed gate or identity change retires it.
     at.checkbox(key='leave').check().run()
-    assert '_monthly_staged_private_active' not in at.session_state
+    assert '_monthly_staged_private_active' in at.session_state
     assert not any('objects' in p.parts or 'library' in p.parts for p in files(tmp_path))
 
 
@@ -420,3 +422,30 @@ def test_builtin_plans_split_design_from_content_gates(tmp_path):
     assert builtin_plans(sections, plans, inspection, 'same') is not None
     plans['cover'] = {**cover, 'selected': (), 'destinations': {}}
     assert builtin_plans(sections, plans, inspection, 'same') is None
+
+
+def test_private_site_scope_choice_feeds_output_gate(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from io import BytesIO
+    from app.monthly_report_designs import BUILTIN_PREFIX
+    from app.monthly_report_model import ReportPeriod, synthetic_draft
+    from app.monthly_report_private_build import inspect_sources
+    from app.monthly_report_staged_private_ui import _active_draft
+
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    profile = replace(synthetic_profiles()[0], template=BUILTIN_PREFIX + 'standard')
+    period = ReportPeriod(2026, 9)
+    def upload():
+        result = BytesIO(b'Inspected the plant system.')
+        result.name = 'unlabeled.txt'
+        return result
+    evidence, _, _ = inspect_sources(profile, (upload(),))
+    assert evidence[0].source.facility == ''
+    base = replace(synthetic_draft(profile, period), prepared_by='Synthetic Operator')
+    draft, routes = _active_draft(base, evidence, {}, '', {})
+    assert draft.sources[0].classification == 'Reference only'
+    site = profile.facilities[0].title
+    draft, routes = _active_draft(base, evidence, {}, '', {evidence[0].source.id: site})
+    assert draft.sources[0].facility == site
+    draft, routes = _active_draft(base, evidence, {}, '', {evidence[0].source.id: 'reference'})
+    assert draft.sources[0].classification == 'Reference only' and draft.sources[0].facility == ''

@@ -14,8 +14,14 @@ def begin(st):
 
 
 def finish(st):
-    if not st.session_state.pop(_PAINTED, False):
-        _retire(st)
+    # A render that returns before the private block (busy, transient gate)
+    # must not destroy an active session; only an observed closed gate or an
+    # identity mismatch retires it.
+    st.session_state.pop(_PAINTED, None)
+
+
+def retire_if_active(st):
+    _retire(st)
 
 
 def active_on_this_render(st):
@@ -49,17 +55,25 @@ def _upload_identity(uploads):
     return tuple((getattr(item, 'file_id', None), item.name, item.size) for item in uploads)
 
 
-def _active_draft(base, evidence, selections, notes):
+def _active_draft(base, evidence, selections, notes, facility_choices=None):
     from app.monthly_report_content_policy import page_fingerprint
     from app.monthly_report_model import ResolvedBlock
     from app.monthly_report_setup import merge_blocks
 
     sources, routes = [], []
+    facility_choices = facility_choices or {}
     for c in evidence:
         source = c.source
+        scope_choice = facility_choices.get(source.id, '')
+        if scope_choice == 'reference':
+            source = replace(source, classification='Reference only')
+        elif scope_choice:
+            source = replace(source, facility=scope_choice)
         choice = selections.get(source.id)
         if not choice:
-            sources.append(replace(source, classification='Reference only'))
+            if scope_choice != 'reference':
+                source = replace(source, classification='Reference only')
+            sources.append(source)
             continue
         slot, pages, *reviewed_sites = choice
         # Exact preview review authorizes only this source's named current
@@ -259,9 +273,21 @@ def render(st, scope, seed, *, container_key):
         for message in messages:
             st.caption(message)
         _review_carried_pictures(st, state)
+        names = [f.title for f in state['draft'].profile.facilities]
+        known = {name.casefold() for name in names}
+        needs_scope = [c.source for c in evidence
+                       if c.source.facility.strip().casefold() not in known]
+        facility_choices = {}
+        if needs_scope:
+            st.caption('Confirm the site for these files; unconfirmed files stay reference only.')
+            for source in needs_scope:
+                picked = st.selectbox('Site for ' + source.filename, ('', *names, 'Keep as reference only'),
+                                      key=prefix + '_facility_' + source.id)
+                if picked:
+                    facility_choices[source.id] = ('reference' if picked == 'Keep as reference only' else picked)
         notes = st.text_area('Reviewed notes for Monthly Activity (optional)', key=prefix + '_notes')
         _review_pdf(st, state, state['draft'], evidence, uploads)
-        draft, routes = _active_draft(state['draft'], evidence, state['selections'], notes)
+        draft, routes = _active_draft(state['draft'], evidence, state['selections'], notes, facility_choices)
         key = (draft.fingerprint, routes, upload_key)
         if state.get('output_key') != key:
             state.pop('output_key', None)

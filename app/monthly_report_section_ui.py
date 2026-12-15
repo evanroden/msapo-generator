@@ -2010,6 +2010,9 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
     if not missing and staged[0] is not None and actor.strip():
         from app.monthly_report_private_build import builtin_plans
         private_plans = builtin_plans(sections, plans, inspection, analysis.site_relation, source_view=source_view)
+        if private_plans is None:
+            from app.monthly_report_staged_private_ui import retire_if_active
+            retire_if_active(st)
         from app.monthly_report_testing import scope as testing_scope
         if private_plans is not None and testing_scope() is None:
             from app.monthly_report_staged_private_ui import active_on_this_render, render as render_private_copy
