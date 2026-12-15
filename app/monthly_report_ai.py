@@ -855,8 +855,18 @@ def drafting_request(block_key, sources, period, vendors=(), tags=(), instructio
     # just the visible quote/text. Historical status, flags and vendor fields
     # can carry a private amount/contact even with a clean technical quote.
     def permitted_fact(f):
-        fields = (f.id, f.source_id, f.kind, f.text, f.quote, f.date,
-                  f.facility, f.vendor, f.status, *f.tags, *f.flags)
+        # Generated opaque identities are hexadecimal digests, not prose. A
+        # digest ending in e.g. "9cad" must not be mistaken for CAD currency.
+        # Legacy/malformed identifiers still pass through the normal filter.
+        identities = ((f.id, r"fact-[0-9a-f]{20}"),
+                      (f.source_id, r"[0-9a-f]{64}"))
+        if any(not isinstance(value, str) or
+               (not re.fullmatch(pattern, value) and
+                (contains_price(value) or contains_private_contact(value)))
+               for value, pattern in identities):
+            return False
+        fields = (f.kind, f.text, f.quote, f.date, f.facility, f.vendor,
+                  f.status, *f.tags, *f.flags)
         return all(isinstance(value, str)
                    and not contains_price(value)
                    and not contains_private_contact(value)
