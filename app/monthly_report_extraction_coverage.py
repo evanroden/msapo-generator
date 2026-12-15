@@ -154,6 +154,16 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
     from app.monthly_report_content_policy import page_fingerprint
     # Hash the large extracted source once, never once per ledger element.
     source_revision = source.fingerprint
+    stale_content = content is not None and any(
+        getattr(content.source, field) != getattr(source, field)
+        for field in ("id", "sha256", "suffix", "page_texts", "pdf_text_blocks",
+                      "attachment_parent_sha256", "attachment_index")
+    )
+    if stale_content:
+        # Editable classifications and decisions may legitimately differ, but
+        # a cached table or picture must belong to this exact native reading.
+        # Do not relabel a foreign or stale extraction as the current source.
+        content = None
     uses = tuple(source_uses(draft, source.id))
     accepted = tuple(use for use in uses
                      if use[0] in {"text", "rows", "follow_up", "organization"}
@@ -200,6 +210,10 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
             if exclusion:
                 item = replace(item, state="excluded", reason=exclusion)
         items.append(item)
+
+    if stale_content:
+        add("source:stale-extraction", "parser", 0, source.sha256, state="blocked",
+            reason="Cached extraction does not match this original or its current reading; reopen the source.")
 
     page_count = len(source.page_texts)
     for number, text in enumerate(source.page_texts, 1):

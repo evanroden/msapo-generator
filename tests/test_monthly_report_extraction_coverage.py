@@ -104,6 +104,47 @@ def test_table_rows_are_not_erased_by_page_level_accepted_totals():
     assert missing.limited and any(i.item_id == "tables:unavailable" for i in missing.items)
 
 
+@pytest.mark.parametrize("changed", [
+    {"sha256": "0" * 64},
+    {"id": "different-source"},
+    {"suffix": ".xlsx"},
+    {"page_texts": ("Different extracted text",)},
+    {"pdf_text_blocks": ((1, 0, 4, "different"),)},
+    {"attachment_parent_sha256": "1" * 64, "attachment_index": 1},
+])
+def test_foreign_or_stale_cached_extraction_is_not_assigned_to_current_file(changed):
+    table = SourceTable("Synthetic", ("ID",), (("foreign row",),))
+    draft, content = fixture(pages=("Current text",), suffix=".csv", tables=(table,))
+    foreign = replace(content, source=replace(content.source, **changed))
+    ledger = source_coverage(draft, content.source, foreign)
+    assert ledger.limited and ledger.tables is None and ledger.rows == 0
+    assert any(item.item_id == "source:stale-extraction" and item.state == "blocked"
+               for item in ledger.items)
+    assert not any(item.kind == "row" for item in ledger.items)
+
+
+def test_coverage_ui_preserves_extraction_identity_for_stale_cache(monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    table = SourceTable("Synthetic", ("ID",), (("foreign row",),))
+    draft, content = fixture(pages=("Current text",), suffix=".csv", tables=(table,))
+    stale = replace(content, source=replace(content.source, sha256="0" * 64))
+    app = AppTest.from_string('''
+import streamlit as st
+from app.monthly_report_coverage_ui import render_coverage
+draft = st.session_state["draft"]
+render_coverage(draft, (st.session_state["content"],), "identity", {b.key: b for b in draft.blocks})
+''')
+    app.session_state["draft"] = draft
+    app.session_state["content"] = stale
+    app.run()
+    assert not app.exception
+    next(button for button in app.button if button.label == "Review extraction coverage").click().run()
+    assert not app.exception
+    select = next(widget for widget in app.selectbox if widget.label == "Source item needing review")
+    assert any("source:stale-extraction" in option for option in select.options)
+
+
 def test_explicit_exclusions_require_current_source_period_and_element():
     draft, content = fixture(pages=("Synthetic irrelevant passage.",))
     item = source_coverage(draft, content.source, content).items[0]
