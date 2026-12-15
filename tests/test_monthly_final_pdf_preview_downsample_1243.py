@@ -185,11 +185,12 @@ def test_reset_cancels_an_inflight_private_file_without_republishing(monkeypatch
 
 def test_saved_version_uses_exact_large_pdf_view(monkeypatch, large_pdf):
     from app import monthly_report_private_export as private_export
+    from app.monthly_report_model import ReportPeriod, synthetic_draft, synthetic_profiles
 
-    current = SimpleNamespace(fingerprint='saved-draft')
+    current = synthetic_draft(synthetic_profiles()[0], ReportPeriod(2026, 9))
     package = SimpleNamespace(docx=b'synthetic word', docx_name='saved.docx', pdf=large_pdf,
-                              pdf_name='saved.pdf', fingerprint='saved-draft', pdf_error='')
-    active = ('private', 'owner', ('synthetic-scope', 1, 'saved-draft'))
+                              pdf_name='saved.pdf', fingerprint=current.fingerprint, pdf_error='')
+    active = ('private', 'owner', (private_export.scope(current), 1, current.fingerprint))
     shown, downloads = [], []
     @contextmanager
     def expander(*args, **kwargs):
@@ -199,9 +200,10 @@ def test_saved_version_uses_exact_large_pdf_view(monkeypatch, large_pdf):
                          button=lambda *a, **k: False,
                          download_button=lambda label, data, *a, **k: downloads.append((label, data)))
     monkeypatch.setattr(private_export, 'preflight', lambda draft: ())
+    monkeypatch.setattr(private_export, 'render_candidate', lambda draft: draft)
     monkeypatch.setattr(output_ui, 'render_current_session_pdf_preview',
                         lambda package, *a, **kw: shown.append((package.pdf, kw)))
-    private_export.render_private_export(st, current, SimpleNamespace(draft=current), active)
+    private_export.render_private_export(st, current, SimpleNamespace(draft=current, revision=1), active)
     assert ('Download private PDF', large_pdf) in downloads
     assert shown == [(large_pdf, {'session_scope': 'owner', 'heading': 'Final PDF · selected saved version'})]
 
