@@ -75,14 +75,16 @@ def test_real_generic_pdf_keeps_contact_table_off_chart_page(tmp_path, monkeypat
     path = pdf_converter.convert_to_pdf(source)
     try:
         with fitz.open(path) as pdf:
-            chart_pages = [index for index, page in enumerate(pdf) if page.get_images(full=True)
-                           and index >= 3]
+            # The generic contents may omit a divider, so the chart does not
+            # have a fixed page number. Check painted image occurrences;
+            # inherited PDF image resources alone do not prove a page shows it.
+            chart_pages = [index for index, page in enumerate(pdf) if page.get_image_info()]
             # Long table cells legitimately wrap names over multiple lines in
             # the PDF text layer. Locate rows by their synthetic phone fields,
             # then prove both entries and the chart remain on separate pages.
             contacts = [index for index, page in enumerate(pdf)
                         if "555-0100" in page.get_text()]
-            assert chart_pages, "Actual chart illustration was omitted from PDF."
+            assert len(chart_pages) == 1, "Actual chart illustration was omitted or duplicated."
             assert contacts, "Actual contact row was omitted from PDF."
             assert contacts[0] > chart_pages[0], "Facility contacts were squeezed beneath the chart."
             assert "Facility contacts" in pdf[contacts[0]].get_text()
