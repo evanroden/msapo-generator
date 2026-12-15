@@ -94,7 +94,7 @@ def _show_ticket(slot, owner, current, draft, prefix, *, stale):
     return True
 
 
-def _render_review_preview(draft, assets, prefix):
+def _render_review_preview(draft, assets, prefix, *, auto_activate=True):
     """Populate Review directly when visible, from the complete canonical draft.
 
     The browser reports only that this revision's Review is in view. The server
@@ -144,10 +144,11 @@ def _render_review_preview(draft, assets, prefix):
 
     widget_key = prefix + "_review_visibility"
     attempted = st.session_state.get(attempted_key) == identity
-    render_activation(
-        key=widget_key, identity=identity, attempted=attempted or bool(current and not stale),
-        on_change=lambda: _visibility_changed(prefix, widget_key, identity),
-    )
+    if auto_activate:
+        render_activation(
+            key=widget_key, identity=identity, attempted=attempted or bool(current and not stale),
+            on_change=lambda: _visibility_changed(prefix, widget_key, identity),
+        )
     # A delayed click/request from a previous revision cannot build another
     # report on this key. The fallback remains useful without browser JS.
     pressed = st.button("Preview current draft", key=prefix + "_review_preview_build_" + identity)
@@ -156,7 +157,7 @@ def _render_review_preview(draft, assets, prefix):
         current = None
         stale = False
 
-    activated = st.session_state.get(prefix + "_review_preview_activation") == identity
+    activated = auto_activate and st.session_state.get(prefix + "_review_preview_activation") == identity
     if not (pressed or (activated and not attempted)) or (current and not stale):
         return
 
@@ -189,7 +190,7 @@ def _render_review_preview(draft, assets, prefix):
     _show_ticket(slot, owner, fresh, draft, prefix, stale=False)
 
 
-def render_review_preview(draft, assets, prefix):
+def render_review_preview(draft, assets, prefix, *, auto_activate=True):
     """Keep visibility, preview paging and recovery inside a view-only fragment.
 
     The parent has already accepted and saved its native editors. Review can
@@ -200,9 +201,12 @@ def render_review_preview(draft, assets, prefix):
     if scope() is not None:
         captured = capture_namespace()
 
-        def scoped_review(draft, assets, prefix):
+        def scoped_review(draft, assets, prefix, **kwargs):
             with captured():
-                return _render_review_preview(draft, assets, prefix)
+                return _render_review_preview(draft, assets, prefix, **kwargs)
 
-        return st.fragment(scoped_review)(draft, assets, prefix)
-    return st.fragment(_render_review_preview)(draft, assets, prefix)
+        renderer = scoped_review
+    else:
+        renderer = _render_review_preview
+    kwargs = {} if auto_activate else {"auto_activate": False}
+    return st.fragment(renderer)(draft, assets, prefix, **kwargs)
