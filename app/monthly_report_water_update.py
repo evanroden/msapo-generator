@@ -226,6 +226,37 @@ def untouched_auto_fill(block: ResolvedBlock | None) -> bool:
     return bool(marker) and marker == _MARKER + _digest(block.text)
 
 
+def _wording_still_supported(existing: str, current: str) -> bool:
+    """Keep each old generated line when new evidence adds other lines.
+
+    Group headers and complete bullet lines must match exactly. Ambiguous
+    duplicate source labels fail closed; additional observations remain only
+    in the new proposal and never become accepted report wording.
+    """
+    from collections import Counter
+
+    def groups(value):
+        result = []
+        for group in value.split("\n\n"):
+            lines = group.splitlines()
+            if (len(lines) < 2 or not lines[0].endswith(":")
+                    or any(not line.startswith("- ") for line in lines[1:])):
+                return None
+            result.append((lines[0], Counter(lines[1:])))
+        return result
+
+    old, new = groups(existing), groups(current)
+    if not old or not new:
+        return False
+    for heading, lines in old:
+        matches = [index for index, (candidate, available) in enumerate(new)
+                   if candidate == heading and all(available[line] >= count for line, count in lines.items())]
+        if len(matches) != 1:
+            return False
+        new.pop(matches[0])
+    return True
+
+
 def _existing_cited_wording(draft: ReportDraft, text: str, references: set[str]) -> bool:
     """Whole-source review metadata can change without changing a cited original."""
     pages: dict[str, set[int]] = {}
@@ -248,7 +279,8 @@ def _existing_cited_wording(draft: ReportDraft, text: str, references: set[str])
     # Newly added sources or pages may create a proposal, never validate old prose.
     rebuilt, current = _evidence(tuple(originals), draft.period, draft.profile, only_pages=pages)
     expected = {(source_id, number) for source_id, numbers in pages.items() for number in numbers}
-    return rebuilt == text and {page_identity(ref) for ref in current} == expected
+    return (_wording_still_supported(text, rebuilt)
+            and {page_identity(ref) for ref in current} == expected)
 
 
 def auto_water_update(draft: ReportDraft) -> ReportDraft:

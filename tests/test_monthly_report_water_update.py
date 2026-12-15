@@ -216,3 +216,15 @@ def test_legacy_wording_withdraws_without_exact_original_page_support(change):
         changed = (revised, revised)
     result = auto_water_update(replace(filled, sources=changed))
     assert not _update(result).text and not _update(result).references
+
+
+def test_new_anchored_detail_is_proposed_without_erasing_supported_legacy_text():
+    initial = _water_source(page_texts=(
+        "Site: Synthetic North\nGlycol within range.\nConductivity above limit in loop 2.\n"
+        "Re-test loop 2 next visit.\nSampled both loops.\nInspect the synthetic strainer.",))
+    filled = _legacy_fill(_draft(sources=(initial,)))
+    changed = replace(initial, recommendations="Inspect the synthetic strainer.")
+    draft = replace(filled, sources=(changed,))
+    assert auto_water_update(draft) == draft
+    assert "Inspect the synthetic strainer." not in _update(draft).text
+    assert "Inspect the synthetic strainer." in propose_water_update(draft).text
