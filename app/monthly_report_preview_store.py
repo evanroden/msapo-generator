@@ -189,7 +189,8 @@ class PreviewStore:
             return tuple(index for index in range(ticket.pages)
                          if self._page_prepared(ticket.key, index, dpi))
 
-    def prepare_next_page(self, owner, ticket, *, dpi=120, is_current=lambda: True, preferred=None):
+    def prepare_next_page(self, owner, ticket, *, dpi=120, is_current=lambda: True,
+                          preferred_index=None):
         """Warm one missing page without evicting another visitor's raster.
 
         Completed pages go to the existing private temporary-file budget,
@@ -199,16 +200,18 @@ class PreviewStore:
         """
         if dpi not in (96, 120, 150):
             raise ValueError('Choose a supported preview resolution.')
+        if preferred_index is not None and (type(preferred_index) is not int or preferred_index < 0):
+            raise ValueError('Choose an existing preview page.')
         with self._lock:
             entry = self._get(owner, ticket)
             if entry is None or not is_current():
                 return 'obsolete'
-            order = list(range(ticket.pages))
-            if type(preferred) is int and 0 <= preferred < ticket.pages:
-                order.remove(preferred)
-                order.insert(0, preferred)
-            missing = next((index for index in order
-                            if not self._page_prepared(ticket.key, index, dpi)), None)
+            if preferred_index is not None and preferred_index >= ticket.pages:
+                raise ValueError('Choose an existing preview page.')
+            missing = (preferred_index if preferred_index is not None
+                       and not self._page_prepared(ticket.key, preferred_index, dpi) else
+                       next((index for index in range(ticket.pages)
+                             if not self._page_prepared(ticket.key, index, dpi)), None))
             if missing is None:
                 return 'ready'
             # Reserve the strict maximum encoded page size before decoding.
@@ -393,9 +396,11 @@ class _ScopedPreviewStore:
     def prepared_pages(self, owner, ticket, *, dpi=120):
         return self._active().prepared_pages(self._scoped_owner(owner), ticket, dpi=dpi)
 
-    def prepare_next_page(self, owner, ticket, *, dpi=120, is_current=lambda: True, preferred=None):
+    def prepare_next_page(self, owner, ticket, *, dpi=120, is_current=lambda: True,
+                          preferred_index=None):
         return self._active().prepare_next_page(self._scoped_owner(owner), ticket,
-                                               dpi=dpi, is_current=is_current, preferred=preferred)
+                                               dpi=dpi, is_current=is_current,
+                                               preferred_index=preferred_index)
 
     def reset_scope(self):
         from app.monthly_report_testing import scope

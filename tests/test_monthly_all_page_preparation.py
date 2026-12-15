@@ -70,7 +70,7 @@ def test_next_section_warms_its_initial_content_page_first():
     cache = module.PreviewStore()
     try:
         ticket = cache.put('owner', replace(sample(3), initial_page=2))
-        assert cache.prepare_next_page('owner', ticket, preferred=ticket.initial_page) == 'preparing'
+        assert cache.prepare_next_page('owner', ticket, preferred_index=ticket.initial_page) == 'preparing'
         assert cache.prepared_pages('owner', ticket) == (2,)
     finally:
         cache.close()
@@ -83,11 +83,13 @@ def test_scoped_store_forwards_preferred_page_and_cancellation(monkeypatch):
     monkeypatch.setattr(proxy, '_scoped_owner', lambda owner: owner)
     try:
         ticket = proxy.put('owner', replace(sample(3), initial_page=2))
-        assert proxy.prepare_next_page('owner', ticket, preferred=2,
+        assert proxy.prepare_next_page('owner', ticket, preferred_index=2,
                                        is_current=lambda: False) == 'obsolete'
         assert proxy.prepared_pages('owner', ticket) == ()
-        assert proxy.prepare_next_page('owner', ticket, preferred=2) == 'preparing'
+        assert proxy.prepare_next_page('owner', ticket, preferred_index=2) == 'preparing'
         assert proxy.prepared_pages('owner', ticket) == (2,)
+        with pytest.raises(ValueError, match='existing preview page'):
+            proxy.prepare_next_page('owner', ticket, preferred_index=3)
     finally:
         cache.close()
 
