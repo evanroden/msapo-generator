@@ -261,6 +261,13 @@ def test_reviewed_image_with_context_marker_is_not_falsely_unread(monkeypatch):
     ledger = source_coverage(ready, source, replace(content, source=source))
     assert ledger.unread_pages == 0
     assert ledger.items[0].state == "applied"
+    omitted = replace(ready, sections=(replace(ready.sections[0], included=False),))
+    omitted_item = source_coverage(omitted, source, replace(content, source=source)).items[0]
+    assert omitted_item.state == "blocked"
+    duplicate = replace(block, asset_hashes=("synthetic.png", "synthetic-again.png"))
+    duplicate_draft = replace(ready, blocks=(duplicate,))
+    duplicated_item = source_coverage(duplicate_draft, source, replace(content, source=source)).items[0]
+    assert duplicated_item.state == "blocked"
 
 
 def test_independent_expected_data_manifest_including_price_irrelevance():

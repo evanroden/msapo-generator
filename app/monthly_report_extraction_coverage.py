@@ -174,6 +174,8 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
     candidate_images.update(n for n, _ in pictures if type(n) is int)
     candidate_images.update(source.selected_pages if source.suffix in (".png", ".jpg", ".jpeg",
                            ".webp", ".tif", ".tiff", ".heic", ".heif", ".hif", ".bmp", ".mpo") else ())
+    from app.monthly_report_model import used_block_keys
+    included_blocks = used_block_keys(draft)
     # Parse a report's persisted exclusions once, not once for every table
     # row. An otherwise valid 2,500-receipt workbook must remain bounded.
     exclusions = {}
@@ -238,13 +240,14 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
         if number in candidate_images:
             # A scan-only page must not be mistaken for empty. A page-review
             # receipt alone does not prove a rendered image was attached.
-            proof = False
-            destination = ""
+            occurrences = []
             if number in source.selected_pages and dict(source.client_page_reviews).get(number) == page_fingerprint(source, number):
                 from app.monthly_report_asset_review import asset_context, pending_asset_indexes
+                from app.monthly_report_content_policy import page_allowed
                 from app.monthly_report_section_uploads import page_identity
                 for block in draft.blocks:
-                    if block.source == "Omit" or not block.asset_hashes:
+                    if (block.key not in included_blocks or block.source == "Omit" or not block.asset_hashes
+                            or not page_allowed(source, number, profile=draft.profile, destination=block.key)):
                         continue
                     pending = set(pending_asset_indexes(block, draft.sources))
                     for index in range(len(block.asset_hashes)):
@@ -253,10 +256,9 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
                         matches = {identity for ref in asset_context(block, index)
                                    if (identity := page_identity(ref)) is not None}
                         if matches == {(source.id, number)}:
-                            proof, destination = True, block.key
-                            break
-                    if proof:
-                        break
+                            occurrences.append(block.key)
+            proof = len(occurrences) == 1
+            destination = occurrences[0] if proof else ""
             add(f"page:{number}:visual", "visual", number,
                 (number, tuple(identity for n, identity in pictures if n == number)),
                 state="applied" if proof else "blocked",
