@@ -62,7 +62,7 @@ def render_inline_smartsheet_handoff(context: POContext) -> None:
 
     Renders only; it writes no session state and may be called on every rerun.
     """
-    st.markdown("#### Your files and Smartsheet link are ready")
+    st.markdown("#### Smartsheet handoff")
 
     # Configuration is read on every rerun rather than cached, so an operations
     # change to the Render environment takes effect on the next interaction
