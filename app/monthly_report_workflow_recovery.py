@@ -85,11 +85,20 @@ def find_reviewed(contract, key):
     skipped = count = history_count = 0
 
     def add(item):
-        # Identical picture sets do not need separate decisions. Each offered
-        # source is still reloaded and checked immediately before adoption.
-        if item is not None and item.references not in seen_pictures:
-            seen_pictures.add(item.references)
-            candidates.append(item)
+        nonlocal skipped
+        # A digest can name identical pictures in multiple profile folders.
+        # Do not suppress a healthy alternative until this particular source's
+        # bytes have passed the same integrity checks used at adoption.
+        if item is None or item.references in seen_pictures:
+            return
+        try:
+            for reference in item.references:
+                workflows._verify_asset(reference, library.read_asset(contract, item.profile_key, reference))
+        except (ValueError, OSError, KeyError, TypeError):
+            skipped += 1
+            return
+        seen_pictures.add(item.references)
+        candidates.append(item)
 
     def add_draft(draft, profile_key, kind, revision):
         nonlocal skipped

@@ -168,3 +168,21 @@ def test_historical_candidate_is_rechecked_before_publishing():
         recovery.save_candidate("Contract A", "business_hours_workflow", candidate,
                                 actor="Editor", expected_revision=0)
     assert workflows.load_standards("Contract A").revision == 0
+
+
+def test_damaged_duplicate_does_not_hide_a_healthy_profile_copy():
+    first, _ = saved_source(key='a-damaged')
+    second, assets = saved_source(key='z-healthy')
+    reference = first.draft.blocks[0].asset_hashes[0]
+    assert reference == second.draft.blocks[0].asset_hashes[0]
+    path = library._profile_path('Contract A', 'a-damaged') / 'assets' / reference
+    path.unlink()
+    path.write_bytes(b'damaged synthetic image')
+    result = recovery.find_reviewed('Contract A', 'business_hours_workflow')
+    assert result.skipped >= 1 and len(result.candidates) == 1
+    candidate = result.candidates[0]
+    assert candidate.profile_key == 'z-healthy'
+    _, block, recovered = recovery.load_candidate('Contract A', 'business_hours_workflow', candidate)
+    assert recovered == assets
+    saved = recovery.save_candidate('Contract A', block.key, candidate, actor='Editor', expected_revision=0)
+    assert saved.workflows[0].block.asset_hashes == (reference,)
