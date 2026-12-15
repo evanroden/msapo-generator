@@ -800,10 +800,7 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
             """,
             unsafe_allow_html=True,
         )
-        st.caption(
-            "Review each receipt or mileage entry separately. Job number, Account / Cost Type, "
-            "and Cost Code can vary by line. Review any suggested coding before generating."
-        )
+        st.caption("Check the amounts and job coding for each receipt or trip.")
         items: list[ExpenseItem] = []
         for index, (receipt_id, filename, file_bytes) in enumerate(unique_uploads, 1):
             with workspace_section('expense_receipt_' + receipt_id[:12], f'Receipt {index}'):
@@ -866,13 +863,7 @@ def render_expense_workflow(browser_token: str, browser_timezone: str = "") -> N
             """,
             unsafe_allow_html=True,
         )
-        st.caption(
-            "Review the Excel form and PDF before sending. Excel includes the official form "
-            "and, when receipts are present, a printable RECEIPTS worksheet. The PDF "
-            "places the form first and each receipt after it. Windows Outlook attaches "
-            "the PDF to the draft; web and iPad routes provide a prefilled email and "
-            "attachment reminder. Nothing is sent automatically."
-        )
+        st.caption("Create the report and an email draft. Nothing is sent automatically.")
 
         signature_confirmed = False
         if employee_name:
@@ -2565,9 +2556,6 @@ def _render_generated_package(
     content fingerprint. Degrades to Excel-only when the PDF is missing, which
     is why the early-return branch below still renders a download.
     """
-    st.success(
-        "Review the completed expense report files before sending them for approval."
-    )
     # PDF-less degradation. The renderer is the one dependency that fails for
     # environmental reasons (LibreOffice timeout on a receipt-heavy workbook, an
     # unreachable Gotenberg), and when it does the operator must still leave
@@ -2575,22 +2563,20 @@ def _render_generated_package(
     # email route is offered here on purpose -- every one of them claims to
     # carry the PDF.
     if not package.pdf_bytes:
-        if package.pdf_error:
-            st.warning("Download the completed Excel report; the PDF could not be created. Export the "
-                       "workbook to PDF before sending. " + safe_status_detail(package.pdf_error))
-        with st.expander("Other file and email options", expanded=False):
-            st.download_button(
-                "Download completed Excel report",
-                data=package.workbook_bytes,
-                file_name=f"{package.basename}.xlsx",
-                mime=(
-                    "application/vnd.openxmlformats-officedocument."
-                    "spreadsheetml.sheet"
-                ),
-                width="stretch",
-            )
+        st.warning("PDF unavailable. Download Excel and export it to PDF before sending."
+                   + (" " + safe_status_detail(package.pdf_error) if package.pdf_error else ""))
+        st.download_button(
+            "Download completed Excel report",
+            data=package.workbook_bytes,
+            file_name=f"{package.basename}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary",
+            on_click="ignore",
+            width="stretch",
+        )
         return
 
+    st.success("Report ready. Review the PDF before sending.")
     size_warning = email_attachment_size_warning(package)
     if size_warning:
         st.warning("Check the PDF attachment size before emailing: " + safe_status_detail(size_warning))
