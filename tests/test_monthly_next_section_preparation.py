@@ -139,3 +139,72 @@ def test_visible_edit_retains_inflight_unchanged_successor_without_new_work():
     s['visible'] = {'training': True}
     refresh_preparation(s)
     assert not ui.eligible(s, 'water')
+
+
+def test_successor_initial_page_is_prepared_without_claiming_visible_readiness(monkeypatch):
+    from dataclasses import replace
+    from app.monthly_report_preview_store import PreviewStore
+    from test_monthly_report_preview_store import sample
+
+    store = PreviewStore()
+    submitted = []
+    class Worker:
+        def submit(self, fn, *args):
+            future = Future()
+            submitted.append((fn, args, future))
+            return future
+    monkeypatch.setattr(ui, 'STORE', store)
+    monkeypatch.setattr(ui, '_PREVIEW_WORKER', Worker())
+    monkeypatch.setattr(ui, '_PREVIEW_SLOT', BoundedSemaphore(1))
+    current = store.put('synthetic-preparation', sample(1))
+    following = store.put('synthetic-preparation', replace(sample(3), initial_page=2))
+    s = state()
+    s['preparing'] = ('water',)
+    s['cache'] = {'activity': {'fingerprint': 'a', 'ticket': current},
+                  'water': {'fingerprint': 'w', 'ticket': following}}
+    s['generations'] = {'activity': 1, 'water': 2}
+    try:
+        assert ui._background_preparation_pending(s, 'activity')
+        ui._advance_raster_preparation(s)
+        fn, args, future = submitted.pop()
+        assert args[-1]()
+        future.set_result(fn(*args))
+        assert store.prepared_pages(s['owner'], following) == (2,)
+        assert not ui._pending(s, 'water')
+        s['wanted']['activity'] = 'edited'
+        assert not args[-1](), 'Visible edits must cancel speculative work'
+        s['wanted']['activity'] = 'a'
+        s['visible'] = {'training': True}
+        refresh_preparation(s)
+        assert not args[-1](), 'Navigation must cancel the old successor'
+    finally:
+        store.close()
+
+
+def test_one_page_successor_is_warmed_and_visible_work_takes_priority(monkeypatch):
+    from app.monthly_report_preview_store import PreviewStore
+    from test_monthly_report_preview_store import sample
+    store = PreviewStore()
+    jobs = []
+    class Worker:
+        def submit(self, fn, *args):
+            jobs.append((fn, args))
+            return Future()
+    monkeypatch.setattr(ui, 'STORE', store)
+    monkeypatch.setattr(ui, '_PREVIEW_WORKER', Worker())
+    monkeypatch.setattr(ui, '_PREVIEW_SLOT', BoundedSemaphore(1))
+    s = state(); s['preparing'] = ('water',)
+    s['cache'] = {key: {'fingerprint': fingerprint, 'ticket': store.put(s['owner'], sample(1))}
+                  for key, fingerprint in (('activity', 'a'), ('water', 'w'))}
+    try:
+        s['queue']['activity'] = s['requests']['activity']
+        ui._advance_raster_preparation(s)
+        assert not jobs
+        s['queue'].clear()
+        ui._advance_raster_preparation(s)
+        assert len(jobs) == 1 and jobs[0][1][1] == s['cache']['water']['ticket']
+        assert jobs[0][1][-1]()
+        s['queue']['activity'] = s['requests']['activity']
+        assert not jobs[0][1][-1]()
+    finally:
+        store.close()

@@ -399,7 +399,7 @@ export default function(component) {
             // Keep a bounded heartbeat if a busy session defers this event.
             // Re-render cleanup disposes this invocation's timer first.
             pollWhenPending();
-        }, 2000);
+        }, data.pending ? 750 : 2000);
     }
     function send() {
         if (!active) return;
