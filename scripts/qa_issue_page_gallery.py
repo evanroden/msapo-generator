@@ -66,8 +66,39 @@ def open_gallery(issue, rounds=10):
     evidence = issue.get_by_text("Evidence", exact=True)
     evidence_details = evidence.locator("xpath=ancestor::details[1]")
     if evidence_details.get_attribute("open") is None:
-        evidence.click()
-        # Let the expansion (and its rerun) land before measuring position.
+        # The source manager can start a full rerun as its Done click returns.
+        # Wait for the real Issue summary to own the pointer after that rerun;
+        # otherwise WebKit can scroll to the adjacent section during the click.
+        # This wait stays inside the existing stopwatch and we click only once.
+        evidence_summary = evidence.locator("xpath=ancestor::summary[1]")
+        evidence_summary.evaluate("node => node.scrollIntoView({block: 'center', behavior: 'instant'})")
+        evidence_summary.evaluate("""node => new Promise((resolve, reject) => {
+            const deadline = performance.now() + 10000;
+            let stable = 0;
+            const frame = () => {
+                const app = node.closest('[data-testid="stApp"]');
+                if (!node.isConnected || performance.now() > deadline) {
+                    reject(new Error('Issue Evidence summary never received a stable native hit'));
+                    return;
+                }
+                if (app?.getAttribute('data-test-script-state') !== 'notRunning') {
+                    stable = 0;
+                } else {
+                    const r = node.getBoundingClientRect();
+                    const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
+                    if (r.width > 0 && r.height > 0 && (hit === node || node.contains(hit))) {
+                        if (++stable >= 2) { resolve(); return; }
+                    } else {
+                        stable = 0;
+                        node.scrollIntoView({block:'center', behavior:'instant'});
+                    }
+                }
+                requestAnimationFrame(frame);
+            };
+            requestAnimationFrame(frame);
+        })""")
+        if evidence_details.get_attribute("open") is None:
+            evidence_summary.click()
         expect(evidence_details).to_have_attribute("open", "")
     summary = issue.get_by_text("Choose supporting pages by preview", exact=True)
     details = summary.locator("xpath=ancestor::details[1]")
