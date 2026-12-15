@@ -581,6 +581,37 @@ def test_proved_contact_image_uses_available_body_without_changing_pixels():
     assert doc.part.related_parts[shape._inline.graphic.graphicData.pic.blipFill.blip.embed].blob == original
 
 
+@requires_libreoffice
+def test_tall_contact_image_leaves_baseline_clearance_and_remains_on_one_page(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import pymupdf as fitz
+    from app import pdf_converter
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    section = doc.sections[0]
+    section.top_margin = section.bottom_margin = Inches(1)
+    source = BytesIO()
+    Image.new('RGB', (300, 600), 'blue').save(source, format='PNG')
+    paragraph = doc.add_paragraph()
+    paragraph.paragraph_format.line_spacing = 1
+    paragraph.paragraph_format.space_after = Inches(0)
+    shape = paragraph.add_run().add_picture(BytesIO(source.getvalue()), width=Inches(3))
+    plan = SimpleNamespace(owner={paragraph._p: 0},
+                           regions=(SimpleNamespace(properties=section._sectPr),))
+    balance_organization(doc, plan, (paragraph._p,), (), fit=(paragraph._p,))
+    usable = section.page_height - section.top_margin - section.bottom_margin
+    assert Inches(6) < shape.height < usable - Inches(.04)
+    path = tmp_path / 'tall-contact.docx'
+    doc.save(path)
+    monkeypatch.setattr(pdf_converter, 'OUTPUT_DIR', tmp_path)
+    with fitz.open(pdf_converter.convert_to_pdf(path)) as pdf:
+        assert len(pdf) == 1
+        x0, y0, x1, y1 = pdf[0].get_image_info()[0]['bbox']
+        assert y0 >= section.top_margin.pt - 1
+        assert y1 <= pdf[0].rect.height - section.bottom_margin.pt + 1
+
+
 def test_cropped_contact_image_is_centered_but_not_enlarged():
     from types import SimpleNamespace
     from docx.oxml import OxmlElement

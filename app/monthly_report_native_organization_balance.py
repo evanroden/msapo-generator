@@ -286,7 +286,10 @@ def _picture_paragraph_budget(document, root, picture_height):
         factor = float(line) if line is not None else 1.5
         if after < 0 or not 0 < factor <= 1.5:
             return None
-        return round(picture_height * max(1, factor) + after)
+        # An inline picture sits on the text baseline, so its line also needs
+        # descent clearance. Reserve a full effective font size plus the
+        # native technical-picture path's 60-twip rounding/geometry gap.
+        return round(picture_height * max(1, factor) + max(font_sizes) + 60 + after)
     except (ValueError, TypeError, AttributeError, OverflowError):
         return None
 
