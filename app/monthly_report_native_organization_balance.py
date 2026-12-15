@@ -35,23 +35,10 @@ def _empty_paragraph(node):
 
 def _page_end_after(root):
     node = root.getnext()
-    while node is not None:
-        if node.tag == qn('w:sectPr'):
-            return True  # Terminal body section, not a continuous mid-page break.
-        if node.tag != qn('w:p'):
-            return False
-        if _active_page_break(node):
-            return True
-        if not _empty_paragraph(node):
-            return False
-        section = node.find('./' + qn('w:pPr') + '/' + qn('w:sectPr'))
-        if section is not None:
-            kind = section.find(qn('w:type'))
-            return kind is None or kind.get(qn('w:val'), 'nextPage') in {'nextPage', 'oddPage', 'evenPage'}
-        if any(br.get(qn('w:type')) == 'page' for br in node.iter(qn('w:br'))):
-            return True
-        node = node.getnext()
-    return True
+    # A trailing blank paragraph still occupies a line and may carry arbitrary
+    # spacing. Only a terminal section or a next paragraph that starts its own
+    # page proves that no unmeasured content remains on this page.
+    return node is None or node.tag == qn('w:sectPr') or _active_page_break(node)
 
 
 def _chart_start(root):
