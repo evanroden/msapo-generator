@@ -30,12 +30,14 @@ if (!globalThis.ENFRAMonthlyPageJump) {
     let opened = '';
     let timer = 0;
     let destination = '';
+    let priorNonce = '';
+    const pageMarker = () => [...document.querySelectorAll('[data-epc-page-open]')].find(current);
     const currentAnchor = id => [...document.querySelectorAll('[id="' + id + '"]')]
         .filter(current);
     const settle = () => {
-        const marker = [...document.querySelectorAll('[data-epc-page-open]')].find(current);
+        const marker = pageMarker();
         const nonce = marker?.dataset?.epcPageOpen || '';
-        if (!nonce || nonce === opened || marker.closest('[data-stale="true"]')) return false;
+        if (!nonce || nonce === opened || nonce === priorNonce || marker.closest('[data-stale="true"]')) return false;
         const targets = destination ? currentAnchor(destination) : [];
         if (destination && targets.length !== 1) return false;
         opened = nonce;
@@ -59,6 +61,9 @@ if (!globalThis.ENFRAMonthlyPageJump) {
     };
     const watch = (anchor = '') => {
         destination = anchor;
+        // A picker click can happen while its previous page marker is still
+        // mounted. Scrolling on that old marker moves the open option list.
+        priorNonce = pageMarker()?.dataset?.epcPageOpen || '';
         clearInterval(timer);
         let checks = 0;
         timer = setInterval(() => {
