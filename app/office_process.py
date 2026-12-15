@@ -31,8 +31,8 @@ class OfficeCleanupPending(RuntimeError):
 
 
 def _marker() -> Path:
-    from app.monthly_report_library import _root
-    folder = _root() / 'render-jobs'
+    from app.monthly_report_library import _coordination_root
+    folder = _coordination_root() / 'render-jobs'
     folder.mkdir(parents=True, exist_ok=True)
     lane = getattr(_OFFICE_MARKER_LOCAL, 'slot', 0)
     if lane not in (0, 1):

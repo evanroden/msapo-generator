@@ -17,7 +17,8 @@ _NAME = re.compile(r"([0-9a-f]{64})\.(png|jpg|jpeg|pdf|docx|xlsx|csv|eml|msg|hei
 
 def object_path(path):
     match = _NAME.fullmatch(path.name)
-    root = (_data_dir() / "monthly_reports").resolve()
+    from app.monthly_report_library import _root
+    root = _root().resolve()
     if not match or not path.parent.resolve().is_relative_to(root):
         return None
     digest = match[1]
