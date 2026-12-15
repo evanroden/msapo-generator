@@ -66,6 +66,10 @@
 .st-key-epc_workspace_monthly .st-key-monthly_page_navigation_top {
     min-width:0;background:var(--enfra-workspace-surface,var(--background-color,#fff));
 }
+/* Keep the page picker compact and the lime action readable. */
+.st-key-epc_workspace_monthly :is(.st-key-monthly_page_navigation_top, .st-key-monthly_page_navigation_bottom) button[data-testid="stBaseButton-primary"] {
+    color:#102c24 !important;
+}
 /* First-paint Cover must never show two sub-phone-width columns. The
    ready workspace adapter subsequently owns the normal compact toggle. */
 @media (max-width: 729px) {
