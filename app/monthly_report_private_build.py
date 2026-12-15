@@ -276,9 +276,12 @@ def builtin_plans(sections, plans, inspection, relation, *, source_view=None):
         additions = tuple(item for item in plan.get('new_assets', ()) if item[0] == 'cover_photo')
         if plan.get('omit'):
             selected, additions = (), ()
+        # Same left-behind contract as a content-only import: the built-in
+        # design and library logos supply the cover; other source artwork
+        # stays in the original file and is never guessed or dropped silently.
         clean = dict(plan, selected=selected, destinations=dict.fromkeys(selected, 'cover_photo'),
                      new_assets=additions, preserved_assets=(), questions=(), approved=True,
-                     texts={}, tables={})
+                     texts={}, tables={}, cover_art_left_behind=True)
         clean.pop('native_art_review', None)
         result.append(clean)
     return tuple(result)

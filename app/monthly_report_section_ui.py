@@ -2028,7 +2028,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 reviewed_assets = dict(assets)
                 return apply_defaults(draft, reviewed_assets), tuple(reviewed_assets.items())
             render_private_copy(st, _signature((p, review_scope, incarnation,
-                                tuple(plan_signature(plan) for plan in private_plans))), private_seed)
+                                tuple(plan_signature(plan) for plan in private_plans))), private_seed,
+                                container_key=p + '_private_stage_expander')
             if active_on_this_render(st):
                 return True  # Do not offer a shared save alongside the active private copy.
     st.caption("Saving remembers this design and its site information for next month. Saved content is shared in this public internal-testing app. Your entered name records the change; it is not a login.")

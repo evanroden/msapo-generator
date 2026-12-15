@@ -206,7 +206,7 @@ def _review_pdf(st, state, draft, contents, uploads):
         state.pop('checked', None)
 
 
-def render(st, scope, seed):
+def render(st, scope, seed, *, container_key):
     from app.monthly_report_sources import MAX_FILE_BYTES, SUPPORTED
     from app.reference_preview import discard_reference_scope
     from app.monthly_report_output_ui import (MAX_INLINE_FINAL_PDF_BYTES,
@@ -219,7 +219,7 @@ def render(st, scope, seed):
     if state and state['identity'] != scope:
         _retire(st, state)
         state = None
-    with st.expander('Build a private copy without saving'):
+    with st.expander('Build a private copy without saving', key=container_key):
         st.caption('Uses the built-in layout, not the installed design. Nothing is added to the report library or unfinished drafts.')
         if state is None:
             if not st.button('Start a private copy', key='monthly_private_stage_start_' + scope):

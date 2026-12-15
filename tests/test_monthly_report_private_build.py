@@ -323,7 +323,7 @@ def test_private_starting_ui_makes_real_downloads_and_discards_stale_scope(tmp_p
         try:
             if not st.checkbox('Leave starting review', key='leave'):
                 scope = st.radio('Review scope', ['current-approval', 'new-approval'], key='scope')
-                render(st, scope, seed)
+                render(st, scope, seed, container_key='synthetic_private_stage')
         finally:
             finish(st)
 
