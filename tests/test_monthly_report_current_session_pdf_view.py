@@ -11,7 +11,7 @@ from app import reference_preview
 
 @pytest.fixture
 def rendered(monkeypatch):
-    state, previews, containers, captions, info, headings = {}, [], [], [], [], []
+    state, previews, containers, captions, info, headings, hashes = {}, [], [], [], [], [], []
 
     @contextmanager
     def container(*, key):
@@ -21,13 +21,13 @@ def rendered(monkeypatch):
     monkeypatch.setattr(output_ui.st, "session_state", state)
     monkeypatch.setattr(output_ui.st, "container", container)
     monkeypatch.setattr(output_ui.st, "expander", lambda *a, **k: container(key="verification"))
-    monkeypatch.setattr(output_ui.st, "code", lambda *a, **k: None)
+    monkeypatch.setattr(output_ui.st, "code", lambda value, **k: hashes.append(value))
     monkeypatch.setattr(output_ui.st, "markdown", headings.append)
     monkeypatch.setattr(output_ui.st, "caption", captions.append)
     monkeypatch.setattr(output_ui.st, "info", info.append)
     monkeypatch.setattr(reference_preview, "render_reference", lambda **kwargs: previews.append(kwargs))
     return SimpleNamespace(state=state, previews=previews, containers=containers,
-                           captions=captions, info=info, headings=headings)
+                           captions=captions, info=info, headings=headings, hashes=hashes)
 
 
 def package(*, pdf=b"%PDF-synthetic", fingerprint="draft-1"):
@@ -52,6 +52,7 @@ def test_exact_current_package_renders_existing_pdf_bytes_only(rendered):
     # Hashes belong in the optional verification panel, not ordinary captions.
     assert not any(sha256(current.pdf).hexdigest() in caption or sha256(current.docx).hexdigest() in caption
                    for caption in rendered.captions)
+    assert rendered.hashes == [sha256(current.docx).hexdigest(), sha256(current.pdf).hexdigest()]
     assert shown["focus_on_open"] is True
 
 

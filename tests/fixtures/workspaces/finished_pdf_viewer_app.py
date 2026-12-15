@@ -29,7 +29,7 @@ import pymupdf as fitz
 from docx import Document
 from app import monthly_report_output_ui as output_ui
 from app.reference_preview import _scope_key
-from app.monthly_report_preview_store import STORE
+from app.monthly_report_final_preview_store import FINAL_STORE
 
 
 def pdf(label: str) -> bytes:
@@ -113,7 +113,7 @@ key = _scope_key(output_ui._final_pdf_scope(prefix, scope))
 owner = st.session_state.get("_workspace_reference_owners", {}).get(key)
 entries = list(owner["entries"].values()) if owner else []
 tickets = [entry["ticket"] for entry in entries if entry.get("ticket")]
-live = sum(bool(STORE.available(owner["owner"], ticket)) for ticket in tickets)
+live = sum(bool(FINAL_STORE.available(owner["owner"], ticket)) for ticket in tickets)
 st.caption("QA owner entries: " + str(len(entries)))
 st.caption("QA live preview tickets: " + str(live))
 st.caption("QA current PDF: " + (
