@@ -220,35 +220,28 @@ def untouched_auto_fill(block: ResolvedBlock | None) -> bool:
 
 
 def auto_water_update(draft: ReportDraft) -> ReportDraft:
-    """Maintain only legacy untouched auto-fills; never create one.
+    """Withdraw stale legacy wording, but never publish new wording automatically.
 
-    Drafting is now an explicit review flow (propose_water_update). A saved
-    block still carrying an untouched water-auto marker refreshes or
-    withdraws with its sources exactly as before; operator wording, edited
-    fills, deliberate clears and blanks are left alone.
+    A legacy marker identifies generated text, not approval of future evidence.
+    Keep existing wording while its original page references remain eligible.
+    An unedited fill that lost its evidence can be offered again as a proposal;
+    saved shared versions, operator edits, and deliberate clears are untouched.
     """
     if "water" in draft.omitted_sections:
         return draft
     block = next((b for b in draft.blocks if b.key == WATER_UPDATE_KEY), None)
-    if block is None:
+    if (not untouched_auto_fill(block) or block.source == "Omit"
+            or block.ai_written or block.ai_paragraphs):
         return draft
-    marker = next((r for r in block.references if r.startswith(_MARKER)), "")
-    if not marker:
-        return draft
-    current = block.text
-    if ((block.source == "Omit" and (marker or current.strip()))
-            or block.ai_written or block.ai_paragraphs
-            or marker != _MARKER + _digest(current)):
-        return draft
-    text, references = _evidence(draft.sources, draft.period, draft.profile)
+
+    text, current_references = _evidence(draft.sources, draft.period, draft.profile)
     old_generated = {r[len(_AUTO_PAGE):] for r in block.references if r.startswith(_AUTO_PAGE)}
+    if old_generated and old_generated.issubset(current_references):
+        return draft  # Adding a source can create a proposal, not printable prose.
+    if not old_generated and block.text == text:
+        return draft  # An older marker can lack page receipts; require exact text.
     preserved = tuple(r for r in block.references if r not in old_generated
                       and not r.startswith((_MARKER, _AUTO_PAGE)))
-    generated = ((_MARKER + _digest(text), *references,
-                  *(_AUTO_PAGE + r for r in references)) if text else ())
-    desired = tuple(dict.fromkeys((*preserved, *generated)))
-    if block.text == text and block.references == desired:
-        return draft
-    updated = replace(block, source="This month", text=text, references=desired,
+    updated = replace(block, text="", references=preserved,
                       reviewed_fingerprint="", client_reviewed_fingerprint="")
     return replace(draft, blocks=tuple(updated if b.key == WATER_UPDATE_KEY else b for b in draft.blocks))
