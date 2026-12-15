@@ -315,16 +315,14 @@ def _center_chart(document, plan, root):
         return
     available = height - top - bottom - heading
     if (min(picture_width, picture_height) <= 0
-            or picture_width > width - 2 * max(left, right) or occupied > available):
+            or picture_width > width - left - right or occupied > available):
         return
-    before = max(0, min((height - picture_height) // 2 - top - heading,
+    before = max(0, min((height - top - bottom - picture_height) // 2 - heading,
                         available - occupied))
-    if not before:
-        return
     paragraph = Paragraph(root, document._body)
     paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    paragraph.paragraph_format.left_indent = Twips((right - left) // 2)
-    paragraph.paragraph_format.right_indent = Twips((left - right) // 2)
+    paragraph.paragraph_format.left_indent = Twips(0)
+    paragraph.paragraph_format.right_indent = Twips(0)
     paragraph.paragraph_format.first_line_indent = Twips(0)
     paragraph.paragraph_format.space_before = Twips(before)
 
@@ -386,13 +384,12 @@ def _bounded_contact_height(document, table, rows, widths, geometry):
         for height in row.iter(qn('w:trHeight')):
             row_height = max(row_height, int(height.get(qn('w:val'))))
         total += row_height
-    # Page-centered placement must fit between both finalized margins, even
-    # when the header/footer reservation makes those margins asymmetric.
-    return total <= geometry[1] - 2 * max(geometry[4], geometry[5])
+    # A margin-anchored table is centered inside the finalized body rectangle.
+    return total <= geometry[1] - geometry[4] - geometry[5]
 
 
 def _center_contact_table(document, plan, table):
-    """Use Word's page-centered floating layout for a short, isolated table."""
+    """Center a short, isolated table within the section's body margins."""
     if table.tag != qn('w:tbl') or not _page_end_after(table):
         return
     separator = table.getprevious()
@@ -411,7 +408,7 @@ def _center_contact_table(document, plan, table):
         widths = [int(column.get(qn('w:w'))) for column in columns]
     except (ValueError, TypeError):
         return
-    if min(widths) < 1200 or sum(widths) > geometry[0] - 2 * max(geometry[2], geometry[3]):
+    if min(widths) < 1200 or sum(widths) > geometry[0] - geometry[2] - geometry[3]:
         return
     if (next(table.iter(qn('w:vMerge')), None) is not None
             or next(table.iter(qn('w:gridSpan')), None) is not None):
@@ -443,7 +440,7 @@ def _center_contact_table(document, plan, table):
     if not _bounded_contact_height(document, table, rows, widths, geometry):
         return
     placement = OxmlElement('w:tblpPr')
-    for name, value in {'vertAnchor': 'page', 'horzAnchor': 'page',
+    for name, value in {'vertAnchor': 'margin', 'horzAnchor': 'margin',
                         'tblpXSpec': 'center', 'tblpYSpec': 'center'}.items():
         placement.set(qn('w:' + name), value)
     style = props.find(qn('w:tblStyle'))

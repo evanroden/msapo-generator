@@ -150,7 +150,7 @@ def test_contact_table_with_inherited_tall_lines_keeps_flow_layout():
     assert table._tbl.tblPr.find(qn('w:tblpPr')) is None
 
 
-def test_page_centered_contact_table_cannot_overlap_asymmetric_header_margin():
+def test_contact_table_centers_inside_asymmetric_header_margin():
     from types import SimpleNamespace
     from app.monthly_report_native_organization_balance import balance_organization
 
@@ -170,13 +170,11 @@ def test_page_centered_contact_table_cannot_overlap_asymmetric_header_margin():
     plan = SimpleNamespace(owner={table._tbl: 0},
                            regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
     balance_organization(doc, plan, (), (table._tbl,))
-    assert table._tbl.tblPr.find(qn('w:tblpPr')) is None
-    doc.sections[0].top_margin = Inches(1)
-    balance_organization(doc, plan, (), (table._tbl,))
-    assert table._tbl.tblPr.find(qn('w:tblpPr')) is not None
+    placement = table._tbl.tblPr.find(qn('w:tblpPr'))
+    assert placement is not None and placement.get(qn('w:vertAnchor')) == 'margin'
 
 
-def test_page_centered_contact_table_cannot_cross_asymmetric_side_margin():
+def test_contact_table_centers_inside_asymmetric_side_margin():
     from types import SimpleNamespace
     from docx.shared import Twips
     from app.monthly_report_native_organization_balance import balance_organization
@@ -195,10 +193,8 @@ def test_page_centered_contact_table_cannot_cross_asymmetric_side_margin():
     plan = SimpleNamespace(owner={table._tbl: 0},
                            regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
     balance_organization(doc, plan, (), (table._tbl,))
-    assert table._tbl.tblPr.find(qn('w:tblpPr')) is None
-    doc.sections[0].left_margin = Inches(1)
-    balance_organization(doc, plan, (), (table._tbl,))
-    assert table._tbl.tblPr.find(qn('w:tblpPr')) is not None
+    placement = table._tbl.tblPr.find(qn('w:tblpPr'))
+    assert placement is not None and placement.get(qn('w:horzAnchor')) == 'margin'
 
 
 def test_diagram_with_an_authored_caption_keeps_its_original_position():
@@ -322,7 +318,7 @@ def test_chart_uses_final_header_clearance_instead_of_stale_source_margin():
     doc = Document()
     doc.sections[0].top_margin = Inches(0.5)
     source_properties = deepcopy(doc.sections[0]._sectPr)
-    doc.sections[0].top_margin = Inches(1.5)
+    doc.sections[0].top_margin = Inches(2.5)
     data = BytesIO()
     Image.new('RGB', (200, 400), 'blue').save(data, format='PNG')
     paragraph = doc.add_paragraph()
@@ -330,7 +326,7 @@ def test_chart_uses_final_header_clearance_instead_of_stale_source_margin():
     paragraph.add_run().add_picture(BytesIO(data.getvalue()), width=Inches(4), height=Inches(8))
     plan = SimpleNamespace(owner={paragraph._p: 0},
                            regions=(SimpleNamespace(properties=source_properties),))
-    assert _geometry(plan, paragraph._p)[4] == Inches(1.5).twips
+    assert _geometry(plan, paragraph._p)[4] == Inches(2.5).twips
     balance_organization(doc, plan, (paragraph._p,), ())
     assert paragraph.paragraph_format.space_before is None
 
@@ -354,7 +350,7 @@ def test_chart_in_vertically_centered_section_keeps_existing_layout():
     assert paragraph.paragraph_format.space_before is None
 
 
-def test_chart_cannot_cross_asymmetric_side_margin_when_page_centered():
+def test_chart_centers_inside_asymmetric_side_margins():
     from types import SimpleNamespace
     from app.monthly_report_native_organization_balance import balance_organization
 
@@ -368,10 +364,9 @@ def test_chart_cannot_cross_asymmetric_side_margin_when_page_centered():
     plan = SimpleNamespace(owner={paragraph._p: 0},
                            regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
     balance_organization(doc, plan, (paragraph._p,), ())
-    assert paragraph.paragraph_format.space_before is None
-    doc.sections[0].left_margin = Inches(1)
-    balance_organization(doc, plan, (paragraph._p,), ())
     assert paragraph.alignment == WD_ALIGN_PARAGRAPH.CENTER
+    assert paragraph.paragraph_format.left_indent.inches == 0
+    assert paragraph.paragraph_format.right_indent.inches == 0
 
 
 def _contact_image_source(tmp_path):
@@ -531,3 +526,35 @@ def test_preview_and_full_word_render_the_same_balanced_pages(tmp_path, monkeypa
         actual = (tuple(round(v, 1) for v in chart.get_image_info()[0]['bbox']),
                   round((bounds.y0 + bounds.y1) / 2, 1))
     assert actual == results[1]
+
+
+@requires_libreoffice
+def test_diagram_is_centered_in_asymmetric_printable_body(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import pymupdf as fitz
+    from app import pdf_converter
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    section = doc.sections[0]
+    section.left_margin, section.right_margin = Inches(2), Inches(0.5)
+    section.top_margin, section.bottom_margin = Inches(2), Inches(0.5)
+    image = BytesIO()
+    Image.new('RGB', (600, 300), 'blue').save(image, format='PNG')
+    paragraph = doc.add_paragraph()
+    paragraph.paragraph_format.line_spacing = 1
+    paragraph.add_run().add_picture(BytesIO(image.getvalue()), width=Inches(3))
+    plan = SimpleNamespace(owner={paragraph._p: 0},
+                           regions=(SimpleNamespace(properties=section._sectPr),))
+    balance_organization(doc, plan, (paragraph._p,), ())
+    path = tmp_path / 'asymmetric.docx'
+    doc.save(path)
+    monkeypatch.setattr(pdf_converter, 'OUTPUT_DIR', tmp_path)
+    with fitz.open(pdf_converter.convert_to_pdf(path)) as pdf:
+        assert len(pdf) == 1
+        page = pdf[0]
+        x0, y0, x1, y1 = page.get_image_info()[0]['bbox']
+        body_x = (section.left_margin.pt + page.rect.width - section.right_margin.pt) / 2
+        body_y = (section.top_margin.pt + page.rect.height - section.bottom_margin.pt) / 2
+        assert abs((x0 + x1) / 2 - body_x) < 2
+        assert abs((y0 + y1) / 2 - body_y) < 10
