@@ -1013,7 +1013,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                     profile, contents, tuple(destinations),
                     remaining_image_bytes=_remaining_image_budget(
                         profile, attached_blocks, scope_draft,
-                        accepted)) if destinations else ()
+                        accepted), period=period) if destinations else ()
             if retain_accepted and accepted and accepted[0] == signature:
                 # Retrying the exact accepted selection keeps its occurrences.
                 # A real remove/re-add clears that batch and allocates new IDs.
@@ -1688,7 +1688,7 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
                 pairs = frozenset((source.id, page) for page in plan.pages)
                 try:
                     prepared = prepare_section_pages(
-                        profile, (plan.content,), destination, shadow, assets, only_pages=pairs)
+                        profile, (plan.content,), destination, shadow, assets, only_pages=pairs, period=period)
                 except (ValueError, OSError) as exc:
                     all_exceptions.append(
                         f"{source.filename}: Could not include screened pages: {exc}")
@@ -1844,7 +1844,7 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
                             with st.spinner("Including reviewed technical report pages…"):
                                 additions = prepare_section_pages(
                                     profile, (content,), destination, blocks, assets,
-                                    only_pages=frozenset(expected))
+                                    only_pages=frozenset(expected), period=period)
                         except (ValueError, OSError) as exc:
                             message = "Reviewed pages were not added: " + str(exc)
                             st.session_state[failure_key] = (request["fingerprint"], message)
@@ -1884,7 +1884,7 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
     if st.button("Add reviewed pages", key=local_key + "_apply", disabled=not ready, type="primary"):
         try:
             with st.spinner("Adding the reviewed pages…"):
-                additions = prepare_section_pages(profile, scoped, destination, blocks, assets)
+                additions = prepare_section_pages(profile, scoped, destination, blocks, assets, period=period)
         except (ValueError, OSError) as exc:
             st.error(str(exc))
             st.caption("Your existing report is unchanged. The selected files and reviews are retained for another attempt.")
@@ -2273,7 +2273,7 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
                     profile, tuple(selected),
                     tuple((content.source.id, "improvements") for content in selected
                           if content.source.selected_pages),
-                    remaining_image_bytes=max(0, MAX_PREPARED_IMAGES_BYTES - held_bytes))
+                    remaining_image_bytes=max(0, MAX_PREPARED_IMAGES_BYTES - held_bytes), period=period)
                 changed = {content.source.id: content for content in selected}
                 contents = tuple(changed.get(content.source.id, content) for content in contents)
                 st.session_state[evidence_key] = contents

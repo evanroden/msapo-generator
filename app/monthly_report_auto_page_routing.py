@@ -237,6 +237,11 @@ def route_pages(contents, profile=None, *, period=None, overrides=None, owned=No
                 section = ("accounts_receivable" if override == "accounts_receivable_pdf" else
                            next((name for name, slot, _ in _HEADINGS if slot == override), "activity"))
                 base = (source.id, source.filename, number, section)
+            from app.monthly_report_source_details import page_service_period_conflict
+            if page_service_period_conflict(text, period, destination):
+                result.append(PageRoute(*base, None, "blocked",
+                    "This page contains a service date outside the report month. Leave the page out or use a separately reviewed in-month item."))
+                continue
             if destination is None:
                 if section == "unclassified":
                     # A selected page whose classification names no section

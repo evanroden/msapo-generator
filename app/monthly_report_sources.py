@@ -42,7 +42,7 @@ from app.monthly_latency_spans import measure_span, record_span
 from app.monthly_report_docx import ReportImage, normalize_report_image
 from app.monthly_report_print_pages import PRINT_CACHE_PURPOSE, PRINT_PAGE_DPI, print_page_image
 from app.monthly_report_import import inspect_docx, read_import_image
-from app.monthly_report_model import ReportProfile, ReportSource, ResolvedBlock
+from app.monthly_report_model import ReportPeriod, ReportProfile, ReportSource, ResolvedBlock
 from app.monthly_report_size_limits import limit_bytes
 from app.monthly_report_upload_limits import byte_limit_label, source_size_error
 from app.monthly_report_streamed_upload import StagedUpload
@@ -1745,7 +1745,8 @@ def _prepared_page_images(profile, planned):
 def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
                   destinations: tuple[tuple[str, str], ...], *,
                   only_pages: frozenset[tuple[str, int]] | None = None,
-                  remaining_image_bytes: int | None = None) -> tuple[ResolvedBlock, ...]:
+                  remaining_image_bytes: int | None = None,
+                  period: ReportPeriod | None = None) -> tuple[ResolvedBlock, ...]:
     """Prepare into content-addressed storage, with an aggregate limit.
 
     An optional subset restricts which pages are actually inserted without
@@ -1796,6 +1797,9 @@ def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
     if len(planned) > MAX_EMBED_PAGES:
         raise ValueError("Embedding limit is 150 selected image/PDF pages per report. Reduce the selection before preparing.")
     for content, slot, number in planned:
+        from app.monthly_report_source_details import page_service_period_conflict
+        if page_service_period_conflict(content.source.page_texts[number - 1], period, slot):
+            raise ValueError(f"Page {number} of {content.source.filename} contains a service date outside the reporting month. Leave the page out or use a separately reviewed in-month item.")
         if not page_allowed(content.source, number, profile=profile, destination=slot):
             raise ValueError(f"Check page {number} of {content.source.filename} before including it. Prices, legal-only, blank/signature-only and wrong-site pages cannot be included.")
     budget = MAX_PREPARED_IMAGES_BYTES if remaining_image_bytes is None else min(
