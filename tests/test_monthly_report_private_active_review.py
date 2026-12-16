@@ -11,7 +11,7 @@ from app.monthly_report_model import (
     synthetic_profiles,
 )
 from app.monthly_report_sources import source_reference
-from app.monthly_report_staged_private_ui import _apply_approved_pictures
+from app.monthly_report_staged_private_ui import _apply_approved_pictures, _render_matches_reference
 
 
 def _source(selected=(1, 2)):
@@ -125,3 +125,40 @@ def test_unbound_carried_picture_stays_reviewable_without_page_reference():
     stored = asset_fingerprint(approved, 0)
     reapplied = _apply_approved_pictures(_draft(block, ()), (stored,))
     assert pending_asset_indexes(reapplied.blocks[0], ()) == ()
+
+
+def test_render_binding_requires_matching_bytes():
+    import io
+
+    from PIL import Image
+
+    from app.monthly_report_library import asset_reference
+
+    def png(color):
+        out = io.BytesIO()
+        Image.new("RGB", (8, 8), color).save(out, "PNG")
+        return out.getvalue()
+
+    blue, red = png((0, 0, 255)), png((255, 0, 0))
+    reference = asset_reference(blue, "png")
+    assert _render_matches_reference(blue, reference)
+    assert not _render_matches_reference(red, reference)
+    assert not _render_matches_reference(b"not an image", reference)
+    assert not _render_matches_reference(blue, "no-extension")
+
+
+def test_inherited_stamp_cleaned_on_active_copy_only_when_page_excluded():
+    source = _source()
+    block = _block(source_reference(source, 1))
+    # A valid approval stamped on the immutable base block.
+    stamped = approve_asset(refresh_asset_source_context(block, (source,)), 0)
+    assert asset_reviewed(refresh_asset_source_context(stamped, (source,)), 0)
+    reference_only = replace(source, classification='Reference only',
+                             selected_pages=(), client_page_reviews=())
+    # No stored session approvals at all: the cleaning pass still runs.
+    reapplied = _apply_approved_pictures(_draft(stamped, (reference_only,)), ())
+    assert pending_asset_indexes(reapplied.blocks[0], (reference_only,)) == (0,)
+    # The base block is untouched, and exact re-inclusion recovers the stamp.
+    assert asset_reviewed(refresh_asset_source_context(stamped, (source,)), 0)
+    restored = _apply_approved_pictures(_draft(stamped, (source,)), ())
+    assert pending_asset_indexes(restored.blocks[0], (source,)) == ()

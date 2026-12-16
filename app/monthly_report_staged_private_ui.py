@@ -113,8 +113,6 @@ def _apply_approved_pictures(draft, approved):
                                                  source_excluded_asset_indexes,
                                                  source_missing_asset_indexes)
     approved = set(approved)
-    if not approved:
-        return draft
     blocks = []
     for block in draft.blocks:
         if not block.asset_hashes:
@@ -123,18 +121,38 @@ def _apply_approved_pictures(draft, approved):
         block = normalize_asset_reviews(refresh_asset_source_context(block, draft.sources))
         ineligible = set(source_missing_asset_indexes(block)) | set(
             source_excluded_asset_indexes(block, draft.sources))
-        current = {asset_fingerprint(block, n) for n in range(len(block.asset_hashes))
-                   if n not in ineligible}
-        matched = tuple(sorted(current & approved))
-        if not matched:
-            blocks.append(block)
-            continue
-        blocks.append(replace(block,
-                              client_asset_reviews=tuple(dict.fromkeys((*block.client_asset_reviews, *matched))),
-                              client_reviewed_fingerprint=block.fingerprint,
-                              client_asset_deferrals=tuple(v for v in block.client_asset_deferrals
-                                                           if v not in matched)))
+        fingerprints = {n: asset_fingerprint(block, n) for n in range(len(block.asset_hashes))}
+        if ineligible:
+            # An inherited or stamped approval must not stand on this active
+            # copy while its source evidence is missing or excluded. Only this
+            # copy changes; the immutable base keeps the original approval, so
+            # an exact valid re-inclusion recovers it.
+            dropped = {fingerprints[n] for n in ineligible}
+            block = replace(block,
+                            client_asset_reviews=tuple(v for v in block.client_asset_reviews
+                                                       if v not in dropped),
+                            client_asset_deferrals=tuple(v for v in block.client_asset_deferrals
+                                                         if v not in dropped),
+                            client_reviewed_fingerprint="")
+        matched = tuple(sorted(({fingerprints[n] for n in fingerprints
+                                 if n not in ineligible}) & approved))
+        if matched:
+            block = replace(block,
+                            client_asset_reviews=tuple(dict.fromkeys((*block.client_asset_reviews, *matched))),
+                            client_reviewed_fingerprint=block.fingerprint,
+                            client_asset_deferrals=tuple(v for v in block.client_asset_deferrals
+                                                         if v not in matched))
+        blocks.append(block)
     return replace(draft, blocks=tuple(blocks))
+
+
+def _render_matches_reference(rendered, reference):
+    """The same content-reference integrity rule the library reader enforces."""
+    from app.monthly_report_library import LibraryError, asset_reference
+    try:
+        return asset_reference(rendered, reference.rsplit(".", 1)[-1]) == reference
+    except (LibraryError, ValueError, IndexError):
+        return False
 
 
 def _review_carried_pictures(st, state, draft):
@@ -165,11 +183,21 @@ def _review_carried_pictures(st, state, draft):
             st.caption('Open to check the carried pictures before creating files.')
             return
         missing = False
+        mismatched = set()
         for block, indexes in pending:
             for index in indexes:
-                rendered = assets.get(block.asset_hashes[index])
+                reference = block.asset_hashes[index]
+                rendered = assets.get(reference)
                 if rendered is None:
                     missing = True
+                    continue
+                if not _render_matches_reference(rendered, reference):
+                    # Approval must bind what the operator actually saw. Show
+                    # the block, never the unverified bytes.
+                    mismatched.add((block.key, index))
+                    st.caption(readable_label(block.key) + ': the displayed picture does not match '
+                               'its content reference, so it cannot be approved. Restore the '
+                               'original picture, or replace or remove it in the starting review.')
                     continue
                 st.image(rendered, caption=readable_label(block.key))
                 if index in missing_sources.get(block.key, ()):
@@ -182,7 +210,9 @@ def _review_carried_pictures(st, state, draft):
                                'replace or remove the picture.')
         if missing:
             st.caption('A carried picture is unavailable. Return to the starting review and use a verified replacement.')
-        approvable = tuple((block, tuple(n for n in indexes if n not in unapprovable.get(block.key, ())))
+        approvable = tuple((block, tuple(n for n in indexes
+                                         if n not in unapprovable.get(block.key, ())
+                                         and (block.key, n) not in mismatched))
                            for block, indexes in pending)
         approvable = tuple((block, indexes) for block, indexes in approvable if indexes)
         if st.button('Use these reviewed pictures', key=prefix + '_approve_pictures',
