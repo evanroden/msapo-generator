@@ -20,6 +20,7 @@ _INFORMATIONAL_NOTICES = frozenset({
     # MPO frames are extracted as separate pages and each is confirmed in the
     # picture review; this instruction duplicates that decision and never gates.
     "MPO pictures are separate source pages in their original order; review each picture before inclusion.",
+    "A color primary picture was identified; its auxiliary frame remains available for review.",
 })
 
 # Item-level reading notices whose content is fully retained in the extracted

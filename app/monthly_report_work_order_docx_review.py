@@ -19,6 +19,7 @@ from app.monthly_report_xml_parser import parse_xml
 from app import monthly_report_sources as sources
 from app.monthly_report_import import DocxInspection, ImportItem, inspect_docx
 from app.monthly_report_model import ReportPeriod, ReportProfile, ReportTable
+from app.monthly_report_cross_source_conflicts import work_order_identity
 from app.monthly_report_sources import SourceContent, SourceTable, source_reference
 from app.monthly_report_work_order_normalized import (
     ColumnMapping, WorkOrderReview, normalize_table, suggest_mapping,
@@ -286,7 +287,7 @@ def _cross_table_duplicates(tables):
             continue
         for row in table.review.rows:
             if row.work_order and row.site and not row.excluded:
-                seen.setdefault((row.site, row.work_order.casefold()), set()).add(table.item_id)
+                seen.setdefault(work_order_identity(row.site, row.work_order), set()).add(table.item_id)
     return tuple(sorted(identity for identity, item_ids in seen.items()
                         if len(item_ids) > 1))
 

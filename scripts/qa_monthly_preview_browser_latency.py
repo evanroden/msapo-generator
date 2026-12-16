@@ -237,7 +237,7 @@ def _exercise(browser_type, engine, emit=lambda *args, **kwargs: None):
                 first_decoded_ns = time.monotonic_ns()
                 preview_panel = page.locator(qa.ACTIVITY).locator(".report-preview").first
                 before_layout = preview_panel.evaluate("(node) => JSON.parse(node._previewState.layout)")
-                assert before_layout[2] is True and before_layout[3] is False
+                assert before_layout[3] is True and before_layout[4] is False
                 before_generation = before_layout[0]
                 first_seconds = time.perf_counter() - start
                 stage('first_activity', 'end')
@@ -323,7 +323,7 @@ def _exercise(browser_type, engine, emit=lambda *args, **kwargs: None):
                     const pair = document.querySelector('.st-key-epc_pair_monthly_activity');
                     const panel = pair && deep(pair, '.report-preview')[0];
                     if (!panel?._previewState?.layout) return false;
-                    const [generation, sizes, ready, stale] = JSON.parse(panel._previewState.layout);
+                    const [generation, ticketKey, sizes, ready, stale] = JSON.parse(panel._previewState.layout);
                     return generation !== old && ready === true && stale === false &&
                       /^Current · [1-9]/.test(panel.querySelector('.report-preview-status')?.textContent || '') &&
                       [...panel.querySelectorAll('img')].some(img => img.complete && img.naturalWidth > 0);
@@ -332,7 +332,7 @@ def _exercise(browser_type, engine, emit=lambda *args, **kwargs: None):
                 latest_image = page.locator(qa.ACTIVITY).locator(".report-preview img").first
                 latest = _decoded(latest_image)
                 after_layout = preview_panel.evaluate("(node) => JSON.parse(node._previewState.layout)")
-                assert after_layout[0] != before_generation and after_layout[2] is True and after_layout[3] is False
+                assert after_layout[0] != before_generation and after_layout[3] is True and after_layout[4] is False
                 assert field.input_value() == revised, "Manual edit was lost."
                 edit_current_seconds = time.perf_counter() - edit_started
                 # Capture the commit-to-current time here, next to the

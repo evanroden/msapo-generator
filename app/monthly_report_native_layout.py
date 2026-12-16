@@ -2432,6 +2432,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         unchanged_client_brand = unchanged_cover("client_logo")
 
     emitted_cover_images = set()
+    current_client_logo_nodes = set()
 
     def cover_images(element, group):
         roles = cover_roles
@@ -2465,6 +2466,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     continue
                 if not block.asset_hashes:
                     raise NativeLayoutError("The exact native image replacement has no saved artwork.")
+                if role == "client_logo":
+                    current_client_logo_nodes.add(node)
                 if image_matches(source_item, role, block.asset_hashes):
                     if role == "cover_photo":
                         _fit_unchanged_cover_photo(node, source_path, source_item, document.part)
@@ -2501,6 +2504,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     logo = blocks[logo_role]
                     if (logo.source != "Omit" and logo.asset_hashes
                             and image_matches(occurrence, logo_role, logo.asset_hashes)):
+                        if logo_role == "client_logo":
+                            current_client_logo_nodes.add(node)
                         logo_replacements.append(_contain_unchanged_cover_logo(node, source_path, occurrence, document.part, defer=True))
                         continue
             # Explicit roles belong to occurrences, not shared relationship bytes.
@@ -2524,6 +2529,9 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 continue  # The operator chose another exact occurrence; this one keeps its artwork.
             block = blocks.get(role)
             if block and block.source != "Omit" and block.asset_hashes:
+                if role == "client_logo" and ("client_logo" in exact_roles or
+                        occurrence is not None and image_matches(occurrence, role, block.asset_hashes)):
+                    current_client_logo_nodes.add(node)
                 if ((role == "client_logo" and unchanged_client_brand)
                         or (role == "brand_logo" and unchanged_master_brand)):
                     continue
@@ -2536,6 +2544,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     raise NativeLayoutError("Cover images require the saved asset resolver.")
                 new_rid, image = document.part.get_or_add_image(BytesIO(asset_loader(block.asset_hashes[0])))
                 node.set(attr, new_rid)
+                if role == "client_logo":
+                    current_client_logo_nodes.add(node)
                 for layer in node.iter():
                     if layer.get(qn("r:embed")):
                         layer.set(qn("r:embed"), new_rid)
@@ -3003,6 +3013,12 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         and image_proofs[item.id][0] == "org_chart"
         and 0 < item.position <= len(original)
     ]
+    organization_contact_diagram_roots = [
+        original[item.position - 1] for item in inspection.items
+        if item.part == "word/document.xml" and item.id in image_proofs
+        and image_proofs[item.id][0] == "contact_matrix"
+        and 0 < item.position <= len(original)
+    ]
     # Approved workflow occurrences have the same exact-output ownership as
     # charts. Source-only diagrams can never acquire a current alt description.
     organization_workflow_roots = [
@@ -3364,6 +3380,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 last = clone
                 if block.key == "org_chart":
                     organization_chart_roots.append(clone)
+                elif block.key == "contact_matrix":
+                    organization_contact_diagram_roots.append(clone)
                 elif block.key in ("business_hours_workflow", "after_hours_workflow"):
                     organization_workflow_roots.append((clone, block.key))
                 if not source_page:
@@ -3670,6 +3688,13 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     retitle_native_organization(document, draft, original, headings, section_by_pos, navigable)
     from app.monthly_report_organization_titles import remove_excluded_organization_heading
     remove_excluded_organization_heading(document, draft, original, headings, section_by_pos)
+    from app.monthly_report_native_organization_balance import balance_organization
+    current_workflows = tuple(node for node, _ in workflow_nodes)
+    current_matrices = tuple(node for node in organization_contact_diagram_roots
+                             if node.getparent() is body)
+    balance_organization(document, page_plan,
+                         (*chart_nodes, *current_matrices, *current_workflows), contact_nodes,
+                         fit=(*current_matrices, *current_workflows))
     if source_region_observer is not None:
         source_region_observer(body, page_plan)
     # Issue page links belong to the issue, not the independent Report pages
@@ -3704,6 +3729,13 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             if anchor is None or anchor.getparent() is not body:
                 raise NativeLayoutError("The native Issues section has no safe evidence anchor. Review the selected design.")
             append_issue_evidence(document, draft, before=anchor)
+    # Exact current client-logo occurrences and a uniquely identified title
+    # are the only cover shapes eligible for collision correction.
+    from app.monthly_report_cover_collision import avoid_cover_logo_collision
+    cover_roots = tuple(original[position - 1] for position, section in section_by_pos.items()
+                        if section == "cover" and position <= (first_word_end or len(original))
+                        and original[position - 1].getparent() is body)
+    avoid_cover_logo_collision(cover_roots, current_client_logo_nodes, draft.profile.title)
     result = BytesIO()
     document.save(result)
     # Prune image relationships which became unused after old payload removal.

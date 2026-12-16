@@ -302,8 +302,9 @@ def report_vendor_block(profile: ReportProfile, review: VendorReportReuse, *,
                    for block in section.blocks if block.key == "subcontractor_matrix"), None)
     if design is None:
         raise ValueError("This profile has no subcontractor table.")
-    actual = tuple(" ".join(column.title.casefold().split()) for column in design.columns)
-    canonical = tuple(" ".join(heading.casefold().split()) for heading in headers)
+    from app.monthly_report_vendor_groups import canonical_vendor_heading
+    actual = tuple(canonical_vendor_heading(column.title) for column in design.columns)
+    canonical = tuple(canonical_vendor_heading(heading) for heading in headers)
     if (len(actual) == len(canonical)
             and len(set(actual)) == len(actual)
             and set(actual) == set(canonical)):

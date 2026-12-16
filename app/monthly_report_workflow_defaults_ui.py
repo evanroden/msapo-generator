@@ -88,7 +88,8 @@ def render_contract_procedure(draft, block, assets, prefix):
                    + literal(item.origin_profile) + " · " + literal(item.saved_at.split("T")[0]))
     else:
         st.caption("No approved default for this contract. Upload and review its procedure above.")
-    st.caption("Edits stay in this report. Saving a contract default is a separate action for future reports.")
+    st.caption("Reviewed procedure pictures are also saved as contract defaults when you save a shared report. "
+               "You can save a default now for future reports.")
     receipt = {"scope": scope, "key": block.key, "fingerprint": block.fingerprint,
                "revision": state.revision}
     identity = _signature(receipt)
@@ -104,6 +105,9 @@ def render_contract_procedure(draft, block, assets, prefix):
               on_click=_queue, args=(request_key, dict(receipt, action="save")))
     for reason in reasons:
         st.caption(reason)
+    if not draft.synthetic:
+        from app.monthly_report_workflow_recovery_ui import render_recovery
+        render_recovery(draft, block, state.revision, bool(item), root)
     if not item and not draft.synthetic:
         try:
             legacy = workflows.legacy_candidate(draft.profile.contract, block.key)

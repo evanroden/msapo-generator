@@ -330,8 +330,8 @@ def test_case_variant_csv_review_publishes_only_approved_site_date_rows_and_sepa
     draft, initial = stored(draft, content)
     before = flow.restored_group(initial, initial["groups"][0])
     assert len(before.rows) == 6
-    assert all("duplicate work-order identity" in row.issues for row in before.rows[:2])
-    assert not before.rows[2].issues and not before.rows[3].issues
+    assert all("duplicate work-order identity" in row.issues for row in before.rows[:3])
+    assert not before.rows[3].issues
     assert "source date is outside this report period" in before.rows[4].issues
     assert "status needs review" in before.rows[5].issues
 
@@ -341,18 +341,25 @@ def test_case_variant_csv_review_publishes_only_approved_site_date_rows_and_sepa
             selected_sites=("north", "south"), include_trades=True)
 
     initial_counts = tally(before)
-    assert initial_counts.overall.row_keys == (before.rows[2].key, before.rows[3].key)
+    assert initial_counts.overall.row_keys == (before.rows[3].key,)
     assert [d.disposition for d in initial_counts.dispositions] == [
-        "needs_review", "needs_review", "counted", "counted", "needs_review", "needs_review"]
+        "needs_review", "needs_review", "needs_review", "counted", "needs_review", "needs_review"]
     with pytest.raises(ValueError):
         publish(draft, initial)
 
-    # Explicitly omit both disputed observations rather than guessing a winner.
-    # The independently dated and independently sited occurrences remain valid.
+    # Omitting disputed observations does not silently approve the remaining
+    # duplicate. A separate, verified correction is needed before publication.
     revised = initial
     for index in (0, 1, 4):
         revised = flow.change_row(revised, 0, before.rows[index].key, {}, excluded=True)
     revised = flow.change_row(revised, 0, before.rows[5].key, {"status": "Completed"})
+    unresolved = flow.restored_group(revised, revised["groups"][0])
+    assert "duplicate work-order identity" in unresolved.rows[2].issues
+    assert tally(unresolved).overall.row_keys == tuple(before.rows[i].key for i in (3, 5))
+    with pytest.raises(ValueError):
+        publish(draft, revised)
+    # The reviewer independently verifies that this row was a different WO.
+    revised = flow.change_row(revised, 0, before.rows[2].key, {"work_order": "CASE-C"})
     review = flow.restored_group(revised, revised["groups"][0])
     assert review.original_rows == before.original_rows
     assert tuple(r.origin for r in review.rows) == tuple(r.origin for r in before.rows)
@@ -376,7 +383,7 @@ def test_case_variant_csv_review_publishes_only_approved_site_date_rows_and_sepa
     assert work.extra_tables[0] == manual
     detail, summary, trade = work.extra_tables[1:]
     assert [(r[0], r[1], r[2], r[4]) for r in detail.rows] == [
-        ("case-a", "north", "2026-09-05", "Open"),
+        ("CASE-C", "north", "2026-09-05", "Open"),
         ("CASE-A", "south", "2026-09-03", "Completed"),
         ("CASE-B", "south", "2026-09-07", "Completed")]
     assert detail.reference == summary.reference == trade.reference == review.source_reference
@@ -407,7 +414,7 @@ def test_case_variant_csv_review_publishes_only_approved_site_date_rows_and_sepa
     with pymupdf.open(stream=output.pdf, filetype="pdf") as pdf:
         pdf_text = "\n".join(page.get_text() for page in pdf)
     for text in (word_text, pdf_text):
-        assert text.count("CASE-A") == text.count("case-a") == text.count("CASE-B") == 1
+        assert text.count("CASE-A") == text.count("CASE-C") == text.count("CASE-B") == 1
         assert "OUTSIDE-OCT" not in text and "Deferred" not in text
         assert "Uploaded row sample" in " ".join(text.split())
         assert "Manual aggregate" in " ".join(text.split())
