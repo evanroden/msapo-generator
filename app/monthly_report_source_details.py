@@ -264,6 +264,36 @@ def labeled_service_dates(text):
     return labeled, frozenset(found), True
 
 
+MONTHLY_EVENT_PAGE_SLOTS = frozenset({
+    "improvements", "vendor_reports", "water_reports", "mbcx_report",
+})
+_PAGE_SAMPLE_DATE_LINE = re.compile(
+    r"(?:sample date|sampled date|date sampled|date collected|collection date)"
+    r"\s*[:=]\s*(.+)", re.IGNORECASE)
+
+
+def page_service_period_conflict(text, period, destination):
+    """Recognize proved out-of-month service dates on a monthly evidence page.
+
+    Report/issue dates and other incidental dates are not service dates. This
+    bounded check only rejects explicit, independently parsed service labels;
+    it does not certify that an otherwise accepted page has complete timing.
+    """
+    if period is None or destination not in MONTHLY_EVENT_PAGE_SLOTS:
+        return False
+    if len(text) > 30_000:
+        return False  # This bounded check cannot certify long or unreadable pages.
+    for line in text.splitlines():
+        field = _SERVICE_DATE_LINE.fullmatch(line.strip()) or _PAGE_SAMPLE_DATE_LINE.fullmatch(line.strip())
+        if field is None or not _FULL_SERVICE_DATE.fullmatch(field[1].strip()):
+            continue
+        values = body_dates(field[1].strip())
+        if len(values) == 1 and any((value.year, value.month) != (period.year, period.month)
+                                    for value in values):
+            return True
+    return False
+
+
 def explicit_service_date(text):
     """Return (label_present, date) without borrowing the report year or month."""
     labeled, found, clean = labeled_service_dates(text)

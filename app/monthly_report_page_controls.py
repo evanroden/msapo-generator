@@ -289,7 +289,7 @@ def _move_included_page(contents, blocks, content, block, number, destination, c
         # The source's last page supplied the durable route after a reload.
         route_ref = SOURCE_ROUTE_PREFIX + ":".join((block.key, source.id, source.sha256))
         removed = replace(removed, references=tuple(dict.fromkeys((*removed.references, route_ref))))
-    prepared = sources.prepare_pages(profile, (moved_content,), ((source.id, destination, number),))
+    prepared = sources.prepare_pages(profile, (moved_content,), ((source.id, destination, number),), period=period)
     incoming = next(b for b in prepared if b.key == destination)
     merged = merge_blocks(target, incoming)
     if target is not None and target.source == "Omit":
