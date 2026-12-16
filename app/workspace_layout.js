@@ -34,6 +34,8 @@ export default function(component) {
     globalThis.ENFRAWorkspaceNavigation?.land(state, data.landing);
     let frame = null, focusFrame = null, focusClearUntil = 0, disposed = false, pairs = [], lastGeometry = '';
     const subscriptions = [];
+    if (data.workflow === 'monthly' && data.pagedSerial && globalThis.ENFRAMonthlyPagedGuard)
+        subscriptions.push(globalThis.ENFRAMonthlyPagedGuard.install(root));
     if (state.landingRequest) {
         const cancelLanding = event => {
             if (event.isTrusted) globalThis.ENFRAWorkspaceNavigation?.cancelLanding(state);

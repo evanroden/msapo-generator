@@ -161,16 +161,17 @@ def _css_string(value):
 
 
 def render_page_surface(draft, page):
-    """Do not leave the departing body active under an optimistic picker value.
+    """Keep the departing page visible but inactive during a picker change.
 
     The native picker can update before the server finishes saving the outgoing
-    page. Bind the body to the label of the page this server render owns. Keep
-    its space during the handoff. A temporarily empty picker (opening the
-    list) does not dismiss the body. CSS applies in the same paint as the picker change.
+    page. Bind the body to the label of the page this server render owns. The
+    visual snapshot stays in place. A temporarily empty picker does not gate
+    the body. The adapter also applies inert so keyboard input cannot reach it.
     """
     from html import escape
 
-    committed = _css_string(_picker_label(draft, page, page_keys(draft)))
+    label = _picker_label(draft, page, page_keys(draft))
+    committed = _css_string(label)
     marker = _css_string(page)
     wrapper = '[data-testid="stLayoutWrapper"]'
     pager = '.st-key-monthly_page_navigation_top'
@@ -180,8 +181,9 @@ def render_page_surface(draft, page):
     root = ('.st-key-epc_workspace_monthly:has([data-epc-monthly-surface=' + marker + '])'
             ':has(> ' + wrapper + ' > ' + pager + ' ' + different + ')')
     body = root + ' > ' + nav + ' ~ *'
-    st.html('<span hidden data-epc-monthly-surface="' + escape(page, quote=True) + '"></span>'
-            '<style>' + body + ', ' + body + ' * {visibility:hidden!important;pointer-events:none!important}</style>')
+    st.html('<span hidden data-epc-monthly-surface="' + escape(page, quote=True) + '"'
+            ' data-epc-monthly-label="' + escape(label, quote=True) + '"></span>'
+            '<style>' + body + ', ' + body + ' * {pointer-events:none!important}</style>')
 
 
 def render_navigation(draft, prefix: str, page: str, *, where: str) -> None:
