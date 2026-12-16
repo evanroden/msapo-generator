@@ -29,8 +29,13 @@ def refresh_preparation(state):
     active = state.get('paged_active')
     if active is not None:
         visible[active] = True
-    selected = next_preparation(state.get('preparation_order', ()),
-                                visible, state.get('requests', {}))
+    order = state.get('preparation_order', ())
+    if state.get('paged_sources'):
+        # Sources has no section preview of its own. The next editor is the
+        # cover, so it can be prepared without displacing a visible pane.
+        selected = ('cover',) if order and order[0] == 'cover' and 'cover' in state.get('requests', {}) else ()
+    else:
+        selected = next_preparation(order, visible, state.get('requests', {}))
     # Never spend a speculative conversion while visible work is missing,
     # stale, failed or still inside its edit debounce.
     visible_ready = not any(not state.get('cache', {}).get(key)
