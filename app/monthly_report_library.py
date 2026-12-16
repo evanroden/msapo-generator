@@ -334,9 +334,15 @@ def block_from_dict(value: dict) -> ResolvedBlock:
         if (not isinstance(deferral_values, (tuple, list)) or len(deferral_values) > 1000
                 or any(not isinstance(item, str) or len(item) > 128 for item in deferral_values)):
             raise ValueError("Invalid saved picture deferral.")
+        water_refs = value.get("water_prose_references", ())
+        if (not isinstance(water_refs, (list, tuple)) or len(water_refs) > 5000
+                or any(not isinstance(ref, str) or len(ref) > 300 for ref in water_refs)
+                or (water_refs and value["key"] != "water_monthly_update")):
+            raise ValueError("Invalid saved Water prose references.")
         block = ResolvedBlock(
             key=value["key"], source=value["source"], text=value.get("text", ""),
             cover_original=occurrence_from_dict(value),
+            water_prose_references=tuple(water_refs),
             rows=tuple(tuple(str(cell) for cell in row) for row in value.get("rows", ())),
             asset_hashes=tuple(value.get("asset_hashes", ())), references=tuple(value.get("references", ())),
             ai_written=value.get("ai_written", False), reviewed_fingerprint=value.get("reviewed_fingerprint", ""),
@@ -370,11 +376,27 @@ def spec_from_dict(value: dict) -> BlockSpec:
                      tuple(ColumnSpec(**c) for c in value.get("columns", ())))
 
 
+def shared_draft_dict(draft: ReportDraft) -> dict:
+    """A shared report carries applied citations, never staged Water wording."""
+    result = asdict(replace(draft, water_draft_review=None))
+    result.pop("water_draft_review", None)
+    return result
+
+
+def _shared_draft_from_dict(value: dict) -> ReportDraft:
+    if not isinstance(value, dict):
+        return draft_from_dict(value)
+    clean = dict(value)
+    clean.pop("water_draft_review", None)
+    return draft_from_dict(clean)
+
+
 def draft_from_dict(value: dict) -> ReportDraft:
     if not isinstance(value, dict):
         raise LibraryError("Invalid report snapshot.")
     try:
         from app.monthly_report_cover_recovery import request_from_dict
+        from app.monthly_report_water_update import review_from_dict
         reviews = value.get("source_row_reviews", ())
         if (not isinstance(reviews, (tuple, list)) or len(reviews) > 100
                 or any(not isinstance(item, str) for item in reviews)
@@ -408,6 +430,7 @@ def draft_from_dict(value: dict) -> ReportDraft:
         draft = ReportDraft(
             profile=profile_from_dict(value["profile"]), period=ReportPeriod(**value["period"]),
             cover_recovery_request=request_from_dict(value.get("cover_recovery_request")),
+            water_draft_review=review_from_dict(value.get("water_draft_review")),
             prepared_by=value["prepared_by"], sections=sections,
             blocks=tuple(block_from_dict(b) for b in value["blocks"]),
             address_line=value.get("address_line", ""), synthetic=value.get("synthetic", False),
@@ -854,7 +877,7 @@ def verified_render_source_view(draft: ReportDraft, original_path: Path, expecte
                 or payload.get("source_view") != saved_view[1]
                 or not isinstance(payload.get("draft"), dict)):
             raise LibraryError("Native source-view contribution changed or lost its report scope.")
-        baseline = draft_from_dict(payload["draft"])
+        baseline = _shared_draft_from_dict(payload["draft"])
         if (baseline.profile.contract, baseline.profile.key, baseline.profile.imported_from, baseline.period) != (
                 profile.contract, profile.key, digest, draft.period):
             raise LibraryError("Native source-view contribution has different original/report ownership.")
@@ -1026,7 +1049,7 @@ def save_report_setup(profile: ReportProfile, draft: ReportDraft, source: Path, 
             # Publish this immutable contribution only through the same atomic
             # manifest as the import. An interrupted write cannot acknowledge
             # content that was never saved. No artwork bytes are duplicated.
-            payload = {"schema": 1, "draft": asdict(source_draft)}
+            payload = {"schema": 1, "draft": shared_draft_dict(source_draft)}
             if fresh_view is not None:
                 payload["source_view"] = view_record
             contribution = _store_json_bytes(payload)
@@ -1035,7 +1058,7 @@ def save_report_setup(profile: ReportProfile, draft: ReportDraft, source: Path, 
             replay_key = view_key if fresh_view is not None else draft.period.key + ":" + digest
             value.setdefault("starting_contributions", {})[replay_key] = reference
         value["profile"] = asdict(profile)
-        value["bootstrap"] = asdict(draft)
+        value["bootstrap"] = shared_draft_dict(draft)
         value["bootstrap_snapshot_revision"] = snapshot_revision
         value["import_review"] = digest
         value["revision"] += 1
@@ -1077,12 +1100,12 @@ def starting_contribution(contract: str, key: str, period: ReportPeriod,
         if (saved_view is not None and payload.get("source_view") != saved_view[1]
                 or saved_view is None and "source_view" in payload):
             raise LibraryError("Starting report replay source-view scope changed.")
-        result = draft_from_dict(payload["draft"])
+        result = _shared_draft_from_dict(payload["draft"])
         verified = True
     elif saved_view is not None:
         raise LibraryError("This source-view import has no separately acknowledged Starting contribution.")
     elif value.get("import_review") == digest and value.get("bootstrap"):
-        result = draft_from_dict(value["bootstrap"])
+        result = _shared_draft_from_dict(value["bootstrap"])
         if result.period != period:
             return None, False
         verified = False
@@ -1108,7 +1131,7 @@ def load_imported_draft(contract: str, key: str, *, source_view=None) -> ReportD
 
 
 def _load_imported_draft_value(value, path, contract, key, *, source_view=None):
-    draft = draft_from_dict(value["bootstrap"]) if value.get("bootstrap") else None
+    draft = _shared_draft_from_dict(value["bootstrap"]) if value.get("bootstrap") else None
     if draft is None:
         if source_view is not None or "import_source_view" in value:
             raise LibraryError("Source-view import has no saved working draft.")
@@ -1373,6 +1396,7 @@ def save_snapshot(draft: ReportDraft, *, expected_revision: int, open_issues: tu
                   entered_editor: str = "") -> SavedReport:
     from app.monthly_report_cover_recovery import validate_cover_occurrence
     from app.monthly_report_section_control import verify_custom_page_scope
+    draft = replace(draft, water_draft_review=None)
     verify_custom_page_scope(draft)
     for block in draft.blocks:
         validate_cover_occurrence(draft.profile, block)
@@ -1397,7 +1421,7 @@ def save_snapshot(draft: ReportDraft, *, expected_revision: int, open_issues: tu
         from app.monthly_report_cover_recovery import stamp_saved_request
         draft = stamp_saved_request(draft, expected_revision, expected_revision + 1)
         saved = SavedReport(draft, _now(), expected_revision + 1, open_issues, pending_proposals, entered_editor)
-        raw = _store_json_bytes({"schema": 1, **asdict(saved)})
+        raw = _store_json_bytes({"schema": 1, **asdict(saved), "draft": shared_draft_dict(draft)})
         _atomic_write(path / "history" / f"{draft.period.key}-{saved.revision:08d}.json", raw)
         _atomic_write(target, raw)
         return saved
@@ -1405,7 +1429,7 @@ def save_snapshot(draft: ReportDraft, *, expected_revision: int, open_issues: tu
 
 def _saved_report(value, contract, key, period, *, revision=None):
     try:
-        draft = draft_from_dict(value["draft"])
+        draft = _shared_draft_from_dict(value["draft"])
         if (draft.profile.contract, draft.profile.key, draft.period) != (contract, key, period):
             raise LibraryError("Snapshot identity does not match its directory.")
         if (type(value["revision"]) is not int or value["revision"] < 1
@@ -1494,7 +1518,7 @@ def usage_count(contract: str, key: str, reference: str) -> int:
     count = 0
     for path in _profile_path(contract, key, snapshots=True).glob("????-??.json"):
         value = _read(path)
-        draft = draft_from_dict(value["draft"])
+        draft = _shared_draft_from_dict(value["draft"])
         if reference in used_asset_references(draft):
             count += 1
     return count

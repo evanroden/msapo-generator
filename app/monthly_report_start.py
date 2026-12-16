@@ -264,7 +264,7 @@ def save_design_start(draft, assets, *, actor, confirmed):
             versions.append(asdict(library.LibraryVersion(identity, block.key, block.key.replace('_', ' '), block, actor, at)))
             current.append((block.key, identity))
         value = {"schema": 1, "profile": asdict(profile), "revision": 1, "versions": versions,
-                 "current": current, "bootstrap": asdict(draft), "bootstrap_snapshot_revision": 0,
+                 "current": current, "bootstrap": library.shared_draft_dict(draft), "bootstrap_snapshot_revision": 0,
                  "audit": [{"action": "design_start", "actor": actor, "at": at, "period": draft.period.key}]}
         raw = library._store_json_bytes(value)
         library._atomic_write(path / "history" / "00000001.json", raw)

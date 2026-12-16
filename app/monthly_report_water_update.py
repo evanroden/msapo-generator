@@ -11,13 +11,14 @@ new findings, and never overwritten once edited.
 """
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from dataclasses import dataclass, replace
 from hashlib import sha256
 
 from app.monthly_report_content_policy import contains_price, contains_private_contact, page_fingerprint
-from app.monthly_report_model import ReportDraft, ReportPeriod, ReportProfile, ReportSource, ResolvedBlock
+from app.monthly_report_model import ReportDraft, ReportPeriod, ReportProfile, ReportSource, ResolvedBlock, WaterDraftReview
 from app.monthly_report_page_reference import page_identity
 from app.monthly_report_source_details import date_in_period, explicit_service_date, facility_choice
 from app.monthly_report_source_scope import page_site_conflicts, reviewed_scope, visual_source_scope_valid
@@ -183,11 +184,12 @@ class WaterDraft:
     signature: str
 
 
-def propose_water_update(draft: ReportDraft) -> WaterDraft | None:
+def propose_water_update(draft: ReportDraft, *, include_matching: bool = False) -> WaterDraft | None:
     """Draft the Water update from this month's eligible water reports.
 
     Returns None when no eligible evidence exists or the current update
-    already says exactly this. The proposal never modifies the draft.
+    already says exactly this, unless requested for citation-only review.
+    The proposal never modifies the draft.
     """
     if "water" in draft.omitted_sections:
         return None
@@ -195,7 +197,7 @@ def propose_water_update(draft: ReportDraft) -> WaterDraft | None:
     if not text:
         return None
     block = next((b for b in draft.blocks if b.key == WATER_UPDATE_KEY), None)
-    if block is not None and block.text == text:
+    if not include_matching and block is not None and block.text == text:
         return None
     signature = sha256("\n".join((
         draft.profile.contract, draft.profile.key, draft.period.key,
@@ -203,8 +205,132 @@ def propose_water_update(draft: ReportDraft) -> WaterDraft | None:
     return WaterDraft(text, references, signature)
 
 
+_MAX_REVIEW_TEXT = 16000
+
+
+def review_from_dict(value) -> WaterDraftReview | None:
+    """Validate the stored working fields without treating them as approval."""
+    if value is None:
+        return None
+    required = {"text", "scope", "evidence", "baseline", "approved", "dismissed", "epoch"}
+    if (not isinstance(value, dict) or set(value) != required
+            or not isinstance(value["text"], str) or len(value["text"]) > _MAX_REVIEW_TEXT
+            or type(value["dismissed"]) is not bool
+            or type(value["epoch"]) is not int or not 0 <= value["epoch"] < 2**63
+            or any(not isinstance(value[key], str) or re.fullmatch(r"[0-9a-f]{64}", value[key]) is None
+                   for key in ("scope", "evidence", "baseline"))
+            or not isinstance(value["approved"], str)
+            or re.fullmatch(r"(?:[0-9a-f]{64})?", value["approved"]) is None):
+        raise ValueError("Invalid saved Water review draft.")
+    return WaterDraftReview(**value)
+
+
+def _review_digest(value) -> str:
+    raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return sha256(raw.encode("utf-8")).hexdigest()
+
+
+def review_scope(draft, strategy: str) -> str:
+    profile = draft.profile
+    return _review_digest((strategy, profile.template, profile.imported_from, profile.contract,
+                           profile.key, draft.period.key, profile.scope_type,
+                           sorted(site.key for site in profile.facilities)))
+
+
+def review_binding(review: WaterDraftReview) -> str:
+    return _review_digest((review.scope, review.evidence, review.baseline, review.text, review.epoch))
+
+
+def draft_review_for(proposal: WaterDraft, current: ResolvedBlock, scope: str) -> WaterDraftReview:
+    return WaterDraftReview(proposal.text, scope, proposal.signature, current.fingerprint)
+
+
+def review_is_current(review: WaterDraftReview, proposal: WaterDraft | None,
+                      current: ResolvedBlock, scope: str) -> bool:
+    return bool(proposal is not None and review.scope == scope
+                and review.evidence == proposal.signature and review.baseline == current.fingerprint)
+
+
+def revoke_water_review(review: WaterDraftReview) -> WaterDraftReview:
+    return replace(review, approved="", epoch=review.epoch + 1)
+
+
+def invalidate_water_approval(draft: ReportDraft, strategy: str) -> ReportDraft:
+    """Record revocation even when a source edit occurs off the Water page."""
+    review = draft.water_draft_review
+    if review is None or not review.approved:
+        return draft
+    block = next((item for item in draft.blocks if item.key == WATER_UPDATE_KEY), None)
+    if (block is None or review.approved != review_binding(review)
+            or not review_is_current(review, propose_water_update(draft), block, review_scope(draft, strategy))):
+        return replace(draft, water_draft_review=revoke_water_review(review))
+    return draft
+
+
+def _shared_water_refs(block: ResolvedBlock) -> set[str]:
+    from app.monthly_report_source_scope import contribution_reference_uses
+
+    shared = set(contribution_reference_uses(block))
+    shared.update(ref for _, refs in block.asset_provenance for ref in refs)
+    shared.update(ref for asset in block.asset_instances for ref in asset.references)
+    # Untagged picture/table provenance cannot prove a reference was used only
+    # by prose. Keep ambiguous uses in mixed historical blocks.
+    known_assets = {asset for asset, refs in block.asset_provenance if refs}
+    known_assets.update(asset.asset for asset in block.asset_instances if asset.references)
+    if (set(block.asset_hashes) - known_assets or block.rows or block.extra_tables or block.org_nodes):
+        shared.update(block.references)
+    return shared
+
+
+def withdrawn_water_refs(draft: ReportDraft, block: ResolvedBlock) -> tuple[str, ...]:
+    """Offer only exact, currently withdrawn references without another known use."""
+    if block.key != WATER_UPDATE_KEY or block.ai_written or block.ai_paragraphs or not block.text.strip():
+        return ()
+    shared = _shared_water_refs(block)
+    for other in draft.blocks:
+        if other.key != block.key:
+            shared.update(other.references)
+            shared.update(_shared_water_refs(other))
+            shared.update(table.reference for table in other.extra_tables)
+            shared.update(ref for paragraph in other.ai_paragraphs for ref in paragraph.references)
+    shared.update(ref for item in draft.follow_ups for ref in item.references)
+    shared_pages = {page_identity(ref) for ref in shared}
+    source_ids = {source.id for source in draft.sources}
+    owner_refs = set(block.water_prose_references)
+    eligible = []
+    for ref in block.references:
+        if (ref in owner_refs or re.fullmatch(r"[0-9a-f]{64}:[1-9][0-9]{0,5}:[0-9a-f]{64}", ref) is None):
+            continue
+        page = page_identity(ref)
+        if page and page[0] not in source_ids and page not in shared_pages:
+            eligible.append(ref)
+    return tuple(dict.fromkeys(eligible))
+
+
+def matching_water_citation_repairs(draft: ReportDraft) -> tuple[tuple[str, str], ...]:
+    """Offer exact old citations when the currently printed wording needs no edit."""
+    block = next((item for item in draft.blocks if item.key == WATER_UPDATE_KEY), None)
+    if block is None:
+        return ()
+    proposal = propose_water_update(draft, include_matching=True)
+    if proposal is None or block.text != proposal.text:
+        return ()
+    scope = review_scope(draft, "guided-monthly")
+    return tuple((ref, _review_digest((scope, proposal.signature, block.fingerprint, ref)))
+                 for ref in withdrawn_water_refs(draft, block))
+
+
+def retire_matching_water_citation(draft: ReportDraft, reference: str, binding: str) -> ReportDraft:
+    """Remove one explicitly confirmed citation without touching wording or pages."""
+    if (reference, binding) not in matching_water_citation_repairs(draft):
+        raise ValueError("That Water citation is no longer eligible. Nothing was removed.")
+    blocks = tuple(replace(block, references=tuple(ref for ref in block.references if ref != reference))
+                   if block.key == WATER_UPDATE_KEY else block for block in draft.blocks)
+    return replace(draft, blocks=blocks)
+
+
 def apply_water_draft(draft: ReportDraft, text: str, references: tuple[str, ...],
-                      *, mode: str = "replace") -> ReportDraft:
+                      *, mode: str = "replace", retire_unowned: tuple[str, ...] = ()) -> ReportDraft:
     """Apply a reviewed draft as ordinary operator-owned monthly wording."""
     if mode not in ("replace", "add"):
         raise ValueError("Choose replace or add for the reviewed Water draft.")
@@ -220,10 +346,21 @@ def apply_water_draft(draft: ReportDraft, text: str, references: tuple[str, ...]
         block = ResolvedBlock(WATER_UPDATE_KEY, "This month")
     combined = cleaned if mode == "replace" or not block.text.strip() else (
         block.text.rstrip() + "\n\n" + cleaned)
-    preserved = tuple(r for r in block.references
-                      if not r.startswith((_MARKER, _AUTO_PAGE)))
+    existing = tuple(r for r in block.references if not r.startswith((_MARKER, _AUTO_PAGE)))
+    owned = set(block.water_prose_references).intersection(existing)
+    shared = _shared_water_refs(block)
+    if retire_unowned and (mode != "replace" or not set(retire_unowned) <= set(withdrawn_water_refs(draft, block))):
+        raise ValueError("An old Water citation can no longer be removed safely. Recheck it before replacing the update.")
+    retired = ((owned - shared) | set(retire_unowned)) if mode == "replace" else set()
+    preserved = tuple(ref for ref in existing if ref not in retired)
+    # Register only newly contributed references as prose-owned. If a manual
+    # or separate source use already owns the ref, keep that independent use.
+    added_owned = tuple(ref for ref in references if ref not in preserved)
+    next_owned = (() if mode == "replace" else tuple(
+        ref for ref in block.water_prose_references if ref in preserved and ref not in shared))
     updated = replace(block, source="This month", text=combined,
                       references=tuple(dict.fromkeys((*preserved, *references))),
+                      water_prose_references=tuple(dict.fromkeys((*next_owned, *added_owned))),
                       reviewed_fingerprint="", client_reviewed_fingerprint="")
     blocks = tuple(updated if b.key == WATER_UPDATE_KEY else b for b in draft.blocks)
     if not any(b.key == WATER_UPDATE_KEY for b in draft.blocks):

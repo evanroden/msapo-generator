@@ -78,3 +78,11 @@ def save(state, prefix, scope, token, draft, assets):
     # runner is still finishing it; only one revision can be committed.
     state[prefix + "_pending_browser_save"] = request
     return acknowledge(state, prefix, scope, token)
+
+
+def rebase_water_review(state, prefix, scope, token, shared_draft, review, assets):
+    """Keep staged wording in this browser after publishing the printable copy."""
+    from dataclasses import replace
+
+    continued = replace(shared_draft, water_draft_review=review)
+    return save(state, prefix, scope, token, continued, assets)
