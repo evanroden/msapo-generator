@@ -78,12 +78,12 @@ def test_mpo_total_pixels_and_frame_count_reject_before_raster_copy(monkeypatch)
         frame_count(raw)
 
 
-def prepared_draft(monkeypatch, tmp_path):
+def prepared_draft(monkeypatch, tmp_path, filename='Synthetic pictures.mpo'):
     from app.monthly_report_content_policy import page_fingerprint
     from app.monthly_report_model import default_sections
     monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
     profile = synthetic_profiles()[0]
-    content, _ = sources.ingest(profile, 'Synthetic pictures.mpo', mpo())
+    content, _ = sources.ingest(profile, filename, mpo())
     source = replace(content.source, selected_pages=(1, 2), captions=((1, 'Synthetic red picture'), (2, 'Synthetic blue picture')))
     from app.monthly_report_source_scope import correct_scope
     source = correct_scope(source, profile, (profile.facilities[0].key,))
@@ -172,3 +172,82 @@ def test_ambiguous_mpo_named_jpeg_does_not_automatically_select_a_frame(monkeypa
     assert content.source.selected_pages == ()
     assert content.source.needs_vision == (1, 2)
     assert sources.source_bytes(profile, content.source) == raw
+
+
+@pytest.mark.parametrize('suffix', ['png', 'webp', 'bmp', 'tiff'])
+def test_mpo_bytes_with_other_image_suffix_keep_both_original_frames(monkeypatch, tmp_path, suffix):
+    from app.monthly_report_extraction_coverage import source_coverage
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    profile = synthetic_profiles()[0]
+    out = BytesIO()
+    Image.new('RGB', (24, 18), 'red').save(out, format='MPO', save_all=True,
+        append_images=[Image.new('L', (24, 18), 100)])
+    raw = out.getvalue()
+    name = f'synthetic camera image.{suffix}'
+    content, _ = sources.ingest(profile, name, raw)
+    source = content.source
+    assert source.suffix == '.' + suffix
+    assert sources.source_bytes(profile, source) == raw
+    assert sources.image_numbers(content) == (1, 2)
+    assert source.selected_pages == (1,) and source.needs_vision == (1, 2)
+    assert not source.client_page_reviews and not source.captions
+    assert color(sources.page_image(profile, content, 1).data)[0] > 240
+    auxiliary = color(sources.page_image(profile, content, 2).data)
+    assert max(auxiliary) - min(auxiliary) < 3
+    draft = replace(synthetic_draft(profile, ReportPeriod(2026, 10)), sources=(source,))
+    coverage = source_coverage(draft, source, content)
+    assert {(item.page, item.state) for item in coverage.items if item.kind == 'visual'} == {
+        (1, 'blocked'), (2, 'blocked')}
+    assert sources.ingest(profile, name, raw)[0] == content
+
+
+def test_ambiguous_mpo_with_other_image_suffix_needs_both_frames_reviewed(monkeypatch, tmp_path):
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    profile = synthetic_profiles()[0]
+    content, _ = sources.ingest(profile, 'synthetic ambiguous.png', mpo())
+    assert content.source.selected_pages == ()
+    assert content.source.needs_vision == (1, 2)
+    assert not content.source.client_page_reviews
+
+
+def test_misnamed_mpo_resumes_its_primary_suggestion_after_interruption(monkeypatch, tmp_path):
+    from app.monthly_report_streamed_upload import stage_upload
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    profile = synthetic_profiles()[0]
+    out = BytesIO()
+    Image.new('RGB', (24, 18), 'red').save(out, format='MPO', save_all=True,
+        append_images=[Image.new('L', (24, 18), 100)])
+    raw = out.getvalue()
+    with monkeypatch.context() as patch:
+        def interrupt(*args, **kwargs):
+            raise RuntimeError('synthetic interrupted mapping')
+        patch.setattr(sources, 'suggest_facts', interrupt)
+        with stage_upload(BytesIO(raw), sources.file_size_limit('.png')) as staged:
+            with pytest.raises(RuntimeError, match='interrupted mapping'):
+                sources.ingest(profile, 'camera.png', staged)
+    with monkeypatch.context() as patch:
+        def no_decode(*args, **kwargs):
+            pytest.fail('verified frame inventory was decoded again')
+        patch.setattr(sources, 'normalize_report_image', no_decode)
+        with stage_upload(BytesIO(raw), sources.file_size_limit('.png')) as staged:
+            resumed, _ = sources.ingest(profile, 'camera.png', staged)
+    assert resumed.source.selected_pages == (1,)
+    assert resumed.source.needs_vision == (1, 2)
+    assert sources.source_bytes(profile, resumed.source) == raw
+
+
+@requires_libreoffice
+def test_reviewed_mpo_with_other_image_suffix_reaches_word_and_pdf(monkeypatch, tmp_path):
+    import pymupdf
+    from docx import Document
+    from app.monthly_report_docx import generate_report
+    draft, loader = prepared_draft(monkeypatch, tmp_path, 'Synthetic pictures.png')
+    package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
+    document = Document(BytesIO(package.docx))
+    assert [p.text for p in document.paragraphs if p.text in
+            ('Synthetic red picture', 'Synthetic blue picture')] == [
+                'Synthetic red picture', 'Synthetic blue picture']
+    with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
+        texts = [page.get_text() for page in pdf]
+    assert sum(text.count('Synthetic red picture') for text in texts) == 1
+    assert sum(text.count('Synthetic blue picture') for text in texts) == 1

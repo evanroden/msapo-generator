@@ -1172,6 +1172,11 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                    max_new_text: int | None) -> tuple[SourceContent, tuple[tuple[str, bytes], ...]]:
     from app.monthly_report_content_policy import suggested_pages
     limit = file_size_limit(suffix)
+    # A PDF parser can read the request-owned stage directly. Bind that file to
+    # the admitted size and digest before even using a warm extraction cache.
+    # Keep its identity to detect replacement or modification during parsing.
+    staged_pdf_identity = (_verified_staged_pdf(staged)
+                           if staged is not None and suffix == ".pdf" else None)
     with span("hash_cache_lookup"):
         path, cache = _path(profile, digest, suffix), _path(profile, digest, ".json")
         stage = cache.with_name(digest + ".parse-stage.json")
@@ -1295,8 +1300,8 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             except (ValueError, TypeError, LookupError, AttributeError):
                 library._qa_path_guard(stage)
                 checkpoint = None
-        # Native DOCX reads the stage; other parsers get one buffer after admission.
-        if staged is not None and suffix != ".docx" and raw is None and checkpoint is None:
+        # DOCX and PDF read the stage; other parsers get one buffer after admission.
+        if staged is not None and suffix not in (".docx", ".pdf") and raw is None and checkpoint is None:
             with staged.path.open("rb") as stream:
                 raw = stream.read(limit + 1)
             if len(raw) != size:
@@ -1315,11 +1320,13 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             tables, image_items = checkpoint.tables, list(checkpoint.image_items)
             pdf_ocr_spans = list(checkpoint.ocr_spans)
             docx_tables = list(checkpoint.docx_tables)
-            if (suffix in (".jpg", ".jpeg") and
+            if (suffix in ocr.SUPPORTED_IMAGE_SUFFIXES and suffix != ".mpo" and
                     "A color primary picture was identified; its auxiliary frame remains available for review." in source.notices):
                 jpeg_primary_page = source.selected_pages[0] if len(source.selected_pages) == 1 else None
         elif suffix == ".pdf":
-            with fitz.open(stream=raw, filetype="pdf") as pdf:
+            pdf_input = (fitz.open(str(staged.path), filetype="pdf") if staged is not None
+                         else fitz.open(stream=raw, filetype="pdf"))
+            with pdf_input as pdf:
                 if pdf.is_encrypted and not pdf.authenticate(""):
                     raise ValueError("PDF needs a password. Upload an unlocked copy.")
                 if len(pdf) > MAX_PAGES:
@@ -1374,7 +1381,9 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                             pdf_text_blocks.extend(spans)
         elif suffix in ocr.SUPPORTED_IMAGE_SUFFIXES:
             from app.mpo_images import disguised_jpeg_inventory, frame_count
-            disguised = disguised_jpeg_inventory(raw) if suffix in (".jpg", ".jpeg") else None
+            # Camera files can be renamed with any supported image extension.
+            # Inspect JPEG/MPO bytes rather than assuming a filename's codec.
+            disguised = disguised_jpeg_inventory(raw) if suffix != ".mpo" else None
             if suffix == ".mpo" or disguised is not None:
                 count, jpeg_primary_page = (frame_count(raw), None) if suffix == ".mpo" else disguised
                 for index in range(count):
@@ -1446,6 +1455,10 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             text, attachments, extra = _email(raw) if suffix == ".eml" else _msg(raw)
             page_texts = [text]
             notices.extend(extra)
+        if staged_pdf_identity is not None:
+            # Do not persist an extraction or a resumable checkpoint from a
+            # stage that changed while the PDF engine was reading it.
+            _verified_staged_pdf(staged, expected=staged_pdf_identity)
         if checkpoint is None:
             record_span("source_extraction", perf_counter() - extraction_started)
             extracted_chars = sum(map(len, page_texts))
@@ -1488,6 +1501,27 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             pass
         return content, attachments
 
+
+
+def _verified_staged_pdf(staged: StagedUpload, *, expected=None):
+    """Verify a request-owned PDF without an upload-sized allocation.
+
+    The state comparison catches replacement or same-size modification during
+    extraction, while the digest proves the bytes match the admitted receipt.
+    Linux stages are anonymous descriptor paths, so symlinks are intentional.
+    """
+    def identity(stat):
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+    with staged.path.open("rb") as stream:
+        before = identity(os.fstat(stream.fileno()))
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        after = identity(os.fstat(stream.fileno()))
+    named = identity(staged.path.stat())
+    if (before != after or after != named or before[2] != staged.size
+            or digest != staged.sha256 or (expected is not None and before != expected)):
+        raise ValueError("Staged PDF changed or failed integrity verification.")
+    return before
 
 
 def _file_sha256(path: Path) -> str:
@@ -1675,7 +1709,7 @@ MAX_PAGE_READ_CACHE_BYTES = 64 * 1024 * 1024
 @contextmanager
 def _page_read_scope():
     scope = {"raw": OrderedDict(), "bytes": 0,
-             "verified": {}, "docx": None}
+             "verified": {}, "docx": None, "large_pdf": {}}
     token = _PAGE_READS.set(scope)
     try:
         yield
@@ -1685,6 +1719,8 @@ def _page_read_scope():
         # it streams, so a large DOCX is not held in memory just to be hashed.
         for profile, source in scope["verified"].values():
             _stream_verified_original(profile, source)
+        for profile, source, path, state in scope["large_pdf"].values():
+            _check_pdf_file_binding(profile, source, path, state)
     finally:
         _PAGE_READS.reset(token)
 
@@ -1706,6 +1742,46 @@ def _page_verified_bytes(profile, source):
         scope["raw"][key] = raw
         scope["bytes"] += len(raw)
     return raw
+
+
+def _pdf_file_state(path):
+    stat = path.stat()
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _check_pdf_file_binding(profile, source, path, state):
+    if (_existing_original_path(profile, source.sha256, source.suffix) != path
+            or _pdf_file_state(path) != state):
+        raise ValueError("A source file failed its integrity check.")
+
+
+@contextmanager
+def _open_large_pdf(profile, source):
+    """Read a large owned original from disk, with bounded integrity checks.
+
+    A page batch hashes its original once before use and again on scope exit;
+    each page also checks file identity before and after rasterization. A
+    standalone preview performs both hashes before returning its image.
+    """
+    scope = _PAGE_READS.get()
+    key = (profile.contract, profile.key, source.sha256, source.suffix)
+    binding = scope["large_pdf"].get(key) if scope is not None else None
+    if binding is None:
+        path = _existing_original_path(profile, source.sha256, source.suffix)
+        state = _pdf_file_state(path)
+        _stream_verified_original(profile, source)
+        _check_pdf_file_binding(profile, source, path, state)
+        binding = (profile, source, path, state)
+        if scope is not None:
+            scope["large_pdf"][key] = binding
+    _, _, path, state = binding
+    _check_pdf_file_binding(profile, source, path, state)
+    with fitz.open(str(path), filetype="pdf") as pdf:
+        yield pdf
+    _check_pdf_file_binding(profile, source, path, state)
+    if scope is None:
+        _stream_verified_original(profile, source)
+        _check_pdf_file_binding(profile, source, path, state)
 
 
 @traced("optional_visual_read")
@@ -1746,19 +1822,30 @@ def page_image(profile: ReportProfile, content: SourceContent, number: int, *, p
             if (len(data) > MAX_CACHED_PAGE_IMAGE_BYTES
                     or library.asset_reference(data, extension) != ref):
                 raise ValueError("A prepared source image failed its integrity check.")
-            return ReportImage(data, extension, saved["width"], saved["height"])
         except (OSError, ValueError, KeyError, TypeError):
             # Do not delete a bad cache or touch a report. The authenticated
             # source is decoded and an atomic fresh derivative is published
             # only after it has been prepared successfully.
             pass
-    raw = _page_verified_bytes(profile, source) if source.suffix != ".docx" and _pdf_image is None else b""
+        else:
+            # A standalone cached PDF preview has no page-batch exit check.
+            # The derivative is not authority for a missing or changed source.
+            if source.suffix == ".pdf" and active is None:
+                _stream_verified_original(profile, source)
+            return ReportImage(data, extension, saved["width"], saved["height"])
+    large_pdf = (source.suffix == ".pdf" and _pdf_image is None
+                 and _existing_original_path(profile, source.sha256, source.suffix).stat().st_size
+                 > MAX_PAGE_READ_CACHE_BYTES)
+    raw = (_page_verified_bytes(profile, source)
+           if source.suffix != ".docx" and _pdf_image is None and not large_pdf else b"")
     if source.suffix == ".pdf":
         if _pdf_image is not None:
             # Only the internal verified process-worker path supplies this.
             result = _pdf_image
         else:
-            with fitz.open(stream=raw, filetype="pdf") as pdf:
+            pdf_input = (_open_large_pdf(profile, source) if large_pdf
+                         else fitz.open(stream=raw, filetype="pdf"))
+            with pdf_input as pdf:
                 page = pdf[number-1]
                 if preview:
                     dpi = 96
@@ -1774,8 +1861,8 @@ def page_image(profile: ReportProfile, content: SourceContent, number: int, *, p
     elif source.suffix in ocr.SUPPORTED_IMAGE_SUFFIXES:
         # A multi-frame original can be named .jpg/.jpeg. Preserve that source
         # suffix and hash, but address the verified MPO frame by its item index.
-        mpo = source.suffix == ".mpo" or (source.suffix in (".jpg", ".jpeg")
-                                          and len(source.page_texts) > 1)
+        mpo = (source.suffix == ".mpo" or
+               "MPO pictures are separate source pages in their original order; review each picture before inclusion." in source.notices)
         result = normalize_report_image(raw, ".mpo" if mpo else source.suffix, dpi=96 if preview else 200,
                                         contract=profile.contract, key=profile.key,
                                         **({"frame_index": number - 1} if mpo else {}))
@@ -1834,8 +1921,8 @@ def _prepared_page_images(profile, planned):
         content = items[0][0]
         source = content.source
         if source.suffix == ".pdf":
-            path = _path(profile, source.sha256, source.suffix)
-            prepared = path.parent / "prepared" / source.sha256
+            path = _existing_original_path(profile, source.sha256, source.suffix)
+            prepared = _path(profile, source.sha256, source.suffix).parent / "prepared" / source.sha256
             cold = sum(not (prepared / f"{number}-{PRINT_CACHE_PURPOSE}.json").is_file()
                        for _, _, number in items)
             if (path.stat().st_size >= MIN_PDF_BYTES and eligible(cold)
@@ -1843,7 +1930,7 @@ def _prepared_page_images(profile, planned):
                 try:
                     # Authenticate the exact original before dispatch; each
                     # process revalidates it before opening its own PDF.
-                    source_bytes(profile, source)
+                    _stream_verified_original(profile, source)
                     rasters = parallel_pages(
                         path, source.sha256, (number for _, _, number in items),
                         dpi=PRINT_PAGE_DPI, max_pixels=ocr._MAX_PIXELS_PER_FRAME,
