@@ -122,3 +122,18 @@ def test_expected_hashes_must_match_selection_before_any_ingestion(monkeypatch, 
         ingest_uploaded_selection(synthetic_profiles()[0], [BoundedUpload("a.txt", b"a")],
                                   expected_hashes=())
     assert calls == []
+
+
+def test_no_failure_does_not_rehash_files_for_retry_controls(monkeypatch):
+    from app import monthly_report_source_recovery_ui as recovery_ui
+    from app.monthly_report_model import ReportPeriod
+
+    state = {"fixture_failed_original": True}
+    monkeypatch.setattr(recovery_ui.st, "session_state", state)
+    monkeypatch.setattr(recovery_ui, "failed_source_retries", lambda *args: pytest.fail(
+        "Successful selections should not be hashed again for retry controls"))
+    upload = BoundedUpload("source.txt", b"Synthetic source")
+    result = recovery_ui.render_failed_file_retries(
+        synthetic_profiles()[0], ReportPeriod(2026, 9), 0, "fixture",
+        ((upload.name, upload),), (), messages=("Duplicate skipped: source.txt",))
+    assert result is None and not state["fixture_failed_original"]
