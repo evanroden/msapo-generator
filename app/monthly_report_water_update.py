@@ -229,9 +229,9 @@ def untouched_auto_fill(block: ResolvedBlock | None) -> bool:
 def _wording_still_supported(existing: str, current: str) -> bool:
     """Keep each old generated line when new evidence adds other lines.
 
-    Group headers and complete bullet lines must match exactly. Ambiguous
-    duplicate source labels fail closed; additional observations remain only
-    in the new proposal and never become accepted report wording.
+    The caller rebuilds groups in the legacy cited-original order. Compare
+    each source's group in place, even when another source has the same label.
+    Additional observations remain proposals, never accepted report wording.
     """
     from collections import Counter
 
@@ -246,25 +246,26 @@ def _wording_still_supported(existing: str, current: str) -> bool:
         return result
 
     old, new = groups(existing), groups(current)
-    if not old or not new:
-        return False
-    for heading, lines in old:
-        matches = [index for index, (candidate, available) in enumerate(new)
-                   if candidate == heading and all(available[line] >= count for line, count in lines.items())]
-        if len(matches) != 1:
-            return False
-        new.pop(matches[0])
-    return True
+    return bool(old and new and len(old) == len(new) and all(
+        heading == candidate and all(available[line] >= count for line, count in lines.items())
+        for (heading, lines), (candidate, available) in zip(old, new)
+    ))
 
 
-def _existing_cited_wording(draft: ReportDraft, text: str, references: set[str]) -> bool:
+def _existing_cited_wording(draft: ReportDraft, text: str, references: tuple[str, ...]) -> bool:
     """Whole-source review metadata can change without changing a cited original."""
+    # Legacy _evidence wrote each group's page refs contiguously in the
+    # same source order as the text. Reuse that order, not today's upload order.
     pages: dict[str, set[int]] = {}
+    last_source = None
     for ref in references:
         identity = page_identity(ref)
         if identity is None or not re.fullmatch(r"[0-9a-f]{64}:[0-9]{1,6}:[0-9a-f]{64}", ref):
             return False
         source_id, number = identity
+        if source_id in pages and source_id != last_source:
+            return False  # Cannot assign an interleaved legacy receipt to one group.
+        last_source = source_id
         numbers = pages.setdefault(source_id, set())
         if number in numbers:
             return False  # Ambiguous revisions of the same cited page.
@@ -277,7 +278,9 @@ def _existing_cited_wording(draft: ReportDraft, text: str, references: set[str])
 
     # Independently revalidate the exact old pages and their exact wording.
     # Newly added sources or pages may create a proposal, never validate old prose.
-    rebuilt, current = _evidence(tuple(originals), draft.period, draft.profile, only_pages=pages)
+    by_id = {source.id: source for source in originals}
+    rebuilt, current = _evidence(tuple(by_id[source_id] for source_id in pages),
+                                 draft.period, draft.profile, only_pages=pages)
     expected = {(source_id, number) for source_id, numbers in pages.items() for number in numbers}
     return (_wording_still_supported(text, rebuilt)
             and {page_identity(ref) for ref in current} == expected)
@@ -299,8 +302,8 @@ def auto_water_update(draft: ReportDraft) -> ReportDraft:
         return draft
 
     text, current_references = _evidence(draft.sources, draft.period, draft.profile)
-    old_generated = {r[len(_AUTO_PAGE):] for r in block.references if r.startswith(_AUTO_PAGE)}
-    if old_generated and (old_generated.issubset(current_references)
+    old_generated = tuple(r[len(_AUTO_PAGE):] for r in block.references if r.startswith(_AUTO_PAGE))
+    if old_generated and (set(old_generated).issubset(current_references)
                           or _existing_cited_wording(draft, block.text, old_generated)):
         return draft  # Adding a source can create a proposal, not printable prose.
     if not old_generated and block.text == text:

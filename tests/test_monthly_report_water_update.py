@@ -228,3 +228,53 @@ def test_new_anchored_detail_is_proposed_without_erasing_supported_legacy_text()
     assert auto_water_update(draft) == draft
     assert "Inspect the synthetic strainer." not in _update(draft).text
     assert "Inspect the synthetic strainer." in propose_water_update(draft).text
+
+
+def _same_heading_originals():
+    north = "Inspection of the supply loop was recorded."
+    south = "Inspection of the return loop was recorded."
+    extra = "Inspect the synthetic strainer."
+    text = "\n".join(("Site: Synthetic North", north, south, extra))
+    first = _water_source(findings=north, page_texts=(text,), out_of_limit="", follow_ups="", actions="")
+    second = replace(first, id="b" * 64, sha256="b" * 64, findings=south)
+    return first, second, extra
+
+
+def test_same_heading_addition_uses_legacy_original_order_after_upload_reorder():
+    first, second, extra = _same_heading_originals()
+    filled = _legacy_fill(_draft(sources=(first, second)))
+    source_changes = (second, replace(first, recommendations=extra))
+    draft = replace(filled, sources=source_changes)
+    assert auto_water_update(draft) == draft
+    assert extra not in _update(draft).text
+    proposal = propose_water_update(draft)
+    assert extra in proposal.text
+    accepted = apply_water_draft(draft, proposal.text, proposal.references)
+    assert extra in _update(accepted).text
+
+
+def test_same_heading_cannot_reassign_legacy_findings_to_another_cited_original():
+    first, second, _ = _same_heading_originals()
+    filled = _legacy_fill(_draft(sources=(first, second)))
+    # The two immutable pages both contain the same two lines, but each
+    # source's extracted finding changes. A matcher that sorts by heading
+    # or bullet text would silently let the other original replace its proof.
+    updated = replace(filled, sources=(replace(first, findings=second.findings),
+                                       replace(second, findings=first.findings)))
+    assert not _update(auto_water_update(updated)).text
+    assert propose_water_update(updated).text != _update(filled).text
+
+
+def test_interleaved_legacy_original_receipts_cannot_authorize_additive_fallback():
+    first, second, extra = _same_heading_originals()
+    another = "The inspection record was signed."
+    first = replace(first, findings="\n".join((first.findings, another)),
+                    selected_pages=(1, 2), page_texts=(*first.page_texts, another))
+    filled = _legacy_fill(_draft(sources=(first, second)))
+    updated = replace(filled, sources=(replace(first, recommendations=extra), second))
+    assert auto_water_update(updated) == updated
+    block = _update(updated)
+    first_page_two = next(ref for ref in block.references if ref.startswith(_AUTO_PAGE + first.id + ":2:"))
+    # Every referenced page is still valid; only the legacy receipt ordering is corrupt.
+    ambiguous = replace(block, references=(*(ref for ref in block.references if ref != first_page_two), first_page_two))
+    assert not _update(auto_water_update(replace(updated, blocks=(ambiguous,)))).text
