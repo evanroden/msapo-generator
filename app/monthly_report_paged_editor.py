@@ -231,18 +231,27 @@ def prepare_next(draft, assets, prefix: str, page: str) -> None:
             state["visible"][key] = False
             state["queue"].pop(key, None)
     order = (COVER,) + included
-    if page not in order:
-        return
-    index = order.index(page)
-    if index + 1 >= len(order):
-        return
-    following = order[index + 1]
-    section = next(s for s in draft.sections if s.key == following)
+    if page == SOURCES:
+        following, title = COVER, 'Cover'
+    else:
+        if page not in order:
+            return
+        index = order.index(page)
+        if index + 1 >= len(order):
+            return
+        following = order[index + 1]
+        section = next(s for s in draft.sections if s.key == following)
+        title = section.title
     try:
         fingerprint = section_preview_fingerprint(draft, following)
     except Exception:
         return
-    preview._register_preview_request(state, following, fingerprint, draft, assets, section.title)
+    preview._register_preview_request(state, following, fingerprint, draft, assets, title)
+    if page == SOURCES:
+        # There is no mounted preview heartbeat on Sources. Full editor
+        # reruns already commit its inputs, so don't leave a revised cover
+        # waiting for a debounce event that may never arrive.
+        state['ready_after'][following] = 0
     refresh_preparation(state)
     preview._advance_preview_queue(state)
 
