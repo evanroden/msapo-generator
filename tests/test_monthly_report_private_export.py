@@ -58,6 +58,28 @@ def test_export_refuses_foreign_scope_and_unready_history(case):
             export_reviewed_snapshot(other, saved, owner='isolated-visitor')
 
 
+def test_export_rechecks_the_selected_immutable_version_before_and_after_render(case, monkeypatch):
+    from types import SimpleNamespace
+    from app import monthly_report_private_export as private
+
+    _, draft, saved = case
+    forged = replace(saved, draft=replace(saved.draft, prepared_by='Different author'))
+    with pytest.raises(ValueError, match='saved version changed'):
+        export_reviewed_snapshot(draft, forged, owner='isolated-visitor')
+
+    history = (library._profile_path(draft.profile.contract, draft.profile.key, snapshots=True)
+               / 'history' / f'{draft.period.key}-{saved.revision:08d}.json')
+
+    def remove_version(*args, **kwargs):
+        history.unlink()  # Simulate another session retiring or damaging the selected version.
+        return SimpleNamespace(fingerprint=saved.draft.fingerprint)
+
+    monkeypatch.setattr(private, 'generate_report', remove_version)
+    with pytest.raises(ValueError, match='saved version is unavailable'):
+        export_reviewed_snapshot(draft, saved, owner='isolated-visitor',
+                                 acknowledged_fingerprint=saved.draft.fingerprint)
+
+
 def test_saved_export_uses_reviewed_render_projection_without_changing_saved_version(case):
     root, draft, saved = case
     changed = replace(draft, blocks=(replace(draft.blocks[0], text=draft.blocks[0].text + '\nInsert image\n'),

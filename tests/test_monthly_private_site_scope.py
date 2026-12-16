@@ -71,6 +71,15 @@ def test_private_review_expires_when_contract_site_catalog_changes(tmp_path, mon
         generate_reviewed(draft, (), expected_fingerprint=identity, acknowledged_fingerprint=identity)
 
 
+def test_external_site_scope_cannot_skip_its_exact_review_identity(tmp_path, monkeypatch):
+    profile, _, _, _ = _directory(tmp_path, monkeypatch)
+    draft = _draft(profile)
+    identity, _ = review_prepared(draft, ())
+    assert identity != draft.fingerprint
+    with pytest.raises(ValueError, match='changed after review'):
+        generate_reviewed(draft, (), acknowledged_fingerprint=draft.fingerprint)
+
+
 def test_private_intake_expires_when_site_catalog_changes(tmp_path, monkeypatch):
     profile, _, north, south = _directory(tmp_path, monkeypatch)
     intake = read_reviewed_intake(profile, ())
