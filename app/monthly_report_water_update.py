@@ -12,6 +12,7 @@ new findings, and never overwritten once edited.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, replace
 from hashlib import sha256
 
@@ -105,14 +106,20 @@ def _anchored_pages(pages, needle):
     return (number for number, (_page, anchors) in pages.items() if needle in anchors)
 
 
-def _observations(source, pages):
-    """Yield exact printable observations and all pages supporting each."""
-    for field, prefix in ((source.findings, ""), (source.out_of_limit, "Out of range: "),
-                          (source.follow_ups, "Follow-up: "), (source.actions, ""),
-                          (source.recommendations, "Recommendation: ")):
+def _field_observations(source, pages, *, field_only_legacy=False):
+    fields = ((source.findings, ""), (source.out_of_limit, "Out of range: "),
+              (source.follow_ups, "Follow-up: "), (source.actions, ""))
+    if not field_only_legacy:
+        fields += ((source.recommendations, "Recommendation: "),)
+    for field, prefix in fields:
         for line in _safe_lines(field):
             # Whole-file metadata alone cannot establish a page reference.
             yield line, prefix, _anchored_pages(pages, _words(line))
+
+
+def _observations(source, pages):
+    """Yield exact printable observations and all pages supporting each."""
+    yield from _field_observations(source, pages)
     # Supplement extracted fields with complete labeled or explicit exception lines.
     for number, (page, _anchors) in pages.items():
         for raw in page.splitlines():
@@ -238,6 +245,49 @@ def untouched_auto_fill(block: ResolvedBlock | None) -> bool:
     return bool(marker) and marker == _MARKER + _digest(block.text)
 
 
+def _match_bullet_occurrences(bullets: list[str], keys: dict[str, set[str]]) -> bool:
+    """Assign one distinct historical raw-text dedup key to each old bullet."""
+    owners: dict[str, int] = {}
+    for occurrence in range(len(bullets)):
+        pending = [occurrence]
+        previous: dict[str, int] = {}
+        for current in pending:
+            for key in keys.get(bullets[current], ()):
+                if key in previous:
+                    continue
+                previous[key] = current
+                if key in owners:
+                    pending.append(owners[key])
+                    continue
+                # An unused key ends the path. Reassign earlier matches back
+                # along it so a flexible bullet never blocks a narrower one.
+                while (matched := previous[key]) != occurrence:
+                    old_key = next(k for k in keys[bullets[matched]] if owners.get(k) == matched)
+                    owners[key] = matched
+                    key = old_key
+                owners[key] = occurrence
+                break
+            else:
+                continue
+            break
+        else:
+            return False
+    return True
+
+
+def _field_only_legacy_supports(source, eligible, bullets, numbers):
+    """The earlier cited writer deduped within each field, not across fields."""
+    wanted = Counter(bullets)
+    available = Counter()
+    cited = set()
+    for line, prefix, support in _field_observations(source, eligible, field_only_legacy=True):
+        bullet = "- " + prefix + line
+        if bullet in wanted and (supporting := tuple(support)):
+            available[bullet] += 1
+            cited.update(supporting)
+    return cited == numbers and all(available[b] >= n for b, n in wanted.items())
+
+
 def _existing_cited_wording(draft: ReportDraft, text: str, references: tuple[str, ...]) -> bool:
     """Whole-source review metadata can change without changing a cited original."""
     # Legacy _evidence wrote each group's page refs contiguously in the
@@ -268,6 +318,7 @@ def _existing_cited_wording(draft: ReportDraft, text: str, references: tuple[str
     groups = text.split("\n\n")
     if len(groups) != len(pages):
         return False
+    supports_deduped = supports_field_only = True
     for group, (source_id, numbers) in zip(groups, pages.items()):
         source = by_id[source_id]
         lines = group.splitlines()
@@ -277,18 +328,25 @@ def _existing_cited_wording(draft: ReportDraft, text: str, references: tuple[str
         eligible = _eligible_water_pages(source, draft.period, draft.profile, numbers)
         if set(eligible) != numbers:
             return False
-        bullets = set(lines[1:])
-        if len(bullets) != len(lines) - 1:
-            return False  # A single legacy source never repeated a printed bullet.
-        supported, cited = set(), set()
+        bullets = lines[1:]
+        wanted = set(bullets)
+        keys: dict[str, set[str]] = {}
+        cited = set()
         for line, prefix, support in _observations(source, eligible):
             bullet = "- " + prefix + line
-            if bullet in bullets:
+            if bullet in wanted:
                 supporting = tuple(support)
                 if supporting:
-                    supported.add(bullet)
+                    keys.setdefault(bullet, set()).add(_words(line))
                     cited.update(supporting)
-        if supported != bullets or cited != numbers:
+        # The historical formatter deduped raw text before adding prefixes.
+        # Different raw keys can render identically, but a key can't prove
+        # multiple occurrences (even if multiple fields/pages provide it).
+        supports_deduped = (supports_deduped and cited == numbers
+                            and _match_bullet_occurrences(bullets, keys))
+        supports_field_only = (supports_field_only
+                               and _field_only_legacy_supports(source, eligible, bullets, numbers))
+        if not (supports_deduped or supports_field_only):
             return False
     return True
 

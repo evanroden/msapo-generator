@@ -323,3 +323,72 @@ def test_same_receipts_do_not_bypass_legacy_original_order_or_uniqueness():
     for invalid in (tuple(reversed(markers)), (*markers, markers[0])):
         corrupted = replace(filled, blocks=(replace(block, references=(*normal, *invalid)),))
         assert not _update(auto_water_update(corrupted)).text
+
+
+@pytest.mark.parametrize(('prefix', 'field'), [
+    ('Out of range: ', 'out_of_limit'),
+    ('Follow-up: ', 'follow_ups'),
+    ('Recommendation: ', 'recommendations'),
+])
+def test_legacy_duplicate_display_bullets_require_two_distinct_supported_keys(prefix, field):
+    detail = 'Synthetic detail for the loop.'
+    printable = f'{prefix}{detail}'
+    source = _water_source(findings=printable, out_of_limit='', follow_ups='', actions='',
+                           page_texts=(f'Site: Synthetic North\n{printable}\n{detail}',))
+    source = replace(source, **{field: detail})
+    filled = _legacy_fill(_draft(sources=(source,)))
+    assert _update(filled).text.splitlines()[1:] == [f'- {printable}'] * 2
+    assert auto_water_update(filled) == filled
+    still_valid = replace(filled, sources=(replace(source, captions=((1, 'Changed synthetic caption'),)),))
+    assert auto_water_update(still_valid) == still_valid
+    # Multiple fields and repeated page labels with the same raw key do not
+    # prove a second occurrence; here the exact prefixed finding was lost.
+    withdrawn = replace(source, findings='', page_texts=(source.page_texts[0] + f'\n{printable}',))
+    assert not _update(auto_water_update(replace(filled, sources=(withdrawn,)))).text
+
+
+def test_legacy_duplicate_bullets_keep_both_cited_pages_when_proposal_is_capped():
+    detail = 'Synthetic threshold reading ' + 'x' * 2850
+    printable = 'Recommendation: ' + detail
+    extra = 'Synthetic secondary inspection ' + 'y' * 360
+    source = _water_source(findings=printable, recommendations=detail, out_of_limit='',
+        follow_ups='', actions='', selected_pages=(1, 2),
+        page_texts=(f'Site: Synthetic North\n{printable}', f'Site: Synthetic North\n{detail}\n{extra}'))
+    filled = _legacy_fill(_draft(sources=(source,)))
+    block = _update(filled)
+    assert block.text.splitlines()[1:] == [f'- {printable}'] * 2
+    assert sum(ref.startswith(_AUTO_PAGE) for ref in block.references) == 2
+    revised = replace(source, follow_ups=extra)
+    changed = replace(filled, sources=(revised,))
+    assert propose_water_update(changed) is None
+    assert auto_water_update(changed) == changed
+    excluded = replace(revised, client_page_exclusions=((2, page_fingerprint(revised, 2)),))
+    assert not _update(auto_water_update(replace(changed, sources=(excluded,)))).text
+
+
+def test_legacy_different_display_bullets_cannot_spend_the_same_raw_key_twice():
+    detail = 'Synthetic finding.'
+    nested = 'Follow-up: ' + detail
+    source = _water_source(findings=detail, follow_ups='', actions=nested,
+        out_of_limit='', page_texts=(f'Site: Synthetic North\n{detail}\n{nested}',))
+    filled = _legacy_fill(_draft(sources=(source,)))
+    assert _update(filled).text.splitlines()[1:] == [f'- {detail}', f'- {nested}']
+    # The labeled page can still display both spellings, but it no longer
+    # independently supports the literal prefixed key used in the old group.
+    revised = replace(source, actions='')
+    assert not _update(auto_water_update(replace(filled, sources=(revised,)))).text
+
+
+def test_pre_dedup_cited_writer_can_repeat_one_raw_line_from_distinct_fields():
+    detail = 'Synthetic finding.'
+    source = _water_source(findings=detail, actions=detail, follow_ups='', out_of_limit='',
+                           page_texts=(f'Site: Synthetic North\n{detail}',))
+    current_fixture = _legacy_fill(_draft(sources=(source,)))
+    block = _update(current_fixture)
+    # The first page-receipt writer appended findings and actions separately.
+    text = block.text + f'\n- {detail}'
+    old_block = replace(block, text=text, references=(
+        _MARKER + _digest(text), *(r for r in block.references if not r.startswith(_MARKER))))
+    old_draft = replace(current_fixture, blocks=(old_block,))
+    assert auto_water_update(old_draft) == old_draft
+    assert not _update(auto_water_update(replace(old_draft, sources=(replace(source, actions=''),)))).text
