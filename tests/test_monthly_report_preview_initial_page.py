@@ -55,34 +55,32 @@ def test_preview_initial_page_uses_the_actually_rendered_section_number(monkeypa
     converted = []
 
     def convert(path):
-        paragraphs = [p.text for p in Document(path).paragraphs]
-        section_number = next(text for text in paragraphs if text.startswith('Section '))
-        converted.append(section_number)
+        heading = next(p.text for p in Document(path).paragraphs if p.style.name == 'Heading 1')
+        converted.append(heading)
         result = tmp_path / (path.stem + '.pdf')
         with fitz.open() as pdf:
-            pdf.new_page().insert_text((50, 60), section_number + '\nTraining Summary')
-            pdf.new_page().insert_text((50, 60), 'Completed synthetic safety training')
+            pdf.new_page().insert_text((50, 60), heading + '\nCompleted synthetic safety training')
             pdf.save(result)
         return result
 
     monkeypatch.setattr(preview.pdf_converter, 'convert_to_pdf', convert)
     result = preview.preview_section(report, 'training')
-    assert converted == ['Section 10' if arrangement == 'excluded' else 'Section 1']
-    assert result.initial_page == 1 and result.pages == 2
+    assert converted == ['10. Training Summary' if arrangement == 'excluded' else '1. Training Summary']
+    assert result.initial_page == 0 and result.pages == 1
     with fitz.open(stream=result.pdf, filetype='pdf') as pdf:
         assert converted[0] in pdf[0].get_text()
-        assert 'Completed synthetic safety training' in pdf[1].get_text()
+        assert 'Completed synthetic safety training' in pdf[0].get_text()
 
 
 @requires_libreoffice
 @pytest.mark.parametrize('key,expected', [('organization', 'Synthetic contact'), ('training', 'Completed synthetic safety training')])
-def test_real_section_conversion_opens_meaningful_content_and_keeps_divider(tmp_path, key, expected):
+def test_real_section_conversion_opens_meaningful_content_without_unselected_divider(tmp_path, key, expected):
     report = draft()
     report = replace(report, blocks=(*report.blocks, ResolvedBlock('contact_matrix', 'This month',
         rows=(('Demo North', 'Manager', 'Synthetic contact', '', ''),))))
     result = preview.preview_section(report, key)
-    assert result.initial_page == 1 and result.pages >= 2
+    assert result.initial_page == 0 and result.pages >= 1
     with fitz.open(stream=result.pdf, filetype='pdf') as pdf:
-        assert pdf[0].get_text().startswith('Section ')
+        assert 'Section ' + ('1' if key == 'organization' else '11') not in pdf[0].get_text()
         assert expected in '\n'.join(p.get_text() for p in pdf[result.initial_page:])
     (tmp_path / (key + '.pdf')).write_bytes(result.pdf)
