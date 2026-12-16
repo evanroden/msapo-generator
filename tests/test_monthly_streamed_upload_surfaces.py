@@ -137,3 +137,26 @@ def test_no_failure_does_not_rehash_files_for_retry_controls(monkeypatch):
         synthetic_profiles()[0], ReportPeriod(2026, 9), 0, "fixture",
         ((upload.name, upload),), (), messages=("Duplicate skipped: source.txt",))
     assert result is None and not state["fixture_failed_original"]
+
+
+@pytest.mark.parametrize('managed', [True, False])
+def test_partial_email_attachment_stays_visible_with_recovery_guidance(monkeypatch, tmp_path, managed):
+    from email.message import EmailMessage
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    email = EmailMessage()
+    email['Subject'] = 'Synthetic inspection'
+    email.set_content('Synthetic message')
+    email.add_attachment(b'unsupported synthetic attachment', maintype='application',
+                         subtype='octet-stream', filename='attachment.bin')
+    upload = BoundedUpload('synthetic.eml', email.as_bytes())
+    label = 'Add source files' if managed else 'Service report files'
+    monkeypatch.setattr(ui.st, 'file_uploader', lambda name, *a, **k: [upload] if name == label else [])
+    app = AppTest.from_string(MANAGED_APP if managed else SECTION_APP, default_timeout=35).run()
+    assert not app.exception
+    sources_key = 'sources' if managed else 'test_sources'
+    assert len(app.session_state[sources_key]) == 1
+    assert any('attachment.bin' in warning.value and 'separate file' in warning.value
+               for warning in app.warning)
+    app.run()
+    assert not app.exception
+    assert any('attachment.bin' in warning.value for warning in app.warning)

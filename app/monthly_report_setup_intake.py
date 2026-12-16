@@ -37,7 +37,9 @@ def _selection(upload) -> tuple:
 def render(profile, period, prompt=None) -> None:
     """Supporting-file picker and Copilot paste field on the setup page."""
     from app import monthly_report_sources as sources
-    from app.monthly_report_streamed_upload import ingest_uploaded_selection
+    from app.monthly_report_streamed_upload import (
+        email_reading_notices, ingest_uploaded_selection, upload_failures, upload_notice,
+    )
     from app.monthly_report_upload_guidance import evidence_upload_options
 
     scope = _scope(profile, period)
@@ -48,19 +50,56 @@ def render(profile, period, prompt=None) -> None:
                                   accept_multiple_files=True, key=scope + "_files",
                                   label_visibility="collapsed", **evidence_upload_options())
         contents = st.session_state.get(scope + "_contents", ())
-        if upload and _selection(upload) != st.session_state.get(scope + "_read"):
-            with st.spinner("Reading supporting files…"):
-                contents, _messages, receipts = ingest_uploaded_selection(profile, upload, contents)
-            st.session_state[scope + "_contents"] = contents
-            st.session_state[scope + "_receipts"] = receipts
-            st.session_state[scope + "_read"] = _selection(upload)
+        selection = _selection(upload)
+        if upload and selection != st.session_state.get(scope + "_read"):
+            if selection != st.session_state.get(scope + "_attempt"):
+                # A new chooser must not inherit errors or receipts from an
+                # earlier selection if this attempt is interrupted.
+                st.session_state.pop(scope + "_messages", None)
+                st.session_state.pop(scope + "_receipts", None)
+                st.session_state[scope + "_attempt"] = selection
+            def checkpoint(accepted):
+                # Keep each completed sibling even if a later file interrupts
+                # this render before the overall batch returns.
+                st.session_state[scope + "_contents"] = accepted
+            try:
+                with st.spinner("Reading supporting files…"):
+                    contents, messages, receipts = ingest_uploaded_selection(
+                        profile, upload, contents, on_checkpoint=checkpoint)
+            except RuntimeError:
+                contents = st.session_state.get(scope + "_contents", contents)
+                st.session_state[scope + "_read_error"] = True
+            else:
+                st.session_state[scope + "_contents"] = contents
+                st.session_state[scope + "_messages"] = messages
+                st.session_state[scope + "_receipts"] = receipts
+                st.session_state[scope + "_read"] = selection
+                st.session_state.pop(scope + "_read_error", None)
+        elif not upload:
+            st.session_state.pop(scope + "_read_error", None)
+            st.session_state.pop(scope + "_attempt", None)
+        if st.session_state.get(scope + "_read_error"):
+            st.error("Reading was interrupted. Completed files are kept; retry the selection.")
+            st.button("Retry reading files", key=scope + "_retry_read")
         receipts = st.session_state.get(scope + "_receipts", ())
+        messages = st.session_state.get(scope + "_messages", ())
         for _name, result, message in receipts:
             if result not in {"accepted", "restored", "duplicate"}:
                 st.error(message)
+        receipt_messages = {receipt[2] for receipt in receipts}
+        for message in messages:
+            if (message not in receipt_messages
+                    and not message.startswith(("Duplicate skipped:", "Saved source restored:"))):
+                st.warning(upload_notice(message))
+        email_notices = email_reading_notices(contents)
+        for notice in email_notices:
+            st.warning(notice)
         if contents:
             noun = "file" if len(contents) == 1 else "files"
-            st.caption(f"{len(contents)} supporting {noun} ready.")
+            if st.session_state.get(scope + "_read_error") or upload_failures(messages, receipts) or email_notices:
+                st.caption(f"{len(contents)} supporting {noun} kept; some items need attention.")
+            else:
+                st.caption(f"{len(contents)} supporting {noun} ready.")
         details = [message for _name, result, message in receipts
                    if result in {"restored", "duplicate"}]
         if details:

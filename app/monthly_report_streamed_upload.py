@@ -215,8 +215,38 @@ def publish_staged_original(path: Path, staged: StagedUpload) -> None:
 
 
 def upload_progress_text(name, copied, declared):
-    """One plain progress line: a percent while the file arrives, then a
-    reading line while it is processed. No byte counts or limits."""
+    """Describe server staging after the native uploader has received bytes."""
     if declared and copied < declared:
-        return f"Uploading {name}: {min(99, int(copied * 100 / declared))}%"
+        return f"Preparing {name}: {min(99, int(copied * 100 / declared))}%"
     return f"Reading {name}…"
+
+
+def upload_failures(messages, receipts):
+    """Count failed attachments and originals once, including partial emails."""
+    failures = [message for _, result, message in receipts
+                if result not in ('accepted', 'restored', 'duplicate')]
+    failures.extend(message for message in messages if isinstance(message, str)
+                    and message.startswith(('Not read: ', 'Could not restore saved source:',
+                                            'Saved source unavailable:')))
+    return tuple(dict.fromkeys(failures))
+
+
+def upload_notice(message):
+    if isinstance(message, str) and message.startswith('Not read: ') and ' (attachment ' in message:
+        return message + ' To use it, save it as a separate file and add a supported, readable copy.'
+    return message
+
+
+def email_reading_notices(contents):
+    """Surface retained email items that the reader could not extract."""
+    result = []
+    for content in contents:
+        source = getattr(content, 'source', None)
+        if getattr(source, 'suffix', '') not in ('.eml', '.msg'):
+            continue
+        for notice in source.notices:
+            if isinstance(notice, str) and notice.startswith((
+                    'Nested email retained in the original;',
+                    'Email attachment ', 'MSG attachment ')):
+                result.append(f'{source.filename}: {notice}')
+    return tuple(dict.fromkeys(result))
