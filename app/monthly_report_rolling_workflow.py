@@ -10,10 +10,11 @@ import json
 
 from app import config
 from app.monthly_report_model import BandedWorkOrderTable, ReportTable, ResolvedBlock
+from app.monthly_report_cross_source_conflicts import work_order_identity
 from app.monthly_report_work_order_coverage import restore_decision
 from app.monthly_report_work_order_rolling import (
-    METRICS, CoveredMonth, bind_six_month_bands, bind_template_grids, rolling_labels, rolling_months,
-    tally_reviewed_months,
+    COUNT_POLICY, METRICS, CoveredMonth, bind_six_month_bands, bind_template_grids, rolling_labels, rolling_months,
+    requires_recount, tally_reviewed_months,
 )
 
 
@@ -45,6 +46,7 @@ def _table(value):
 
 def validate_receipt(receipt):
     if (not isinstance(receipt, dict) or receipt.get("schema") != 1
+            or ("count_policy" in receipt and receipt["count_policy"] != COUNT_POLICY)
             or type(receipt.get("group_index")) is not int or receipt["group_index"] < 0
             or not all(isinstance(receipt.get(k), str) and receipt[k] for k in
                        ("review_revision", "coverage_revision"))
@@ -195,9 +197,9 @@ def publish(draft, bundle, *, expected_revision, expected_block, group_index,
         if (other.get("scope") == bundle["scope"] and other.get("published")
                 and {t["reference"] for t in other["published"]}
                     & {t.reference for t in current.extra_tables}):
-            incoming = {(row.site, row.work_date, row.work_order.casefold())
+            incoming = {work_order_identity(row.site, row.work_order)
                         for row in review.rows if not row.excluded and not row.issues}
-            prior = {(row.site, row.work_date, row.work_order.casefold())
+            prior = {work_order_identity(row.site, row.work_order)
                 for item in other["groups"] if item["record"] and not item["omitted"]
                 for row in flow.restored_group(other, item).rows if not row.excluded and not row.issues}
             if incoming & prior:
@@ -244,7 +246,7 @@ def publish(draft, bundle, *, expected_revision, expected_block, group_index,
                       references=tuple(dict.fromkeys((*current.references, review.source_reference))),
                       reviewed_fingerprint="", client_reviewed_fingerprint="")
     value = flow.decoded(flow.encoded(bundle))
-    value["grid_receipt"] = {"schema": 1, "group_index": group_index,
+    value["grid_receipt"] = {"schema": 1, "count_policy": COUNT_POLICY, "group_index": group_index,
         "review_revision": review.revision, "coverage_revision": flow.revision(bundle.get("coverage", [])),
         "metrics": list(metrics), "closed_statuses": list(closed_statuses),
         "base_tables": [asdict(t) for t in base], "published_tables": [asdict(t) for t in published]}
@@ -304,6 +306,8 @@ def check_binding(draft):
             review = flow.restored_group(value, group)
             if (group["omitted"] or review.revision != receipt["review_revision"]
                     or flow.revision(value.get("coverage", [])) != receipt["coverage_revision"]
+                    or (receipt.get("count_policy") != COUNT_POLICY
+                        and requires_recount(review, receipt["metrics"]))
                     or any(sum(item.reference == table.reference for item in block.extra_tables) != 1
                            or table not in block.extra_tables for table in tables)):
                 raise ValueError("Grid evidence changed")
