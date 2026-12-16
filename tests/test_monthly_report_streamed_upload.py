@@ -10,6 +10,7 @@ import sys
 import time
 import tracemalloc
 
+import pymupdf as fitz
 import pytest
 
 from app import monthly_report_sources as sources
@@ -152,6 +153,122 @@ def test_mixed_files_duplicate_edit_retry_and_original_roundtrip(profile):
     assert len(retried) == 3
     assert all(c.source.id in {r.source.id for r in retried} for c in accepted)
     assert sources.ingest(profile, "reload.txt", one)[0].source.sha256 == reviewed.source.sha256
+
+
+def _synthetic_pdf(pages=3, **save_options):
+    with fitz.open() as pdf:
+        for index in range(pages):
+            pdf.new_page().insert_text((50, 50), f"Synthetic inspection page {index + 1}.")
+        return pdf.tobytes(**save_options)
+
+
+def test_staged_pdf_is_file_backed_and_warm_cache_does_not_reparse(profile, monkeypatch):
+    raw = _synthetic_pdf()
+    opened = []
+    real_open = fitz.open
+
+    def observed_open(*args, **kwargs):
+        opened.append((args, kwargs))
+        return real_open(*args, **kwargs)
+
+    monkeypatch.setattr(sources.fitz, "open", observed_open)
+    with stage_upload(MemoryUpload("one.pdf", raw), 30 * MIB) as staged:
+        content, _ = sources.ingest(profile, "one.pdf", staged)
+        assert len(opened) == 1
+        assert opened[0] == ((str(staged.path),), {"filetype": "pdf"})
+    assert len(content.source.page_texts) == 3
+    assert "page 3" in content.source.page_texts[-1]
+    assert sources.source_bytes(profile, content.source) == raw
+
+    opened.clear()
+    with stage_upload(MemoryUpload("renamed.pdf", raw), 30 * MIB) as staged:
+        cached, _ = sources.ingest(profile, "renamed.pdf", staged)
+    assert not opened
+    assert cached.source.filename == "renamed.pdf"
+    assert cached.source.page_texts == content.source.page_texts
+
+
+def test_staged_pdf_changed_during_extraction_leaves_no_checkpoint(profile, monkeypatch):
+    from app import monthly_report_pdf_reader
+
+    raw = _synthetic_pdf()
+    read_page = monthly_report_pdf_reader.read_page
+    changed = False
+    with stage_upload(MemoryUpload("changing.pdf", raw), 30 * MIB) as staged:
+        def mutate_after_read(*args, **kwargs):
+            nonlocal changed
+            result = read_page(*args, **kwargs)
+            if not changed:
+                with staged.path.open("r+b") as stream:
+                    stream.seek(-1, os.SEEK_END)
+                    original = stream.read(1)
+                    stream.seek(-1, os.SEEK_END)
+                    stream.write(bytes([original[0] ^ 1]))
+                    stream.flush()
+                changed = True
+            return result
+
+        monkeypatch.setattr(monthly_report_pdf_reader, "read_page", mutate_after_read)
+        with pytest.raises(ValueError, match="changed or failed integrity"):
+            sources.ingest(profile, "changing.pdf", staged)
+        original_path = sources._path(profile, staged.sha256, ".pdf")
+        cache_path = sources._path(profile, staged.sha256, ".json")
+        assert changed
+        assert not original_path.exists()
+        assert not cache_path.exists()
+        assert not cache_path.with_name(staged.sha256 + ".parse-stage.json").exists()
+
+
+def test_staged_pdf_warm_cache_refuses_changed_upload(profile):
+    raw = _synthetic_pdf()
+    with stage_upload(MemoryUpload("original.pdf", raw), 30 * MIB) as staged:
+        content, _ = sources.ingest(profile, "original.pdf", staged)
+    with stage_upload(MemoryUpload("changed.pdf", raw), 30 * MIB) as staged:
+        with staged.path.open("r+b") as stream:
+            stream.seek(-1, os.SEEK_END)
+            stream.write(b"X")
+        with pytest.raises(ValueError, match="changed or failed integrity"):
+            sources.ingest(profile, "changed.pdf", staged)
+    assert sources.source_bytes(profile, content.source) == raw
+
+
+def test_staged_pdf_still_rejects_password_protected_input(profile):
+    raw = _synthetic_pdf(encryption=fitz.PDF_ENCRYPT_AES_256,
+                         owner_pw="synthetic-owner", user_pw="synthetic-user")
+    with stage_upload(MemoryUpload("locked.pdf", raw), 30 * MIB) as staged:
+        with pytest.raises(ValueError, match="needs a password"):
+            sources.ingest(profile, "locked.pdf", staged)
+        assert not sources._path(profile, staged.sha256, ".pdf").exists()
+
+
+def test_staged_pdf_keeps_page_limit_and_resumes_verified_checkpoint(profile, monkeypatch):
+    raw = _synthetic_pdf()
+    with monkeypatch.context() as patch:
+        patch.setattr(sources, "MAX_PAGES", 2)
+        with stage_upload(MemoryUpload("too-many.pdf", raw), 30 * MIB) as staged:
+            with pytest.raises(ValueError, match="exceeds 2 pages"):
+                sources.ingest(profile, "too-many.pdf", staged)
+
+    with monkeypatch.context() as patch:
+        def interrupt(*args, **kwargs):
+            raise RuntimeError("synthetic mapping interruption")
+        patch.setattr(sources, "suggest_facts", interrupt)
+        with stage_upload(MemoryUpload("first.pdf", raw), 30 * MIB) as staged:
+            with pytest.raises(RuntimeError, match="mapping interruption"):
+                sources.ingest(profile, "first.pdf", staged)
+            cache_path = sources._path(profile, staged.sha256, ".json")
+            assert cache_path.with_name(staged.sha256 + ".parse-stage.json").exists()
+            assert not sources._path(profile, staged.sha256, ".pdf").exists()
+
+    with monkeypatch.context() as patch:
+        def no_reparse(*args, **kwargs):
+            pytest.fail("verified extraction checkpoint was parsed again")
+        patch.setattr(sources.fitz, "open", no_reparse)
+        with stage_upload(MemoryUpload("resumed.pdf", raw), 30 * MIB) as staged:
+            content, _ = sources.ingest(profile, "resumed.pdf", staged)
+    assert content.source.filename == "resumed.pdf"
+    assert len(content.source.page_texts) == 3
+    assert sources.source_bytes(profile, content.source) == raw
 
 
 def test_mid_read_keyboard_interrupt_keeps_checkpoint_and_no_named_partial(profile):

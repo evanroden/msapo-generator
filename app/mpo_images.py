@@ -39,7 +39,7 @@ def frame_count(raw: bytes) -> int:
 
 
 def disguised_jpeg_inventory(raw: bytes):
-    """Recognize MPO bytes behind a JPEG name; never infer site or approval.
+    """Recognize MPO bytes behind a supported image name; never infer approval.
 
     Return (frame count, primary page) only for MPO. A unique color MP primary
     with one grayscale auxiliary is a safe display suggestion; every frame is

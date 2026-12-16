@@ -854,24 +854,86 @@ def drafting_request(block_key, sources, period, vendors=(), tags=(), instructio
     # Every string in asdict(f) is serialized into the outbound JSON, not
     # just the visible quote/text. Historical status, flags and vendor fields
     # can carry a private amount/contact even with a clean technical quote.
+    by_source = {s.id: s for s in sources}
+    checked_page_hashes = {}
+
+    def generated_identity(f):
+        """Prove a digest identity was derived from this exact evidence.
+
+        A digest shape alone never exempts stored wording: the identity must
+        recompute from the owning source and this fact's own content under a
+        supported generated family. Legacy, malformed or unverifiable
+        identifiers keep the full price/contact filter.
+        """
+        if not isinstance(f.id, str) or not isinstance(f.source_id, str):
+            return False
+        source = by_source.get(f.source_id)
+        if source is None:
+            return False
+        derived = {"fact-" + digest((source.id, f.page))[:20]}
+        if source.sha256:
+            derived.add("fact-" + digest((source.sha256, f.page, f.kind, f.text, f.quote))[:20])
+        return f.id in derived
+
     def permitted_fact(f):
-        fields = (f.id, f.source_id, f.kind, f.text, f.quote, f.date,
-                  f.facility, f.vendor, f.status, *f.tags, *f.flags)
-        return all(isinstance(value, str)
+        if not isinstance(f.tags, (tuple, list)) or not isinstance(f.flags, (tuple, list)):
+            return False
+        fields = (f.kind, f.text, f.quote, f.date, f.facility, f.vendor,
+                  f.status, *f.tags, *f.flags)
+        if not all(isinstance(value, str)
                    and not contains_price(value)
                    and not contains_private_contact(value)
-                   for value in fields)
+                   for value in fields):
+            return False
+        source = by_source.get(f.source_id) if isinstance(f.source_id, str) else None
+
+        def safe_digest_or_text(value, expected):
+            if not isinstance(value, str):
+                return False
+            if value and re.fullmatch(r"[0-9a-f]{64}", value) and value == expected:
+                return True
+            return not contains_price(value) and not contains_private_contact(value)
+
+        # These provenance fields also appear in asdict(f). Only the actual
+        # source/page digests may bypass text filtering; a legacy or malformed
+        # value is still inspected for private contacts and prices.
+        page_hash = None
+        if (source is not None and type(f.page) is int and 1 <= f.page <= len(source.page_texts)
+                and isinstance(source.page_texts[f.page - 1], str) and f.page_sha256):
+            page_key = (f.source_id, f.page)
+            if page_key not in checked_page_hashes:
+                checked_page_hashes[page_key] = page_digest(source.page_texts[f.page - 1])
+            page_hash = checked_page_hashes[page_key]
+        if (not safe_digest_or_text(f.source_sha256, source.sha256 if source is not None else None)
+                or not safe_digest_or_text(f.page_sha256, page_hash)):
+            return False
+        # A generated identity ends in hexadecimal, which can spell a currency
+        # token (e.g. "9cad"); only a recomputed derivation exempts it.
+        if not generated_identity(f) and (not isinstance(f.id, str)
+                or contains_price(f.id) or contains_private_contact(f.id)):
+            return False
+        # The source reference is exempt only as a canonical traced identity:
+        # a full content-digest shape AND equality with both stored source
+        # fields (intake binds source.id to the source sha256). Equal but
+        # non-digest stored strings, foreign references and nonstrings all
+        # keep the full filter.
+        if (isinstance(f.source_id, str) and re.fullmatch(r"[0-9a-f]{64}", f.source_id)
+                and source is not None and source.id == f.source_id
+                and source.sha256 == f.source_id):
+            return True
+        return (isinstance(f.source_id, str)
+                and not contains_price(f.source_id)
+                and not contains_private_contact(f.source_id))
     facts = tuple(f for f in candidates if permitted_fact(f))
     if not facts:
         if candidates:
             raise ValueError(
-                "All available facts for this section contain pricing in their "
-                "wording or source quotes. Read a price-free excerpt; saved facts were not changed."
+                "All available facts for this section contain pricing, private contacts, "
+                "or invalid fields. Read a suitable excerpt; saved facts were not changed."
             )
         raise ValueError(
             "No extracted facts for this section yet. Read sources or add Copilot notes first."
         )
-    by_source = {s.id: s for s in sources}
     for fact in facts:
         if problem := anchored_fact_problem(fact, by_source.get(fact.source_id)):
             raise ValueError(problem + " Read current evidence before drafting.")
