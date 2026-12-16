@@ -23,7 +23,7 @@ PREVIEW_HEIGHT = 760
 # Only lightweight tickets live in session state. PDFs and visible page rasters
 # are bounded across all visitors by STORE, rather than once for each session.
 ORDERED_CACHE_BYTES = 256 * 1024
-DEBOUNCE_SECONDS = 1.5
+DEBOUNCE_SECONDS = 0.75
 _PREVIEW_WORKER = ThreadPoolExecutor(max_workers=3, thread_name_prefix='report-preview')
 # Three *waiting* workers only: work_slot still admits one heavy assembly.
 _PREVIEW_SLOT = BoundedSemaphore(3)
@@ -165,6 +165,24 @@ def _prepare_raster_page(owner, ticket, dpi, is_current):
         _PREVIEW_SLOT.release()
 
 
+def _visible_previews_ready(state):
+    visible = [key for key, shown in state.get('visible', {}).items() if shown]
+    return bool(visible) and all(
+        state.get('cache', {}).get(key)
+        and state['cache'][key].get('fingerprint') == state.get('wanted', {}).get(key)
+        and isinstance(state['cache'][key].get('ticket'), PreviewTicket)
+        and not state['cache'][key].get('error') for key in visible)
+
+
+def _raster_candidates(state):
+    """Current panes first, then the single registered immediate successor."""
+    order = state.get('preparation_order', ())
+    current = tuple(key for key in order if state.get('visible', {}).get(key))
+    following = tuple(key for key in order if key in state.get('preparing', ())
+                      and key not in current) if _visible_previews_ready(state) else ()
+    return current + following
+
+
 def _advance_raster_preparation(state):
     running = state.get('raster_running')
     if running:
@@ -184,34 +202,39 @@ def _advance_raster_preparation(state):
             or any(_is_visible(state, key) for key in state.get('queue', {}))
             or monotonic() < state.get('raster_retry_after', 0)):
         return
-    order = state.get('preparation_order', ())
-    for key in sorted(order, key=lambda key: not state.get('visible', {}).get(key)):
-        visible = state.get('visible', {}).get(key)
-        if not visible and key not in state.get('preparing', ()):
-            continue
+    for key in _raster_candidates(state):
         if not isinstance(state.get('cache', {}).get(key, {}).get('ticket'), PreviewTicket):
             continue
         entry = _current_entry(state, key)
         if not entry or entry.get('error'):
             continue
         ticket = entry['ticket']
-        # A one-page pane decodes its only page for visible delivery below.
-        # Speculation adds no readiness and would keep a finished pane polling.
-        if visible and ticket.pages <= 1:
+        # A visible one-page pane decodes its page for delivery below. A future
+        # pane still needs that single page warmed before the user opens it.
+        speculative = not state.get('visible', {}).get(key)
+        if ticket.pages <= 1 and not speculative:
             continue
         if ticket.key in state.get('raster_limited', ()):
             continue
         dpi = _preparation_dpi(state, key, ticket)
         warm = STORE.prepared_pages(state['owner'], ticket, dpi=dpi)
-        if warm is None or (len(warm) == ticket.pages if visible else ticket.initial_page in warm):
+        if (warm is None or (speculative and ticket.initial_page in warm)
+                or (not speculative and len(warm) == ticket.pages)):
             continue
         if not _PREVIEW_SLOT.acquire(False):
             return
         owner, fingerprint = state['owner'], state['wanted'].get(key)
         generation = state.get('generations', {}).get(key, 0)
-        def is_current(key=key, ticket=ticket, fingerprint=fingerprint, generation=generation, dpi=dpi):
+        def is_current(key=key, ticket=ticket, fingerprint=fingerprint, generation=generation,
+                       dpi=dpi, speculative=speculative):
+            if speculative:
+                allowed = (key in state.get('preparing', ()) and _visible_previews_ready(state)
+                           and not any(_is_visible(state, queued) for queued in state.get('queue', {}))
+                           and not (state.get('running') and _is_visible(state, state['running'][0])))
+            else:
+                allowed = state.get('visible', {}).get(key)
             return (state.get('owner') == owner
-                    and eligible(state, key)
+                    and allowed
                     and state['wanted'].get(key) == fingerprint
                     and state.get('generations', {}).get(key, 0) == generation
                     and state.get('cache', {}).get(key, {}).get('ticket') == ticket
@@ -244,17 +267,18 @@ def _background_preparation_pending(state, section):
         return True
     # A busy worker clears running before its retry deadline. Missing warm
     # pages still need a receipt even when there is no next included section.
-    for key in state.get('preparation_order', ()):
-        if not state.get('visible', {}).get(key):
-            continue
+    for key in _raster_candidates(state):
         entry = _current_entry(state, key)
         ticket = entry.get('ticket') if entry and not entry.get('error') else None
-        if (not isinstance(ticket, PreviewTicket) or ticket.pages <= 1
+        if (not isinstance(ticket, PreviewTicket)
+                or (ticket.pages <= 1 and state.get('visible', {}).get(key))
                 or ticket.key in state.get('raster_limited', ())):
             continue
         dpi = _preparation_dpi(state, key, ticket)
         warm = STORE.prepared_pages(state['owner'], ticket, dpi=dpi)
-        if warm is not None and len(warm) < ticket.pages:
+        speculative = not state.get('visible', {}).get(key)
+        if (warm is not None and ((speculative and ticket.initial_page not in warm)
+                or (not speculative and len(warm) < ticket.pages))):
             return True
     return False
 
