@@ -204,17 +204,13 @@ with isolated("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"):
 """
 
 
-class _Upload:
+class _Upload(io.BytesIO):
+    """Match the seekable, bounded-read interface of a real uploaded file."""
     def __init__(self, name, data):
+        super().__init__(data)
         self.name = name
-        self._data = data
+        self.size = len(data)
         self.type = "text/csv"
-
-    def getvalue(self):
-        return self._data
-
-    def read(self):
-        return self._data
 
 
 def _csv_bytes(rows):

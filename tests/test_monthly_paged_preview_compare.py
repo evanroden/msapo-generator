@@ -18,7 +18,7 @@ def test_rejects_unmarked_historical_receipt(tmp_path, monkeypatch):
 
 def test_navigation_p95_is_a_labeled_diagnostic_not_a_pass_claim(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    from scripts.qa_monthly_paged_preview_browser_latency import _navigation_diagnostic
+    from scripts.monthly_navigation_diagnostic import _navigation_diagnostic
 
     def sample(pointer, keyboard):
         return {"interactions": {"navigation_pairs": {
