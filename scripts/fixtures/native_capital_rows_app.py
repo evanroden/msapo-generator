@@ -56,7 +56,9 @@ original = (
             "synthetic-capital-table"),),
         references=("synthetic-capital-reference",)),
     ResolvedBlock("end_of_life", "This month",
-        rows=(("Synthetic South", "FAN-001", "2030"),),
+        # The synthetic profile contains only Demo North. Keep this row in
+        # that scope so the real asset-scope gate permits the output journey.
+        rows=(("Demo North", "FAN-001", "2030"),),
         extra_tables=(ReportTable(("Asset", "Timing", "Timing", ""),
             (("FAN-002", "2031", "Unknown", "Replacement note"),),
             "synthetic-replacement-table"),),
