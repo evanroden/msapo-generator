@@ -480,14 +480,22 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
             bounds.left < right && bounds.bottom > top && bounds.top < bottom;
     }
     function pollWhenPending() {
-        if (pollTimer !== null) clearTimeout(pollTimer);
-        pollTimer = null;
-        if (!active || document.hidden || frameworkBusy() || !(data.pending || data.backgroundPending) ||
-            !(visibleNow() || data.activeForPreparation)) return;
+        if (!active || document.hidden || !(data.pending || data.backgroundPending) ||
+            !(visibleNow() || data.activeForPreparation)) {
+            if (pollTimer !== null) clearTimeout(pollTimer);
+            pollTimer = null;
+            return;
+        }
+        // Repeated unrelated framework updates must not restart the clock:
+        // frequent reruns could otherwise postpone this poll indefinitely.
+        if (pollTimer !== null) return;
         pollTimer = setTimeout(() => {
             pollTimer = null;
-            if (!active || document.hidden || frameworkBusy() ||
+            if (!active || document.hidden ||
                 !(visibleNow() || data.activeForPreparation)) return;
+            // Keep a local retry alive while an edit or framework rerun is
+            // busy. Sending remains blocked until the edit is acknowledged.
+            if (frameworkBusy()) { pollWhenPending(); return; }
             state.pollSequence = (state.pollSequence || 0) + 1;
             setStateValue('poll', {generation:data.generation, sequence:state.pollSequence});
             // Keep a bounded heartbeat if a busy session defers this event.
@@ -498,7 +506,7 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
     function send() {
         if (!active) return;
         timer = null;
-        if (frameworkBusy()) return; // app-state observer resumes after editing
+        if (frameworkBusy()) { pollWhenPending(); return; }
         const bounds = scroll.getBoundingClientRect();
         const figures = Array.from(scroll.querySelectorAll('figure'));
         const visible = figures.map(figure => {

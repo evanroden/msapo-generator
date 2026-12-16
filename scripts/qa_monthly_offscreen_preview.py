@@ -69,7 +69,8 @@ def main():
                                 raw = page.evaluate("() => document.querySelector('#offscreen-diagnostics')?.dataset.state || ''")
                                 if raw:
                                     state = json.loads(raw)
-                                    marker = [state['ready'], state['warmPages']]
+                                    marker = [state['ready'], state['warmPages'], state['queue'],
+                                              state['preparing'], state['running'], state['raster']]
                                     if not timeline or marker != timeline[-1]['state']:
                                         timeline.append({'seconds': round(time.perf_counter() - started, 3),
                                                          'state': marker})
