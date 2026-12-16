@@ -236,3 +236,53 @@ def test_malformed_cached_table_is_blocked_without_fake_accepted_rows():
     items = indexed(manifest)
     assert items["table:1:malformed"].status == "blocked"
     assert not any(item.status == "extracted" for item in manifest.items)
+
+
+@pytest.mark.parametrize('change,reason', [
+    ({'page_texts': ('Different source reading',)}, 'source:stale-text'),
+    ({'pdf_text_blocks': ((1, 0, 1, 'different'),)}, 'source:stale-text'),
+    ({'needs_vision': (1,)}, 'source:stale-text'),
+    ({'attachment_parent_sha256': 'f' * 64, 'attachment_index': 1}, 'source:replaced'),
+])
+def test_stale_extraction_cannot_supply_current_tables_or_image_occurrences(change, reason):
+    original = source(suffix='.docx', texts=('Current source reading',))
+    stale = replace(original, **change)
+    table = sources.SourceTable('Old table', ('Task',), (('Old extracted row',),))
+    cached = sources.SourceContent(stale, (table,), image_items=((1, 'old-image'),))
+    result = indexed(source_manifest(draft_for(original), original, cached))
+    assert result[reason].status == 'blocked'
+    assert result['source:unavailable'].status == 'blocked'
+    assert result['tables:unknown'].status == 'blocked'
+    assert not any(key.startswith(('table:1', 'photo:', 'word:')) for key in result)
+
+
+def test_user_review_changes_do_not_invalidate_the_same_original_reading():
+    original = source(suffix='.csv', texts=('Task\nSynthetic inspection',))
+    cached_source = replace(original, classification='Reference only', facility='',
+                            selected_pages=(1,), service_date='')
+    table = sources.SourceTable('Current', ('Task',), (('Synthetic inspection',),))
+    result = indexed(source_manifest(draft_for(original), original,
+                                    sources.SourceContent(cached_source, (table,))))
+    assert 'source:replaced' not in result and 'source:stale-text' not in result
+    assert result['table:1:row:1'].status == 'included'
+
+
+def test_manifest_ui_surfaces_stale_extraction_without_listing_old_rows(monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    original = source(suffix='.csv', texts=('Current source text',))
+    stale = replace(original, pdf_text_blocks=((1, 0, 1, 'old-reading'),))
+    table = sources.SourceTable('Old', ('Task',), (('Old extracted row',),))
+    app = AppTest.from_string('''
+import streamlit as st
+from app.monthly_report_source_manifest_ui import render_source_manifest_audit
+render_source_manifest_audit(st.session_state['draft'], (st.session_state['content'],), 'test')
+''')
+    app.session_state['draft'] = draft_for(original)
+    app.session_state['content'] = sources.SourceContent(stale, (table,))
+    app.run()
+    next(button for button in app.button if button.label == 'Review source-content coverage').click().run()
+    assert not app.exception
+    options = next(box for box in app.selectbox if box.label == 'Source-content item').options
+    assert any('source:stale-text' in option for option in options)
+    assert not any('table:1' in option for option in options)

@@ -165,11 +165,8 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
     from app.monthly_report_content_policy import page_fingerprint
     # Hash the large extracted source once, never once per ledger element.
     source_revision = source.fingerprint
-    stale_content = content is not None and any(
-        getattr(content.source, field) != getattr(source, field)
-        for field in ("id", "sha256", "suffix", "page_texts", "pdf_text_blocks",
-                      "attachment_parent_sha256", "attachment_index")
-    )
+    from app.monthly_report_source_revision import same_source_reading
+    stale_content = content is not None and not same_source_reading(source, content.source)
     if stale_content:
         # Editable classifications and decisions may legitimately differ, but
         # a cached table or picture must belong to this exact native reading.
@@ -426,16 +423,37 @@ def exact_manifest_scores(ledgers, manifest):
     Entries are mappings with source_id, item_id, destination, and exact digest.
     Counts represent the explicit manifest only, not every semantic fact.
     """
-    observed = {(item.source_id, item.item_id, item.digest): item
-                for ledger in ledgers for item in ledger.items}
+    # An independent manifest describes physical occurrences, not repeated
+    # votes. Ambiguous identities must not inflate recall or precision, or let
+    # the last of two contradictory ledger rows silently win.
+    ledgers = tuple(ledgers)
+    observed = {}
+    for ledger in ledgers:
+        source_hash = None
+        for item in ledger.items:
+            if item.source_id != ledger.source_id or item.source_fingerprint != ledger.fingerprint:
+                raise ValueError("Coverage item does not belong to its source ledger revision.")
+            if source_hash is None:
+                source_hash = item.source_sha256
+            elif source_hash != item.source_sha256:
+                raise ValueError("Coverage ledger mixes different original source hashes.")
+            key = (item.source_id, item.item_id)
+            if key in observed:
+                raise ValueError("Duplicate observed source-item identity in coverage ledgers.")
+            observed[key] = item
     by_destination = {}
     supported = 0
+    expected = set()
     for entry in manifest:
-        key = (entry["source_id"], entry["item_id"], entry["digest"])
+        key = (entry["source_id"], entry["item_id"])
+        if key in expected:
+            raise ValueError("Duplicate expected source-item identity in coverage manifest.")
+        expected.add(key)
         item = observed.get(key)
         dest = entry["destination"]
         total, found = by_destination.get(dest, (0, 0))
-        success = bool(item and item.state == "applied" and item.destination == dest)
+        success = bool(item and item.digest == entry["digest"]
+                       and item.state == "applied" and item.destination == dest)
         by_destination[dest] = (total + 1, found + int(success))
         supported += int(success)
     claimed = sum(item.state == "applied" for ledger in ledgers for item in ledger.items)

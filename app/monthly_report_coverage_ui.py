@@ -31,8 +31,9 @@ def render_coverage(draft, contents, prefix, blocks):
         ledgers.append(source_coverage(current, source, content, byte_count=size,
                                        include_word_rows=expanded))
     summary = all_sources_summary(ledgers)
-    summary_slot.caption(f"All sources · {summary['files']} files analyzed · "
-               f"{summary['useful_items_added']} exact useful items added · "
+    file_word = "file" if summary['files'] == 1 else "files"
+    summary_slot.caption(f"All sources · {summary['files']} {file_word} tracked · "
+               f"{summary['useful_items_added']} exact items matched · "
                f"{summary['issues']} issues need review · "
                f"{summary['files_limited']} files limited · "
                f"{summary['pages_unread']} pages unread · "

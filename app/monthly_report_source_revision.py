@@ -12,6 +12,25 @@ _LOCK = RLock()
 _PROOFS = OrderedDict()
 _MAX_PROOFS = 64
 
+_ORIGINAL_FIELDS = ('id', 'sha256', 'suffix', 'attachment_parent_sha256', 'attachment_index')
+_READING_FIELDS = ('page_texts', 'pdf_text_blocks', 'needs_vision')
+
+
+def same_source_original(source, cached):
+    """Compare original and attachment identity, without approving either."""
+    return all(getattr(source, field) == getattr(cached, field) for field in _ORIGINAL_FIELDS)
+
+
+def same_source_reading(source, cached):
+    """Compare observable native reading identity, excluding user decisions.
+
+    Site, classification, page choices and other review fields may change
+    independently of the original extraction. This check is not a parser
+    version receipt and does not verify original bytes.
+    """
+    return (same_source_original(source, cached)
+            and all(getattr(source, field) == getattr(cached, field) for field in _READING_FIELDS))
+
 
 def _stamp(path: Path, limit: int):
     from app import monthly_report_library as library
