@@ -166,6 +166,7 @@ OBSERVE = r"""() => {
 
 
 def settled(page, rows, record, stage, baseline=None):
+    print(f"Synthetic work orders: waiting for {record['browser']}: {stage}", flush=True)
     page.wait_for_function("""wanted => {
       const nodes=document.querySelectorAll('[data-work-order-receipt]');
       if(!nodes.length)return false;
@@ -178,6 +179,7 @@ def settled(page, rows, record, stage, baseline=None):
     assert_receipt(value, rows, baseline)
     record["steps"].append({"stage": stage, "receipt": value,
                             "native_events": page.evaluate("window.rowNativeEvents || []")})
+    print(f"Synthetic work orders: completed {record['browser']}: {stage}", flush=True)
     return value
 
 
@@ -398,6 +400,8 @@ def exercise(browser, name, *, delayed_ack=False):
         record["passed"] = True
     except Exception as error:
         record["first_failure"] = str(error)
+        previous = record["steps"][-1]["stage"] if record["steps"] else "before initial receipt"
+        print(f"Synthetic work orders: {name} failed after {previous}: {type(error).__name__}", flush=True)
         try:
             page.screenshot(path=str(out / "first-failure.png"), full_page=True)
             (out / "first-failure.html").write_text(page.content())
