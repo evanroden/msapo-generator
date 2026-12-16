@@ -70,7 +70,8 @@ def test_resolving_last_source_item_updates_step_nav_and_counts_same_render(monk
         source_coverage(resolved, source, contents.get(source.id))
         for source in resolved.sources))
     caption = _coverage_caption(app)
-    assert f"{expected['files']} files analyzed" in caption, caption
+    file_word = 'file' if expected['files'] == 1 else 'files'
+    assert f"{expected['files']} {file_word} tracked" in caption, caption
     assert f"{expected['issues']} issues need review" in caption, caption
 
 
@@ -111,7 +112,7 @@ def test_staged_synthetic_files_are_reachable_in_current_report(monkeypatch, tmp
     # The staged files must be listed for review in this (October) report:
     # the coverage summary counts them and the source manager offers them.
     caption = _coverage_caption(app)
-    assert "0 files analyzed" not in caption, caption
+    assert "0 files tracked" not in caption, caption
     review_options = []
     for box in app.selectbox:
         if box.label == "File to review":

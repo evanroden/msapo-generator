@@ -187,11 +187,17 @@ def source_manifest(draft, source, content=None):
         add("source:retired", "source", None, "", "blocked", "Source is no longer in this report.")
         return SourceManifest(source.id, source.sha256, source.fingerprint,
                               source.filename, draft.period.key, tuple(items))
-    if (content is not None and (content.source.id != source.id
-            or content.source.sha256 != source.sha256 or content.source.suffix != source.suffix)):
-        add("source:replaced", "source", None, "", "blocked",
-            "Cached extraction belongs to a different original; re-inspect the current file.")
-        content = None
+    if content is not None:
+        from app.monthly_report_source_revision import same_source_original, same_source_reading
+        if not same_source_original(source, content.source):
+            add("source:replaced", "source", None, "", "blocked",
+                "Cached extraction belongs to a different original; re-inspect the current file.")
+            content = None
+        elif not same_source_reading(source, content.source):
+            add("source:stale-text", "source", None, "", "blocked",
+                "Cached extraction differs from the current source reading; re-open the original.")
+            # Old tables and image indexes do not describe the current reading.
+            content = None
     if source.suffix not in sources.SUPPORTED:
         add("source:unsupported", "source", None, "", "blocked",
             "This file type is not supported for inspection.")
@@ -200,13 +206,8 @@ def source_manifest(draft, source, content=None):
     if content is None:
         add("source:unavailable", "source", None, "", "blocked",
             "Original extraction is unavailable; re-open the unchanged source.")
-    elif content.source.page_texts != source.page_texts:
-        add("source:stale-text", "source", None, "", "blocked",
-            "Inspected text differs from current source details.")
-
     uses = source_uses(draft, source.id)
-    accepted = (_accepted_uses(draft, source)
-                if content is not None and content.source.page_texts == source.page_texts else ())
+    accepted = _accepted_uses(draft, source) if content is not None else ()
     sections = {spec.key: section.title for section in draft.sections for spec in section.blocks}
     approved_images = _reviewed_images(draft, source) if content is not None else {}
     exclusions = dict(source.client_page_exclusions)
@@ -357,7 +358,7 @@ def source_manifest(draft, source, content=None):
                 state = "included"
             add(f"table:{number}", "table", number, "", state,
                 f"Parsed table ({len(table.rows)} physical data rows); see its row occurrences.")
-        if source.suffix == ".docx" and content.source.page_texts == source.page_texts:
+        if source.suffix == ".docx":
             for table in content.docx_tables:
                 forced, decision_reason = decision(table.item_number)
                 for index, role in enumerate(table.row_roles, 1):
