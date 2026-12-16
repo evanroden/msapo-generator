@@ -16,6 +16,11 @@ def _normal(value: str) -> str:
     return " ".join(value.split()).casefold()
 
 
+def work_order_identity(site: str, work_order: str) -> tuple[str, str]:
+    """Use the same site-scoped identity across lists, coverage and grids."""
+    return _normal(site), _normal(work_order)
+
+
 @dataclass(frozen=True)
 class WorkOrderClaim:
     source_id: str
@@ -36,7 +41,7 @@ class WorkOrderClaim:
 
     @property
     def event(self) -> tuple[str, str]:
-        return (_normal(self.site), _normal(self.work_order))
+        return work_order_identity(self.site, self.work_order)
 
     @property
     def statement(self) -> tuple[str, ...]:

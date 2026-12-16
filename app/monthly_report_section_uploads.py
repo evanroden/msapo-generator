@@ -289,7 +289,7 @@ def report_page_bytes(profile, blocks, assets=None):
 
 
 def prepare_section_pages(profile, contents, destination, blocks, assets=None, *,
-                          only_pages=None):
+                          only_pages=None, blank_references=None, period=None):
     """Validate selected source/page additions; never mutate the draft.
 
     The optional subset permits only pages selected in the *current* explicit
@@ -334,7 +334,8 @@ def prepare_section_pages(profile, contents, destination, blocks, assets=None, *
     # Do not re-rasterize or recheck pages already included in this report.
     prepared = sources.prepare_pages(
         profile, contents, destinations, only_pages=frozenset(pending),
-        remaining_image_bytes=max(0, MAX_PREPARED_IMAGES_BYTES - used_bytes))
+        remaining_image_bytes=max(0, MAX_PREPARED_IMAGES_BYTES - used_bytes),
+        blank_references=blank_references, period=period)
     result = {}
     for block in prepared:
         indexes = tuple(n for n, reference in enumerate(block.references) if page_identity(reference) in pending)

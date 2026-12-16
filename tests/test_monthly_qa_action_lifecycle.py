@@ -145,3 +145,33 @@ def test_known_value_activity_input_is_hydrated_before_live_edit():
     # A saved fixture snapshot need not have an unfinished-work journal.
     assert 'page.get_by_text(seeded, exact=True).wait_for' not in script
     assert script.index("expect(editor).to_have_value(expected_seed") < script.index("original = editor.input_value()")
+
+
+def test_rejection_diagnostic_is_bounded_synthetic_and_path_free(monkeypatch, capsys, tmp_path):
+    import json
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    for flag in ("MSAPO_CI_STAGE_RECEIPTS", "EPC_MONTHLY_COVER_SERVICE_TASK", "EPC_MONTHLY_DOM_FIXTURE"):
+        monkeypatch.delenv(flag, raising=False)
+    cause = ValueError("/invented/private/client-name.docx")
+    with qa.isolated(COOKIE):
+        for flag in ("MSAPO_CI_STAGE_RECEIPTS", "EPC_MONTHLY_DOM_FIXTURE", "EPC_MONTHLY_COVER_SERVICE_TASK"):
+            ui._record_rejection_diagnostic(cause)
+            assert capsys.readouterr().out == ""
+            monkeypatch.setenv(flag, "1")
+    ui._record_rejection_diagnostic(cause)
+    assert capsys.readouterr().out == ""  # all flags, but no isolated scope
+
+    with qa.isolated(COOKIE):
+        for exc, expected in ((ValueError(), "ValueError"), (cause, "ValueError"),
+                              (OSError(28, "invented/private/path.docx"), "OSError errno=28")):
+            ui._record_rejection_diagnostic(exc)
+            tag, payload = capsys.readouterr().out.strip().split(" ", 1)
+            assert tag == "MSAPO_QA_DIAG"
+            assert json.loads(payload) == {"schema": 1, "kind": "generation_rejected", "detail": expected}
+
+        def broken_print(*args, **kwargs):
+            raise RuntimeError("receipt sink unavailable")
+
+        monkeypatch.setattr(ui, "print", broken_print, raising=False)
+        ui._record_rejection_diagnostic(ValueError())  # emission cannot change the rejection

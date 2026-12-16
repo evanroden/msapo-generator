@@ -208,7 +208,7 @@ test('framework root-class replacement restores only owned layout without scroll
     assert.equal(frames.size,0);
 });
 
-test('only visible pending preview polls at two seconds and stale invocation cannot poll a new generation',()=>{
+test('only visible pending preview polls at 750ms and stale invocation cannot poll a new generation',()=>{
     const {root,panel}=dom(),timers=new Map(),sent=[],observers=[];let sequence=0;
     class Observer {constructor(callback){this.callback=callback;observers.push(this);}observe(){}disconnect(){}}
     const document=new Element();document.createElement=tag=>new Element(tag);
@@ -221,18 +221,18 @@ test('only visible pending preview polls at two seconds and stale invocation can
     const fire=delay=>{const entry=[...timers].find(([,value])=>value.delay===delay);assert.ok(entry,'expected timer '+delay);timers.delete(entry[0]);entry[1].callback();};
     const cleanup=invoke('old',true);
     fire(120);
-    assert.equal([...timers.values()].filter(t=>t.delay===2000).length,0,'offscreen pending work does not poll');
-    observers[0].callback([{isIntersecting:true}]);fire(120);fire(2000);
+    assert.equal([...timers.values()].filter(t=>t.delay===750).length,0,'offscreen pending work does not poll');
+    observers[0].callback([{isIntersecting:true}]);fire(120);fire(750);
     assert.equal(sent.filter(item=>item.name==='poll').length,1);
     assert.equal(sent.at(-1).value.generation,'old');
     assert.equal(sent.at(-1).value.sequence,1);
-    const stalePoll=[...timers.values()].find(t=>t.delay===2000).callback;
+    const stalePoll=[...timers.values()].find(t=>t.delay===750).callback;
     const newCleanup=invoke('current',false);cleanup();stalePoll();fire(120);
     assert.equal(sent.filter(item=>item.name==='poll').length,1,'disposed generation cannot send a late poll');
-    assert.equal([...timers.values()].filter(t=>t.delay===2000).length,0,'current complete preview does not poll');
+    assert.equal([...timers.values()].filter(t=>t.delay===750).length,0,'current complete preview does not poll');
     newCleanup();invoke('new-pending',true);fire(120);
     document.hidden=true;document.listeners.get('visibilitychange').forEach(fn=>fn());fire(120);
-    assert.equal([...timers.values()].filter(t=>t.delay===2000).length,0,'hidden document suspends pending polls');
+    assert.equal([...timers.values()].filter(t=>t.delay===750).length,0,'hidden document suspends pending polls');
     panel._previewCleanup();
     assert.equal(timers.size,0);
 });
@@ -385,9 +385,9 @@ test('preview requests and pending polls yield to full editing reruns until fram
     assert.equal(sent.length,0,'full rerun remains undisturbed');
     app.setAttribute('data-test-script-state','notRunning');observers[3].callback();fire(120);
     assert.equal(sent.length,1);assert.equal(sent[0].name,'viewport');
-    app.setAttribute('data-test-script-state','rerunRequested');fire(2000);
+    app.setAttribute('data-test-script-state','rerunRequested');fire(750);
     assert.equal(sent.length,1,'an already scheduled pending poll also yields');
-    app.setAttribute('data-test-script-state','notRunning');observers[3].callback();fire(120);fire(2000);
+    app.setAttribute('data-test-script-state','notRunning');observers[3].callback();fire(120);fire(750);
     assert.equal(sent.length,2);assert.equal(sent[1].name,'poll');
     panel._previewCleanup();assert.equal(timers.size,0);
 });

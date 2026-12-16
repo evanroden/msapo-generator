@@ -86,6 +86,45 @@ def pending_asset_indexes(block, sources=None):
                  if not asset_reviewed(block, index))
 
 
+def source_missing_asset_indexes(block, sources=None):
+    """Indexes whose current source evidence is missing.
+
+    A missing-source marker is explicit and unapprovable: no review may be
+    recorded or reapplied against it. Restore the source or replace/remove
+    the picture; then a fresh review binds the current marker.
+    """
+    if sources is not None:
+        block = refresh_asset_source_context(block, sources)
+    return tuple(index for index in range(len(block.asset_hashes))
+                 if any(value.startswith(_SOURCE_CONTEXT) and value.endswith(":missing")
+                        for value in asset_context(block, index)))
+
+
+def source_excluded_asset_indexes(block, sources):
+    """Indexes explicitly linked to a source page the current selection excludes.
+
+    Absence of a page reference (an unbound carried picture) is different from
+    an explicit link whose page is no longer included: only the linked picture
+    is unapprovable while its page stays excluded. Mirrors the preflight
+    client_source_page gate; includes missing sources as unapprovable too.
+    """
+    source_index = {source.id: source for source in sources}
+    result = []
+    for index in range(len(block.asset_hashes)):
+        for value in asset_context(block, index):
+            if value.startswith(_SOURCE_CONTEXT) and value.endswith(":missing"):
+                result.append(index)
+                break
+            identity = page_identity(value)
+            if identity is None:
+                continue
+            source = source_index.get(identity[0])
+            if source is not None and 1 <= identity[1] <= len(source.page_texts)                     and identity[1] not in source.selected_pages:
+                result.append(index)
+                break
+    return tuple(result)
+
+
 def deferred_asset_indexes(block, sources=None):
     """Pending pictures the operator explicitly left for correction."""
     if sources is not None:

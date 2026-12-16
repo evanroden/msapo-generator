@@ -43,7 +43,8 @@ def render_source_manifest_audit(draft, contents, prefix):
     st.caption(item.reason + (f" · Report section: {item.section}" if item.section else ""))
     from app.monthly_report_source_manager_ui import open_source_review
     # CSV/XLSX table indexes are not literal PDF/Word pages.
-    can_open_page = item.page is not None and item.kind in {"page", "photo"}
+    can_open_page = item.page is not None and (item.kind in {"page", "photo"}
+        or (item.kind in {"row", "table"} and item.key.startswith("word:")))
     st.button("Open original item for correction", key=key + "_open_item",
         on_click=open_source_review,
         args=(prefix, item.source_id, "page" if can_open_page else "site",

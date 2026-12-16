@@ -62,24 +62,47 @@ print(json.dumps({'word':hashlib.sha256(canonical_docx(b.getvalue())).hexdigest(
     assert json.loads(results[0]) == json.loads(results[1])
 
 
-# MuPDF's two observed /ID encodings for the same one-page synthetic PDF tail.
-_HEX_TAIL = (b"trailer\n<</Size 6/Root 1 0 R/ID[<54C293336A40537145C2A572C2BA5EC2>"
-             b"<0F2D7A1B3C4D5E6F708192A3B4C5D6E7>]>>\nstartxref\n522\n%%EOF\n")
-_LITERAL_TAIL = (b"trailer\n<</Size 6/Root 1 0 R/ID[<54C293336A40537145C2A572C2BA5EC2>"
-                 b"(\\317!\\0131~\\).51$eM\\273\\205>\\204)]>>\nstartxref\n522\n%%EOF\n")
+@pytest.mark.parametrize('first_id', [
+    b'(abcdefghijklmnop)',
+    br'(abcdefghijklmno\))',
+    br'(aC`aN!}\027u\)\302\251\047l\302\233)',
+])
+def test_literal_first_id_is_accepted_and_canonicalized(first_id):
+    """A first ID may stay literal across every save of the same document."""
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((40, 50), 'Invented data')
+        pdf.xref_set_key(-1, 'ID', '[<00000000000000000000000000000000><FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF>]')
+        hex_pdf = pdf.tobytes(no_new_id=True)
+    original = b'/ID[<00000000000000000000000000000000><FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF>]'
+    literal = b'/ID[' + first_id + b'<FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF>]'
+    assert hex_pdf.count(original) == 1
+    # This is a classic PDF trailer, after all xref offsets. Its only changed
+    # length is in the trailer; MuPDF must still be able to open it unrepaired.
+    literal_pdf = hex_pdf.replace(original, literal)
+    with pymupdf.open(stream=literal_pdf, filetype='pdf') as reopened:
+        assert not reopened.is_repaired and 'Invented data' in reopened[0].get_text()
+    saves = []
+    def literal_save():
+        saves.append(True)
+        return literal_pdf
+    assert stable_pdf_bytes(literal_save) == literal_pdf and len(saves) == 1
+    normalized = canonical_pdf(literal_pdf)
+    assert normalized == canonical_pdf(hex_pdf)
+    with pymupdf.open(stream=normalized, filetype='pdf') as reopened:
+        assert not reopened.is_repaired and 'Invented data' in reopened[0].get_text()
 
 
-def test_literal_string_trailer_id_is_regenerated_not_rejected():
-    """About one MuPDF save in eighty writes the second ID as a literal string."""
-    with pytest.raises(ValueError, match="exactly one trailer ID pair"):
-        canonical_pdf(_LITERAL_TAIL)
-    saves = iter((_LITERAL_TAIL, _LITERAL_TAIL, _HEX_TAIL))
-    raw = stable_pdf_bytes(lambda: next(saves))
-    assert raw == _HEX_TAIL
-    assert b"/ID[<0123456789ABCDEF0123456789ABCDEF><FEDCBA9876543210FEDCBA9876543210>]" in canonical_pdf(raw)
-    assert len(canonical_pdf(raw)) == len(raw)
-    with pytest.raises(ValueError, match="exactly one trailer ID pair"):
-        stable_pdf_bytes(lambda: _LITERAL_TAIL, attempts=3)
+def test_invalid_or_absent_trailer_id_is_still_rejected():
+    with pymupdf.open() as pdf:
+        pdf.new_page()
+        absent = pdf.tobytes(no_new_id=True)
+        pdf.xref_set_key(-1, 'ID', '[(short)<FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF>]')
+        short = pdf.tobytes(no_new_id=True)
+    for invalid in (b'not a pdf', absent, short):
+        with pytest.raises(ValueError, match='exactly one trailer ID pair'):
+            canonical_pdf(invalid)
+        with pytest.raises(ValueError, match='exactly one trailer ID pair'):
+            stable_pdf_bytes(lambda: invalid, attempts=2)
 
 
 def test_many_real_saves_all_canonicalize():

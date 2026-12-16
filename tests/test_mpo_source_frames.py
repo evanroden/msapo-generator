@@ -137,3 +137,38 @@ def test_decoder_dimension_rejection_stays_within_batch(monkeypatch, tmp_path):
         ('last.txt', b'Last synthetic inspection')))
     assert len(contents) == 2
     assert any('oversized.mpo' in notice and 'too large' in notice for notice in notices)
+
+
+def test_mpo_bytes_named_jpeg_keep_primary_and_auxiliary_as_distinct_items(monkeypatch, tmp_path):
+    from app.monthly_report_content_policy import page_allowed
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    profile = synthetic_profiles()[0]
+    out = BytesIO()
+    Image.new('RGB', (24, 18), 'red').save(out, format='MPO', save_all=True,
+        append_images=[Image.new('L', (24, 18), 100)])
+    raw = out.getvalue()
+    content, _ = sources.ingest(profile, 'synthetic camera image.jpg', raw)
+    source = content.source
+    assert source.suffix == '.jpg' and sources.source_bytes(profile, source) == raw
+    assert sources.image_numbers(content) == (1, 2)
+    assert source.selected_pages == (1,) and source.needs_vision == (1, 2)
+    assert not source.client_page_reviews and not source.captions
+    from app.monthly_report_source_readiness import unresolved_reading_notices
+    assert unresolved_reading_notices(source) == ()
+    assert not page_allowed(source, 1, profile=profile)
+    assert color(sources.page_image(profile, content, 1).data)[0] > 240
+    auxiliary = color(sources.page_image(profile, content, 2).data)
+    assert max(auxiliary) - min(auxiliary) < 3
+    repeated, _ = sources.ingest(profile, 'synthetic camera image.jpg', raw)
+    assert repeated == content
+
+
+def test_ambiguous_mpo_named_jpeg_does_not_automatically_select_a_frame(monkeypatch, tmp_path):
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    profile = synthetic_profiles()[0]
+    raw = mpo()  # Both frames are color, so neither is treated as an auxiliary.
+    content, _ = sources.ingest(profile, 'synthetic ambiguous.jpeg', raw)
+    assert sources.image_numbers(content) == (1, 2)
+    assert content.source.selected_pages == ()
+    assert content.source.needs_vision == (1, 2)
+    assert sources.source_bytes(profile, content.source) == raw
