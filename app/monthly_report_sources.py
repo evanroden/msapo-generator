@@ -1570,6 +1570,23 @@ def _discard_rejected(path, cache, digest, already_present, existing_cache, *,
             pass
 
 
+def _retry_email_attachments(raw, source):
+    """Re-read direct attachments from the same bounded, verified original."""
+    if isinstance(raw, StagedUpload):
+        limit = file_size_limit(source.suffix)
+        if raw.size > limit:
+            raise ValueError("The selected email exceeds its upload limit.")
+        with raw.path.open('rb') as stream:
+            data = stream.read(limit + 1)
+        if len(data) != raw.size or hashlib.sha256(data).hexdigest() != source.sha256:
+            raise ValueError("The selected email changed while reading its attachments.")
+    else:
+        # ingest_batch already computed this immutable byte string's digest.
+        data = raw
+    _, attachments, _ = _email(data) if source.suffix == '.eml' else _msg(data)
+    return attachments
+
+
 def ingest_batch(profile: ReportProfile, files: tuple[tuple[str, bytes], ...], existing: tuple[SourceContent, ...] = ()) -> tuple[tuple[SourceContent, ...], tuple[str, ...]]:
     # One action-private digest tier, retaining immutable bytes under a fixed
     # 64-MiB budget; not a shared Streamlit/global mutable extraction object.
@@ -1587,16 +1604,21 @@ def ingest_batch(profile: ReportProfile, files: tuple[tuple[str, bytes], ...], e
             label = Path(item.source.filename.replace("\\", "/")).name
             messages.append(f"Saved source unavailable: {label}. Replace it before generating dependent content.")
     text_size = sum(len(t) for c in existing for t in c.source.page_texts)
-    queue = [(name, raw, 0, "", 0) for name, raw in files]
+    queue = [(name, raw, 0, "", 0, False) for name, raw in files]
     while queue:
-        filename, raw, depth, parent_digest, attachment_index = queue.pop(0)
+        filename, raw, depth, parent_digest, attachment_index, rechecking = queue.pop(0)
         filename = Path(filename.replace("\\", "/")).name
-        digest = raw.sha256 if isinstance(raw, StagedUpload) else digests.digest(raw).hex()
-        size = raw.size if isinstance(raw, StagedUpload) else len(raw)
         parent = sources.get(parent_digest) if parent_digest else None
         parent_label = parent.source.filename if parent else parent_digest[:12]
         label = (f"{filename} (attachment {attachment_index} of {parent_label})"
                  if parent_digest else filename)
+        if depth > 1:
+            # A previously imported equal byte string does not authorize this
+            # distinct nested occurrence or its parentage.
+            messages.append(f"Not read: {label}. Unsupported or nested attachment; retained in the original email.")
+            continue
+        digest = raw.sha256 if isinstance(raw, StagedUpload) else digests.digest(raw).hex()
+        size = raw.size if isinstance(raw, StagedUpload) else len(raw)
         if digest in sources:
             # Re-uploading the identical accepted original can repair a missing
             # or corrupted stored copy without changing the report's reviewed
@@ -1629,7 +1651,20 @@ def ingest_batch(profile: ReportProfile, files: tuple[tuple[str, bytes], ...], e
                 sizes += size - counted_sizes.get(digest, 0)
                 counted_sizes[digest] = size
             else:
-                messages.append(f"Duplicate skipped: {label}")
+                # Rechecking a parent's already known children is routine and
+                # must not create a duplicate warning for every attachment.
+                if not rechecking:
+                    messages.append(f"Duplicate skipped: {label}")
+            if (existing_source.suffix in ('.eml', '.msg')
+                    and (depth == 0 or (rechecking and depth == 1))):
+                try:
+                    attachments = _retry_email_attachments(raw, existing_source)
+                except (ValueError, OSError, LookupError, RuntimeError, UnicodeError):
+                    messages.append(f"Not read: {label}. The email's attachments could not be checked; "
+                                    "reselect the email or add needed attachments separately.")
+                else:
+                    queue.extend((name, data, depth + 1, digest, index, True)
+                                 for index, (name, data) in enumerate(attachments, 1))
             continue
         if len(sources) >= MAX_SOURCES:
             messages.append(f"Not read: {label}. Report limit is {MAX_SOURCES:,} source files including attachments. Remove unused sources before adding more.")
@@ -1638,7 +1673,7 @@ def ingest_batch(profile: ReportProfile, files: tuple[tuple[str, bytes], ...], e
             messages.append(f"Not read: {label}. Report limit is {byte_limit_label(MAX_REPORT_BYTES)} of source files including attachments. Remove unused sources or use a smaller copy.")
             continue
         suffix = Path(filename).suffix.casefold()
-        if suffix not in SUPPORTED or depth > 1:
+        if suffix not in SUPPORTED:
             messages.append(f"Not read: {label}. Unsupported or nested attachment; retained in the original email.")
             continue
         path = _path(profile, digest, suffix)
@@ -1694,7 +1729,7 @@ def ingest_batch(profile: ReportProfile, files: tuple[tuple[str, bytes], ...], e
         sizes += size
         counted_sizes[digest] = size
         text_size += added
-        queue.extend((name, data, depth + 1, digest, index)
+        queue.extend((name, data, depth + 1, digest, index, False)
                      for index, (name, data) in enumerate(attachments, 1))
     return tuple(sources.values()), tuple(messages)
 
