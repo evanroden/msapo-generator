@@ -311,7 +311,7 @@ def merge_blocks(existing: ResolvedBlock | None, incoming: ResolvedBlock) -> Res
 
 
 def merge_report_block(existing: ResolvedBlock | None, incoming: ResolvedBlock,
-                       old_spec: BlockSpec | None, new_spec: BlockSpec | None) -> ResolvedBlock:
+                       old_spec: BlockSpec | None, new_spec: BlockSpec | None, *, profile=None) -> ResolvedBlock:
     """Merge known CMMS rows by identity without silently duplicating corrections.
 
     Imported tables can use arbitrary schemas, so column positions are trusted
@@ -331,6 +331,10 @@ def merge_report_block(existing: ResolvedBlock | None, incoming: ResolvedBlock,
             spec.key != incoming.key or spec.type != kind or tuple(c.key for c in spec.columns) != columns
             for spec in (old_spec, new_spec))):
         return merge_blocks(existing, incoming)
+    # A mapper with no accepted service row has nothing to attach. Keeping
+    # its broad reference here would retroactively cite independent saved rows.
+    if incoming.key == "service_calls" and not incoming.rows:
+        return existing
     if any(len(row) != len(columns) for row in (*existing.rows, *incoming.rows)):
         raise ValueError("The saved or uploaded work-order table has incomplete columns. Check its rows before adding; nothing was replaced.")
     rows, identities = [], {}
@@ -355,6 +359,9 @@ def merge_report_block(existing: ResolvedBlock | None, incoming: ResolvedBlock,
                      else f"work-order totals for {saved[0]} at {saved[1]}")
             raise ValueError(f"Conflicting {label} ({fields}). Check the saved table and uploaded export before adding; nothing was replaced.")
         rows[index] = tuple(old if old.strip() else new for old, new in zip(saved, row))
+    if incoming.key == "service_calls" and profile is not None:
+        from app.monthly_report_source_scope import carry_independent_service_rows
+        incoming = carry_independent_service_rows(existing, incoming, tuple(c.title for c in new_spec.columns), profile)
     merged = merge_blocks(existing, incoming)
     if tuple(rows) == merged.rows:
         return merged

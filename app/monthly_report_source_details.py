@@ -316,8 +316,12 @@ def establish_from_body(source, profile, period):
                 new_month = consistent_month(labeled_values)
     site_key = current_site
     if not current_site:
-        suggested = suggest_sites(source, profile.facilities)
-        site_key = suggested[0].key if len(suggested) == 1 else ""
+        # A pre-ticked correction suggestion is not scope evidence. Use
+        # the same native evidence as intake, never filenames/body mentions.
+        from app.monthly_report_sources import _native_site_evidence
+        native = _native_site_evidence(source, profile)
+        matched = facility_choice(replace(source, facility=native), profile) if native else ""
+        site_key = matched if matched != KEEP_FACILITY else ""
     if new_date == when and new_month is None and site_key == current_site:
         return source
     if site_key == current_site:
