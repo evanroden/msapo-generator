@@ -397,11 +397,15 @@ def test_an_empty_month_stamp_keeps_saved_fingerprints_and_confirmations():
     """Reports saved before the stamp existed keep their digests and approvals."""
     item = ReportFollowUp('proposal-a', 'proposal', 'Replace the AHU-2 belts.', DECEMBER.key)
     values = {key: value for key, value in vars(item).items()
-              if key not in ('reviewed_fingerprint', 'update_period')}
+              if key not in ('reviewed_fingerprint', 'update_period', 'source_item_ref')}
     assert confirmation(item, DECEMBER) == followups._digest((values, DECEMBER.key))
+    # Populated provenance still binds the approval to the original item.
+    anchored = replace(item, source_item_ref='synthetic:source:item')
+    assert confirmation(anchored, DECEMBER) != confirmation(item, DECEMBER)
     draft = original(status='ongoing', update='')
     legacy = dict(vars(draft.follow_ups[0]))
     del legacy['update_period']
+    del legacy['source_item_ref']
     record = json.loads(json.dumps({'follow_ups': [legacy]}))
     assert ReportFollowUp(**{**record['follow_ups'][0], 'references': ()}) == draft.follow_ups[0]
     stamped = replace(draft, follow_ups=(replace(draft.follow_ups[0], update_period=DECEMBER.key),))
