@@ -40,7 +40,7 @@ def main():
                 else:
                     raise TimeoutError('Synthetic preview fixture did not become ready.')
                 with sync_playwright() as playwright:
-                    for name in ('chromium', 'webkit'):
+                    for name in os.environ.get('MSAPO_PREVIEW_ENGINES', 'chromium,webkit').split(','):
                         browser = getattr(playwright, name).launch(headless=True)
                         context = browser.new_context(viewport={'width': 1100, 'height': 700})
                         external = []
@@ -54,22 +54,35 @@ def main():
                         context.route('**/*', route)
                         page = context.new_page()
                         try:
-                            page.goto(URL, wait_until='domcontentloaded', timeout=60000)
+                            page.goto(URL + '?multipage=1', wait_until='domcontentloaded', timeout=60000)
                             page.get_by_role('button', name='Next test section').wait_for(timeout=60000)
                             pane = page.locator('.report-preview').first
                             pane.wait_for(state='attached', timeout=60000)
                             bounds = pane.bounding_box()
                             assert bounds and bounds['y'] > 700, 'Preview must start below the viewport.'
                             started = time.perf_counter()
-                            page.wait_for_function('''() => {
-                                const element=document.querySelector('#offscreen-diagnostics');
-                                if (!element) return false;
-                                const state=JSON.parse(element.dataset.state);
-                                return state.active==='activity' && state.ready.includes('activity') &&
-                                    state.ready.includes('water') && state.warm.includes('activity') &&
-                                    state.warm.includes('water') && !state.visible.activity;
-                            }''', timeout=120000)
+                            timeline = []
+                            deadline = started + 120
+                            while time.perf_counter() < deadline:
+                                raw = page.evaluate("() => document.querySelector('#offscreen-diagnostics')?.dataset.state || ''")
+                                if raw:
+                                    state = json.loads(raw)
+                                    marker = [state['ready'], state['warmPages']]
+                                    if not timeline or marker != timeline[-1]['state']:
+                                        timeline.append({'seconds': round(time.perf_counter() - started, 3),
+                                                         'state': marker})
+                                    if (state['active'] == 'activity' and 'activity' in state['ready']
+                                            and 'water' in state['ready'] and 'activity' in state['warm']
+                                            and not state['visible'].get('activity')
+                                            and state['pageCounts'].get('water', 0) >= 3
+                                            and len(state['warmPages']['water']) == state['pageCounts']['water']):
+                                        break
+                                page.wait_for_timeout(500)
+                            else:
+                                raise TimeoutError('Synthetic preparation did not finish: ' + json.dumps(timeline))
                             seconds = time.perf_counter() - started
+                            prepared = page.locator('#offscreen-diagnostics').get_attribute('data-state')
+                            page_count = json.loads(prepared)['pageCounts']['water']
                             page.get_by_role('button', name='Next test section').click()
                             page.wait_for_function('''() => {
                                 const element=document.querySelector('#offscreen-diagnostics');
@@ -79,7 +92,9 @@ def main():
                             }''', timeout=60000)
                             assert not external
                             results.append({'engine': name, 'current_and_next_ready_seconds': round(seconds, 3),
-                                            'next_preview_reused': True})
+                                            'next_preview_reused': True,
+                                            'next_pages_prepared': page_count,
+                                            'timeline': timeline})
                         finally:
                             context.close()
                             browser.close()

@@ -24,6 +24,10 @@ PREVIEW_HEIGHT = 760
 # are bounded across all visitors by STORE, rather than once for each session.
 ORDERED_CACHE_BYTES = 256 * 1024
 DEBOUNCE_SECONDS = 0.75
+# Successor work yields to the current editor and is bounded per preview,
+# across resolutions, as well as by the existing process-wide store limit.
+NEXT_RASTER_PAGES = 8
+NEXT_RASTER_BYTES = 8 * 1024 * 1024
 _PREVIEW_WORKER = ThreadPoolExecutor(max_workers=3, thread_name_prefix='report-preview')
 # Three *waiting* workers only: work_slot still admits one heavy assembly.
 _PREVIEW_SLOT = BoundedSemaphore(3)
@@ -131,6 +135,8 @@ def _build_latest_source_cover(state, owner):
 def _discard(state, entry):
     if isinstance(entry.get('ticket'), PreviewTicket):
         STORE.discard(state.get('owner'), entry['ticket'])
+        for field in ('raster_limited', 'raster_speculative_limited'):
+            state.get(field, set()).discard(entry['ticket'].key)
 
 
 def _remember_previous_preview(state, section, entry):
@@ -164,6 +170,7 @@ def _reset_report_preview_identity(state, identity):
     state['report_identity'] = identity
     state['preparing'] = ()
     state['raster_limited'] = set()
+    state['raster_speculative_limited'] = set()
     state['preparation_order'] = ()
     # A worker already running on the old report is discarded when complete,
     # because its obsolete wanted fingerprint is no longer registered.
@@ -218,18 +225,34 @@ def _preparation_dpi(state, section, ticket):
     return 120
 
 
-def _prepare_raster_page(owner, ticket, dpi, is_current):
+def _prepare_raster_page(owner, ticket, dpi, max_prepared_bytes, is_current):
     from app.monthly_report_render_jobs import work_slot
     try:
-        # Fail fast behind visible conversions/exports, with existing cgroup
-        # memory admission. Each lease decodes only one bounded page.
-        with work_slot(preview=True, wait_seconds=0):
-            return STORE.prepare_next_page(owner, ticket, dpi=dpi, is_current=is_current,
-                                           preferred_index=ticket.initial_page)
+        # A successor can warm a small batch without waiting for a browser
+        # heartbeat between pages. Release admission and check cancellation
+        # after every page so visible work can take the next lease.
+        count = NEXT_RASTER_PAGES if max_prepared_bytes is not None else 1
+        for _ in range(count):
+            if not is_current():
+                return 'obsolete'
+            with work_slot(preview=True, wait_seconds=0):
+                result = STORE.prepare_next_page(owner, ticket, dpi=dpi, is_current=is_current,
+                                                 preferred_index=ticket.initial_page,
+                                                 max_prepared_bytes=max_prepared_bytes)
+            if result == 'limited' and max_prepared_bytes is not None:
+                return 'speculative_limit'
+            if result != 'preparing' or max_prepared_bytes is None:
+                return result
+            warm = STORE.prepared_pages(owner, ticket, dpi=dpi)
+            if warm is None:
+                return 'obsolete'
+            if ticket.initial_page in warm and len(warm) >= NEXT_RASTER_PAGES:
+                return 'preparing'
+        return 'preparing'
     except RenderBusy:
         return 'busy'
     except (OSError, ValueError):
-        return 'limited'
+        return 'speculative_limit' if max_prepared_bytes is not None else 'limited'
     finally:
         _PREVIEW_SLOT.release()
 
@@ -263,8 +286,11 @@ def _advance_raster_preparation(state):
         except Exception:
             outcome = 'limited'
         state['raster_running'] = None
-        if outcome == 'limited':
+        still_current = state.get('cache', {}).get(key, {}).get('ticket') == ticket
+        if outcome == 'limited' and still_current:
             state.setdefault('raster_limited', set()).add(ticket.key)
+        if outcome == 'speculative_limit' and still_current:
+            state.setdefault('raster_speculative_limited', set()).add(ticket.key)
         if outcome == 'busy':
             state['raster_retry_after'] = monotonic() + 2
     if (state.get('running')
@@ -287,8 +313,9 @@ def _advance_raster_preparation(state):
             continue
         dpi = _preparation_dpi(state, key, ticket)
         warm = STORE.prepared_pages(state['owner'], ticket, dpi=dpi)
-        if (warm is None or (speculative and ticket.initial_page in warm)
-                or (not speculative and len(warm) == ticket.pages)):
+        if (warm is None or len(warm) == ticket.pages
+                or (speculative and (ticket.key in state.get('raster_speculative_limited', ())
+                    or (ticket.initial_page in warm and len(warm) >= NEXT_RASTER_PAGES)))):
             continue
         if not _PREVIEW_SLOT.acquire(False):
             return
@@ -313,9 +340,11 @@ def _advance_raster_preparation(state):
             if scope() is not None:
                 from contextvars import copy_context
                 future = _PREVIEW_WORKER.submit(copy_context().run, _prepare_raster_page,
-                                                owner, ticket, dpi, is_current)
+                                                owner, ticket, dpi,
+                                                NEXT_RASTER_BYTES if speculative else None, is_current)
             else:
-                future = _PREVIEW_WORKER.submit(_prepare_raster_page, owner, ticket, dpi, is_current)
+                future = _PREVIEW_WORKER.submit(_prepare_raster_page, owner, ticket, dpi,
+                                                NEXT_RASTER_BYTES if speculative else None, is_current)
         except Exception:
             _PREVIEW_SLOT.release()
             return
@@ -346,8 +375,9 @@ def _background_preparation_pending(state, section):
         dpi = _preparation_dpi(state, key, ticket)
         warm = STORE.prepared_pages(state['owner'], ticket, dpi=dpi)
         speculative = not _is_visible(state, key)
-        if (warm is not None and ((speculative and ticket.initial_page not in warm)
-                or (not speculative and len(warm) < ticket.pages))):
+        if (warm is not None and len(warm) < ticket.pages
+                and (not speculative or (ticket.key not in state.get('raster_speculative_limited', ())
+                     and (ticket.initial_page not in warm or len(warm) < NEXT_RASTER_PAGES)))):
             return True
     return False
 
