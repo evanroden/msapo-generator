@@ -207,7 +207,9 @@ def test_setup_keeps_completed_files_when_a_later_file_interrupts(monkeypatch, t
     monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
     class InterruptedUpload(BytesIO):
         broken = True
+        reads = 0
         def read(self, *args):
+            self.reads += 1
             if self.broken:
                 raise RuntimeError('Synthetic interrupted upload')
             return super().read(*args)
@@ -227,11 +229,18 @@ render(synthetic_profiles()[0], ReportPeriod(2026, 9))
     assert any('Reading was interrupted' in item.value for item in app.error)
     key = intake._scope(synthetic_profiles()[0], ReportPeriod(2026, 9)) + '_contents'
     assert [item.source.filename for item in app.session_state[key]] == ['first.txt']
+    reads = second.reads
+    next(field for field in app.text_area if field.label == intake.PASTE_LABEL).set_value(
+        'Synthetic note while file needs attention.').run()
+    assert not app.exception and second.reads == reads
+    assert any('Reading was interrupted' in item.value for item in app.error)
     second.broken = False
     next(button for button in app.button if button.label == 'Retry reading files').click().run()
     assert not app.exception
     assert [item.source.filename for item in app.session_state[key]] == ['first.txt', 'second.txt']
     assert not any('Reading was interrupted' in item.value for item in app.error)
+    assert next(field for field in app.text_area if field.label == intake.PASTE_LABEL).value == (
+        'Synthetic note while file needs attention.')
 
 
 def test_setup_surfaces_forwarded_email_that_was_retained_without_extraction(monkeypatch, tmp_path):
