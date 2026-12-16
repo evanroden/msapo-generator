@@ -15,6 +15,12 @@ def render_coverage(draft, contents, prefix, blocks):
 
     known = {content.source.id: content for content in contents}
     current = replace(draft, blocks=tuple(blocks.values()))
+    summary_slot = st.empty()
+    key = prefix + "_coverage_expanded"
+    if current.sources and st.button("Hide extraction coverage" if st.session_state.get(key) else "Review extraction coverage",
+                                     key=prefix + "_coverage_toggle"):
+        st.session_state[key] = not st.session_state.get(key, False)
+    expanded = bool(st.session_state.get(key, False))
     ledgers = []
     for source in current.sources:
         content = known.get(source.id)
@@ -22,9 +28,10 @@ def render_coverage(draft, contents, prefix, blocks):
             size = sources._path(draft.profile, source.sha256, source.suffix).stat().st_size
         except (ValueError, OSError):
             size = None
-        ledgers.append(source_coverage(current, source, content, byte_count=size))
+        ledgers.append(source_coverage(current, source, content, byte_count=size,
+                                       include_word_rows=expanded))
     summary = all_sources_summary(ledgers)
-    st.caption(f"All sources · {summary['files']} files analyzed · "
+    summary_slot.caption(f"All sources · {summary['files']} files analyzed · "
                f"{summary['useful_items_added']} exact useful items added · "
                f"{summary['issues']} issues need review · "
                f"{summary['files_limited']} files limited · "
@@ -32,11 +39,7 @@ def render_coverage(draft, contents, prefix, blocks):
                f"{summary['compressed_files']} compressed files (originals kept)")
     if not ledgers:
         return draft
-    key = prefix + "_coverage_expanded"
-    if st.button("Hide extraction coverage" if st.session_state.get(key) else "Review extraction coverage",
-                 key=prefix + "_coverage_toggle"):
-        st.session_state[key] = not st.session_state.get(key, False)
-    if not st.session_state.get(key, False):
+    if not expanded:
         return draft
     st.caption("A file being accepted does not establish complete understanding. "
                "AI attempt/page coverage is not yet instrumented; unknown is not zero.")
@@ -45,15 +48,23 @@ def render_coverage(draft, contents, prefix, blocks):
     if not choices:
         st.caption("No currently visible unresolved elements. This is not proof of semantic completeness.")
         return draft
+    selection_key = prefix + "_coverage_selected"
+    if len(choices) > 100:
+        total_choices = len(choices)
+        page = st.selectbox("Coverage page", range((total_choices + 99) // 100),
+            format_func=lambda number: f"{number * 100 + 1}–{min((number + 1) * 100, total_choices)} of {total_choices}",
+            key=prefix + "_coverage_page")
+        choices = choices[page * 100:(page + 1) * 100]
+        selection_key += "_" + str(page)
     selected = st.selectbox("Source item needing review", range(len(choices)),
         format_func=lambda number: (
             choices[number][0].filename + " · " + choices[number][1].item_id +
             " · " + choices[number][1].state),
-        key=prefix + "_coverage_selected")
+        key=selection_key)
     ledger, item = choices[selected]
     st.caption(item.reason + (" · Destination: " + item.destination if item.destination else ""))
     st.caption(f"{ledger.pages} pages/items · {ledger.tables if ledger.tables is not None else 'unknown'} parsed tables · "
-               f"{ledger.rows} rows · {ledger.images} visual candidates · "
+               f"{ledger.rows if ledger.rows is not None else 'unknown'} rows · {ledger.images} visual candidates · "
                f"{ledger.facts} classified facts · {ledger.bytes if ledger.bytes is not None else 'unknown'} bytes")
     st.button("Open original item for review", key=prefix + "_coverage_go",
               on_click=open_source_review,

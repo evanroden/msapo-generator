@@ -34,7 +34,7 @@ def make(content, source_size: int) -> dict:
     the saved draft. Cached extraction includes initial suggestions only.
     """
     source = content.source
-    return {
+    result = {
         "parser_policy": PARSER_POLICY_VERSION,
         "source_revision": source.sha256,
         "source_sha256": source.sha256,
@@ -58,6 +58,12 @@ def make(content, source_size: int) -> dict:
         # Page selection/captions are editable review decisions, not immutable
         # parser identity. Legacy review recovery may update them in place.
     }
+    if source.suffix == ".docx":
+        # This source-specific policy leaves unrelated PDF/CSV caches warm.
+        from dataclasses import asdict
+        result["docx_table_inventory_sha256"] = _digest(
+            [asdict(table) for table in content.docx_tables])
+    return result
 
 
 def valid(manifest, content, source_size: int) -> bool:
@@ -90,6 +96,8 @@ def stage_record(content, *, policies=None) -> dict:
               # Without them a resumed parse would present OCR text as native.
               "ocr_spans": [[page, start, end, confidence, list(box)]
                             for page, start, end, confidence, box in content.ocr_spans]}
+    if content.source.suffix == ".docx":
+        record["docx_tables"] = [asdict(table) for table in content.docx_tables]
     record["payload_sha256"] = _digest({k: v for k, v in record.items() if k != "payload_sha256"})
     return record
 

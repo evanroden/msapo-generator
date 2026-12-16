@@ -19,6 +19,7 @@ from itertools import groupby
 import codecs
 import csv
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -85,6 +86,18 @@ class SourceTable:
 
 
 @dataclass(frozen=True)
+class DocxTableInventory:
+    """Original Word table and row coordinates, without duplicating cell text."""
+    item_number: int
+    item_id: str
+    part: str
+    position: int
+    word_section: int
+    row_digests: tuple[str, ...]
+    row_roles: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class SourceContent:
     source: ReportSource
     tables: tuple[SourceTable, ...] = ()
@@ -93,6 +106,8 @@ class SourceContent:
     # Disposable OCR evidence: (page, start, end, confidence, unrotated-page bbox).
     # This is retained in the source extraction cache, not human report edits.
     ocr_spans: tuple[tuple[int, int, int, float, tuple[float, float, float, float]], ...] = ()
+    # Word item numbers are extraction coordinates, not physical page numbers.
+    docx_tables: tuple[DocxTableInventory, ...] = ()
 
 
 def _path(profile: ReportProfile, digest: str, suffix: str) -> Path:
@@ -1000,8 +1015,28 @@ def _cached_extraction(data, digest, suffix):
                 or not 0 <= entry[4][1] < entry[4][3]):
             raise ValueError("Invalid PDF OCR extraction cache span.")
         validated_spans.append((entry[0], entry[1], entry[2], float(entry[3]), tuple(entry[4])))
+    docx_tables = []
+    seen_items = set()
+    for table in sequence(data.get("docx_tables", [])):
+        if not isinstance(table, dict):
+            raise ValueError("Invalid Word table inventory.")
+        number, identity = table.get("item_number"), table.get("item_id")
+        part, position, word_section = table.get("part"), table.get("position"), table.get("word_section")
+        digests, roles = sequence(table.get("row_digests")), sequence(table.get("row_roles"))
+        if (suffix != ".docx" or type(number) is not int or not 1 <= number <= len(source.page_texts)
+                or number in seen_items or not isinstance(identity, str) or not identity
+                or not isinstance(part, str) or not part.startswith("word/")
+                or type(position) is not int or position < 0
+                or type(word_section) is not int or word_section < 0
+                or len(digests) != len(roles) or len(digests) > MAX_TABLE_CELLS
+                or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in digests)
+                or any(not isinstance(value, str) or len(value) > 100 for value in roles)):
+            raise ValueError("Invalid Word table inventory.")
+        seen_items.add(number)
+        docx_tables.append(DocxTableInventory(number, identity, part, position, word_section,
+                                              tuple(digests), tuple(roles)))
     return SourceContent(source, tuple(tables), tuple(tuple(pair) for pair in images),
-                         tuple(validated_spans))
+                         tuple(validated_spans), tuple(docx_tables))
 
 
 def _same_source_bytes(path, raw):
@@ -1150,6 +1185,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
         # policies. Raising any of them invalidates both, never an original.
         policies = {"client_page_policy": 1, "native_action_policy": 1, "vendor_passage_policy": 8,
             "native_header_policy": 1, "job_summary_policy": 1,
+            **({"docx_inventory_policy": 1} if suffix == ".docx" else {}),
             **({"pdf_scan_policy": 1, "pdf_reader_policy": 1} if suffix == ".pdf" else {}),
             **({"jpeg_frame_policy": 1} if suffix in (".jpg", ".jpeg") else {}),
             **({"xlsx_currency_policy": 1, "xlsx_provenance_policy": 2} if suffix == ".xlsx" else {}),
@@ -1192,6 +1228,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                     and not old_xlsx_missing
                     and (not unicode_csv or data.get("csv_unicode_policy") == 1)
                     and (suffix not in (".jpg", ".jpeg") or data.get("jpeg_frame_policy") == 1)
+                    and (suffix != ".docx" or data.get("docx_inventory_policy") == 1)
                     and (suffix != ".xlsx" or (type(data.get("xlsx_currency_policy")) is int
                                               and data["xlsx_currency_policy"] == 1
                                                and type(data.get("xlsx_provenance_policy")) is int
@@ -1264,7 +1301,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                 raw = stream.read(limit + 1)
             if len(raw) != size:
                 raise ValueError("The staged source changed while it was being read.")
-        page_texts, needs_vision, tables, image_items, notices = [], [], (), [], []
+        page_texts, needs_vision, tables, image_items, notices, docx_tables = [], [], (), [], [], []
         pdf_text_blocks = []
         pdf_ocr_spans = []
         jpeg_primary_page = None
@@ -1277,6 +1314,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             source = replace(checkpoint.source, filename=filename)
             tables, image_items = checkpoint.tables, list(checkpoint.image_items)
             pdf_ocr_spans = list(checkpoint.ocr_spans)
+            docx_tables = list(checkpoint.docx_tables)
             if (suffix in (".jpg", ".jpeg") and
                     "A color primary picture was identified; its auxiliary frame remains available for review." in source.notices):
                 jpeg_primary_page = source.selected_pages[0] if len(source.selected_pages) == 1 else None
@@ -1389,6 +1427,17 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                 if item.kind == "image":
                     image_items.append((number, item.id))
                     needs_vision.append(number)
+                if item.kind == "table":
+                    # Preserve each original row occurrence, including headers
+                    # and repeats. The digest binds the exact cells without a
+                    # second copy of potentially large or private source text.
+                    row_digests = tuple(hashlib.sha256(json.dumps(
+                        (index, row), ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+                        for index, row in enumerate(item.rows))
+                    roles = tuple(item.table_row_roles[index] if index < len(item.table_row_roles) else ""
+                                  for index in range(len(item.rows)))
+                    docx_tables.append(DocxTableInventory(number, item.id, item.part, item.position,
+                                                          item.word_section, row_digests, roles))
             notices.extend(inspected.notices)
             # Only this new inspection route has retained every unsupported-item
             # notice. Old cached records keep their broader artwork-review notice.
@@ -1412,7 +1461,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             if suffix not in (".eml", ".msg"):
                 # The source is already stored and the expensive decode completed.
                 # An interrupted publication leaves only a disposable checkpoint.
-                parsed = SourceContent(source, tables, tuple(image_items), tuple(pdf_ocr_spans))
+                parsed = SourceContent(source, tables, tuple(image_items), tuple(pdf_ocr_spans), tuple(docx_tables))
                 library._atomic_write(stage, library._store_json_bytes(
                     parse_manifest.stage_record(parsed, policies=policies)))
             parse_manifest.qa_stage("parse", extraction_started, "complete")
@@ -1424,7 +1473,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                                                       else suggested_pages(source)))
         with measure_span("source_mapping"):
             source = suggest_facts(source, profile, tables=tables)
-        content = SourceContent(source, tables, tuple(image_items), tuple(pdf_ocr_spans))
+        content = SourceContent(source, tables, tuple(image_items), tuple(pdf_ocr_spans), tuple(docx_tables))
         if staged is not None:
             # Publish only after extraction and aggregate-text validation.
             from app.monthly_report_streamed_upload import publish_staged_original

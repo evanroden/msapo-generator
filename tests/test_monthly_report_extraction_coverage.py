@@ -117,7 +117,8 @@ def test_foreign_or_stale_cached_extraction_is_not_assigned_to_current_file(chan
     draft, content = fixture(pages=("Current text",), suffix=".csv", tables=(table,))
     foreign = replace(content, source=replace(content.source, **changed))
     ledger = source_coverage(draft, content.source, foreign)
-    assert ledger.limited and ledger.tables is None and ledger.rows == 0
+    # A foreign/stale extraction tells us neither table nor row count.
+    assert ledger.limited and ledger.tables is None and ledger.rows is None
     assert any(item.item_id == "source:stale-extraction" and item.state == "blocked"
                for item in ledger.items)
     assert not any(item.kind == "row" for item in ledger.items)
