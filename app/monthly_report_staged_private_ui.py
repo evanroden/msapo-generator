@@ -106,10 +106,12 @@ def _apply_approved_pictures(draft, approved):
     """Reapply only exact, still-current picture approvals across draft rebuilds.
 
     Approvals bind the asset, caption, destination and current source context.
-    A changed source or picture simply stops matching and is reviewed again.
+    A changed or missing source simply stops matching and is reviewed again.
     """
     from app.monthly_report_asset_review import (asset_fingerprint, normalize_asset_reviews,
-                                                 refresh_asset_source_context)
+                                                 refresh_asset_source_context,
+                                                 source_excluded_asset_indexes,
+                                                 source_missing_asset_indexes)
     approved = set(approved)
     if not approved:
         return draft
@@ -119,7 +121,10 @@ def _apply_approved_pictures(draft, approved):
             blocks.append(block)
             continue
         block = normalize_asset_reviews(refresh_asset_source_context(block, draft.sources))
-        current = {asset_fingerprint(block, n) for n in range(len(block.asset_hashes))}
+        ineligible = set(source_missing_asset_indexes(block)) | set(
+            source_excluded_asset_indexes(block, draft.sources))
+        current = {asset_fingerprint(block, n) for n in range(len(block.asset_hashes))
+                   if n not in ineligible}
         matched = tuple(sorted(current & approved))
         if not matched:
             blocks.append(block)
@@ -148,6 +153,11 @@ def _review_carried_pictures(st, state, draft):
     pending = tuple((block, indexes) for block, indexes in pending if indexes)
     if not pending:
         return
+    from app.monthly_report_asset_review import source_excluded_asset_indexes, source_missing_asset_indexes
+    missing_sources = {block.key: set(source_missing_asset_indexes(block)) for block, _ in pending}
+    excluded_pages = {block.key: set(source_excluded_asset_indexes(block, draft.sources)) for block, _ in pending}
+    unapprovable = {key: missing_sources.get(key, set()) | excluded_pages.get(key, set())
+                    for key in missing_sources}
     assets = dict(state['assets'])
     prefix = state['prefix']
     with st.expander('Check carried pictures', key=prefix + '_carried_pictures', on_change='rerun') as panel:
@@ -162,12 +172,24 @@ def _review_carried_pictures(st, state, draft):
                     missing = True
                     continue
                 st.image(rendered, caption=readable_label(block.key))
+                if index in missing_sources.get(block.key, ()):
+                    st.caption(readable_label(block.key) + ': its original source is missing, so this '
+                               'picture cannot be approved. Restore the source file, or replace or '
+                               'remove the picture in the starting review.')
+                elif index in excluded_pages.get(block.key, ()):
+                    st.caption(readable_label(block.key) + ': its linked page is not included in this '
+                               'report, so this picture cannot be approved. Include the page, or '
+                               'replace or remove the picture.')
         if missing:
             st.caption('A carried picture is unavailable. Return to the starting review and use a verified replacement.')
-        if st.button('Use these reviewed pictures', key=prefix + '_approve_pictures', disabled=missing):
+        approvable = tuple((block, tuple(n for n in indexes if n not in unapprovable.get(block.key, ())))
+                           for block, indexes in pending)
+        approvable = tuple((block, indexes) for block, indexes in approvable if indexes)
+        if st.button('Use these reviewed pictures', key=prefix + '_approve_pictures',
+                     disabled=missing or not approvable):
             approved = set(state.get('approved_pictures', ()))
-            approved.update(asset_fingerprint(block, n) for block, _ in pending
-                            for n in range(len(block.asset_hashes)))
+            approved.update(asset_fingerprint(block, n) for block, indexes in approvable
+                            for n in indexes)
             state['approved_pictures'] = tuple(sorted(approved))
             st.rerun()
 
