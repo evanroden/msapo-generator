@@ -11,6 +11,17 @@ import os
 import shutil
 
 import conftest
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def restore_locked_directory(tmp_path):
+    """Let pytest reclaim the intentionally unreadable synthetic PATH entry."""
+    yield
+    try:
+        (tmp_path / 'locked').chmod(0o700)
+    except FileNotFoundError:
+        pass
 
 
 def _path_pair(monkeypatch, tmp_path):

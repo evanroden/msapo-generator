@@ -96,7 +96,12 @@ else:
         process.wait = lambda timeout=None: deadline(wait, timeout=timeout)
         return process
     monkeypatch.setattr(subprocess, 'Popen', bounded_popen)
-    unrelated = actual_popen([sys.executable, '-c', 'import time; time.sleep(30)'], start_new_session=True)
+    # Keep the control alive until the fixture closes its pipe. A timed sleep
+    # could expire during a slow real conversion and falsely look like an
+    # unrelated process was killed by the cleanup under test. The pipe also
+    # closes if the test process exits unexpectedly, so no orphan is left.
+    unrelated = actual_popen([sys.executable, '-c', 'import sys; sys.stdin.buffer.read()'],
+                             stdin=subprocess.PIPE, start_new_session=True)
     def child_running():
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         connection.settimeout(.3)
@@ -119,8 +124,12 @@ else:
                 pass
         for process in state['started']:
             process.wait(timeout=5)
-        unrelated.kill()
-        unrelated.wait(timeout=5)
+        unrelated.stdin.close()
+        try:
+            unrelated.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            unrelated.kill()
+            unrelated.wait(timeout=5)
 
 
 @pytest.mark.parametrize('mode', ['timeout', 'cancel'])
