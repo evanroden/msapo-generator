@@ -137,7 +137,16 @@ def _is_visible(state, section):
 
 def _preparation_dpi(state, section, ticket):
     view = _current_page_request(state, section, ticket)
-    return view['dpi'] if view and view.get('dpi') in (96, 120, 150) else 120
+    if view and view.get('dpi') in (96, 120, 150):
+        return view['dpi']
+    # A hidden successor has no viewport yet. Its pane has the same width as
+    # the visible section, so use that validated viewport's resolution rather
+    # than warming 120 dpi and missing the cache on typical 96/150 dpi screens.
+    for key in reversed(state.get('preparation_order', ())):
+        current = state.get('page_requests', {}).get(key, {})
+        if state.get('visible', {}).get(key) and current.get('dpi') in (96, 120, 150):
+            return current['dpi']
+    return 120
 
 
 def _prepare_raster_page(owner, ticket, dpi, is_current):
@@ -146,7 +155,8 @@ def _prepare_raster_page(owner, ticket, dpi, is_current):
         # Fail fast behind visible conversions/exports, with existing cgroup
         # memory admission. Each lease decodes only one bounded page.
         with work_slot(preview=True, wait_seconds=0):
-            return STORE.prepare_next_page(owner, ticket, dpi=dpi, is_current=is_current)
+            return STORE.prepare_next_page(owner, ticket, dpi=dpi, is_current=is_current,
+                                           preferred_index=ticket.initial_page)
     except RenderBusy:
         return 'busy'
     except (OSError, ValueError):
@@ -174,8 +184,10 @@ def _advance_raster_preparation(state):
             or any(_is_visible(state, key) for key in state.get('queue', {}))
             or monotonic() < state.get('raster_retry_after', 0)):
         return
-    for key in state.get('preparation_order', ()):
-        if not state.get('visible', {}).get(key):
+    order = state.get('preparation_order', ())
+    for key in sorted(order, key=lambda key: not state.get('visible', {}).get(key)):
+        visible = state.get('visible', {}).get(key)
+        if not visible and key not in state.get('preparing', ()):
             continue
         if not isinstance(state.get('cache', {}).get(key, {}).get('ticket'), PreviewTicket):
             continue
@@ -185,13 +197,13 @@ def _advance_raster_preparation(state):
         ticket = entry['ticket']
         # A one-page pane decodes its only page for visible delivery below.
         # Speculation adds no readiness and would keep a finished pane polling.
-        if ticket.pages <= 1:
+        if visible and ticket.pages <= 1:
             continue
         if ticket.key in state.get('raster_limited', ()):
             continue
         dpi = _preparation_dpi(state, key, ticket)
         warm = STORE.prepared_pages(state['owner'], ticket, dpi=dpi)
-        if warm is None or len(warm) == ticket.pages:
+        if warm is None or (len(warm) == ticket.pages if visible else ticket.initial_page in warm):
             continue
         if not _PREVIEW_SLOT.acquire(False):
             return
@@ -199,7 +211,7 @@ def _advance_raster_preparation(state):
         generation = state.get('generations', {}).get(key, 0)
         def is_current(key=key, ticket=ticket, fingerprint=fingerprint, generation=generation, dpi=dpi):
             return (state.get('owner') == owner
-                    and state.get('visible', {}).get(key)
+                    and eligible(state, key)
                     and state['wanted'].get(key) == fingerprint
                     and state.get('generations', {}).get(key, 0) == generation
                     and state.get('cache', {}).get(key, {}).get('ticket') == ticket
