@@ -7,6 +7,7 @@ from docx import Document
 from docx.oxml.ns import qn
 from lxml import etree
 import pytest
+from tests.conftest import requires_libreoffice
 
 from app import monthly_report_designs as designs, monthly_report_library as library
 from app import monthly_report_master_successor as successor
@@ -97,6 +98,99 @@ def test_exact_package_changes_only_document_and_current_parent(pair, tmp_path, 
     with pytest.raises(ValueError, match='outside its approved'):
         successor.install_verified_successor(altered, actor='Design QA', expected_revision=1)
     assert designs.master_state()['revision'] == 1
+
+
+@requires_libreoffice
+def test_ar_off_retains_parent_word_and_pdf_layout_while_on_shows_section(pair, tmp_path, monkeypatch):
+    """A synthetic approved design is the only master changed by this test."""
+    from app import pdf_converter
+    from app.monthly_report_docx import _build_docx, canonical_docx
+    import pymupdf as fitz
+
+    monkeypatch.setattr(pdf_converter, 'OUTPUT_DIR', tmp_path)
+    _, revision = pair
+    old = _fresh()
+    before_word = _build_docx(old)
+    successor.install_verified_successor(revision, actor='Synthetic reviewer', expected_revision=1)
+    current = _fresh()
+    disabled = set_section_included(current, successor.AR, False)
+    disabled_word = _build_docx(disabled)
+    enabled_word = _build_docx(current)
+    # ZIP entry timestamps can vary between otherwise identical native builds.
+    assert canonical_docx(disabled_word) == canonical_docx(before_word)
+
+    snapshots = []
+    for name, raw in (('parent', before_word), ('disabled', disabled_word), ('enabled', enabled_word)):
+        source = tmp_path / f'{name}.docx'
+        source.write_bytes(raw)
+        pdf_path = pdf_converter.convert_to_pdf(source)
+        try:
+            with fitz.open(pdf_path) as pdf:
+                pages = [(tuple(page.rect), page.get_text(), sha256(page.get_pixmap(alpha=False).samples).hexdigest())
+                         for page in pdf]
+            snapshots.append(pages)
+        finally:
+            pdf_path.unlink(missing_ok=True)
+    assert snapshots[0] == snapshots[1]
+    assert 'Accounts Receivable' not in '\n'.join(page[1] for page in snapshots[1])
+    assert 'Accounts Receivable' in '\n'.join(page[1] for page in snapshots[2])
+
+
+@requires_libreoffice
+def test_reviewed_ar_statement_stays_in_its_section_in_actual_word_and_pdf(pair):
+    from io import BytesIO
+    from PIL import Image, ImageChops
+    import pymupdf as fitz
+    from app import monthly_report_sources as sources
+    from app.monthly_report_asset_review import approve_all_assets
+    from app.monthly_report_checks import preflight
+    from app.monthly_report_content_policy import page_fingerprint
+    from app.monthly_report_docx import generate_report
+    from app.monthly_report_financial_policy import financial_output_gate
+    from app.monthly_report_source_scope import correct_scope
+    from tests.test_monthly_report_ar_pdf_upload_carryover import statement_bytes
+
+    _, revision = pair
+    successor.install_verified_successor(revision, actor='Synthetic reviewer', expected_revision=1)
+    draft = _fresh()
+    content, _ = sources.ingest(draft.profile, 'synthetic-statement.pdf', statement_bytes(1))
+    scoped = correct_scope(content.source, draft.profile, (draft.profile.facilities[0].key,))
+    source = replace(scoped, selected_pages=(1,),
+                     client_page_reviews=((1, page_fingerprint(scoped, 1)),))
+    content = replace(content, source=source)
+    assert financial_output_gate(source=source, page=1, destination='accounts_receivable_pdf').allowed
+    assert not financial_output_gate(source=source, page=1, destination='water_reports').allowed
+    block, = sources.prepare_pages(draft.profile, (content,), ((source.id, 'accounts_receivable_pdf'),))
+    block = approve_all_assets(block)
+    section = next(section for section in draft.sections if section.key == successor.AR)
+    draft = replace(draft, sections=(section,), blocks=(block,), sources=(source,), synthetic=True)
+    assert not [check for check in preflight(draft) if check.blocking]
+    load = lambda ref: library.read_asset(draft.profile.contract, draft.profile.key, ref)
+    package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=load)
+
+    document = Document(BytesIO(package.docx))
+    assert len(document.inline_shapes) == 1
+    shape = document.inline_shapes[0]
+    word_image = document.part.related_parts[shape._inline.graphic.graphicData.pic.blipFill.blip.embed].blob
+    with Image.open(BytesIO(load(block.asset_hashes[0]))) as expected, Image.open(BytesIO(word_image)) as actual:
+        assert actual.size == expected.size
+        assert ImageChops.difference(actual.convert('RGB'), expected.convert('RGB')).getbbox() is None
+        with fitz.open(stream=package.pdf, filetype='pdf') as pdf:
+            # Resource dictionaries may be inherited by every page; count
+            # only actually painted occurrences of the statement image.
+            pages = [page for page in pdf if page.get_image_info(xrefs=True)]
+            assert len(pages) == 1 and 'Accounts Receivable' in pages[0].get_text()
+            assert '$1,234.56' not in '\n'.join(page.get_text() for page in pdf)
+            image = pages[0].get_image_info(xrefs=True)
+            assert len(image) == 1
+            raw = pdf.extract_image(image[0]['xref'])['image']
+            with Image.open(BytesIO(raw)) as printed:
+                assert printed.size == expected.size
+                assert ImageChops.difference(printed.convert('RGB'), expected.convert('RGB')).getbbox() is None
+            left, top, right, bottom = image[0]['bbox']
+            assert 0 <= left < right <= pages[0].rect.width
+            assert 0 <= top < bottom <= pages[0].rect.height
+            assert right - left > 400 and bottom - top > 580
 
 
 def test_rollback_does_not_select_tampered_history(pair):
