@@ -213,7 +213,7 @@ def test_missing_master_fails_closed_and_generic_requires_explicit_choice(instal
 
 @requires_libreoffice
 def test_staged_master_ui_produces_real_downloads_without_shared_report_changes(installed, tmp_path):
-    at, path = _starting_ui(installed, tmp_path, standard_contacts=True)
+    at, path = _starting_ui(installed, tmp_path)
     before = _shared_files(library._root())
     original = path.read_bytes()
     at.run()
