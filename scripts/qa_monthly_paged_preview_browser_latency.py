@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -24,6 +23,7 @@ from playwright.sync_api import TimeoutError as BrowserTimeout, expect, sync_pla
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from scripts.monthly_navigation_diagnostic import _navigation_diagnostic
 from scripts import qa_monthly_adaptive as qa
 from scripts import qa_issue_page_gallery as gallery
 from scripts import qa_monthly_live as live
@@ -148,25 +148,6 @@ def _change_counts(before, after):
 
 _ACTIVITY_PAGE = "Monthly Activity Summary"
 _ISSUES_PAGE = "Equipment Performance Issues"
-_NAVIGATION_DIAGNOSTIC_SECONDS = 0.1
-
-
-def _navigation_diagnostic(records):
-    """Small-sample nearest-rank p95, a diagnostic rather than a release gate."""
-    result = {}
-    for method in ("pointer", "keyboard"):
-        values = sorted(action["click_to_usable_editor_seconds"]
-                        for record in records
-                        for action in record["interactions"]["navigation_pairs"][method])
-        if not values:
-            result[method] = {"samples": 0, "p95_seconds": None, "within_target": None}
-            continue
-        percentile = values[math.ceil(.95 * len(values)) - 1]
-        result[method] = {"samples": len(values), "p95_seconds": percentile,
-                          "within_target": percentile <= _NAVIGATION_DIAGNOSTIC_SECONDS}
-    return {"target_seconds": _NAVIGATION_DIAGNOSTIC_SECONDS,
-            "qualification": "diagnostic only; a small synthetic sample does not establish hosted performance",
-            "methods": result}
 
 
 def _page_nav(page):
