@@ -484,5 +484,19 @@ def test_mapped_scope_preserves_only_exact_prior_uncited_service_rows(sample, kn
     assert site_blockers(replace(combined, blocks=(with_foreign, grid)))
     edited_facts = replace(merged, rows=(merged.rows[0], (*merged.rows[1][:3], "Edited area", *merged.rows[1][4:])))
     assert site_blockers(replace(combined, blocks=(edited_facts, grid)))
+    for changed_column in (replace(spec.columns[0], title="Site"),
+                           replace(spec.columns[0], key="custom_site")):
+        changed_schema = replace(spec, columns=(changed_column, *spec.columns[1:]))
+        changed_section = replace(combined.sections[0], blocks=(changed_schema, mapped.specs[1]))
+        # A current source receipt keeps this bound even when a visible title
+        # or stable key changed. The chart must never become a custom waiver.
+        for service_rows in (merged, with_foreign, edited_facts):
+            changed = replace(combined, blocks=(service_rows, grid), sections=(changed_section,))
+            assert any("columns changed" in check.message for check in site_blockers(changed))
+        if known_site and changed_column.key == "custom_site":
+            # A truly custom, known-site table was never bound by CMMS review.
+            custom = replace(merged, references=(source_reference(source, 1),))
+            changed = replace(combined, blocks=(custom, grid), sections=(changed_section,))
+            assert not site_blockers(changed)
     empty = replace(imported, rows=())
     assert merge_report_block(prior, empty, spec, spec, profile=draft.profile) == prior

@@ -522,25 +522,37 @@ def _covered_use(use, source, profile, period, *, sources=()):
     return False
 
 
+_CMMS_SCHEMAS = {
+    "service_calls": ("table", ("facility", "wo", "finished", "area", "task", "tag"),
+                      ("Facility", "WO #", "Finish Date", "Area", "Task Code-Description", "Tag #")),
+    "work_orders": ("work_order_grid", ("month", "facility", "pm", "cm", "total"),
+                    ("Month", "Facility", "PM completed", "CM completed", "Total completed")),
+}
+
+
 def mapped_cmms_scope_problem(draft, source):
     """Validate included, mapped CMMS facts even with a known file-level site."""
     if source.suffix not in {".csv", ".xlsx"}:
         return ""
     names = Counter(" ".join(site.title.casefold().split()) for site in draft.profile.facilities)
+    specs = {spec.key: spec for section in included_sections(draft.sections) for spec in section.blocks}
     for use in source_uses(draft, source.id):
         kind, key, value, refs = use
-        if kind != "rows" or key not in {"service_calls", "work_orders"}:
+        if kind != "rows" or key not in _CMMS_SCHEMAS:
             continue
         columns, rows = value
-        expected = (("Facility", "WO #", "Finish Date", "Area", "Task Code-Description", "Tag #")
-                    if key == "service_calls" else ("Month", "Facility", "PM completed", "CM completed", "Total completed"))
-        if tuple(columns) != expected:
-            continue  # Non-CMMS custom tables still use their ordinary scope rules.
-        mapped = source.classification == "CMMS export" or any(
-            _source_id(_decode(ref[len(USE_PREFIX):]).get("reference")) == source.id
-            for ref in refs if ref.startswith(USE_PREFIX))
-        if not mapped:
-            continue
+        table_kind, column_keys, column_titles = _CMMS_SCHEMAS[key]
+        spec = specs.get(key)
+        owned_schema = (spec is not None and spec.type == table_kind
+                        and tuple(column.key for column in spec.columns) == column_keys)
+        receipts = (_decode(ref[len(USE_PREFIX):]) for ref in refs if ref.startswith(USE_PREFIX))
+        mapped_receipt = any(record.get("key") == key and record.get("kind") == "rows"
+            and _source_id(record.get("reference")) == source.id
+            and record.get("columns") == list(column_titles) for record in receipts)
+        if not mapped_receipt and not (owned_schema and source.classification == "CMMS export"):
+            continue  # Custom, unbound tables follow their ordinary scope rules.
+        if not owned_schema or tuple(columns) != column_titles:
+            return "The mapped work-order columns changed. Review the mapping again or remove its linked rows."
         if key == "work_orders" and not any(any(cell.strip() for cell in row[2:]) for row in rows):
             continue  # A generated grid with no counts is not a fact from the source.
         site_column = int(key == "work_orders")
