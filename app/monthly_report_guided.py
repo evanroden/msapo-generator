@@ -1815,9 +1815,11 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         previous_profile=library.latest_saved_profile(contract),
         entry_sites=suggested_sites, stored_sites=stored_sites,
         selected_sites=selected_sites)
+    # On new reports, show suggested sites without requiring a disclosure click.
+    # A suggestion is still editable; display does not confirm source identity.
     initial_sites_open = st.session_state.setdefault(
         "report_sites_initially_open_" + _signature(contract),
-        not returning and not bool(suggested_sites))
+        not returning)
     # Always use the same container/label. Remembering this report after its
     # first acknowledged edit must not move existing native editors.
     with identity_surface if returning_identity else nullcontext():

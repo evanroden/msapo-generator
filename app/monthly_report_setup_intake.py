@@ -43,28 +43,33 @@ def render(profile, period, prompt=None) -> None:
     scope = _scope(profile, period)
     with st.container(key="monthly_setup_intake", border=True):
         st.subheader("Supporting files")
-        st.caption("Add anything that shows this month's work: subcontractor and vendor reports, "
-                   "chemical or water treatment reports, thermal services data, photos and emails. "
-                   "Each file is read as soon as you choose it and goes into the report's source files.")
+        st.caption("Optional: vendor and water reports, thermal data, photos or emails.")
         upload = st.file_uploader(FILES_LABEL, type=sorted(s.lstrip(".") for s in sources.SUPPORTED),
                                   accept_multiple_files=True, key=scope + "_files",
                                   label_visibility="collapsed", **evidence_upload_options())
         contents = st.session_state.get(scope + "_contents", ())
         if upload and _selection(upload) != st.session_state.get(scope + "_read"):
-            with st.status("Reading supporting files…", expanded=False) as status:
-                contents, messages, receipts = ingest_uploaded_selection(profile, upload, contents)
-                status.update(label=f"Read {len(receipts)} file(s).", state="complete")
+            with st.spinner("Reading supporting files…"):
+                contents, _messages, receipts = ingest_uploaded_selection(profile, upload, contents)
             st.session_state[scope + "_contents"] = contents
             st.session_state[scope + "_receipts"] = receipts
             st.session_state[scope + "_read"] = _selection(upload)
-        for _name, result, message in st.session_state.get(scope + "_receipts", ()):
-            (st.caption if result in {"accepted", "restored", "duplicate"} else st.error)(message)
+        receipts = st.session_state.get(scope + "_receipts", ())
+        for _name, result, message in receipts:
+            if result not in {"accepted", "restored", "duplicate"}:
+                st.error(message)
         if contents:
-            st.caption(f"{len(contents)} supporting file(s) ready for this report.")
+            noun = "file" if len(contents) == 1 else "files"
+            st.caption(f"{len(contents)} supporting {noun} ready.")
+        details = [message for _name, result, message in receipts
+                   if result in {"restored", "duplicate"}]
+        if details:
+            with st.expander("Restored or duplicate files"):
+                for message in details:
+                    st.caption(message)
     with st.container(key="monthly_copilot_source_intake", border=True):
         st.subheader("Copilot")
-        st.caption("Copy the prompt into Microsoft 365 Copilot with your work account. It searches your email, "
-                   "calendar, Teams and SharePoint for this month's work. No data is sent by this button.")
+        st.caption("Use Microsoft 365 Copilot with your work account. Copying sends nothing.")
         if prompt:
             from app.monthly_report_ai_ui import render_copilot_copy
             render_copilot_copy(prompt, "monthly_start")
