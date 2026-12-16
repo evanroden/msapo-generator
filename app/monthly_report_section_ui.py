@@ -499,7 +499,10 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                     if item.id not in plan.setdefault("monthly_not_carried", []):
                         plan["monthly_not_carried"].append(item.id)
                 if monthly_table and table:
-                    st.caption("This is monthly work from the starting report. Monthly work starts fresh, so this table is not carried into the new report.")
+                    if table_slot == "proposals":
+                        st.caption("Same-site proposals from an earlier report are offered for a fresh decision review. Pricing columns are left in the original.")
+                    else:
+                        st.caption("This is monthly work from the starting report. Monthly work starts fresh, so this table is not carried into the new report.")
                 if removed:
                     st.caption("Pricing columns were removed from this client-facing table. The original table is retained in the uploaded report.")
                 if table:
@@ -2080,6 +2083,10 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     cover_choice_explicit=cover_explicit, previous_source_period=previous_source_period,
                     cover_periods=(tuple(ReportPeriod(*p) for p in cover_report_periods(inspection))
                                    if selected_source_period is not None else ()))
+                from app.monthly_report_start_proposals import carry_starting_proposals
+                draft = carry_starting_proposals(
+                    draft, inspection, analysis, tuple(plans.values()),
+                    filename=st.session_state.get(prefix + "_uploaded_filename", Path(path).name))
                 acknowledged = record_cover_period(
                     source_draft, inspection.sha256, source_period if selected_source_period is not None else None)
                 # Existing reviewed logos belong to the selected sites/contract.
