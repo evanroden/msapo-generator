@@ -148,6 +148,30 @@ def test_missing_unsupported_and_duplicate_cache_do_not_report_zero_work():
         sources.SourceContent(unsupported)))["source:unsupported"].status == "blocked"
 
 
+@pytest.mark.parametrize('suffix', ('.pdf', '.docx'))
+def test_unavailable_extraction_does_not_prove_an_empty_text_item_is_blank(suffix):
+    original = source(suffix=suffix, texts=('',))
+    draft = draft_for(original)
+
+    missing = indexed(source_manifest(draft, original))
+    assert missing['source:unavailable'].status == 'blocked'
+    assert missing['page:1'].status == 'blocked'
+    assert 're-open' in missing['page:1'].reason.lower()
+
+    inspected = indexed(source_manifest(draft, original, sources.SourceContent(original)))
+    assert inspected['page:1'].status == 'not_relevant'
+
+
+def test_unavailable_extraction_preserves_current_explicit_exclusion_and_scan_review():
+    from app.monthly_report_content_policy import page_fingerprint
+    original = source(texts=('', '', 'Quote: unit price $900'), needs_vision=(2,))
+    original = replace(original, client_page_exclusions=((1, page_fingerprint(original, 1)),))
+    missing = indexed(source_manifest(draft_for(original), original))
+    assert missing['page:1'].status == 'excluded'
+    assert missing['page:2'].status == 'unreadable'
+    assert missing['page:3'].status == 'excluded'
+
+
 def test_manifest_does_not_mutate_report_or_read_original_or_trigger_paid_work(monkeypatch):
     from app import monthly_report_ai as ai
     original = source(suffix=".txt", texts=("Synthetic technical details",))

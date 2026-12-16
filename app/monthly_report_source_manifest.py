@@ -230,6 +230,8 @@ def source_manifest(draft, source, content=None):
         if status in {"pricing", "legal", "signature"}:
             return "excluded", "Client-output policy exclusion: " + reason
         if status == "blank" and number not in images:
+            if content is None:
+                return "blocked", "Cannot verify this item is blank until the original extraction is available; re-open the source."
             return "not_relevant", "No parser-visible report content."
         return None, ""
 
