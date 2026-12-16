@@ -214,3 +214,69 @@ interval();
 assert.equal(scrolled,1,'the actual new page still scrolls into position');
 """
     subprocess.run(["node", "-e", node_test], cwd=ROOT, check=True)
+
+
+def test_optimistic_picker_keeps_old_page_visible_but_inactive(monkeypatch):
+    """Keep a readable snapshot and prevent pointer or keyboard edits while saving."""
+    from types import SimpleNamespace
+    import pytest
+    from app import monthly_report_paged_editor as paged
+
+    playwright = pytest.importorskip('playwright.sync_api')
+    markup = []
+    monkeypatch.setattr(paged.st, 'html', markup.append)
+    draft = SimpleNamespace(sections=())
+    paged.render_page_surface(draft, paged.COVER)
+    paged.render_page_surface(draft, paged.REVIEW)
+    fixture = '''<div class="st-key-epc_workspace_monthly">
+      <div data-testid="stLayoutWrapper"><div class="st-key-monthly_page_navigation_top">
+        <input aria-label="Report page" role="combobox" value="1 of 1 · Cover">
+      </div></div>
+      <div id="receipt"></div>
+      <div id="body" style="height:100px"><button type="button" id="cover">Cover control</button></div>
+      <div id="already-inert" inert><button>Independent disabled content</button></div>
+    </div><button id="outside">Other workflow</button>'''
+    with playwright.sync_playwright() as pw:
+        for engine in (pw.chromium, pw.webkit):
+            try:
+                browser = engine.launch(headless=True)
+            except playwright.Error as error:
+                pytest.skip(str(error).splitlines()[0])
+            with browser.new_page(viewport={'width': 390, 'height': 844}) as page:
+                page.set_content(fixture)
+                receipt = page.locator('#receipt')
+                receipt.evaluate('(node, html) => {node.innerHTML=html}', markup[0])
+                page.add_script_tag(path=str(ROOT / 'app/monthly_report_paged_guard.js'))
+                page.evaluate("() => { window.stopGuard = ENFRAMonthlyPagedGuard.install(document.querySelector('.st-key-epc_workspace_monthly')); }")
+                picker = page.get_by_role('combobox', name='Report page')
+                body = page.locator('#body')
+                cover = page.locator('#cover')
+                assert cover.is_visible()
+                initial_box = body.evaluate('node => node.getBoundingClientRect().toJSON()')
+                picker.evaluate('node => node.setAttribute("value", "")')
+                assert cover.is_visible()  # Opening the list keeps the current page.
+                picker.evaluate('node => node.setAttribute("value", "Review and download")')
+                page.wait_for_function("document.querySelector('#body').inert", timeout=5000)
+                assert cover.is_visible()
+                assert body.evaluate('node => node.getBoundingClientRect().toJSON()') == initial_box
+                assert cover.evaluate("node => getComputedStyle(node).pointerEvents") == 'none'
+                assert picker.is_visible() and page.locator('#outside').is_visible()
+                cover.evaluate('node => node.focus()')
+                assert cover.evaluate('node => document.activeElement !== node')
+                picker.evaluate('node => node.setAttribute("value", "1 of 1 · Cover")')
+                page.wait_for_function("!document.querySelector('#body').inert")
+                assert cover.is_visible()  # A rejected save restores the prior editor.
+                assert page.locator('#already-inert').evaluate('node => node.inert')
+                picker.evaluate('node => node.setAttribute("value", "Review and download")')
+                page.wait_for_function("document.querySelector('#body').inert")
+                receipt.evaluate("node => node.setAttribute('data-stale', 'true')")
+                page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+                assert body.evaluate('node => node.inert')
+                receipt.evaluate("node => node.removeAttribute('data-stale')")
+                receipt.evaluate('(node, html) => {node.innerHTML=html}', markup[1])
+                body.evaluate('node => {node.innerHTML="<h2>Review and download</h2>"}')
+                page.wait_for_function("!document.querySelector('#body').inert")
+                assert page.get_by_role('heading', name='Review and download').is_visible()
+                page.evaluate('window.stopGuard()')
+                assert page.locator('#already-inert').evaluate('node => node.inert')
+            browser.close()

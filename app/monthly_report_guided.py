@@ -2307,8 +2307,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                     unsafe_allow_html=True)
         if paged:
             paged_editor.render_navigation(draft, prefix, page, where="top")
-            from html import escape
-            st.html('<span hidden data-epc-monthly-surface="' + escape(page, quote=True) + '"></span>')
+            paged_editor.render_page_surface(draft, page)
         else:
             with st.container(key="monthly_report_navigation"):
                 st.markdown('<span class="epc-section-navigation">'

@@ -149,6 +149,43 @@ def render_workflow_actions(slot, prefix):
                   args=(prefix, REVIEW), width="stretch")
 
 
+def _picker_label(draft, key, keys):
+    title = page_title(draft, key)
+    return title if key in (SOURCES, REVIEW) else f"{keys.index(key) + 1} of {len(keys)} · {title}"
+
+
+def _css_string(value):
+    # Encode every code point, including quotes and angle brackets, so custom
+    # section titles remain plain match values inside the style element.
+    return '"' + "".join(f"\\{ord(char):x} " for char in value) + '"'
+
+
+def render_page_surface(draft, page):
+    """Keep the departing page visible but inactive during a picker change.
+
+    The native picker can update before the server finishes saving the outgoing
+    page. Bind the body to the label of the page this server render owns. The
+    visual snapshot stays in place. A temporarily empty picker does not gate
+    the body. The adapter also applies inert so keyboard input cannot reach it.
+    """
+    from html import escape
+
+    label = _picker_label(draft, page, page_keys(draft))
+    committed = _css_string(label)
+    marker = _css_string(page)
+    wrapper = '[data-testid="stLayoutWrapper"]'
+    pager = '.st-key-monthly_page_navigation_top'
+    nav = wrapper + ':has(> ' + pager + ')'
+    different = ('input[aria-label="Report page"][value]'
+                 ':not([value=""]):not([value=' + committed + '])')
+    root = ('.st-key-epc_workspace_monthly:has([data-epc-monthly-surface=' + marker + '])'
+            ':has(> ' + wrapper + ' > ' + pager + ' ' + different + ')')
+    body = root + ' > ' + nav + ' ~ *'
+    st.html('<span hidden data-epc-monthly-surface="' + escape(page, quote=True) + '"'
+            ' data-epc-monthly-label="' + escape(label, quote=True) + '"></span>'
+            '<style>' + body + ', ' + body + ' * {pointer-events:none!important}</style>')
+
+
 def render_navigation(draft, prefix: str, page: str, *, where: str) -> None:
     """Back, a page list and Next. Clicks only record a request (see finish)."""
     keys = work_pages(draft)
@@ -161,8 +198,7 @@ def render_navigation(draft, prefix: str, page: str, *, where: str) -> None:
                   on_click=_request, args=(prefix, previous),
                   help=("Save this page and open " + page_title(draft, previous)) if previous else None)
         st.selectbox("Report page", keys, key=select_key, label_visibility="collapsed", width=210,
-                     format_func=lambda key: (page_title(draft, key) if key in (SOURCES, REVIEW) else
-                         f"{page_keys(draft).index(key) + 1} of {len(page_keys(draft))} · {page_title(draft, key)}"),
+                     format_func=lambda key: _picker_label(draft, key, keys[1:-1]),
                      on_change=_choose, args=(prefix, select_key))
         st.button("Next", key=prefix + "_editor_page_next_" + where, disabled=following is None,
                   on_click=_request, args=(prefix, following),
