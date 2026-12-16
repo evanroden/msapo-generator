@@ -24,7 +24,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # single package and would have failed closed with "The cursive signature font
 # is unavailable in this deployment" had it ever been dropped.
 # tests/test_expense_deployment.py enforces that this list stays in sync.
+# Bootstrap the CA bundle before using HTTPS for Ubuntu's signed archives.
+# This avoids stale HTTP proxy indexes pointing at packages already rotated
+# off the security mirror. Apt still verifies the same Ubuntu signatures.
 RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates \
+    && sed -i 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|https://security.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         python3.12 \
         python3.12-venv \
