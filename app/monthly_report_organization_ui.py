@@ -441,8 +441,16 @@ def render_organization(draft, blocks, specs, prefix, assets, field, edit_conten
     for key, title in parts:
         with slots[key]:
             render_part(key, title)
+    from app.monthly_report_asset_review import pending_asset_indexes
+    pending_procedures = [title for key, title in ORGANIZATION_PARTS if key in WORKFLOW_KEYS
+                          and key in specs and key in updated and updated[key].source != "Omit"
+                          and updated[key].asset_hashes
+                          and pending_asset_indexes(updated[key], draft.sources)]
+    if pending_procedures:
+        st.info("Review the pictures in " + " and ".join(pending_procedures)
+                + " before they can be saved as contract defaults. Open Contract outage procedures below to review them.")
     with st.expander("Contract outage procedures", expanded=False):
-        st.caption("Use this contract’s procedures. Changes affect this report unless you explicitly save a contract default.")
+        st.caption("Use this contract’s procedures. Reviewed pictures are retained as defaults when you save a shared report.")
         for key, title in ORGANIZATION_PARTS:
             if key in WORKFLOW_KEYS:
                 render_part(key, title)
