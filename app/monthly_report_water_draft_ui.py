@@ -33,12 +33,14 @@ def _retire_citation_only(draft, blocks, prefix, incarnation):
         return None
     with st.expander("Review withdrawn Water citations", expanded=True):
         st.caption("The current wording matches the water report. Keep each citation unless you recognize it "
-                   "as belonging only to earlier wording. Confirming removes that citation only; "
-                   "the wording and vendor pages do not change.")
+                   "as belonging only to earlier wording. A citation owned by this Water wording is "
+                   "replaced with matching current source citations; other confirmed citations are removed. "
+                   "The wording and vendor pages do not change.")
         for reference, binding in repairs:
             source, number, _ = reference.split(":")
             st.caption(f"Withdrawn source {source}, page {number}")
-            if st.button(f"Confirm removal of source {source[:8]}, page {number} citation",
+            action = "replacement" if reference in blocks[WATER_UPDATE_KEY].water_prose_references else "removal"
+            if st.button(f"Confirm {action} of source {source[:8]}, page {number} citation",
                          key=f"{prefix}_water_retire_{incarnation}_{binding}"):
                 revised = retire_matching_water_citation(working, reference, binding)
                 for block in revised.blocks:
@@ -79,6 +81,7 @@ def render_water_draft(draft, blocks, prefix, field):
         candidate = draft_review_for(proposal, current, scope)
         valid = True
 
+    refreshed = False
     with st.expander("Review drafted Water update", expanded=not candidate.dismissed):
         if untouched_auto_fill(current):
             st.caption("The current update was filled automatically by an earlier version. It stays editable.")
@@ -89,14 +92,20 @@ def render_water_draft(draft, blocks, prefix, field):
                          disabled=proposal is None):
                 candidate = replace(draft_review_for(proposal, current, scope), epoch=candidate.epoch + 1)
                 valid = True
+                refreshed = True
         if candidate.dismissed:
             return replace(draft, water_draft_review=candidate), blocks
 
         # The key changes when the editor or source proposal changes, not on
         # each keystroke. A reopened session starts from the durable text.
         text_key = prefix + "_water_draft_edit_" + _rich_text_scope(prefix) + candidate.evidence + candidate.baseline
+        widget_key = field(text_key, candidate.text)
+        if refreshed:
+            # The explicit refresh discards the previous staged wording even
+            # when identical evidence gives the editor the same widget key.
+            st.session_state[widget_key] = candidate.text
         checked_text = st.text_area("Review and edit draft", value=candidate.text, max_chars=16000,
-                                    key=field(text_key, candidate.text), height=150)
+                                    key=widget_key, height=150)
         if checked_text != candidate.text:
             candidate = replace(revoke_water_review(candidate), text=checked_text)
         binding = review_binding(candidate)

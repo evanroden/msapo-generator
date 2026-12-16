@@ -282,7 +282,7 @@ def _shared_water_refs(block: ResolvedBlock) -> set[str]:
     return shared
 
 
-def withdrawn_water_refs(draft: ReportDraft, block: ResolvedBlock) -> tuple[str, ...]:
+def withdrawn_water_refs(draft: ReportDraft, block: ResolvedBlock, *, include_owned: bool = False) -> tuple[str, ...]:
     """Offer only exact, currently withdrawn references without another known use."""
     if block.key != WATER_UPDATE_KEY or block.ai_written or block.ai_paragraphs or not block.text.strip():
         return ()
@@ -299,7 +299,8 @@ def withdrawn_water_refs(draft: ReportDraft, block: ResolvedBlock) -> tuple[str,
     owner_refs = set(block.water_prose_references)
     eligible = []
     for ref in block.references:
-        if (ref in owner_refs or re.fullmatch(r"[0-9a-f]{64}:[1-9][0-9]{0,5}:[0-9a-f]{64}", ref) is None):
+        if ((ref in owner_refs and not include_owned)
+                or re.fullmatch(r"[0-9a-f]{64}:[1-9][0-9]{0,5}:[0-9a-f]{64}", ref) is None):
             continue
         page = page_identity(ref)
         if page and page[0] not in source_ids and page not in shared_pages:
@@ -317,15 +318,28 @@ def matching_water_citation_repairs(draft: ReportDraft) -> tuple[tuple[str, str]
         return ()
     scope = review_scope(draft, "guided-monthly")
     return tuple((ref, _review_digest((scope, proposal.signature, block.fingerprint, ref)))
-                 for ref in withdrawn_water_refs(draft, block))
+                 for ref in withdrawn_water_refs(draft, block, include_owned=True))
 
 
 def retire_matching_water_citation(draft: ReportDraft, reference: str, binding: str) -> ReportDraft:
-    """Remove one explicitly confirmed citation without touching wording or pages."""
+    """Retire one confirmed citation, retaining evidence for owned wording."""
     if (reference, binding) not in matching_water_citation_repairs(draft):
         raise ValueError("That Water citation is no longer eligible. Nothing was removed.")
-    blocks = tuple(replace(block, references=tuple(ref for ref in block.references if ref != reference))
-                   if block.key == WATER_UPDATE_KEY else block for block in draft.blocks)
+    proposal = propose_water_update(draft, include_matching=True)
+    def repair(block):
+        if block.key != WATER_UPDATE_KEY:
+            return block
+        references = tuple(ref for ref in block.references if ref != reference)
+        owned = tuple(ref for ref in block.water_prose_references if ref != reference)
+        if reference in block.water_prose_references:
+            # The exact current-source proposal has the same wording. Adopt its
+            # citations only as part of this explicitly confirmed replacement;
+            # references already owned elsewhere remain independent.
+            added = tuple(ref for ref in proposal.references if ref not in references)
+            references = tuple(dict.fromkeys((*references, *proposal.references)))
+            owned = tuple(dict.fromkeys((*owned, *added)))
+        return replace(block, references=references, water_prose_references=owned)
+    blocks = tuple(repair(block) for block in draft.blocks)
     return replace(draft, blocks=blocks)
 
 

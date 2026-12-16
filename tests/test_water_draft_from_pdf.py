@@ -410,6 +410,39 @@ st.session_state.report = updated
     assert _update(reopened.session_state.report).text == "Reviewed synthetic edit."
 
 
+def test_refresh_after_dismissal_restores_current_proposal_and_requires_new_approval():
+    from streamlit.testing.v1 import AppTest
+
+    report = _draft(sources=(_water_source(),), blocks=(
+        ResolvedBlock("water_monthly_update", "This month", text="Committed wording."),))
+    proposal = propose_water_update(report)
+    page = AppTest.from_string('''
+import streamlit as st
+from app.monthly_report_ui import _field, preserve_report_draft_state, restore_report_draft_state
+from app.monthly_report_water_draft_ui import render_water_draft
+restore_report_draft_state()
+current = st.session_state.report
+updated, _ = render_water_draft(current, {b.key: b for b in current.blocks}, 'synthetic_water_refresh', _field)
+st.session_state.report = updated
+preserve_report_draft_state()
+''')
+    page.session_state.report = report
+    page.run()
+    page.text_area[0].set_value("Unapplied edited wording.").run()
+    page.checkbox[0].check().run()
+    assert page.session_state.report.water_draft_review.approved
+    next(button for button in page.button if button.label == "Dismiss draft").click().run()
+    assert _update(page.session_state.report) == _update(report)
+    page.run()
+    next(button for button in page.button if button.label == "Show draft from current sources").click().run()
+    assert not page.exception
+    assert page.text_area[0].value == proposal.text
+    assert page.session_state.report.water_draft_review.text == proposal.text
+    assert not page.checkbox[0].value
+    assert next(button for button in page.button if button.label == "Use / replace update").disabled
+    assert _update(page.session_state.report) == _update(report)
+
+
 def test_shared_latest_and_history_never_carry_private_water_review(monkeypatch, tmp_path):
     from app import monthly_report_active_work as work, monthly_report_library as library
     from app.monthly_report_recovery_save import rebase_water_review, save as browser_save
@@ -536,3 +569,55 @@ st.session_state.report = updated
     assert revised.blocks[1] == page and revised.sources == report.sources and revised.sections == report.sections
     app.run()
     assert not app.button
+
+
+def test_matching_water_wording_can_replace_a_withdrawn_owned_citation():
+    from streamlit.testing.v1 import AppTest
+    from app.monthly_report_checks import preflight
+    from app.monthly_report_model import BlockSpec, SectionSpec
+    from app.monthly_report_water_update import matching_water_citation_repairs, retire_matching_water_citation
+
+    old_source = _water_source()
+    new_source = replace(old_source, id="b" * 64, sha256="b" * 64)
+    initial = _draft(sources=(old_source,), blocks=(ResolvedBlock("water_monthly_update", "This month"),))
+    old = propose_water_update(initial)
+    applied = apply_water_draft(initial, old.text, old.references)
+    current = _update(applied)
+    page = ResolvedBlock("water_reports", "This month", text="Retained vendor page.")
+    report = replace(applied, sources=(new_source,), blocks=(current, page),
+                     sections=(SectionSpec("water", "8", "Water", (
+                         BlockSpec(current.key, "Update"), BlockSpec(page.key, "Vendor pages"))),))
+    matching = propose_water_update(report, include_matching=True)
+    assert matching.text == current.text and propose_water_update(report) is None
+    [(reference, binding)] = matching_water_citation_repairs(report)
+    assert reference == old.references[0]
+    repaired = retire_matching_water_citation(report, reference, binding)
+    assert _update(repaired).text == current.text
+    assert _update(repaired).references == matching.references
+    assert _update(repaired).water_prose_references == matching.references
+    assert repaired.sources == report.sources and repaired.blocks[1] == page
+    assert any(check.code == "source_missing" for check in preflight(report))
+    assert not any(check.code == "source_missing" for check in preflight(repaired))
+    with pytest.raises(ValueError, match="no longer eligible"):
+        retire_matching_water_citation(replace(report, sources=(old_source, new_source)), reference, binding)
+    assert matching_water_citation_repairs(replace(
+        report, sources=(replace(new_source, facility="foreign-site"),))) == ()
+    assert matching_water_citation_repairs(replace(
+        report, sources=(replace(new_source, findings="Different synthetic finding."),))) == ()
+    shared = replace(report, blocks=(current, replace(page, references=(reference,))))
+    assert matching_water_citation_repairs(shared) == ()
+    app = AppTest.from_string('''
+import streamlit as st
+from app.monthly_report_water_draft_ui import render_water_draft
+report = st.session_state.report
+updated, _ = render_water_draft(report, {b.key: b for b in report.blocks},
+                                'synthetic_owned_citation', lambda key, default: key)
+st.session_state.report = updated
+''')
+    app.session_state.report = report
+    app.run()
+    assert not app.exception and app.session_state.report == report
+    assert [button.label for button in app.button] == [
+        f"Confirm replacement of source {old_source.id[:8]}, page 1 citation"]
+    app.button[0].click().run()
+    assert not app.exception and app.session_state.report == repaired
