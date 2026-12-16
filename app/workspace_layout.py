@@ -42,7 +42,8 @@ def _adapter(_runtime):
 
 
 @contextmanager
-def workspace(workflow: str, identity: str, *, navigation_key: str = "", landing: str = ""):
+def workspace(workflow: str, identity: str, *, navigation_key: str = "", landing: str = "",
+              paged: bool = False):
     """Own the single ordered editor scroll root; yield its Streamlit container.
 
     ``identity`` is used only to isolate ephemeral view positions and is hashed
@@ -61,11 +62,19 @@ def workspace(workflow: str, identity: str, *, navigation_key: str = "", landing
     # display module. A preview may mount while the layout adapter still waits;
     # its native slot and the section selector already need their final space.
     st.html('<style>' + (_ASSETS / 'workspace_initial.css').read_text() + '</style>')
+    serial = None
+    if workflow == "monthly" and paged:
+        # A parked Streamlit root may survive a full run with data-stale=false.
+        # Each prospective owner gets a monotonic render receipt; fragment
+        # renders never enter this function or claim navigation ownership.
+        serial = int(st.session_state.get("_epc_monthly_render_serial", 0)) + 1
+        st.session_state["_epc_monthly_render_serial"] = serial
     with st.container(key="epc_workspace_" + workflow) as root:
         _adapter(Runtime.instance())(key="epc_display_" + workflow, data={
             "workflow": workflow,
             "identity": sha256(str(identity).encode()).hexdigest()[:24],
             "navigationKey": navigation_key,
+            "pagedSerial": serial,
             # New only for a real top-level workspace render, never a preview
             # fragment. It lets display-only viewers distinguish a queued
             # native edit from the completed full-app rerun that accepted it.

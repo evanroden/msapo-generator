@@ -260,9 +260,16 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
             # The Edit callback changes only the existing file selector; the
             # canonical selected source is switched after the former source's
             # delivered controls have been processed below.
-            from app.monthly_report_source_card_summary import source_card_evidence
+            from app.monthly_report_source_card_summary import source_card_evidence, batch_summary
             current = replace(draft, blocks=tuple(blocks.values()))
             cards = {item.source_id: item for item in _statuses(current, blocks, prefix)}
+            summary = batch_summary(source_card_evidence(ordered[identity], cards[identity], current)
+                                    for identity in ids if identity in cards)
+            if len(summary) > 1 or len(ids) > 1:
+                with st.container(key=prefix + "_source_batch_summary", border=True):
+                    st.markdown("**What was read**")
+                    for line in summary:
+                        st.caption(line)
             for identity in ids:
                 item = cards.get(identity)
                 if item is None:
@@ -340,8 +347,16 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
                         # A saved correction finishes the navigation request. Left in place, the
                         # focus marker would be emitted again for the new revision and pull the
                         # page back into this source's editor instead of staying on review.
-                        st.session_state.pop(prefix + "_source_review_target", None)
-                        st.session_state.pop(prefix + "_source_detail_navigation_open", None)
+                        # Automatic normalization of another resident source
+                        # cannot retire the exact pending correction elsewhere.
+                        request = st.session_state.get(prefix + "_source_detail_navigation_open")
+                        requested_source = getattr(request.get("target"), "source_id", "") if isinstance(request, dict) else ""
+                        persistent_route = st.session_state.get(prefix + "_source_review_target")
+                        if not requested_source and isinstance(persistent_route, tuple) and len(persistent_route) == 3:
+                            requested_source = persistent_route[0]
+                        if requested_source == source.id:
+                            st.session_state.pop(prefix + "_source_review_target", None)
+                            st.session_state.pop(prefix + "_source_detail_navigation_open", None)
                     from app.monthly_report_source_detail_navigation import render_marker
                     from app.monthly_report_guided import _rich_text_scope
                     render_marker(prefix,corrected[source.id],_rich_text_scope(prefix))

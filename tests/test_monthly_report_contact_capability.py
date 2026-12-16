@@ -1,4 +1,4 @@
-"""#1174 fail-safe conversion availability, not a native-layout fallback."""
+"""#1174 conversion availability: standard contact layout, verifiable design."""
 from dataclasses import replace
 from zipfile import ZipFile
 
@@ -40,19 +40,23 @@ def imported(monkeypatch, tmp_path):
     return save_start(app), first, second
 
 
-def test_zero_table_native_design_does_not_offer_unsupported_conversion(imported):
+def test_zero_table_native_design_offers_standard_layout_conversion(imported):
+    # #1174 owner decision: a picture-only design with an Organization
+    # section now offers conversion; the renderer supplies the standard
+    # contact table layout at generation time.
     draft, source, _ = imported
     raw = source.read_bytes()
-    before = library.load_profile(draft.profile.contract, draft.profile.key)
-    assert not can_create_contact_fields(draft)
+    assert can_create_contact_fields(draft)
     app = editor(draft)
     assert not app.exception
     checkbox = next(w for w in app.checkbox if w.label == 'Replace this contact page with editable fields')
     checkbox.check().run()
-    assert next(b for b in app.button if b.label == 'Create editable contacts').disabled
-    assert any('no native table layout' in x.value for x in app.info)
-    assert app.session_state['contact_draft'] == draft
-    assert library.load_profile(draft.profile.contract, draft.profile.key) == before
+    create = next(b for b in app.button if b.label == 'Create editable contacts')
+    assert not create.disabled
+    create.click().run()
+    assert not app.exception
+    changed = next(b for b in app.session_state['contact_draft'].blocks if b.key == 'contact_matrix')
+    assert changed.extra_tables and not changed.asset_hashes
     assert source.read_bytes() == raw
 
 
@@ -178,7 +182,9 @@ def test_pinned_master_uses_verified_working_design(monkeypatch, tmp_path, has_t
     profile = designs.pin(synthetic_profiles()[0], latest_master=True)
     assert designs.is_master(profile)
     draft = ReportDraft(profile, ReportPeriod(2026, 9), 'Synthetic', default_sections(), ())
-    assert can_create_contact_fields(draft) == has_table
+    # The master carries an Organization section either way, so the
+    # standard contact layout can anchor there (#1174).
+    assert can_create_contact_fields(draft)
 
 
 def test_unverifiable_saved_source_view_disables_conversion_without_changes(owned):
@@ -198,22 +204,33 @@ def test_unverifiable_saved_source_view_disables_conversion_without_changes(owne
     assert app.session_state['contact_draft'] == draft
 
 
-def test_refused_conversion_keeps_ordinary_word_package_exact(imported):
+def test_picture_only_conversion_generates_standard_contact_table(imported):
     from app.monthly_report_asset_review import approve_all_assets
     from app.monthly_report_docx import assemble_docx
+    from app.monthly_report_model import ReportTable
     draft, _, _ = imported
     from app.monthly_report_guided import complete_guided_sections
     draft = complete_guided_sections(draft)
     draft = replace(draft, blocks=tuple(approve_all_assets(b) for b in draft.blocks))
-    def output(current):
-        raw = assemble_docx(current, acknowledged_fingerprint=current.fingerprint)
-        with ZipFile(__import__('io').BytesIO(raw)) as archive:
-            return {name: archive.read(name) for name in archive.namelist()}
-    before = output(draft)
     app = editor(draft)
     next(w for w in app.checkbox if w.label == 'Replace this contact page with editable fields').check().run()
-    assert next(b for b in app.button if b.label == 'Create editable contacts').disabled
-    assert output(app.session_state['contact_draft']) == before
+    create = next(b for b in app.button if b.label == 'Create editable contacts')
+    assert not create.disabled
+    create.click().run()
+    assert not app.exception
+    converted = app.session_state['contact_draft']
+    contact = next(b for b in converted.blocks if b.key == 'contact_matrix')
+    row = ('Demo North', 'Engineer', 'Invented Contact', '202-555-0100', '')
+    contact = replace(contact, extra_tables=(ReportTable(contact.extra_tables[0].columns, (row,)),))
+    converted = replace(converted, blocks=tuple(
+        contact if b.key == 'contact_matrix' else b for b in converted.blocks))
+    raw = assemble_docx(converted, acknowledged_fingerprint=converted.fingerprint)
+    document = Document(__import__('io').BytesIO(raw))
+    matches = [table for table in document.tables
+               if table.rows and tuple(c.text for c in table.rows[0].cells)
+               == ('Facility', 'Role', 'Name', 'Phone', 'Email')]
+    assert len(matches) == 1
+    assert tuple(c.text for c in matches[0].rows[1].cells) == row
 
 
 def test_real_imported_native_table_still_allows_creation(monkeypatch, tmp_path):

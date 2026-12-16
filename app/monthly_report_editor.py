@@ -215,7 +215,7 @@ def _profile_manager(contract: str, state: library.LibraryState | None, field) -
         order_text = st.text_area("Default section order", key=field(prefix + "_order", "\n".join(order_default)),
                                   help="One section name per line. Reorder these lines; all section names must remain present.")
         excluded = st.multiselect("Sections omitted by default", [s.key for s in default_sections()],
-                                  key=field(prefix + "_excluded", list(profile.excluded_sections) if profile else ["rfi"]))
+                                  key=field(prefix + "_excluded", list(profile.excluded_sections) if profile else []))
         existing_sources = dict(profile.default_block_sources) if profile else {}
         sources = _grid(prefix + "_sources", [
             {"Block": b.key, "Default source": existing_sources.get(b.key, "Stock text" if b.stock_text_keys else "Library")}
@@ -347,6 +347,7 @@ def _block_editor(spec: BlockSpec, state: library.LibraryState, previous: dict[s
             if st.session_state.get(once_key + "_digest") != digest:
                 try:
                     normalized = normalize_report_image(uploaded.getvalue(), Path(uploaded.name).suffix,
+                                                        contract=state.profile.contract, key=state.profile.key,
                                                         line_art=spec.key in ("org_chart", "contact_matrix", "business_hours_workflow", "after_hours_workflow"),
                                                         preserve_transparency=spec.key in ("brand_logo", "client_logo"))
                     reference = library.asset_reference(normalized.data, normalized.extension)

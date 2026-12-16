@@ -21,6 +21,19 @@ from app.monthly_report_upload_limits import byte_limit_label
 CHUNK_BYTES = 1024 * 1024
 
 
+def upload_sha256(upload) -> str:
+    """Hash a seekable chooser file in bounded chunks and restore its cursor."""
+    original = upload.tell()
+    try:
+        upload.seek(0)
+        digest = hashlib.sha256()
+        while chunk := upload.read(CHUNK_BYTES):
+            digest.update(chunk)
+        return digest.hexdigest()
+    finally:
+        upload.seek(original)
+
+
 @dataclass(frozen=True)
 class StagedUpload:
     """A file descriptor-backed, bounded original, valid only in its context."""

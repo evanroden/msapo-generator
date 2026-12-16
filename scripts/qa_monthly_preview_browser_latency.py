@@ -29,6 +29,7 @@ from scripts import qa_monthly_live as live
 from scripts import blank_start
 from scripts import click_retry
 from scripts import image_decode
+from scripts import qa_stage_receipts
 from scripts.monthly_sequential_navigation import navigate_sections, section_order, settled_section
 from scripts.workspace_browser_observations import CLIENT_INIT, CLIENT_SNAPSHOT
 from scripts.qa_large_source_pdf import _large_source_pdf
@@ -169,11 +170,16 @@ def _choose_option_action(page, combobox, value, next_control, traffic):
             "focus_after": after["focus"]}
 
 
-def _exercise(browser_type, engine):
+def _exercise(browser_type, engine, emit=lambda *args, **kwargs: None):
+    emit('browser_launch', 'begin', engine=engine)
     browser = browser_type.launch(headless=True)
+    emit('browser_launch', 'end', engine=engine)
     records = []
     try:
         for sequence in range(3):
+            def stage(name, edge):
+                emit(name, edge, engine=engine, sample=sequence)
+            stage('context', 'begin')
             context = browser.new_context(viewport={"width": 1365, "height": 900})
             context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": URL}])
             external = []
@@ -203,19 +209,25 @@ def _exercise(browser_type, engine):
                 f"{request.method} {urlparse(request.url).path} {request.failure}"))
             page.on("console", lambda message: diagnostics["console_errors"].append(message.text[:300])
                     if message.type == "error" else None)
+            stage('context', 'end')
             try:
+                stage('bootstrap', 'begin')
                 blank_start_reloads, navigation_started = blank_start.open_app(page, URL, diagnostics)
                 # Include initial app bootstrap separately from the press-to-image
                 # measurement; neither is a physical-device/production sample.
                 load_button = page.get_by_role("button", name="Load known-value report", exact=True)
                 expect(load_button).to_be_visible(timeout=90000)
                 first_interactive_seconds = time.perf_counter() - navigation_started
+                stage('bootstrap', 'end')
+                stage('fixture_ready', 'begin')
                 start = time.perf_counter()
                 start_ns = time.monotonic_ns()
                 load_button.click()
                 # QA captions live inside the collapsed "QA details" disclosure.
                 live.open_qa_details(page)
                 expect(page.get_by_text(re.compile(r"^QA fixture state: known-value prefill"))).to_be_visible(timeout=90000)
+                stage('fixture_ready', 'end')
+                stage('first_activity', 'begin')
                 field = page.get_by_role("textbox", name="Activity summary", exact=True)
                 expect(field).to_be_visible(timeout=90000)
                 qa.scroll_pair(page, qa.ACTIVITY)
@@ -225,9 +237,10 @@ def _exercise(browser_type, engine):
                 first_decoded_ns = time.monotonic_ns()
                 preview_panel = page.locator(qa.ACTIVITY).locator(".report-preview").first
                 before_layout = preview_panel.evaluate("(node) => JSON.parse(node._previewState.layout)")
-                assert before_layout[2] is True and before_layout[3] is False
+                assert before_layout[3] is True and before_layout[4] is False
                 before_generation = before_layout[0]
                 first_seconds = time.perf_counter() - start
+                stage('first_activity', 'end')
 
                 # Browser upload-to-useful-thumbnail includes the native
                 # clicks needed to reveal the requested evidence page. The
@@ -250,23 +263,31 @@ def _exercise(browser_type, engine):
                     manager.click()
                 uploader = page.get_by_test_id("stFileUploader").filter(has_text="Add source files")
                 before_upload = _snapshot(page, traffic)
+                stage('upload', 'begin')
                 upload_started = time.perf_counter()
                 upload_started_ns = time.monotonic_ns()
                 uploader.locator('input[type="file"]').set_input_files([
                     {"name": "synthetic-preview-latency.pdf", "mimeType": "application/pdf", "buffer": alpha},
                     {"name": "synthetic-preview-control.pdf", "mimeType": "application/pdf", "buffer": beta},
                     {"name": "synthetic-preview-large.pdf", "mimeType": "application/pdf", "buffer": large}])
+                stage('review_selector', 'begin')
                 expect(page.get_by_role("combobox", name="File to review", exact=True)).to_be_visible(timeout=90000)
                 review_selector_seconds = time.perf_counter() - upload_started
+                stage('review_selector', 'end')
                 upload_counts = _change_counts(before_upload, _snapshot(page, traffic))
+                stage('upload', 'end')
+                stage('gallery', 'begin')
                 page.get_by_role("button", name="Done with source files", exact=True).click()
                 issue = page.locator(gallery.ISSUES)
                 qa.scroll_pair(page, gallery.ISSUES)
                 gallery.open_gallery(issue)
+                stage('gallery', 'end')
+                stage('first_thumbnail', 'begin')
                 preview_clicks = _open_preview(page, issue, "synthetic-preview-latency.pdf · page 1")
                 thumb = _decoded(issue.get_by_test_id("stImage").locator("img").first)
                 thumbnail_decoded_ns = time.monotonic_ns()
                 thumbnail_seconds = time.perf_counter() - upload_started
+                stage('first_thumbnail', 'end')
 
                 # Newest rendered revision must win after a real edit. This
                 # distinguishes a decoded old raster from a current result.
@@ -283,12 +304,15 @@ def _exercise(browser_type, engine):
                 # large file already ingested in the session (see above).
                 # Reported as measurements only — no latency target.
                 before_edit = _snapshot(page, traffic)
+                stage('durable_edit', 'begin')
                 edit_started = time.perf_counter()
                 field.fill(revised)
                 field.press("Tab")
                 digest = sha256(revised.encode()).hexdigest()
                 expect(page.get_by_text("QA durable Activity SHA256: " + digest, exact=True)).to_be_visible(timeout=90000)
                 edit_durable_seconds = time.perf_counter() - edit_started
+                stage('durable_edit', 'end')
+                stage('updated_preview', 'begin')
                 update_started = time.perf_counter()
                 qa.scroll_pair(page, qa.ACTIVITY)
                 # Wait for a different *actual component generation* in ready
@@ -299,7 +323,7 @@ def _exercise(browser_type, engine):
                     const pair = document.querySelector('.st-key-epc_pair_monthly_activity');
                     const panel = pair && deep(pair, '.report-preview')[0];
                     if (!panel?._previewState?.layout) return false;
-                    const [generation, sizes, ready, stale] = JSON.parse(panel._previewState.layout);
+                    const [generation, ticketKey, sizes, ready, stale] = JSON.parse(panel._previewState.layout);
                     return generation !== old && ready === true && stale === false &&
                       /^Current · [1-9]/.test(panel.querySelector('.report-preview-status')?.textContent || '') &&
                       [...panel.querySelectorAll('img')].some(img => img.complete && img.naturalWidth > 0);
@@ -308,7 +332,7 @@ def _exercise(browser_type, engine):
                 latest_image = page.locator(qa.ACTIVITY).locator(".report-preview img").first
                 latest = _decoded(latest_image)
                 after_layout = preview_panel.evaluate("(node) => JSON.parse(node._previewState.layout)")
-                assert after_layout[0] != before_generation and after_layout[2] is True and after_layout[3] is False
+                assert after_layout[0] != before_generation and after_layout[3] is True and after_layout[4] is False
                 assert field.input_value() == revised, "Manual edit was lost."
                 edit_current_seconds = time.perf_counter() - edit_started
                 # Capture the commit-to-current time here, next to the
@@ -316,8 +340,10 @@ def _exercise(browser_type, engine):
                 # the large-file gallery section below, and measuring there
                 # would fold that gallery work into this edit's time.
                 edit_commit_seconds = time.perf_counter() - update_started
+                stage('updated_preview', 'end')
                 edit_counts = _change_counts(before_edit, _snapshot(page, traffic))
 
+                stage('large_first', 'begin')
                 # Larger-file evidence latency: first page and a late page
                 # of the 48-page photographic PDF, decoded in the gallery.
                 # The gallery inspects one source file at a time and pages
@@ -335,6 +361,8 @@ def _exercise(browser_type, engine):
                     has_text="synthetic-preview-large.pdf · page 1 · Preview only; "
                              "use fullscreen to examine small details.").locator("img"))
                 large_first_seconds = time.perf_counter() - upload_started
+                stage('large_first', 'end')
+                stage('large_late', 'begin')
                 ranges = issue.get_by_role("combobox", name="Pages to review", exact=True)
                 ranges.click()
                 expect(page.get_by_role("option").first).to_be_visible(timeout=30000)
@@ -366,11 +394,13 @@ def _exercise(browser_type, engine):
                     has_text="synthetic-preview-large.pdf · page 40 · Preview only; "
                              "use fullscreen to examine small details.").locator("img"))
                 large_late_seconds = time.perf_counter() - upload_started
+                stage('large_late', 'end')
 
                 # Do not insert extra navigation/trial clicks inside A88's
                 # cumulative upload-to-page clocks or change their prior state.
                 # This separate measured interaction phase starts with the
                 # already-ingested report and completed original journey.
+                stage('navigation', 'begin')
                 file_dropdown = _choose_option_action(
                     page,
                     issue.get_by_role("combobox", name="Source file to inspect", exact=True),
@@ -385,6 +415,7 @@ def _exercise(browser_type, engine):
                         for _ in range(2)]
                 assert field.input_value() == revised, "Manual edit was lost after navigation."
                 assert not external and not errors, {"external": external, "pageerrors": errors}
+                stage('navigation', 'end')
                 records.append({"index": sequence + 1, "cache_path": "cold",
                                  "navigation_to_first_interactive_seconds": round(first_interactive_seconds, 4),
                                  "blank_start_reloads": blank_start_reloads,
@@ -461,13 +492,19 @@ def main():
         # restricted production container. Browser Playwright stays on host;
         # actual Streamlit, LibreOffice and PyMuPDF share the 512-MiB/0.5-CPU cap.
         evidence["backend_resources"] = os.environ.get("QA491_BACKEND_RESOURCES", "Docker production image 512 MiB RAM, 0.5 CPU")
+        lane = os.getenv('QA491_STAGE_LANE')
+        emit = (qa_stage_receipts.journal('preview_' + lane, url=URL,
+                    path=OUT / ('preview-' + lane + '-stages.jsonl'))
+                if lane in ('capped', 'larger') else lambda *a, **k: None)
+        emit('health', 'begin')
         with urllib.request.urlopen(URL + "/_stcore/health", timeout=10) as response:
             if response.status != 200:
                 raise RuntimeError("The capped synthetic Monthly app is not healthy.")
+        emit('health', 'end')
         with sync_playwright() as playwright:
             for browser_type, name in ((playwright.chromium, "chromium"),
                                        (playwright.webkit, "webkit")):
-                evidence["engines"][name] = _exercise(browser_type, name)
+                evidence["engines"][name] = _exercise(browser_type, name, emit)
         (OUT / "browser.json").write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
         print(json.dumps(evidence, indent=2, sort_keys=True), flush=True)
         return

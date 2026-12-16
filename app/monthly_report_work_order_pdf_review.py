@@ -13,6 +13,7 @@ import hashlib
 import pymupdf as fitz
 
 from app.monthly_report_model import ReportPeriod, ReportProfile
+from app.monthly_report_cross_source_conflicts import work_order_identity
 from app import monthly_report_sources as sources
 from app.monthly_report_sources import SourceContent, SourceTable, source_reference
 from app.monthly_report_work_order_normalized import (
@@ -64,7 +65,7 @@ class PdfWorkOrderReview:
         """Only evidence candidates; never a completeness/approval claim."""
         duplicates = set(self.cross_page_duplicates)
         return sum(not row.excluded and not row.issues
-                   and (row.site, row.work_order.casefold()) not in duplicates
+                   and work_order_identity(row.site, row.work_order) not in duplicates
                    for _, row in self.rows)
 
     @property
@@ -195,7 +196,7 @@ def _cross_page_duplicates(pages):
             continue
         for row in page.review.rows:
             if row.work_order and row.site:
-                seen.setdefault((row.site, row.work_order.casefold()), set()).add(page.page)
+                seen.setdefault(work_order_identity(row.site, row.work_order), set()).add(page.page)
     return tuple(sorted(key for key, page_numbers in seen.items()
                         if len(page_numbers) > 1))
 
@@ -294,7 +295,7 @@ def review_pdf_workorders(profile: ReportProfile, content: SourceContent,
         collisions = set(duplicates)
         pages = [replace(page, review=replace(page.review, rows=tuple(
             replace(row, issues=(*row.issues, CROSS_PAGE_DUPLICATE))
-            if (row.site, row.work_order.casefold()) in collisions
+            if work_order_identity(row.site, row.work_order) in collisions
             and CROSS_PAGE_DUPLICATE not in row.issues else row
             for row in page.review.rows))) if page.review else page for page in pages]
     return PdfWorkOrderReview(
@@ -318,7 +319,7 @@ def reconcile_pdf_group_duplicates(groups):
             continue
         for row in review.rows:
             if row.site and row.work_order:
-                seen.setdefault((row.site, row.work_order.casefold()), set()).add(page)
+                seen.setdefault(work_order_identity(row.site, row.work_order), set()).add(page)
     collisions = {key for key, pages in seen.items() if len(pages) > 1}
     for index, review in enumerate(reviews):
         if review is None:
@@ -327,7 +328,7 @@ def reconcile_pdf_group_duplicates(groups):
         for row in review.rows:
             issues = tuple(issue for issue in row.issues
                            if issue != CROSS_PAGE_DUPLICATE)
-            if (row.site, row.work_order.casefold()) in collisions:
+            if work_order_identity(row.site, row.work_order) in collisions:
                 issues += (CROSS_PAGE_DUPLICATE,)
             rows.append(replace(row, issues=issues))
         # A two-column PDF has no source column for site/date. Only distinct

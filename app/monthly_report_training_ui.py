@@ -425,7 +425,7 @@ def render_training(draft, blocks, prefix, field):
             st.session_state[key + "_generation"] = st.session_state.get(key + "_generation", 0) + 1
         with st.expander("Yearly training requirements", expanded=False, key=key + "_yearly_requirements"):
             st.subheader("Staff training requirements")
-            st.caption("Requirements are reused by site and year. Recorded sessions and monthly notes stay in this report.")
+            st.caption("Requirements carry forward. Sessions and notes stay in this report.")
             if st.session_state.get(key + "_stale_standing"):
                 st.warning("This report has an older training matrix. Review the latest shared training before changing the matrix. "
                            "Monthly notes and the saved report version are unchanged.")
@@ -499,8 +499,11 @@ def render_training(draft, blocks, prefix, field):
     # default and can otherwise be echoed back as an unintended empty edit.
     # The pinned keyed textarea retains its ID and accepts deliberate clears.
     with monthly_inputs:
+        from app.monthly_report_native_loading import reserve_text_area
+        notes_key = field(key + "_notes_" + _signature(block.references), block.text)
+        reserve_text_area(notes_key, 120)
         notes = st.text_area("Training notes", value=block.text,
-                             key=field(key + "_notes_" + _signature(block.references), block.text), height=120)
+                             key=notes_key, height=120)
     if notes != block.text:
         block = replace(block, text=notes, source="This month", reviewed_fingerprint="", client_reviewed_fingerprint="")
     from app.monthly_report_training_source_tables_ui import render_source_tables
@@ -513,7 +516,7 @@ def render_training(draft, blocks, prefix, field):
 
 def _reload_matrix(draft, blocks, block, key):
     from app.monthly_report_directory import load_directory
-    st.caption("Reload replaces only this training matrix with the latest saved version. Your monthly training entries, notes and photos stay in this report.")
+    st.caption("Reload updates only the requirements matrix. Sessions, notes and photos stay.")
     if st.button("Reload saved training matrix", key=key + "_reload"):
         try:
             latest = load_training(draft.profile.contract)

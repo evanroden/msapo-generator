@@ -251,7 +251,9 @@ def _process_pending(library, browser_token, live_storage_root):
             return
         try:
             from app.monthly_report_preview_store import STORE
+            from app.monthly_report_final_preview_store import FINAL_STORE
             STORE.reset_scope()
+            FINAL_STORE.reset_scope()
             testing.reset(Path(live_storage_root))
         except (ValueError, OSError):
             st.session_state.pop(_PREFIX + "pending", None)

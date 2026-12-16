@@ -182,7 +182,7 @@ def audit_golden_package(package, draft):
         assert alpha_marks, "Transparent brand marks must not become opaque white rectangles"
 
     with fitz.open(stream=package.pdf, filetype="pdf") as pdf:
-        assert len(pdf) >= 27, "12 content sections, dividers, cover, TOC and overflow need pages"
+        assert len(pdf) >= 15, "12 content sections, one selected divider, cover and TOC need pages"
         page_texts = [page.get_text() for page in pdf]
         pdf_text = "\n".join(page_texts)
         page_raster_sha256 = []
@@ -216,7 +216,7 @@ def audit_golden_package(package, draft):
                 "native_editable": True,
             }
         assert "Table of contents" in paragraph_text
-        assert "Appendix G" in paragraph_text
+        assert "G. RFI Matrix" in paragraph_text
         assert "Electrical safety" in table_text
         assert "Valve inspection" in table_text and "Awaiting response" in table_text
 

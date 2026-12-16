@@ -200,4 +200,4 @@ def test_oversized_source_refuses_raster_without_truncating_or_changing_original
         sources.page_image(profile, content, 1)
     assert sources.source_bytes(profile, content.source) == original
     prepared_path = sources._path(profile, content.source.sha256, content.source.suffix).parent / "prepared" / content.source.sha256
-    assert not prepared_path.exists() or not any(prepared_path.glob("1-print.*"))
+    assert not prepared_path.exists() or not any(prepared_path.glob("1-print*"))

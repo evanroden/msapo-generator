@@ -247,6 +247,7 @@ def _contact_label(columns, row, index):
 
 
 def _contact_rows(columns, rows, p, field, *, vendor=False):
+    from app.monthly_report_vendor_groups import canonical_vendor_heading
     edited = []
     remove_index = None
     for index, row in enumerate(rows):
@@ -260,7 +261,7 @@ def _contact_rows(columns, rows, p, field, *, vendor=False):
             values = []
             for col, heading in enumerate(columns):
                 value = row[col] if col < len(row) else ""
-                agreement = vendor and heading.strip().casefold() == "msa"
+                agreement = vendor and canonical_vendor_heading(heading) == "msa"
                 values.append(
                     st.text_input(
                         "Agreement status (MSA)" if agreement else (heading or "Detail " + str(col + 1)),
@@ -646,7 +647,7 @@ def edit_contacts(draft, spec, block, prefix, assets, field, *, show_preview=Tru
             st.warning("The saved report design could not be verified for editable contacts. Your current contact pages are retained; restore the saved original before converting them.")
         else:
             if not conversion_supported:
-                st.info("This uploaded report design has no native table layout for editable contacts. Keep its contact page or use Replacement facility contact page above. Your current pages and saved versions are unchanged.")
+                st.info("This uploaded report design has no Organization section layout for editable contacts. Keep its contact page or use Replacement facility contact page above. Your current pages and saved versions are unchanged.")
         st.caption(
             "Create editable contact fields when the report design supports them, or keep the uploaded contact page. Saved originals remain available in history."
         )
@@ -657,7 +658,7 @@ def edit_contacts(draft, spec, block, prefix, assets, field, *, show_preview=Tru
             from app.monthly_report_contact_capability import can_create_contact_fields
             try:
                 if not can_create_contact_fields(draft):
-                    raise ValueError("This report design has no native table layout for editable contacts.")
+                    raise ValueError("This report design cannot place editable contacts.")
             except (ValueError, OSError, XMLSyntaxError, BadZipFile) as exc:
                 st.error(str(exc) + " Your contact pages are unchanged.")
                 return block
@@ -820,6 +821,12 @@ def edit_photos(draft, block, prefix, assets, field, *, show_preview=True):
                     outcome = read_photo_upload_detailed(upload)
                     normalized = normalize_report_image(outcome.data, Path(upload.name).suffix)
                     reference = library.asset_reference(normalized.data, normalized.extension)
+                    if outcome.original_name:
+                        # Only this report's project may read the kept original back (#1418).
+                        from app.monthly_report_image_upload import link_original
+                        link_original(outcome.original_name, contract=draft.profile.contract,
+                                      key=draft.profile.key, used=outcome.data,
+                                      asset_reference=reference)
                     if not has_human_asset(block, reference):
                         pending[reference] = normalized.data
                 additions = pending

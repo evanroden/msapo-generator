@@ -18,7 +18,7 @@ def test_cancelled_blank_rfi_editor_does_not_export_a_phantom_row():
     add_request(app)
     type_into(app, "Facility", "Synthetic facility")
     type_into(app, "Requested item", "Confirm synthetic control sequence.")
-    type_into(app, "Status", "Pending synthetic response")
+    type_into(app, "Status — other status", "Pending synthetic response")
     press(app, "Close editing")
     before = app.session_state["draft"]
     expected = ("Synthetic facility", "Confirm synthetic control sequence.",

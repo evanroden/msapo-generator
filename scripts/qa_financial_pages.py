@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from hashlib import sha256
 from io import BytesIO
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -48,8 +49,11 @@ def independent_page_pixels(source):
     with fitz.open(source) as document:
         result=[]
         for page in document:
-            image=open_image(BytesIO(page.get_pixmap(dpi=150,alpha=False).tobytes('png')), formats=("PNG",)).convert('RGB')
-            image.thumbnail((1050,1350),Image.Resampling.LANCZOS)
+            # Printed pages fill the 7 x 9 inch frame at 200 dpi (#1418),
+            # rendered at that size directly rather than shrunk afterwards.
+            dpi=max(1,math.floor(200*min(7*72/page.rect.width,9*72/page.rect.height)))
+            image=open_image(BytesIO(page.get_pixmap(dpi=dpi,alpha=False).tobytes('png')), formats=("PNG",)).convert('RGB')
+            image.thumbnail((1400,1800),Image.Resampling.LANCZOS)
             result.append(image)
     assert len(result)==3
     return result
@@ -59,10 +63,15 @@ def verify_outputs(directory, source):
     """Check actual Word/preview embedded pixels and real LibreOffice PDF paint."""
     import pymupdf as fitz
     from PIL import Image
-    input_pages=independent_page_pixels(source)
-    expected_assets=input_pages[:2];forbidden=input_pages[2]
+    printed=independent_page_pixels(source)
+    def preview_copy(image):
+        # The on-screen preview stays at 150 dpi in the 7 x 9 inch frame
+        # (1050 x 1350) so it stays quick; only the print copy is 200 dpi.
+        image=image.copy();image.thumbnail((1050,1350),Image.Resampling.LANCZOS);return image
     result={}
     for name in ('preview.docx','report.docx'):
+        input_pages=[preview_copy(image) for image in printed] if name=='preview.docx' else printed
+        expected_assets=input_pages[:2];forbidden=input_pages[2]
         raw=(directory/name).read_bytes()
         with ZipFile(BytesIO(raw)) as z:
             media=[open_image(BytesIO(z.read(n)), formats=("JPEG", "PNG")).convert('RGB') for n in z.namelist() if n.startswith('word/media/')]

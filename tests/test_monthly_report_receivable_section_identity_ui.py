@@ -41,7 +41,8 @@ def _draft(excluded=(), *, filled=False, omit_ar=False, duplicate_ar=False):
     ar = optional_sections()[0]
     sections = (*base.sections[:9], ar, *base.sections[9:])
     sections = tuple(
-        replace(s, included=False) if s.key in excluded or (omit_ar and s.key == "accounts_receivable")
+        # An Accounts Receivable design has no RFI appendix (design_profile).
+        replace(s, included=False) if s.key in (*excluded, "rfi") or (omit_ar and s.key == "accounts_receivable")
         else s for s in sections
     )
     if duplicate_ar:
@@ -102,7 +103,7 @@ def test_missing_or_ambiguous_ar_section_never_claims_a_number(missing, duplicat
     (("water", "issues", "proposals", "training"), 8, 8),
 ])
 @pytest.mark.parametrize("filled", [False, True])
-def test_native_word_contents_divider_and_body_share_actual_ar_identity(excluded, number, total, filled):
+def test_generic_word_contents_and_body_share_actual_ar_identity(excluded, number, total, filled):
     draft = _draft(excluded, filled=filled)
     original = draft
     raw = assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint)
@@ -119,13 +120,16 @@ def test_native_word_contents_divider_and_body_share_actual_ar_identity(excluded
     headings = [p.text for p in document.paragraphs if p.style.name == "Heading 1"]
     assert headings == [text for _, text in links]
     paragraphs = [p.text for p in document.paragraphs]
-    assert paragraphs.count(f"Section {number}") == 1
+    # The generic design puts the section title on its content page rather
+    # than generating a separate title-only divider.
+    assert paragraphs.count(f"Section {number}") == 0
     assert headings.count(f"{number}. Accounts Receivable") == 1
-    assert paragraphs.count("Accounts Receivable") == 1
+    assert paragraphs.count("Accounts Receivable") == 0
     assert [a for a, _ in links].count(anchor_for("accounts_receivable")) == 1
     ar_body = next(i for i, p in enumerate(document.paragraphs)
                    if p.style.name == "Heading 1" and p.text == f"{number}. Accounts Receivable")
-    assert paragraphs.index(f"Section {number}") < ar_body
+    bookmarks = document.paragraphs[ar_body]._p.iter(qn("w:bookmarkStart"))
+    assert any(node.get(qn("w:name")) == anchor_for("accounts_receivable") for node in bookmarks)
     assert sum("SYN-INV-1" in cell.text for table in document.tables
                for row in table.rows for cell in row.cells) == int(filled)
     assert draft == original
@@ -136,7 +140,7 @@ def test_native_word_contents_divider_and_body_share_actual_ar_identity(excluded
     (("water", "training"), 9, 10, False),
     (("water", "issues", "proposals", "training"), 8, 8, True),
 ])
-def test_real_pdf_ar_heading_links_and_divider_ink(excluded, number, total, filled, tmp_path, monkeypatch):
+def test_real_pdf_ar_heading_links_and_content_ink(excluded, number, total, filled, tmp_path, monkeypatch):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
     draft = _draft(excluded, filled=filled)
     package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
@@ -172,9 +176,9 @@ def test_real_pdf_ar_heading_links_and_divider_ink(excluded, number, total, fill
         dividers = [i for i, page in enumerate(pdf)
                     if f"Section {number}" in page.get_text()
                     and "Accounts Receivable" in page.get_text()]
-        assert len(dividers) == 1 and dividers[0] < ar_body_page
-        page = pdf[dividers[0]]
-        rects = page.search_for(f"Section {number}")
+        assert not dividers  # No generic title-only divider is requested.
+        page = pdf[ar_body_page]
+        rects = page.search_for(f"{number}. Accounts Receivable")
         assert len(rects) == 1
         r = rects[0]
         assert r.width > 0 and r.height > 0 and r.x0 >= page.rect.x0
@@ -182,9 +186,9 @@ def test_real_pdf_ar_heading_links_and_divider_ink(excluded, number, total, fill
         assert r.y1 <= page.rect.y1
         spans = [span for block in page.get_text("dict")["blocks"]
                  if "lines" in block for line in block["lines"] for span in line["spans"]
-                 if f"Section {number}" in span["text"]]
+                 if f"{number}. Accounts Receivable" in span["text"]]
         assert spans and any(span["size"] >= 19 for span in spans)
-        # The divider should show a dark, legible text fill, not white-on-white.
+        # The linked content heading must remain dark and legible.
         assert any((0.2126 * ((s["color"] >> 16) & 255)
                     + 0.7152 * ((s["color"] >> 8) & 255)
                     + 0.0722 * (s["color"] & 255)) < 130 for s in spans)

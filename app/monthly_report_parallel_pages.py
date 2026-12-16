@@ -79,33 +79,56 @@ _WORKER_PDF = None
 _WORKER_KEY = None
 
 
+def _file_state(stat):
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
 def _raster_page(job):
     global _WORKER_PDF, _WORKER_KEY
     path, digest, number, dpi, pixels, maximum_bytes = job
-    if _WORKER_KEY != (path, digest):
+    if _WORKER_KEY is None or _WORKER_KEY[:2] != (path, digest):
         if _WORKER_PDF is not None:
             _WORKER_PDF.close()
             _WORKER_PDF = None
+        _WORKER_KEY = None
+        hasher, total = hashlib.sha256(), 0
         with open(path, "rb") as stream:
-            raw = stream.read(maximum_bytes + 1)
-        if len(raw) > maximum_bytes or hashlib.sha256(raw).hexdigest() != digest:
+            before = _file_state(os.fstat(stream.fileno()))
+            while chunk := stream.read(1024 * 1024):
+                total += len(chunk)
+                if total > maximum_bytes:
+                    raise ValueError("A source file failed its integrity check.")
+                hasher.update(chunk)
+            after = _file_state(os.fstat(stream.fileno()))
+        if (before != after or after != _file_state(os.stat(path))
+                or hasher.hexdigest() != digest):
             raise ValueError("A source file failed its integrity check.")
         import pymupdf as fitz
-        _WORKER_PDF = fitz.open(stream=raw, filetype="pdf")
-        _WORKER_KEY = (path, digest)
+        _WORKER_PDF = fitz.open(path, filetype="pdf")
+        _WORKER_KEY = (path, digest, before)
+    if _WORKER_KEY[2][2] > maximum_bytes or _file_state(os.stat(path)) != _WORKER_KEY[2]:
+        raise ValueError("A source file failed its integrity check.")
     page = _WORKER_PDF[number - 1]
-    width, height = page.rect.width * dpi / 72, page.rect.height * dpi / 72
-    if not all(math.isfinite(n) and n > 0 for n in (width, height)) or width * height > pixels:
-        raise ValueError("This PDF page is too large to rasterize safely.")
-    png = page.get_pixmap(dpi=dpi, alpha=False).tobytes("png")
-    from app.monthly_report_docx import normalize_report_image
-    return number, normalize_report_image(png, ".png", line_art=True, dpi=dpi)
+    from app.monthly_report_print_pages import PRINT_PAGE_DPI, print_page_image
+    if dpi == PRINT_PAGE_DPI:
+        # Same printed-frame rule as the direct path (#1418).
+        result = print_page_image(page, max_pixels=pixels)
+    else:
+        width, height = page.rect.width * dpi / 72, page.rect.height * dpi / 72
+        if not all(math.isfinite(n) and n > 0 for n in (width, height)) or width * height > pixels:
+            raise ValueError("This PDF page is too large to rasterize safely.")
+        png = page.get_pixmap(dpi=dpi, alpha=False).tobytes("png")
+        from app.monthly_report_docx import normalize_report_image
+        result = normalize_report_image(png, ".png", line_art=True, dpi=dpi)
+    if _file_state(os.stat(path)) != _WORKER_KEY[2]:
+        raise ValueError("A source file failed its integrity check.")
+    return number, result
 
 
 def parallel_pages(path, digest, numbers, *, dpi, max_pixels, max_source_bytes):
     """Yield ordered (page, ReportImage) pairs with two bounded in-flight jobs.
 
-    The caller must have verified the original with source_bytes() and must
+    The caller must have verified the original with a bounded hash and must
     close this generator on cancellation. Even if a task fails, terminate and
     join workers before releasing the session's single raster lane.
     """

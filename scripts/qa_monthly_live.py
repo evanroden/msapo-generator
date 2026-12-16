@@ -434,6 +434,14 @@ def click_native_checkbox_label(scope, name):
 
 def correct_replay_source_scope(page):
     """An explicit synthetic reviewer choice, never an extraction assertion."""
+    review = page.locator('#report-review:not([data-stale="true"] *)')
+    await_editor_idle(page)
+    if not review.is_visible():
+        open_review = page.locator('.st-key-monthly_workflow_actions').get_by_role(
+            "button", name="Review and download", exact=True)
+        if open_review.is_visible():
+            open_review.click()
+    expect(review).to_be_visible(timeout=25000)
     warning = page.locator('[data-testid="stAlert"]').filter(has_text=
         "Establish the site scope of synthetic-activity.txt before including its content.")
     expect(warning).to_have_count(1, timeout=25000)
@@ -445,8 +453,8 @@ def correct_replay_source_scope(page):
     # journey the reviewer chooses Demo North explicitly; the original TXT
     # stays unchanged and the later 18/18 check still verifies its byte digest.
     correction = page.locator('[class*="st-key-monthly_source_warning_"]').filter(has=warning)
-    correction.get_by_role("button", name="Correct site", exact=True).click()
     source_id = correction.locator('.enfra-source-warning').get_attribute('data-source-id')
+    correction.get_by_role("button", name="Correct site", exact=True).click()
     assert source_id and re.fullmatch(r"[0-9a-f]{64}", source_id)
     owner = page.locator('[class*="_managed_source_' + source_id + '"]')
     details = owner.locator('[data-testid="stForm"]').filter(has=
@@ -497,36 +505,46 @@ def correct_replay_source_scope(page):
           selected_site="Demo North", before=before[:12], after=after[:12])
     checkpoint("replay targeted source correction persisted", after != before)
     back = page.get_by_role("link", name="Return to review", exact=True).filter(visible=True)
-    expect(back).to_have_count(1)
+    await_editor_idle(page)
+    expect(back).to_have_count(1, timeout=25000)
     back.click()
-    expect(page.locator("#report-review")).to_be_focused()
+    expect(review).to_have_count(1, timeout=25000)
+    expect(review).to_be_focused()
     # The existing issue retains its old provenance until the reviewer picks
     # the current source. A site correction must not silently waive that gate.
-    stale = page.get_by_text("A supporting source changed or is missing.", exact=True)
+    issues = open_report_editor(page, "Equipment Performance Issues",
+                                page.locator(".st-key-epc_pair_monthly_issues"))
+    stale_warning = page.get_by_text("A supporting source changed or is missing.", exact=True)
+    stale = issues.get_by_text("A supporting source changed or is missing.", exact=True)
     expect(stale).to_have_count(1)
     # Locate the relevant native disclosure by its exact warning content.
     # A collapsed details body is absent from the accessibility tree, so its
     # checkbox cannot identify the disclosure until the user has opened it.
-    evidence = page.locator('[data-testid="stExpander"]').filter(has=stale)
+    evidence = issues.locator('[data-testid="stExpander"]').filter(has=stale_warning)
     summary = evidence.locator(":scope > details > summary")
     if not summary.evaluate("el => el.parentElement.open"):
         summary.click()
     # Keep a stable section boundary after the missing-link warning disappears.
-    source_pages = page.locator(".st-key-epc_edit_monthly_issues").get_by_test_id(
-        "stMultiSelect").filter(has_text="Supporting source pages")
+    source_pages = issues.locator('.st-key-epc_edit_monthly_issues [data-testid="stMultiSelect"]'
+                                  ':not([data-stale="true"] *)').filter(has_text="Supporting source pages")
     expect(source_pages).to_have_count(1)
     source_pages.get_by_role("combobox").fill("synthetic-activity.txt")
     page.get_by_role("option", name="synthetic-activity.txt · page 1", exact=True).click()
     # Observe this one selection before Tab; never reselect to conceal a lost gesture.
-    expect(source_pages.get_by_text("synthetic-activity.txt · page 1", exact=True)).to_be_visible()
+    selected_page = source_pages.locator('[title="synthetic-activity.txt · page 1"]'
+                                        ':not([data-stale="true"] *)')
+    expect(selected_page).to_have_count(1, timeout=25000)
+    expect(selected_page).to_be_visible()
     page.keyboard.press("Tab")
     expect(page.get_by_role("listbox")).to_have_count(0)
-    expect(source_pages.get_by_text("synthetic-activity.txt · page 1", exact=True)).to_be_visible()
+    expect(selected_page).to_have_count(1, timeout=25000)
+    expect(selected_page).to_be_visible()
     # Streamlit's React-Aria input is intentionally clipped to 1 x 1 px. The
     # native label is the human pointer target; do not force-click that input.
     click_native_checkbox_label(evidence, "Remove unavailable source links")
     expect(stale).to_have_count(0, timeout=25000)
-    expect(source_pages.get_by_text("synthetic-activity.txt · page 1", exact=True)).to_be_visible()
+    expect(selected_page).to_have_count(1, timeout=25000)
+    expect(selected_page).to_be_visible()
     final = page.get_by_text(re.compile(r"^QA working report SHA256: (?!" + after + r"$)[0-9a-f]{64}$")).last
     final.wait_for(timeout=25000)
     fingerprint = (final.text_content() or "").split(": ")[-1]
@@ -607,6 +625,45 @@ def complete_report(page, mode):
     return tag
 
 
+def await_editor_idle(page):
+    page.wait_for_function("""() => document.querySelector('[data-testid="stApp"]')
+        ?.getAttribute('data-test-script-state') === 'notRunning'""", timeout=45000)
+
+
+def open_report_editor(page, title, editor):
+    """Mount the target through the native pager, or confirm the scrolling editor."""
+    picker = page.locator('.st-key-monthly_page_navigation_top').get_by_role(
+        "combobox", name="Report page", exact=True)
+    expect(picker.or_(editor)).not_to_have_count(0, timeout=45000)
+    await_editor_idle(page)
+    if picker.count():
+        label = re.compile(r"^\d+ of \d+ · " + re.escape(title) + r"$")
+        if not label.fullmatch(picker.input_value()):
+            picker.click()
+            options = page.get_by_role("listbox")
+            expect(options).to_be_visible(timeout=45000)
+            option = options.get_by_role("option", name=label)
+            # BaseWeb virtualizes the trailing options. Expose them in the
+            # native list before one strict selection (never click twice).
+            if option.count() == 0:
+                options.evaluate("list => { list.scrollTop = 0; }")
+                try:
+                    expect(option).to_have_count(1, timeout=1000)
+                except AssertionError:
+                    options.evaluate("list => { list.scrollTop = list.scrollHeight; }")
+            option.click(timeout=45000)
+        expect(picker).to_have_value(label, timeout=45000)
+    expect(editor).to_be_visible(timeout=45000)
+    await_editor_idle(page)
+    return editor
+
+
+def open_activity_editor(page):
+    editor = page.locator('.st-key-epc_pair_monthly_activity').get_by_role(
+        "textbox", name="Activity summary", exact=True)
+    return open_report_editor(page, "Monthly Activity Summary", editor)
+
+
 def verify_stale_second_tab_after_reset(ctx, primary, empty_state: dict) -> None:
     """Real same-cookie browser tabs may not revive a reset QA generation.
 
@@ -626,7 +683,7 @@ def verify_stale_second_tab_after_reset(ctx, primary, empty_state: dict) -> None
         checkpoint("second tab opens same verified QA fixture generation",
                    stale_state["generation"] == loaded["generation"] and
                    stale_state["revision"] == loaded["revision"])
-        second_editor = other.get_by_role("textbox", name="Activity summary", exact=True).first
+        second_editor = open_activity_editor(other)
         expect(second_editor).to_have_value(
             "Three September work orders: 3 total, 2 completed, 1 open (66.7%).",
             timeout=45000)
@@ -701,12 +758,12 @@ def main():
             # blank, expected SHA c0803d..., and left the server journal at the
             # original 212afb... hash. Never overwrite an unhydrated input or
             # mistake a locally visible textarea value for a durable edit.
-            editor = page.get_by_role("textbox", name="Activity summary", exact=True).first
             expected_seed = "Three September work orders: 3 total, 2 completed, 1 open (66.7%)."
             try:
                 # The committed snapshot and earlier 18/18 comparison prove
                 # the initial fixture. An active-work journal is not required
                 # until the operator actually changes that saved snapshot.
+                editor = open_activity_editor(page)
                 expect(editor).to_have_value(expected_seed, timeout=60000)
             except (AssertionError, BrowserTimeout) as exc:
                 state_diagnostics(page, "activity-seed-not-ready", exc)
@@ -738,7 +795,6 @@ def main():
             page.reload(wait_until="domcontentloaded", timeout=60000)
             page.get_by_text("ISOLATED SYNTHETIC TESTING", exact=False).first.wait_for(timeout=30000)
             page.get_by_text("Current fixture: known-value prefill", exact=False).first.wait_for(timeout=35000)
-            editor = page.get_by_role("textbox", name="Activity summary", exact=True).first
             # The Streamlit QA caption and editor can mount before hydration
             # fills the textarea from the recovered draft. On e765 the failure
             # screenshot plainly showed the exact edited text restored AFTER
@@ -746,6 +802,7 @@ def main():
             # freshly computed server-journal acknowledgment after reload.
             restored = False
             observed = ""
+            editor = open_activity_editor(page)
             try:
                 expect(editor).to_have_value(edited, timeout=60000)
                 # A reload collapses the "QA details" disclosure; reopen it
@@ -767,7 +824,6 @@ def main():
             # Require durable acknowledgment and a fresh-session empty editor
             # before re-entry, then verify the new wording in actual outputs.
             for step, wording in (("clear", ""), ("reentry", "Synthetic re-entered Activity after deliberate clear.")):
-                editor = page.get_by_role("textbox", name="Activity summary", exact=True).first
                 editor.fill(wording)
                 editor.press("Tab")
                 digest = sha(wording.encode("utf-8"))
@@ -775,8 +831,8 @@ def main():
                 page.get_by_text(durable, exact=True).wait_for(timeout=90000)
                 expect(editor).to_have_value(wording)
                 page.reload(wait_until="domcontentloaded", timeout=60000)
-                editor = page.get_by_role("textbox", name="Activity summary", exact=True).first
                 try:
+                    editor = open_activity_editor(page)
                     expect(editor).to_have_value(wording, timeout=60000)
                     # A reload collapses the "QA details" disclosure; reopen it
                     # before waiting for the durable receipt inside it.

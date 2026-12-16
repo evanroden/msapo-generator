@@ -124,17 +124,17 @@ def test_single_repeated_or_known_alias_identity_preserves_original_label(portab
 
 
 @pytest.mark.parametrize("suffix", [".txt", ".docx"])
-@pytest.mark.parametrize("extra, expected", [("Inspected pump at North Campus.", "Synthetic North"),
+@pytest.mark.parametrize("extra, expected", [("Inspected pump at North Campus.", ""),
                                              ("Inspected an unlabeled pump.", "")])
-def test_no_explicit_label_keeps_existing_unlabeled_inference(portable_ingest, suffix, extra, expected):
+def test_no_explicit_label_does_not_promote_body_mentions(portable_ingest, suffix, extra, expected):
     content, _ = portable_ingest((), suffix, extra=extra)
     assert content.source.facility == expected
 
 
 @pytest.mark.parametrize("suffix", [".txt", ".docx"])
-def test_whitespace_only_label_retains_no_value_fallback(portable_ingest, suffix):
+def test_whitespace_only_label_does_not_make_a_mention_primary(portable_ingest, suffix):
     content, _ = portable_ingest((("Site", "   "),), suffix, extra="Inspected equipment at North Campus.")
-    assert content.source.facility == "Synthetic North"
+    assert content.source.facility == ""
 
 
 @pytest.mark.parametrize("suffix", [".txt", ".docx"])

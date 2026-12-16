@@ -48,14 +48,16 @@ def _twelve_section_draft():
     base = synthetic_draft(synthetic_profiles()[1], ReportPeriod(2026, 9))
     ar = replace(optional_sections()[0], blocks=(
         BlockSpec("accounts_receivable_notes", "rich_text"),))
-    sections = (*base.sections[:9], ar, *base.sections[9:])
+    # An Accounts Receivable design has no RFI appendix (design_profile).
+    sections = tuple(replace(s, included=False) if s.key == "rfi" else s
+                     for s in (*base.sections[:9], ar, *base.sections[9:]))
     blocks = (*base.blocks, ResolvedBlock(
         "accounts_receivable_notes", "This month",
         text="Synthetic nonfinancial status: invoice review is ongoing."))
     return replace(base, sections=sections, blocks=blocks)
 
 
-def test_ar_at_section_ten_has_unique_contents_divider_and_body_heading():
+def test_ar_at_section_ten_has_unique_contents_and_body_heading():
     draft = _twelve_section_draft()
     ordered = included_sections(draft.sections)
     assert len(ordered) == 12
@@ -80,13 +82,10 @@ def test_ar_at_section_ten_has_unique_contents_divider_and_body_heading():
     assert _body_headings(doc) == tuple(label for _, label in expected)
     assert [label for _, _, label in contents].count("10. Accounts Receivable") == 1
     assert _body_headings(doc).count("10. Accounts Receivable") == 1
-    assert paragraphs.count("Section 10") == 1
-    assert paragraphs.count("Accounts Receivable") == 1  # divider title only
-    assert paragraphs.count("Section 1") == 1
-    ar_divider = paragraphs.index("Section 10")
+    assert "Section 10" not in paragraphs  # Generic shell has no selected divider art.
     ar_body = next(i for i, p in enumerate(doc.paragraphs)
                    if p.style.name == "Heading 1" and p.text == "10. Accounts Receivable")
-    assert contents[9][0] < ar_divider < ar_body
+    assert contents[9][0] < ar_body
     assert paragraphs.count("Synthetic nonfinancial status: invoice review is ongoing.") == 1
 
 
@@ -114,7 +113,7 @@ def test_optional_section_omission_preserves_dynamic_numbering_not_hardcoded_ten
     assert _body_headings(doc) == tuple(label for _, label in expected)
     assert [label for _, _, label in contents].count("9. Accounts Receivable") == 1
     assert _body_headings(doc).count("9. Accounts Receivable") == 1
-    assert paragraphs.count("Section 9") == 1
+    assert "Section 9" not in paragraphs
     assert "10. Accounts Receivable" not in (label for _, _, label in contents)
     assert "10. Accounts Receivable" not in _body_headings(doc)
     assert all("Water Treatment Reports" not in text for text in paragraphs)
@@ -210,15 +209,9 @@ def test_ar_section_ten_real_pdf_preserves_titles_after_conversion(tmp_path, mon
             assert "10. Accounts Receivable" in toc
             assert "11. Pending & Declined Proposals" in toc
             assert "12. Training Summary" in toc
-            ar_dividers = [n for n, value in enumerate(text_by_page)
-                           if "Section 10" in value and "Accounts Receivable" in value]
-            assert len(ar_dividers) == 1
-            index = ar_dividers[0]
-            assert index + 1 < len(text_by_page)
-            assert "10. Accounts Receivable" in text_by_page[index + 1]
-            assert "Synthetic nonfinancial status" in text_by_page[index + 1]
-            assert all("Synthetic nonfinancial status" not in value for value in
-                       text_by_page[:index + 1])
+            pages = [value for value in text_by_page if "Synthetic nonfinancial status" in value]
+            assert len(pages) == 1 and "10. Accounts Receivable" in pages[0]
+            assert all("Section 10" not in value for value in text_by_page)
     finally:
         target.unlink(missing_ok=True)
 

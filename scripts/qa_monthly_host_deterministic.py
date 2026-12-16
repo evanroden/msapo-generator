@@ -23,8 +23,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 
-_ID = re.compile(rb"/ID\s*\[\s*<[0-9A-Fa-f]+>\s*<[0-9A-Fa-f]+>\s*\]")
-_FIXED_ID = b"/ID[<0123456789ABCDEF0123456789ABCDEF><FEDCBA9876543210FEDCBA9876543210>]"
+_FIXED_ID = "[<0123456789ABCDEF0123456789ABCDEF><FEDCBA9876543210FEDCBA9876543210>]"
 
 
 def deterministic_noise(size, sigma, *, ordinal):
@@ -48,32 +47,99 @@ def canonical_docx(raw):
     return result.getvalue()
 
 
-def stable_pdf_bytes(build, *, attempts=20):
-    """Return PDF bytes whose random trailer ID canonical_pdf can fix in place.
+def _id_array(value):
+    """Accept exactly two PDF strings of 16 bytes, in either legal encoding."""
+    if not value.startswith('[') or not value.endswith(']'):
+        return False
+    position, end = 1, len(value) - 1
+    for _ in range(2):
+        while position < end and value[position].isspace():
+            position += 1
+        if position >= end:
+            return False
+        if value[position] == '<':
+            close = value.find('>', position + 1, end)
+            if close < 0 or not re.fullmatch(r'[0-9A-Fa-f]{32}', value[position + 1:close]):
+                return False
+            position = close + 1
+            continue
+        if value[position] != '(':
+            return False
+        position += 1
+        depth, length = 1, 0
+        while position < end and depth:
+            character = value[position]
+            position += 1
+            if character == '\\':
+                if position >= end:
+                    return False
+                escaped = value[position]
+                position += 1
+                if escaped in '\r\n':
+                    if escaped == '\r' and position < end and value[position] == '\n':
+                        position += 1
+                    continue
+                if escaped in '01234567':
+                    for _ in range(2):
+                        if position < end and value[position] in '01234567':
+                            position += 1
+                        else:
+                            break
+                length += 1
+            elif character == '(':
+                depth += 1
+                length += 1
+            elif character == ')':
+                depth -= 1
+                length += depth > 0
+            else:
+                if ord(character) > 255:
+                    return False
+                length += 1
+        if depth or length != 16:
+            return False
+    return not value[position:end].strip()
 
-    MuPDF writes each /ID string in its shorter form: hex for most random
-    identifiers, but a literal string, whose length varies, for roughly one
-    save in eighty. Only the hex pair has the fixed byte length that
-    canonical_pdf replaces without moving any xref offset, so regenerate
-    (every save draws a fresh ID) until that form appears.
+
+def _valid_pdf_id(document):
+    """Ask the PDF parser for the decoded ID, including literal strings."""
+    if not document.is_pdf or document.is_repaired or document.needs_pass:
+        return False
+    kind, value = document.xref_get_key(-1, "ID")
+    return kind == "array" and _id_array(value)
+
+
+def stable_pdf_bytes(build, *, attempts=20):
+    """Return a valid synthetic PDF with the expected two 16-byte IDs.
+
+    The first ID can persist across repeated saves, including when its PDF
+    representation is a literal string. Validate the parsed ID instead of
+    hoping that another save happens to emit two hexadecimal strings.
     """
+    import pymupdf
     for _ in range(attempts):
         raw = build()
-        if len(_ID.findall(raw)) == 1:
-            return raw
+        try:
+            with pymupdf.open(stream=raw, filetype="pdf") as document:
+                if _valid_pdf_id(document):
+                    return raw
+        except (ValueError, RuntimeError):
+            pass
     raise ValueError("Synthetic PDF must contain exactly one trailer ID pair")
 
 
 def canonical_pdf(raw):
-    """Remove only PyMuPDF's random trailer identifier at fixed byte length."""
-    def replace(match):
-        if len(match.group(0)) != len(_FIXED_ID):
-            raise ValueError("PDF ID geometry differs from synthetic fixture contract")
-        return _FIXED_ID
-    normalized, matches = _ID.subn(replace, raw)
-    if matches != 1:
-        raise ValueError("Synthetic PDF must contain exactly one trailer ID pair")
-    return normalized
+    """Canonicalize a synthetic PDF ID and let MuPDF rebuild valid offsets."""
+    import pymupdf
+    try:
+        with pymupdf.open(stream=raw, filetype="pdf") as document:
+            if not _valid_pdf_id(document):
+                raise ValueError("Synthetic PDF must contain exactly one trailer ID pair")
+            document.xref_set_key(-1, "ID", _FIXED_ID)
+            # Prevent the serializer from immediately creating another random ID.
+            return document.tobytes(no_new_id=True)
+    except RuntimeError as exc:
+        raise ValueError("Synthetic PDF must contain exactly one trailer ID pair") from exc
 
 
 def install_synthetic_patches():

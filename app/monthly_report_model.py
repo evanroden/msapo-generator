@@ -410,6 +410,9 @@ class ReportFollowUp:
     # The report month whose review last stated a carried issue's update or
     # status. Empty when unknown, or for an item without a carried claim.
     update_period: str = ""
+    # Original Word item/row identity for a carried candidate. This is
+    # provenance only; current review and source scope remain separate.
+    source_item_ref: str = ""
 
 
 def followup_record(item: ReportFollowUp) -> dict:
@@ -417,6 +420,8 @@ def followup_record(item: ReportFollowUp) -> dict:
     record = asdict(item)
     if not record["update_period"]:
         record.pop("update_period")
+    if not record["source_item_ref"]:
+        record.pop("source_item_ref")
     return record
 
 
@@ -540,6 +545,8 @@ def _digest(value: object) -> str:
         for item in record["follow_ups"]:
             if not item.get("update_period"):
                 item.pop("update_period", None)
+            if not item.get("source_item_ref"):
+                item.pop("source_item_ref", None)
     if isinstance(value, ReportFollowUp):
         record = followup_record(value)
     return hashlib.sha256(json.dumps(record, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -607,7 +614,7 @@ def default_sections() -> tuple[SectionSpec, ...]:
             ColumnSpec("facility", "Facility"), ColumnSpec("vendor", "Vendor"), ColumnSpec("scope", "Scope"), ColumnSpec("status", "Status"),
         )),)),
         SectionSpec("training", "11", "Training Summary", (BlockSpec("training_summary", "rich_text", True),)),
-        SectionSpec("rfi", "G", "RFI Matrix", (BlockSpec("rfi_matrix", "table", columns=(ColumnSpec("facility", "Facility"), ColumnSpec("item", "Requested item"), ColumnSpec("complete", "Status"))),), included=False, appendix=True),
+        SectionSpec("rfi", "G", "RFI Matrix", (BlockSpec("rfi_matrix", "table", columns=(ColumnSpec("facility", "Facility"), ColumnSpec("item", "Requested item"), ColumnSpec("complete", "Status"))),), appendix=True),
     )
 
 

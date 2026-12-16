@@ -15,6 +15,7 @@ import re
 
 from app.monthly_report_model import ReportPeriod, ReportProfile, ReportTable
 from app.monthly_report_sources import SourceContent, SourceTable as SourceTable, source_reference
+from app.monthly_report_cross_source_conflicts import work_order_identity
 
 FIELDS = ("work_order", "site", "work_date", "completed_date", "status", "work_type", "trade")
 REQUIRED = ("work_order", "site", "work_date", "status")
@@ -255,14 +256,11 @@ def _issues(row, sites, period_key):
 
 
 def _mark_duplicates(rows):
-    """Ambiguous same-site, same-date IDs stay visible but never become totals.
-
-    A reused ID on a different work date is not proof of the same event.
-    """
+    """Ambiguous same-site IDs stay visible but never become totals."""
     groups = {}
     for number, row in enumerate(rows):
         if row.work_order:
-            groups.setdefault((row.site, row.work_date, row.work_order.casefold()), []).append(number)
+            groups.setdefault(work_order_identity(row.site, row.work_order), []).append(number)
     collisions = {index for positions in groups.values() if len(positions) > 1
                   for index in positions}
     return tuple(replace(row, issues=tuple(v for v in row.issues

@@ -12,7 +12,7 @@ from app.monthly_report_model import (
     BlockSpec, ReportDraft, ReportPeriod, ReportSource, ResolvedBlock, SectionSpec,
     default_sections, synthetic_profiles,
 )
-from app.monthly_report_source_card_summary import source_card_evidence
+from app.monthly_report_source_card_summary import SourceCardEvidence, batch_summary, source_card_evidence
 from app.monthly_report_source_status import SourceManagerStatus, source_manager_status
 from test_monthly_report_ui import monthly
 from test_monthly_report_source_workspace_ui import uploads
@@ -85,6 +85,9 @@ def test_fresh_then_mixed_source_cards_have_one_intake_and_direct_edit(monkeypat
     assert any("Type: " in text and "(PDF)" in text and "September 2026" in text for text in captions)
     assert any("Destination: " in text for text in captions)
     assert any("Contribution: " in text for text in captions)
+    # One look across the batch, above the per-file cards.
+    assert any(item.value == "**What was read**" for item in app.markdown)
+    assert sum("file" in text and "→" in text for text in captions) >= 2
     _card_button(app, second.id).click().run()
     assert not app.exception
     assert select(app, "File to review").value == second.id
@@ -205,3 +208,21 @@ def test_malformed_unsupported_and_duplicate_batch_do_not_displace_accepted_sour
     assert recovered[0].source == edited
     assert sources.source_bytes(profile, recovered[0].source) == good
     assert any("Saved source restored" in message for message in messages)
+
+
+def test_batch_summary_groups_by_type_and_counts_files_needing_details():
+    def card(kind, place, warning=""):
+        return SourceCardEvidence(kind + " (PDF)", "Demo North", "September 2026", place, "", warning)
+    lines = batch_summary((
+        card("Water treatment", "Water Treatment Reports"),
+        card("Water treatment", "Water Treatment Reports"),
+        card("Vendor service", "Activity summary, Vendor service reports"),
+        card("Proposal / quote", "Not included", "Check the source facility."),
+    ))
+    assert lines == (
+        "Water treatment: 2 files → Water Treatment Reports",
+        "Vendor service: 1 file → Activity summary, Vendor service reports",
+        "Proposal / quote: 1 file → Not included",
+        "1 file needs details",
+    )
+    assert batch_summary(()) == ()

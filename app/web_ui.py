@@ -1942,22 +1942,29 @@ def main() -> None:
         render_monthly_report_workflow(browser_token, browser_timezone)
         _render_footer(workflow_mode)
         return
+    from app import form_pages
     if workflow_mode == EXPENSE_WORKFLOW:
         render_expense_workflow(browser_token, browser_timezone)
-        from app.workspace_save_controls import end
+        from app.workspace_save_controls import end, save_on_leave
+        save_on_leave(save_controls, form_pages.leaving("expense"))
         end(save_controls)
         _render_footer(workflow_mode)
+        form_pages.finish("expense")
         return
 
     from contextlib import ExitStack
     from uuid import uuid4
     from app.workspace_layout import workspace
     identity = st.session_state.setdefault("po_workspace_identity", uuid4().hex)
+    pages = form_pages.Pages("purchase")
     with workspace("purchase", identity):
         with ExitStack() as presentation:
-            _render_purchase_workflow(browser_token, identity, presentation)
-    from app.workspace_save_controls import end
+            _render_purchase_workflow(browser_token, identity, presentation, pages)
+            pages.fill_missing("Add the vendor quote on page 1 first. This page fills in from it.")
+    from app.workspace_save_controls import end, save_on_leave
+    save_on_leave(save_controls, form_pages.leaving("purchase"))
     end(save_controls)
+    form_pages.finish("purchase")
 
 
 def _render_purchase_quote_reference(identity, *, key, quote_text, quote_source,
@@ -1976,7 +1983,7 @@ def _render_purchase_quote_reference(identity, *, key, quote_text, quote_source,
         st.caption("Add a quote to inspect it here while completing the request.")
 
 
-def _render_purchase_workflow(browser_token, identity, presentation) -> None:
+def _render_purchase_workflow(browser_token, identity, presentation, pages=None) -> None:
     """Render the original PO controls once inside two presentation boundaries.
 
     The caller owns the ExitStack so early intake returns and Streamlit reruns
@@ -1986,16 +1993,25 @@ def _render_purchase_workflow(browser_token, identity, presentation) -> None:
     render before output invalidation, exactly as in the original main body.
     """
     from app.workspace_layout import workspace_section, workspace_columns
+    from app import form_pages
     restore_po_draft(st.session_state)
+    if pages is None:
+        pages = form_pages.Pages("purchase", on=False)
 
     st.title("Purchase order")
     st.caption("Add the vendor quote, complete missing details, then create the two-file package.")
     step_spine = st.empty()
-    step_spine.markdown(po_step_spine(po_step_states()), unsafe_allow_html=True)
+    if pages.on:
+        # Pages replace the step links: Back, Next and the page list open them.
+        pages.navigation("top")
+    else:
+        step_spine.markdown(po_step_spine(po_step_states()), unsafe_allow_html=True)
 
     presentation.enter_context(workspace_section("purchase_review", "Quote and request review"))
     editor, reference = workspace_columns("purchase_review")
     presentation.enter_context(editor)
+    presentation.enter_context(pages.stack)
+    pages.open("quote")
     st.markdown('<span id="po-step-quote" class="po-step-anchor" aria-hidden="true"></span>',
                 unsafe_allow_html=True)
 
@@ -2522,6 +2538,7 @@ def _render_purchase_workflow(browser_token, identity, presentation) -> None:
     )
     st.session_state[review_needs_key] = current_needs
 
+    pages.open("scope")
     st.markdown(
         """
         <div class="step-header">
@@ -2581,7 +2598,8 @@ def _render_purchase_workflow(browser_token, identity, presentation) -> None:
                 unsafe_allow_html=True)
     with st.expander(
         "Review scope, inclusions, and exclusions",
-        expanded=False,
+        # On its own page the scope is the page's content, so it starts open.
+        expanded=pages.on,
         type="compact",
     ):
         st.caption(
@@ -2632,6 +2650,7 @@ def _render_purchase_workflow(browser_token, identity, presentation) -> None:
                 "reading them directly from the quote."
             )
 
+    pages.open("details")
     st.markdown('<span id="po-step-details" class="po-step-anchor" aria-hidden="true"></span>',
                 unsafe_allow_html=True)
     if current_needs.any:
@@ -3080,6 +3099,8 @@ def _render_purchase_workflow(browser_token, identity, presentation) -> None:
         st.session_state.setdefault("scope_pdf_generated_on", operator_today().isoformat())
 
     presentation.close()
+    presentation.enter_context(pages.stack)
+    pages.open("generate")
     presentation.enter_context(workspace_section("purchase_package", "Generated package review"))
     editor, reference = workspace_columns("purchase_package")
     presentation.enter_context(editor)
@@ -3213,7 +3234,7 @@ def _render_purchase_workflow(browser_token, identity, presentation) -> None:
             "Use the Generate button again to refresh both files and the link after your change."
         )
 
-    step_spine.markdown(
+    (st.empty() if pages.on else step_spine).markdown(
         po_step_spine(po_step_states(
             quote_ready=True,
             scope_ready=bool(scope_value),
@@ -3242,6 +3263,7 @@ def _render_purchase_workflow(browser_token, identity, presentation) -> None:
         else:
             st.caption("Create the package to see the generated MSAPO preview.")
     presentation.close()
+    pages.navigation("bottom")
     _render_footer()
 
 

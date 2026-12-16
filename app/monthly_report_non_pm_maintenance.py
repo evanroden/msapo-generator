@@ -6,7 +6,8 @@ A caller must explicitly integrate proposed tables using its existing
 optimistic-concurrency and manual-edit preservation rules.
 
 Only source-verified completed Non-PM work in the selected month can reach the
-onsite ENFRA five-column table. Vendor/leased evidence is returned separately
+onsite five-column table, which holds work by ENFRA or by the hospital's own
+staff (owner, 12 Dec 2026, #1360). Vendor/leased evidence is returned separately
 for Activity, and unknown performers remain in review. A dated source work event
 is a documented fallback ONLY when no closed/completion column exists.
 """
@@ -41,6 +42,12 @@ CLASSIFICATIONS = {
     "enfraonsite": "ENFRA onsite",
     "enfratechnician": "ENFRA onsite",
     "enfraonsitetechnician": "ENFRA onsite",
+    # Section 5 also holds work done by the hospital's own staff.
+    "hospitalstaff": "Hospital staff",
+    "hospitalfacilities": "Hospital staff",
+    "hospitalfacilitiesstaff": "Hospital staff",
+    "facilitystaff": "Hospital staff",
+    "inhousestaff": "Hospital staff",
     "vendor": "Vendor/leased",
     "vendorstaff": "Vendor/leased",
     "vendorperformed": "Vendor/leased",
@@ -51,6 +58,10 @@ CLASSIFICATIONS = {
     "leasedstaff": "Vendor/leased",
     "agency": "Vendor/leased",
 }
+# Section 5 (Maintenance) holds work by ENFRA or hospital staff; vendor and
+# leased work goes to Section 2, Monthly Activity Summary.
+ONSITE_PERFORMERS = ("ENFRA onsite", "Hospital staff")
+PERFORMER_CHOICES = (*ONSITE_PERFORMERS, "Vendor/leased")
 CLOSED_DATE_HEADERS = {"closeddate", "dateclosed", "closedon", "completedon",
                        "completiondate", "completiondatetime", "datecompleted",
                        "finishdate", "finisheddate", "actualfinish", "workcompleteddate"}
@@ -138,7 +149,7 @@ def project_completed_non_pm(
     if any(site not in allowed for site in rules):
         raise ValueError("Unknown site-specific performer rule.")
     if any(not isinstance(items, Mapping) or any(
-        not isinstance(key, str) or value not in ("ENFRA onsite", "Vendor/leased")
+        not isinstance(key, str) or value not in PERFORMER_CHOICES
         for key, value in items.items()) for items in rules.values()):
         raise ValueError("Site rules must explicitly classify recorded performer values.")
     normalized_rules = {}
@@ -181,14 +192,12 @@ def project_completed_non_pm(
         performer_raw = changed.get("performer", cell("performer")).strip()
         performer = (CLASSIFICATIONS.get(_norm(performer_raw), "")
                      if "performer" not in changed else
-                     {"ENFRA onsite": "ENFRA onsite",
-                      "Vendor/leased": "Vendor/leased",
+                     {**{choice: choice for choice in PERFORMER_CHOICES},
                       "Unknown": ""}.get(performer_raw, ""))
         performer_basis = ("reviewer-classified" if "performer" in changed and performer else
                            "source-stated" if performer else "unknown")
-        if "performer" in changed and performer_raw not in (
-                "ENFRA onsite", "Vendor/leased", "Unknown"):
-            raise ValueError("Choose ENFRA onsite, Vendor/leased or Unknown explicitly.")
+        if "performer" in changed and performer_raw not in (*PERFORMER_CHOICES, "Unknown"):
+            raise ValueError("Choose ENFRA onsite, Hospital staff, Vendor/leased or Unknown explicitly.")
         # Site policies may clarify source-specific *organization codes*.
         if "performer" not in changed and performer_raw and row.site in normalized_rules:
             rule_performer = normalized_rules[row.site].get(_norm(performer_raw))
@@ -243,7 +252,7 @@ def project_completed_non_pm(
         if reasons and disposition != "not_eligible":
             disposition = "needs_review"
         elif not disposition:
-            disposition = "onsite" if performer == "ENFRA onsite" else "vendor_activity"
+            disposition = "onsite" if performer in ONSITE_PERFORMERS else "vendor_activity"
         candidates.append(MaintenanceCandidate(
             row.key, row.origin, row.work_order, row.site, completion, basis,
             area, task, tag, performer, performer_basis, row.trade, disposition,

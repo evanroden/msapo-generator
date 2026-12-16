@@ -39,12 +39,25 @@ def test_paged_editor_renders_one_page_and_saves_on_next(monkeypatch, tmp_path, 
     assert _page(app) == 'cover'
     # Only the Cover page is mounted: no section heading anchors elsewhere.
     assert not any(b.label == 'Edit contacts' for b in app.button)
-    assert _button(app, '_editor_page_back_top').disabled
+    assert not _button(app, '_editor_page_back_top').disabled
+    assert not any(b.key and '_editor_page_back_bottom' in b.key for b in app.button)
+    assert not any(b.label == 'Create Word and PDF' for b in app.button)
+    assert not any(b.label in ('Manage source files', 'Done with source files') for b in app.button)
     select = next(s for s in app.selectbox if s.key.endswith('_editor_page_select_top'))
-    order = ['cover'] + [b.key.removeprefix('monthly_page_jump_') for b in app.button
+    order = [b.key.removeprefix('monthly_page_jump_') for b in app.button
                          if b.key and b.key.startswith('monthly_page_jump_')]
     assert len(select.options) == len(order) > 2
-    assert select.options[0].endswith('Cover')
+    assert select.options[0] == 'Sources' and select.options[1].endswith('Cover')
+    assert select.options[-1] == 'Review and download'
+    _button(app, 'monthly_page_jump_sources').click().run()
+    assert _page(app) == 'sources' and not app.exception
+    assert any(b.label in ('Manage source files', 'Done with source files') for b in app.button)
+    assert not any(b.label == 'Create Word and PDF' for b in app.button)
+    _button(app, 'monthly_page_jump_report_review').click().run()
+    assert _page(app) == 'report_review' and not app.exception
+    assert any(b.label == 'Create Word and PDF' for b in app.button)
+    assert not any(b.label in ('Manage source files', 'Done with source files') for b in app.button)
+    _button(app, 'monthly_page_jump_cover').click().run()
 
     _button(app, '_editor_page_next_top').click().run()
     assert not app.exception
@@ -55,9 +68,10 @@ def test_paged_editor_renders_one_page_and_saves_on_next(monkeypatch, tmp_path, 
     # A "#report-section-<key>" link presses this page's hidden jump button.
     contact_page = None
     jumps = [b for b in app.button if b.key and b.key.startswith('monthly_page_jump_')]
-    assert [b.key.removeprefix('monthly_page_jump_') for b in jumps] == order[1:]
-    assert second == order[1]
-    for jump in jumps:
+    assert [b.key.removeprefix('monthly_page_jump_') for b in jumps] == order
+    assert second == order[2]
+    for key in order:
+        jump = _button(app, "monthly_page_jump_" + key)
         jump.click().run()
         assert not app.exception
         if any(b.label == 'Edit contacts' for b in app.button):
@@ -75,7 +89,7 @@ def test_paged_editor_renders_one_page_and_saves_on_next(monkeypatch, tmp_path, 
     assert state['working'] == state['durable']
 
     # Back returns to the previous page; the saved edit is still there.
-    _button(app, '_editor_page_back_bottom').click().run()
+    _button(app, '_editor_page_back_top').click().run()
     assert not app.exception
     assert _page(app) == order[order.index(contact_page) - 1]
     after = receipt(app)
@@ -88,9 +102,9 @@ def test_paging_switch_and_page_order():
     from app import monthly_report_paged_editor as paged
     draft = SimpleNamespace(sections=(SimpleNamespace(key='activity'), SimpleNamespace(key='water')))
     assert paged.page_keys(draft) == ('cover', 'activity', 'water')
-    assert paged.neighbours(draft, 'cover') == (None, 'activity')
+    assert paged.neighbours(draft, 'cover') == ('sources', 'activity')
     assert paged.neighbours(draft, 'activity') == ('cover', 'water')
-    assert paged.neighbours(draft, 'water') == ('activity', None)
+    assert paged.neighbours(draft, 'water') == ('activity', 'report_review')
 
 
 def test_paging_off_by_environment(monkeypatch):
@@ -116,3 +130,87 @@ def test_page_jump_script_does_no_idle_work():
     script = (app_dir / 'monthly_report_page_jump.js').read_text()
     assert 'MutationObserver' not in script
     assert 'monthly_report_page_jump.js' in (app_dir / 'workspace_layout.py').read_text()
+
+
+def test_paged_scroll_nonce_keeps_native_navigation_slots_stable(monkeypatch):
+    from types import SimpleNamespace
+    from app import monthly_report_paged_editor as paged
+
+    calls = []
+
+    class Slot:
+        def markdown(self, content, **kwargs):
+            assert 'data-epc-page-open' in content and kwargs == {'unsafe_allow_html': True}
+
+    def placeholder():
+        calls.append('scroll-slot')
+        return Slot()
+
+    from contextlib import nullcontext
+    fake_st = SimpleNamespace(session_state={}, container=lambda **kw: nullcontext(),
+        button=lambda label, **kw: calls.append(kw['key']),
+        selectbox=lambda *args, **kw: calls.append(kw['key']), empty=placeholder)
+    monkeypatch.setattr(paged, 'st', fake_st)
+    draft = SimpleNamespace(sections=())
+    for marker in (False, True):
+        fake_st.session_state['r_editor_page_scroll_top'] = marker
+        paged.render_navigation(draft, 'r', 'cover', where='top')
+        assert calls == ['r_editor_page_back_top', 'r_editor_page_select_top',
+                         'r_editor_page_next_top', 'scroll-slot', 'monthly_page_jump_sources',
+                         'monthly_page_jump_cover', 'monthly_page_jump_report_review']
+        assert 'r_editor_page_scroll_top' not in fake_st.session_state
+        calls.clear()
+
+
+def test_retained_monthly_root_cannot_reclaim_native_pager():
+    import subprocess
+    node_test = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+let retired = 0;
+const root = () => ({isConnected:true, attrs:new Set(),
+  setAttribute(k){this.attrs.add(k)}, removeAttribute(k){this.attrs.delete(k)}});
+const old = root(), current = root();
+old._epcWorkspace = {cleanup(){retired++}};
+const roots = {querySelectorAll:()=>[old,current]};
+const context = {document:{addEventListener(){}}};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync('app/monthly_report_page_jump.js','utf8'),context);
+const {claimWorkspace} = context.ENFRAMonthlyPageJump;
+assert.equal(claimWorkspace(roots,old,41),true);
+assert.equal(claimWorkspace(roots,current,42),true);
+assert.equal(old.attrs.has('data-epc-retired-monthly'),true);
+assert.equal(current.attrs.has('data-epc-retired-monthly'),false);
+assert.equal(retired,1);
+// Streamlit still considers both native trees fresh. A delayed old adapter
+// can neither restore the Cover pager nor retire the new Sources pager.
+assert.equal(claimWorkspace(roots,old,41),false);
+assert.equal(current.attrs.has('data-epc-retired-monthly'),false);
+"""
+    subprocess.run(["node", "-e", node_test], cwd=ROOT, check=True)
+
+
+def test_page_jump_does_not_scroll_on_marker_present_before_opening_picker():
+    import subprocess
+    node_test = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+let interval, scrolled = 0;
+const workspace = {scrollIntoView(){scrolled++}};
+const marker = {dataset:{epcPageOpen:'review-already-open'},
+  closest(selector){return selector === '.st-key-epc_workspace_monthly' ? workspace : null}};
+const listeners = {};
+const context = {setInterval(fn){interval=fn;return 1},clearInterval(){},
+  document:{querySelectorAll(){return [marker]},addEventListener(k,fn){listeners[k]=fn}}};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync('app/monthly_report_page_jump.js','utf8'),context);
+listeners.click({button:0,target:{closest(s){return s.includes('monthly_page_navigation') ? {} : null}}});
+interval();
+assert.equal(scrolled,0,'opening the picker must not move it for an earlier page transition');
+marker.dataset.epcPageOpen='cover-newly-open';
+interval();
+assert.equal(scrolled,1,'the actual new page still scrolls into position');
+"""
+    subprocess.run(["node", "-e", node_test], cwd=ROOT, check=True)

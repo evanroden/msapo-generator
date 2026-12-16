@@ -1074,6 +1074,127 @@ def _table(element, columns, rows, *, physical_indices=(), continuation=False, k
                     Paragraph(node, None).paragraph_format.keep_with_next = index < len(band_output) - 1
 
 
+# Contact tables with recognized identity fields can use neutral geometry if
+# the pinned design has no native contact table. Values and headings are never
+# inferred or reordered; ambiguous/non-contact tables keep the existing guard.
+_CONTACT_WEIGHTS = (135, 115, 145, 115, 165)
+
+
+def _contact_column_weights(columns):
+    """Recognize a contact schema without changing the user's column values."""
+    if not 2 <= len(columns) <= 12:
+        return None
+    names = {"name", "contact", "contact name", "contact person", "person", "employee"}
+    locations = {"facility", "site", "location", "building", "hospital"}
+    roles = {"role", "title", "position", "job title"}
+    phones = {"phone", "phone number", "telephone", "telephone number", "mobile", "cell"}
+    emails = {"email", "email address", "e mail", "e mail address"}
+    normalized = tuple(" ".join(re.findall(r"[a-z0-9]+", str(value).casefold())) for value in columns)
+    if not set(normalized) & names or not set(normalized) & (locations | roles | phones | emails):
+        return None
+    return tuple(145 if value in names else 135 if value in locations else
+                 115 if value in roles or value in phones else 165 if value in emails else 120
+                 for value in normalized)
+
+
+def _section_table_width(document, element=None):
+    """Usable width in twips for the physical section owning an inserted table."""
+    if element is not None:
+        node = element.getnext()
+        while node is not None:
+            properties = (node if node.tag == qn("w:sectPr") else
+                          node.find("./" + qn("w:pPr") + "/" + qn("w:sectPr")))
+            if properties is not None:
+                size, margins = properties.find(qn("w:pgSz")), properties.find(qn("w:pgMar"))
+                try:
+                    total = int(size.get(qn("w:w"))) - int(margins.get(qn("w:left"))) - int(margins.get(qn("w:right")))
+                except (AttributeError, TypeError, ValueError):
+                    break
+                if 2500 <= total <= 20000:
+                    return total
+                break
+            node = node.getnext()
+    try:
+        section = document.sections[-1]
+        total = int((section.page_width - section.left_margin - section.right_margin) / 635)
+    except (AttributeError, IndexError, TypeError, ValueError):
+        total = 0
+    return total if 2500 <= total <= 20000 else 9360
+
+
+def _standard_contact_table(total, weights=_CONTACT_WEIGHTS):
+    """A plain contact table skeleton with bounded, page-width geometry.
+
+    Geometry and neutral formatting only: ``_table`` writes the current
+    header and rows into it exactly as it writes a borrowed source table.
+    """
+    weight_total = sum(weights)
+    widths = [max(1, total * weight // weight_total) for weight in weights]
+    widths[widths.index(max(widths))] += total - sum(widths)
+
+    def cell(width, *, header=False):
+        tc = OxmlElement("w:tc")
+        props = OxmlElement("w:tcPr")
+        size = OxmlElement("w:tcW")
+        size.set(qn("w:w"), str(width))
+        size.set(qn("w:type"), "dxa")
+        props.append(size)
+        if header:
+            shading = OxmlElement("w:shd")
+            shading.set(qn("w:val"), "clear")
+            shading.set(qn("w:fill"), "D9D9D9")
+            props.append(shading)
+        tc.append(props)
+        paragraph = OxmlElement("w:p")
+        run = OxmlElement("w:r")
+        if header:
+            run_props = OxmlElement("w:rPr")
+            run_props.append(OxmlElement("w:b"))
+            run.append(run_props)
+        run.append(OxmlElement("w:t"))
+        paragraph.append(run)
+        tc.append(paragraph)
+        return tc
+
+    table = OxmlElement("w:tbl")
+    props = OxmlElement("w:tblPr")
+    table_width = OxmlElement("w:tblW")
+    table_width.set(qn("w:w"), str(total))
+    table_width.set(qn("w:type"), "dxa")
+    props.append(table_width)
+    borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        border = OxmlElement("w:" + edge)
+        border.set(qn("w:val"), "single")
+        border.set(qn("w:sz"), "4")
+        border.set(qn("w:space"), "0")
+        border.set(qn("w:color"), "auto")
+        borders.append(border)
+    props.append(borders)
+    layout = OxmlElement("w:tblLayout")
+    layout.set(qn("w:type"), "fixed")
+    props.append(layout)
+    table.append(props)
+    grid = OxmlElement("w:tblGrid")
+    for width in widths:
+        column = OxmlElement("w:gridCol")
+        column.set(qn("w:w"), str(width))
+        grid.append(column)
+    table.append(grid)
+    header_row = OxmlElement("w:tr")
+    header_props = OxmlElement("w:trPr")
+    header_props.append(OxmlElement("w:tblHeader"))
+    header_row.append(header_props)
+    for width in widths:
+        header_row.append(cell(width, header=True))
+    table.append(header_row)
+    data_row = OxmlElement("w:tr")
+    for width in widths:
+        data_row.append(cell(width))
+    table.append(data_row)
+    return table
+
+
 _MC_CHOICE = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Choice"
 _MC_FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
 _MC_ALTERNATE = "{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent"
@@ -2341,6 +2462,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         unchanged_client_brand = unchanged_cover("client_logo")
 
     emitted_cover_images = set()
+    current_client_logo_nodes = set()
 
     def cover_images(element, group):
         roles = cover_roles
@@ -2374,6 +2496,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     continue
                 if not block.asset_hashes:
                     raise NativeLayoutError("The exact native image replacement has no saved artwork.")
+                if role == "client_logo":
+                    current_client_logo_nodes.add(node)
                 if image_matches(source_item, role, block.asset_hashes):
                     if role == "cover_photo":
                         _fit_unchanged_cover_photo(node, source_path, source_item, document.part)
@@ -2410,6 +2534,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     logo = blocks[logo_role]
                     if (logo.source != "Omit" and logo.asset_hashes
                             and image_matches(occurrence, logo_role, logo.asset_hashes)):
+                        if logo_role == "client_logo":
+                            current_client_logo_nodes.add(node)
                         logo_replacements.append(_contain_unchanged_cover_logo(node, source_path, occurrence, document.part, defer=True))
                         continue
             # Explicit roles belong to occurrences, not shared relationship bytes.
@@ -2433,6 +2559,9 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 continue  # The operator chose another exact occurrence; this one keeps its artwork.
             block = blocks.get(role)
             if block and block.source != "Omit" and block.asset_hashes:
+                if role == "client_logo" and ("client_logo" in exact_roles or
+                        occurrence is not None and image_matches(occurrence, role, block.asset_hashes)):
+                    current_client_logo_nodes.add(node)
                 if ((role == "client_logo" and unchanged_client_brand)
                         or (role == "brand_logo" and unchanged_master_brand)):
                     continue
@@ -2445,6 +2574,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     raise NativeLayoutError("Cover images require the saved asset resolver.")
                 new_rid, image = document.part.get_or_add_image(BytesIO(asset_loader(block.asset_hashes[0])))
                 node.set(attr, new_rid)
+                if role == "client_logo":
+                    current_client_logo_nodes.add(node)
                 for layer in node.iter():
                     if layer.get(qn("r:embed")):
                         layer.set(qn("r:embed"), new_rid)
@@ -2912,6 +3043,12 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         and image_proofs[item.id][0] == "org_chart"
         and 0 < item.position <= len(original)
     ]
+    organization_contact_diagram_roots = [
+        original[item.position - 1] for item in inspection.items
+        if item.part == "word/document.xml" and item.id in image_proofs
+        and image_proofs[item.id][0] == "contact_matrix"
+        and 0 < item.position <= len(original)
+    ]
     # Approved workflow occurrences have the same exact-output ownership as
     # charts. Source-only diagrams can never acquire a current alt description.
     organization_workflow_roots = [
@@ -3043,14 +3180,29 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         if tables:
             anchors = table_prototypes.get(block.key)
             if not anchors:
-                width = len(tables[0][0])
-                prototype = next((table for table in all_tables
-                                  if len(table.find(qn("w:tr")).findall(qn("w:tc"))) == width), None)
-                if prototype is None:
-                    prototype = all_tables[0] if all_tables else None
-                if prototype is None:
-                    raise NativeLayoutError(f"The source has no native table geometry for {block.key}.")
-                anchors = [(append_native(sec, prototype), prototype)]
+                weights = (tuple(_contact_column_weights(columns) for columns, *_ in tables)
+                           if block.key == "contact_matrix" else ())
+                if weights and all(value is not None for value in weights):
+                    # Use each table's own literal schema, not an unrelated
+                    # client's table or a sibling table's column positions.
+                    anchors = []
+                    for value in weights:
+                        anchor = append_native(sec, _standard_contact_table(9360, value))
+                        prototype = _standard_contact_table(_section_table_width(document, anchor), value)
+                        for child in list(anchor):
+                            anchor.remove(child)
+                        for child in prototype:
+                            anchor.append(deepcopy(child))
+                        anchors.append((anchor, prototype))
+                else:
+                    width = len(tables[0][0])
+                    prototype = next((table for table in all_tables
+                                      if len(table.find(qn("w:tr")).findall(qn("w:tc"))) == width), None)
+                    if prototype is None:
+                        prototype = all_tables[0] if all_tables else None
+                    if prototype is None:
+                        raise NativeLayoutError(f"The source has no native table geometry for {block.key}.")
+                    anchors = [(append_native(sec, prototype), prototype)]
             last = None
             emitted = set()
             # Column sets already emitted populated in this block: the repeat
@@ -3267,6 +3419,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 last = clone
                 if block.key == "org_chart":
                     organization_chart_roots.append(clone)
+                elif block.key == "contact_matrix":
+                    organization_contact_diagram_roots.append(clone)
                 elif block.key in ("business_hours_workflow", "after_hours_workflow"):
                     organization_workflow_roots.append((clone, block.key))
                 if not source_page:
@@ -3573,6 +3727,13 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     retitle_native_organization(document, draft, original, headings, section_by_pos, navigable)
     from app.monthly_report_organization_titles import remove_excluded_organization_heading
     remove_excluded_organization_heading(document, draft, original, headings, section_by_pos)
+    from app.monthly_report_native_organization_balance import balance_organization
+    current_workflows = tuple(node for node, _ in workflow_nodes)
+    current_matrices = tuple(node for node in organization_contact_diagram_roots
+                             if node.getparent() is body)
+    balance_organization(document, page_plan,
+                         (*chart_nodes, *current_matrices, *current_workflows), contact_nodes,
+                         fit=(*current_matrices, *current_workflows))
     if source_region_observer is not None:
         source_region_observer(body, page_plan)
     # Issue page links belong to the issue, not the independent Report pages
@@ -3607,6 +3768,13 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             if anchor is None or anchor.getparent() is not body:
                 raise NativeLayoutError("The native Issues section has no safe evidence anchor. Review the selected design.")
             append_issue_evidence(document, draft, before=anchor)
+    # Exact current client-logo occurrences and a uniquely identified title
+    # are the only cover shapes eligible for collision correction.
+    from app.monthly_report_cover_collision import avoid_cover_logo_collision
+    cover_roots = tuple(original[position - 1] for position, section in section_by_pos.items()
+                        if section == "cover" and position <= (first_word_end or len(original))
+                        and original[position - 1].getparent() is body)
+    avoid_cover_logo_collision(cover_roots, current_client_logo_nodes, draft.profile.title)
     result = BytesIO()
     document.save(result)
     # Prune image relationships which became unused after old payload removal.

@@ -206,3 +206,48 @@ def test_disposable_pdf_cache_refresh_does_not_redecode_original(monkeypatch, tm
     assert restored.source.classification == "Vendor service"
     assert restored.source.service_date == "2026-11-13"
     assert sources.source_bytes(profile, restored.source) == raw
+
+
+_JOB_FORM = "Job Summary\nFrom\nSynthetic Service Company\nJob No.\nS-119\nType\nPlanned Maintenance"
+_USED_LABOR = "Parts, labor and items used\nQTY\nLabor\nService technician\n4"
+_TERMS = "Warranty and force majeure apply. See quotation for the original scope."
+
+
+@pytest.mark.parametrize("pages,classification", [
+    ((_JOB_FORM, _USED_LABOR, _TERMS), "Vendor service"),
+    ((_JOB_FORM, "Planned labor to be estimated", _TERMS), "Proposal / quote"),
+    ((_JOB_FORM + "\nQuotation for scheduled inspection", _USED_LABOR, _TERMS), "Proposal / quote"),
+    ((_JOB_FORM + "\nQuote No: Q-123", _USED_LABOR, _TERMS), "Proposal / quote"),
+    ((_JOB_FORM, _USED_LABOR + "\nQuote Amount: $1,234.00", _TERMS), "Proposal / quote"),
+    ((_JOB_FORM.replace("S-119", ""), _USED_LABOR, _TERMS), "Proposal / quote"),
+])
+def test_bare_job_summary_requires_native_used_labor_and_no_commercial_fields(
+        monkeypatch, tmp_path, pages, classification):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    content, _ = sources.ingest(synthetic_profiles()[0], "job-summary.pdf", pdf_bytes(*pages))
+    assert content.source.classification == classification
+
+
+def test_warm_job_summary_refresh_preserves_saved_source_and_original(monkeypatch, tmp_path):
+    from app.monthly_report_source_recovery import restore_sources
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile = synthetic_profiles()[0]
+    raw = pdf_bytes(_JOB_FORM, _USED_LABOR, _TERMS)
+    fresh, _ = sources.ingest(profile, "job-summary.pdf", raw)
+    assert fresh.source.classification == "Vendor service"
+    cache = sources._path(profile, fresh.source.sha256, ".json")
+    record = library._read(cache)
+    record.pop("job_summary_policy")
+    record["source"]["classification"] = "Proposal / quote"
+    library._atomic_write(cache, library._store_json_bytes(record))
+    old = cache.read_bytes()
+    saved = replace(fresh.source, classification="Reference only", selected_pages=(1,),
+                    captions=((1, "Manually reviewed"),))
+    monkeypatch.setattr(sources.fitz, "open", lambda *a, **k: pytest.fail("warm PDF decoded again"))
+    warm, _ = sources.ingest(profile, "job-summary.pdf", raw)
+    assert warm.source.classification == "Vendor service"
+    recovered, missing = restore_sources(profile, (saved,))
+    assert not missing and recovered[0].source == saved
+    assert cache.read_bytes() == old
+    assert sources.source_bytes(profile, warm.source) == raw

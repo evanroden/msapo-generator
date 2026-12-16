@@ -56,6 +56,11 @@ def _visibility_changed(prefix, widget_key, identity):
         st.session_state[prefix + "_review_preview_activation"] = identity
 
 
+def _move_review_page(key, amount, total):
+    """Move before the number input is instantiated on the next rerun."""
+    st.session_state[key] = max(1, min(total, int(st.session_state.get(key) or 1) + amount))
+
+
 def _show_ticket(slot, owner, current, draft, prefix, *, stale):
     """Paint the last good ticket before potentially expensive replacement work."""
     ticket = current["ticket"]
@@ -63,28 +68,73 @@ def _show_ticket(slot, owner, current, draft, prefix, *, stale):
         if stale:
             st.caption("Showing older preview — latest changes not shown. "
                        "This is not the current draft; refresh is pending or needs retry.")
-        page = st.number_input(
-            "Draft preview page", min_value=1, max_value=ticket.pages,
-            value=1, step=1, key=prefix + "_review_preview_page_" + ticket.key,
-        )
+        page_key = prefix + "_review_preview_page_" + ticket.key
+        st.session_state.setdefault(page_key, 1)
+        before, choose, after = st.columns([1, 2, 1], vertical_alignment="bottom")
+        with before:
+            st.button("Previous pages", key=page_key + "_previous",
+                      disabled=(st.session_state.get(page_key) or 1) <= 1,
+                      on_click=_move_review_page, args=(page_key, -4, ticket.pages))
+        with choose:
+            page = st.number_input(
+                "Draft preview page", min_value=1, max_value=ticket.pages,
+                value=None, step=1, key=page_key,
+                help="Choose a page to find it in the overview or open it larger.",
+            )
+        with after:
+            st.button("Next pages", key=page_key + "_next",
+                      disabled=page is None or page >= ticket.pages,
+                      on_click=_move_review_page, args=(page_key, 4, ticket.pages))
+        if page is None:
+            st.caption("Enter a page number to browse the report preview.")
+            return True
+        first = ((int(page) - 1) // 4) * 4
+        stop = min(first + 4, ticket.pages)
         try:
-            # First two pages are decoded together, then only the visible pair
-            # when the reader advances. Never request the remaining report eagerly.
-            first = int(page) - 1
-            visible = STORE.pages(owner, ticket, tuple(range(first, min(first + 2, ticket.pages))), dpi=120)
-            if not visible:
+            # Four small thumbnails form an overview, but each store request
+            # stays within the shared two-page decode and cache limits.
+            visible = []
+            for start in range(first, stop, 2):
+                pair = STORE.pages(owner, ticket, tuple(range(start, min(start + 2, stop))), dpi=96)
+                if not pair:
+                    raise ValueError("The preview page expired.")
+                visible.extend(pair)
+            if len(visible) != stop - first:
                 raise ValueError("The preview page expired.")
         except (ValueError, OSError):
             _discard_preview(owner, current)
             st.session_state.pop(prefix + "_review_draft_preview", None)
             st.warning("This draft page could not be displayed. Recreate the preview to retry.")
             return False
-        for index, raster in visible:
-            st.image(raster, width="stretch")
-            if stale:
-                st.caption(f"Older draft page {index + 1} of {ticket.pages} · latest changes not shown")
-            else:
-                st.caption(f"Draft page {index + 1} of {ticket.pages}")
+        st.caption(f"Pages {first + 1}–{stop} of {ticket.pages} · select a page above to inspect it")
+        with st.container(key=prefix + "_review_gallery_" + ticket.key):
+            # Streamlit normally stacks every column at phone widths. Keep the
+            # overview to two columns there, so it remains an overview.
+            st.markdown("""<style>
+                @media (max-width: 640px) {
+                    div[class*="_review_gallery"] [data-testid="stHorizontalBlock"] { flex-wrap: wrap; }
+                    div[class*="_review_gallery"] [data-testid="stColumn"] {
+                        min-width: calc(50% - 0.5rem) !important;
+                        width: calc(50% - 0.5rem) !important;
+                        flex: 1 1 calc(50% - 0.5rem) !important;
+                    }
+                }
+            </style>""", unsafe_allow_html=True)
+            columns = st.columns(4)
+            for column, (index, raster) in zip(columns, visible):
+                with column.container(border=True):
+                    st.image(raster, width="stretch")
+                    selected = " · selected" if index + 1 == page else ""
+                    if stale:
+                        st.caption(f"Older draft page {index + 1} of {ticket.pages}{selected} · latest changes not shown")
+                    else:
+                        st.caption(f"Draft page {index + 1} of {ticket.pages}{selected}")
+        if st.checkbox("Open selected page larger", key=page_key + "_large"):
+            selected_raster = next(raster for index, raster in visible if index + 1 == page)
+            st.image(selected_raster, width=640)
+            st.caption(("Older draft" if stale else "Draft") +
+                       f" page {page} of {ticket.pages}" +
+                       (" · latest changes not shown" if stale else ""))
         if stale:
             st.caption(f"Older draft · page {page} of {ticket.pages} · "
                        f"{current.get('period', draft.period.label)} · latest changes not shown")
@@ -94,7 +144,7 @@ def _show_ticket(slot, owner, current, draft, prefix, *, stale):
     return True
 
 
-def _render_review_preview(draft, assets, prefix):
+def _render_review_preview(draft, assets, prefix, *, auto_activate=True):
     """Populate Review directly when visible, from the complete canonical draft.
 
     The browser reports only that this revision's Review is in view. The server
@@ -142,12 +192,19 @@ def _render_review_preview(draft, assets, prefix):
         st.caption("No report sections are included. Choose a section before previewing.")
         return
 
+    from app.monthly_report_section_help import editor_section_title
+    with st.expander(f"Included sections ({len(sections)})", expanded=False):
+        for index, section in enumerate(sections, 1):
+            title = editor_section_title(section) or section.key.replace("_", " ").capitalize()
+            st.write(f"{index}. {title}")
+
     widget_key = prefix + "_review_visibility"
     attempted = st.session_state.get(attempted_key) == identity
-    render_activation(
-        key=widget_key, identity=identity, attempted=attempted or bool(current and not stale),
-        on_change=lambda: _visibility_changed(prefix, widget_key, identity),
-    )
+    if auto_activate:
+        render_activation(
+            key=widget_key, identity=identity, attempted=attempted or bool(current and not stale),
+            on_change=lambda: _visibility_changed(prefix, widget_key, identity),
+        )
     # A delayed click/request from a previous revision cannot build another
     # report on this key. The fallback remains useful without browser JS.
     pressed = st.button("Preview current draft", key=prefix + "_review_preview_build_" + identity)
@@ -156,7 +213,7 @@ def _render_review_preview(draft, assets, prefix):
         current = None
         stale = False
 
-    activated = st.session_state.get(prefix + "_review_preview_activation") == identity
+    activated = auto_activate and st.session_state.get(prefix + "_review_preview_activation") == identity
     if not (pressed or (activated and not attempted)) or (current and not stale):
         return
 
@@ -189,7 +246,7 @@ def _render_review_preview(draft, assets, prefix):
     _show_ticket(slot, owner, fresh, draft, prefix, stale=False)
 
 
-def render_review_preview(draft, assets, prefix):
+def render_review_preview(draft, assets, prefix, *, auto_activate=True):
     """Keep visibility, preview paging and recovery inside a view-only fragment.
 
     The parent has already accepted and saved its native editors. Review can
@@ -200,9 +257,12 @@ def render_review_preview(draft, assets, prefix):
     if scope() is not None:
         captured = capture_namespace()
 
-        def scoped_review(draft, assets, prefix):
+        def scoped_review(draft, assets, prefix, **kwargs):
             with captured():
-                return _render_review_preview(draft, assets, prefix)
+                return _render_review_preview(draft, assets, prefix, **kwargs)
 
-        return st.fragment(scoped_review)(draft, assets, prefix)
-    return st.fragment(_render_review_preview)(draft, assets, prefix)
+        renderer = scoped_review
+    else:
+        renderer = _render_review_preview
+    kwargs = {} if auto_activate else {"auto_activate": False}
+    return st.fragment(renderer)(draft, assets, prefix, **kwargs)

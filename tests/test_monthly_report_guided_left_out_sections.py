@@ -59,11 +59,15 @@ def test_an_empty_left_out_block_is_not_marked():
 
 
 def _with_rfi_text(draft):
+    # RFI is now on by default; these drafts model an older draft that had
+    # the appendix off by its earlier default.
     return replace(draft, blocks=tuple(replace(block, source="This month", text="Synthetic RFI request.")
-                                       if block.key == "demo_rfi" else block for block in draft.blocks))
+                                       if block.key == "demo_rfi" else block for block in draft.blocks),
+                   sections=tuple(replace(section, included=False) if section.key == "rfi" else section
+                                  for section in draft.sections))
 
 
-def test_an_appendix_that_is_only_off_by_default_is_not_a_users_choice():
+def test_an_appendix_that_was_only_off_by_its_old_default_is_not_a_users_choice():
     after = complete_guided_sections(_with_rfi_text(_draft()))
     assert _blocks(after)["demo_rfi"].source == "This month"  # unchanged behaviour
 

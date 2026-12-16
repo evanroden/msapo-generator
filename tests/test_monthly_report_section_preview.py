@@ -46,10 +46,10 @@ def text(raw):
     return "\n".join(paragraph.text for paragraph in Document(BytesIO(raw)).paragraphs)
 
 
-def test_section_docx_contains_only_selected_divider_and_content_with_original_number():
+def test_section_docx_contains_only_selected_content_with_original_number():
     raw = engine.section_preview_docx(draft(), "training")
     visible = text(raw)
-    assert "Section 11" in visible
+    assert "Section 11" not in visible
     assert "11. Training Summary" in visible
     assert "Completed synthetic safety training." in visible
     assert "Table of contents" not in visible
@@ -57,10 +57,9 @@ def test_section_docx_contains_only_selected_divider_and_content_with_original_n
     assert "Inspected the synthetic pumps." not in visible
     assert "Monthly Activity Summary" not in visible
     document = Document(BytesIO(raw))
-    assert len(document.sections) == 2
-    assert document.sections[0].left_margin == 0
-    assert document.sections[1].left_margin.inches == 0.75
-    assert "ENFRA" in document.sections[1].header.paragraphs[0].text
+    assert len(document.sections) == 1
+    assert document.sections[0].left_margin.inches == 0.75
+    assert "ENFRA" in document.sections[0].header.paragraphs[0].text
     # Previewing incomplete work never supplies an approval to final generation.
     with pytest.raises(ValueError, match="prepared|Review|required"):
         assemble_docx(draft())
@@ -103,7 +102,7 @@ def test_preview_does_not_resolve_other_sections_or_cover_art():
         assert ref == "water.png"
         return image.getvalue()
 
-    assert "Section 7" in text(engine.section_preview_docx(report, "water", loader))
+    assert "7. Water Treatment Reports" in text(engine.section_preview_docx(report, "water", loader))
     assert loaded == ["water.png"]
 
 
@@ -337,8 +336,8 @@ def test_real_section_render_excludes_cover_toc_and_other_sections_and_keeps_tex
     preview = engine.preview_section(report, "training")
     with fitz.open(stream=preview.pdf, filetype="pdf") as pdf:
         content = "\n".join(page.get_text() for page in pdf)
-        assert len(pdf) == 2
-        assert "Section 11" in content
+        assert len(pdf) == 1
+        assert "11. Training Summary" in content
         assert "Completed synthetic safety training." in content
         assert "Table of contents" not in content
         assert "Prepared by:" not in content

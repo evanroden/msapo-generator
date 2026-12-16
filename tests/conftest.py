@@ -23,6 +23,7 @@ _REAL_MAIN_MODULE = sys.modules.get("__main__")
 # Existing suites drive the single-scroll Monthly editor; paged-editor tests
 # opt in explicitly (tests/test_monthly_paged_editor.py).
 os.environ.setdefault("EPC_MONTHLY_PAGED_EDITOR", "0")
+os.environ.setdefault("EPC_FORM_PAGES", "0")
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -80,13 +81,58 @@ def libreoffice_can_convert() -> bool:
     the combined-PDF test had never once run there. Do not loosen one without
     the other.
     """
-    binary = shutil.which("libreoffice") or shutil.which("soffice")
-    if not binary:
+    return _converting_office_executable() is not None
+
+
+def _office_candidates():
+    """Every named office binary on PATH, in PATH order.
+
+    Deliberately a raw PATH scan, not ``shutil.which``: fixtures legitimately
+    redirect ``shutil.which`` to synthetic binaries, and discovery must keep
+    describing the real environment underneath.
+    """
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        if not directory:
+            continue
+        for name in ("libreoffice", "soffice"):
+            yield Path(directory) / name
+
+
+def _registry_has_filters(binary: Path) -> bool:
+    try:
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            return False
+        registry = binary.resolve().parent.parent / "share" / "registry"
+        if not registry.is_dir():
+            registry = Path("/usr/lib/libreoffice/share/registry")
+        return (registry / "writer.xcd").exists() and (registry / "calc.xcd").exists()
+    except OSError:
+        # A candidate inside an unreadable directory cannot convert here, but
+        # it must not hide a later accessible candidate either.
         return False
-    registry = Path(binary).resolve().parent.parent / "share" / "registry"
-    if not registry.is_dir():
-        registry = Path("/usr/lib/libreoffice/share/registry")
-    return (registry / "writer.xcd").exists() and (registry / "calc.xcd").exists()
+
+
+def _converting_office_executable() -> Path | None:
+    """The first PATH candidate that can actually convert here, or None.
+
+    One selector for both the collection probe and the tests that need the
+    real binary, so the capability answer and the runtime choice can never
+    point at different candidates.
+    """
+    for candidate in _office_candidates():
+        if _registry_has_filters(candidate):
+            return candidate
+    return None
+
+
+def accessible_office_executable() -> str | None:
+    """The converting office binary as a string, or None.
+
+    Conversion tests use this instead of scanning PATH themselves so the
+    collection probe and the test body agree on the exact executable.
+    """
+    candidate = _converting_office_executable()
+    return str(candidate) if candidate is not None else None
 
 
 requires_libreoffice = pytest.mark.skipif(

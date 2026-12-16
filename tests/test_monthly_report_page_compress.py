@@ -55,8 +55,29 @@ def test_shrink_gives_up_quietly_on_bad_input_or_zero_budget():
     assert shrink_image_bytes(_noisy_png(), 0) is None
 
 
+def _colored_reviewed_content(monkeypatch, tmp_path, pages=2):
+    # Printed pages with no color are already stored as exact grayscale (#1418),
+    # so the palette step is exercised with a colored page.
+    import pymupdf as fitz
+    from dataclasses import replace
+    from app.monthly_report_content_policy import page_fingerprint
+    from app.monthly_report_model import synthetic_profiles
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    with fitz.open() as pdf:
+        for i in range(pages):
+            pdf.new_page().insert_text((50, 50), f"Synthetic service report page {i+1}.",
+                                       color=(0.7, 0.1, 0.1))
+        raw = pdf.tobytes()
+    profile = synthetic_profiles()[0]
+    content, _ = sources.ingest(profile, "synthetic-service.pdf", raw)
+    source = replace(content.source, client_page_reviews=tuple(
+        (n, page_fingerprint(content.source, n)) for n in range(1, pages + 1)))
+    return profile, replace(content, source=source)
+
+
 def test_prepare_pages_compresses_instead_of_rejecting(monkeypatch, tmp_path):
-    profile, content = reviewed_content(monkeypatch, tmp_path, pages=2)
+    profile, content = _colored_reviewed_content(monkeypatch, tmp_path, pages=2)
     original = sources.source_bytes(profile, content.source)
     prepared = [sources.page_image(profile, content, n) for n in (1, 2)]
     sizes = [len(p.data) for p in prepared]

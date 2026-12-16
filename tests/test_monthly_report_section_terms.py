@@ -71,7 +71,7 @@ def test_onsite_calls_do_not_instruct_vendor_upload_to_maintenance():
     from app.monthly_report_section_uploads import CLASSIFICATION_DESTINATIONS
 
     help_text = section_help("maintenance").guidance
-    assert "ENFRA technicians onsite" in help_text
+    assert "ENFRA technicians onsite or hospital staff" in help_text
     assert "[Monthly Activity Summary](#report-section-activity)" in help_text
     # The visible empty state must not describe a facility with no verified
     # technician calls as "not applicable"; absence is not such a claim.

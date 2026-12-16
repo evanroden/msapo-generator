@@ -93,6 +93,51 @@ def title_source_type(text: str) -> tuple[str, tuple[str, ...]]:
     return (_TITLE_TYPES[found.pop()], tuple(titles)) if len(found) == 1 else ("", ())
 
 
+_JOB_SUMMARY_TITLE = re.compile(r"^job summary\s*:?$", re.I)
+_JOB_ID_FIELD = re.compile(r"^job (?:no\.?|number|#)\s*[:=]?\s*(?P<value>[\w-]*\d[\w-]*)?\s*$", re.I)
+_JOB_QUOTE_FIELD = re.compile(
+    r"^(?:proposal|quotation|quote|estimate)\b", re.I)
+_LABOR_USED = re.compile(r"^parts,? labor and items used\s*:?$", re.I)
+
+
+def structured_service_job_summary(page_texts):
+    """Recognize a field-service form, never a bare or prospective title.
+
+    A job identifier and a native labor-used table with a recorded quantity
+    must corroborate the first-page title. Terms on a separate page do not
+    classify the document, but explicit commercial fields or a price on
+    the form pages defeat this inference. This is not inclusion approval.
+    """
+    from app.monthly_report_content_policy import page_status
+
+    if not page_texts:
+        return False
+    pages = tuple((text, tuple(line.strip() for line in text.splitlines() if line.strip()))
+                  for text in page_texts)
+    first_text, first = pages[0]
+    has_job_id = any(
+        match["value"] or (i + 1 < len(first) and re.fullmatch(r"[\w-]*\d[\w-]*", first[i + 1]))
+        for i, line in enumerate(first[:24]) if (match := _JOB_ID_FIELD.fullmatch(line))
+    )
+    if (not any(_JOB_SUMMARY_TITLE.fullmatch(line) for line in first[:6])
+            or not has_job_id
+            or page_status(first_text)[0] != "technical"
+            or any(_JOB_QUOTE_FIELD.match(line) for line in first)):
+        return False
+    for text, lines in pages:
+        for i, line in enumerate(lines):
+            if not _LABOR_USED.fullmatch(line):
+                continue
+            if page_status(text)[0] != "technical" or any(_JOB_QUOTE_FIELD.match(x) for x in lines):
+                continue
+            row = lines[i + 1:i + 9]
+            if (any(x.casefold() in {"qty", "quantity"} for x in row)
+                    and any(x.casefold() == "labor" for x in row)
+                    and any(re.fullmatch(r"[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*", x) for x in row)):
+                return True
+    return False
+
+
 _READER_DESTINATIONS = frozenset({"activity_summary", "capital_renewal", "proposals"})
 _SITE_LABEL = re.compile(r"(?im)^\s*(?:facility|site|building)\s*[:=]\s*([^\r\n]{1,160})")
 

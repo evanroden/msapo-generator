@@ -164,7 +164,7 @@ def is_artwork_key(key):
     return key in ARTWORK_KEYS or key.startswith("divider_")
 
 
-def source_uses(draft, source_id):
+def source_uses(draft, source_id, *, primary_rows_only=False):
     """Included contributions, preserving the ordinary source provenance model."""
     uses = []
     def cites(references):
@@ -175,11 +175,13 @@ def source_uses(draft, source_id):
         if block.key not in keys or block.source == "Omit":
             continue
         broad = cites(block.references)
-        if block.text.strip() and broad:
+        if block.text.strip() and broad and not primary_rows_only:
             uses.append(("text", block.key, block.text, block.references))
         if any(cell.strip() for row in block.rows for cell in row) and broad:
             columns = tuple(c.title for c in specs.get(block.key).columns) if block.key in specs else ()
             uses.append(("rows", block.key, (columns, block.rows), block.references))
+        if primary_rows_only:
+            continue
         for table in block.extra_tables:
             if any(cell.strip() for row in table.rows for cell in row) and (broad or cites((table.reference,))):
                 uses.append(("rows", block.key, (table.columns, table.rows), block.references))
@@ -191,6 +193,8 @@ def source_uses(draft, source_id):
             uses.append(("artwork" if is_artwork_key(block.key) else "image", block.key, None, ()))
         if block.org_nodes and broad:
             uses.append(("organization", block.key, None, ()))
+    if primary_rows_only:
+        return tuple(uses)
     sections = {section.key for section in included_sections(draft.sections)}
     for item in draft.follow_ups:
         key = "issues" if item.category == "issue" else "proposals"
@@ -287,6 +291,41 @@ def contribution_receipt(reference, profile, period, key, *, text="", columns=()
             (not prior_cites_source or source is not None and _covered_use(
                 ("text", key, prior_block.text, prior_block.references), source, profile, period)))
     return USE_PREFIX + _encode(record)
+
+
+def carry_independent_service_rows(existing, incoming, columns, profile):
+    """Preserve only exact uncited rows that predate this mapped source.
+
+    Mapped rows retain their own receipt. Never treat a matching work order
+    as independent: it can merge fields and needs normal coverage instead.
+    """
+    if existing.references or not existing.rows or incoming.key != "service_calls":
+        return incoming
+    # Work-order display rows use canonical site titles. Accept only a
+    # unique selected title; an unresolved label can never be exempted.
+    titles = Counter(" ".join(facility.title.casefold().split()) for facility in profile.facilities)
+
+    def identity(row):
+        return tuple(" ".join(cell.casefold().split()) for cell in row[:2])
+
+    imported = {identity(row) for row in incoming.rows}
+    prior = tuple(row for row in existing.rows if len(row) == len(columns) and all(identity(row))
+                  and titles[identity(row)[0]] == 1 and identity(row) not in imported)
+    if not prior:
+        return incoming
+    refs = []
+    for ref in incoming.references:
+        record = _decode(ref[len(USE_PREFIX):]) if ref.startswith(USE_PREFIX) else {}
+        if (record.get("kind") == "rows" and record.get("key") == incoming.key
+                and record.get("source_revision") and record.get("reference") in incoming.references
+                and record.get("contract") == profile.contract
+                and record.get("facilities") == sorted(site.key for site in profile.facilities)
+                and record.get("columns") == list(columns)
+                and record.get("table") == _table_digest(columns, incoming.rows)):
+            record["independent_rows"] = [list(row) for row in prior]
+            ref = USE_PREFIX + _encode(record)
+        refs.append(ref)
+    return replace(incoming, references=tuple(refs))
 
 
 def _table_digest(columns, rows):
@@ -460,13 +499,73 @@ def _covered_use(use, source, profile, period, *, sources=()):
                     and record.get("table") == _table_digest(columns, rows)):
                 return True
     if kind == "rows" and own_records:
-        return _accepted_rows_cover(key, *value, records)
+        columns, rows = value
+        if key == "service_calls":
+            # Only unchanged, explicitly independent prior rows are omitted
+            # from this source check. Imported facts still need current proof.
+            independent_rows = Counter()
+            for record in records:
+                prior = record.get("independent_rows", ())
+                if record.get("columns") == list(columns) and isinstance(prior, list):
+                    independent_rows |= Counter(tuple(row) for row in prior
+                        if isinstance(row, list) and len(row) == len(columns)
+                        and all(isinstance(cell, str) for cell in row))
+            remaining = []
+            for row in rows:
+                if independent_rows[row]:
+                    independent_rows[row] -= 1
+                else:
+                    remaining.append(row)
+            rows = tuple(remaining)
+        return _accepted_rows_cover(key, columns, rows, records)
     if kind == "text" and accepted_text:
         if set(filter(None, value.split("\n\n"))) <= accepted_text:
             return True
         source_references = {ref for ref in references if _source_id(ref) == source.id}
         return all(independent) and source_references <= accepted_references
     return False
+
+
+_CMMS_SCHEMAS = {
+    "service_calls": ("table", ("facility", "wo", "finished", "area", "task", "tag"),
+                      ("Facility", "WO #", "Finish Date", "Area", "Task Code-Description", "Tag #")),
+    "work_orders": ("work_order_grid", ("month", "facility", "pm", "cm", "total"),
+                    ("Month", "Facility", "PM completed", "CM completed", "Total completed")),
+}
+
+
+def mapped_cmms_scope_problem(draft, source):
+    """Validate included, mapped CMMS facts even with a known file-level site."""
+    if source.suffix not in {".csv", ".xlsx"}:
+        return ""
+    names = Counter(" ".join(site.title.casefold().split()) for site in draft.profile.facilities)
+    specs = {spec.key: spec for section in included_sections(draft.sections) for spec in section.blocks}
+    for use in source_uses(draft, source.id, primary_rows_only=True):
+        kind, key, value, refs = use
+        if kind != "rows" or key not in _CMMS_SCHEMAS:
+            continue
+        columns, rows = value
+        table_kind, column_keys, column_titles = _CMMS_SCHEMAS[key]
+        spec = specs.get(key)
+        owned_schema = (spec is not None and spec.type == table_kind
+                        and tuple(column.key for column in spec.columns) == column_keys)
+        receipts = (_decode(ref[len(USE_PREFIX):]) for ref in refs if ref.startswith(USE_PREFIX))
+        mapped_receipt = any(record.get("key") == key and record.get("kind") == "rows"
+            and _source_id(record.get("reference")) == source.id
+            and record.get("columns") == list(column_titles) for record in receipts)
+        if not mapped_receipt and not (owned_schema and source.classification == "CMMS export"):
+            continue  # Custom, unbound tables follow their ordinary scope rules.
+        if not owned_schema or tuple(columns) != column_titles:
+            return "The mapped work-order columns changed. Review the mapping again or remove its linked rows."
+        if key == "work_orders" and not any(any(cell.strip() for cell in row[2:]) for row in rows):
+            continue  # A generated grid with no counts is not a fact from the source.
+        site_column = int(key == "work_orders")
+        if any(len(row) != len(columns) or names[" ".join(row[site_column].casefold().split())] != 1
+               for row in rows if any(cell.strip() for cell in row)):
+            return "A mapped work-order table still has a row outside the report's confirmed sites. Review or remove that row from the report."
+        if not _covered_use(use, source, draft.profile, draft.period, sources=draft.sources):
+            return "The mapped work-order fields no longer match their accepted source review. Review the mapping again or remove its linked rows."
+    return ""
 
 
 def included_scope_valid(draft, source):

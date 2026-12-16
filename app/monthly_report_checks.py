@@ -158,9 +158,12 @@ def _annual_work_order_month_cells(key, table):
 def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck, ...]:
     from app.monthly_report_text_cleanup import clean_draft
     draft, _ = clean_draft(draft)  # template leftovers and bad characters never warn
-    from app.monthly_report_asset_site_scope import scope_asset_tables_to_report
+    from app.monthly_report_asset_site_scope import asset_scope_issues, scope_asset_tables_to_report
+    asset_site_problems = asset_scope_issues(draft)
     draft = scope_asset_tables_to_report(draft)  # other campuses' asset rows never warn either
     checks = []
+    for problem in asset_site_problems:
+        checks.append(ReportCheck("asset_site_scope", problem, True, "end_of_life"))
     from app.monthly_report_receivable_intake import check_review_binding
     receivable_problem = check_review_binding(draft)
     if receivable_problem is not None:
@@ -329,6 +332,15 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                                             if reference in asset_context(block, n))
                             checks.append(ReportCheck("source_facility",
                                 f"Page {page} of {source.filename} names a site outside this report's selected sites. Leave that page out or remove its linked content.",
+                                True, block.key, targets))
+                        from app.monthly_report_source_details import page_service_period_conflict
+                        if (1 <= page <= len(source.page_texts)
+                                and page_service_period_conflict(source.page_texts[page - 1], draft.period, block.key)):
+                            targets = tuple(picture_target(draft, block, n, source=source, page=page)
+                                            for n in range(len(block.asset_hashes))
+                                            if reference in asset_context(block, n))
+                            checks.append(ReportCheck("source_page_period",
+                                f"Page {page} of {source.filename} contains a service date outside the report month. Leave the page out or use a separately reviewed in-month item.",
                                 True, block.key, targets))
                         if page not in source.selected_pages or not decision.allowed:
                             from app.monthly_report_mbcx_financial_pages import has_financial_page_review
@@ -506,16 +518,29 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                and source_reference(source, n) in issue_page_refs
                for n, _ in source.client_page_reviews)
     }
+    from app.monthly_report_sources import _native_site_evidence
     for source in draft.sources:
         facility = source.facility.strip().casefold()
+        primary = _native_site_evidence(source, draft.profile) if source.id in included_sources else None
+        primary_outside = bool(primary and primary.strip().casefold().replace("’", "'") not in
+                               {name.replace("’", "'") for name in names})
         foreign_included = bool(facility and facility not in names and source.id in included_sources)
-        from app.monthly_report_source_scope import included_scope_valid
+        from app.monthly_report_source_scope import included_scope_valid, mapped_cmms_scope_problem
+        cmms_problem = mapped_cmms_scope_problem(draft, source) if source.id in included_sources else ""
         unknown_included = ((not facility or source.scope_review) and source.id in included_sources
                             and not included_scope_valid(draft, source))
-        if foreign_included:
+        if primary_outside:
+            checks.append(ReportCheck("source_facility",
+                f"{source.filename} names {primary} outside this report's selected sites. "
+                "Remove the linked content or open the report for the correct site.",
+                True, source.id, (source_target(draft, source),)))
+        elif foreign_included:
             checks.append(ReportCheck("source_facility",
                 f"{source.filename} is marked for {source.facility}, outside this report's selected sites. "
                 "Correct its source details or remove the linked content.", True, source.id,(source_target(draft,source),)))
+        elif cmms_problem:
+            checks.append(ReportCheck("source_facility", cmms_problem, True, source.id,
+                                      (source_target(draft, source),)))
         elif unknown_included:
             checks.append(ReportCheck("source_facility",
                 f"Establish the site scope of {source.filename} before including its content. "

@@ -23,7 +23,7 @@ def prepare(monkeypatch, tmp_path):
 def test_actual_converter_record_and_clear_do_not_change_durable_inventory(monkeypatch, tmp_path):
     root = prepare(monkeypatch, tmp_path)
     from app import monthly_report_library as library, office_process
-    monkeypatch.setattr(library, "_root", lambda: root)
+    monkeypatch.setattr(library, "_coordination_root", lambda: root)
     monkeypatch.setattr(office_process, "_boot_id", lambda: "synthetic-boot")
     before = storage_state(tmp_path, TOKEN)
     office_process._record(123456)

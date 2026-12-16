@@ -3,8 +3,9 @@ import re
 
 
 def keep_contact_groups(table, columns):
+    from app.monthly_report_vendor_groups import canonical_vendor_heading
     if (len(columns)!=3 or re.sub(r'\W+',' ',columns[0]).strip().casefold()!='discipline'
-            or columns[2].strip().casefold()!='msa'):
+            or canonical_vendor_heading(columns[2])!='msa'):
         return
     rows=table.rows
     def label(index):
