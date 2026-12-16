@@ -18,6 +18,7 @@ class _Operation:
     root: Path
     thread: int
     active: bool = True
+    scope: object = None
 
 
 _CURRENT = ContextVar('private_monthly_build', default=None)
@@ -33,8 +34,20 @@ def current_root():
     return operation.root
 
 
+def private_contract_facilities(profile):
+    """Return only the current private job's frozen contract catalog."""
+    operation = _CURRENT.get()
+    if operation is None or operation.scope is None:
+        return None
+    if not operation.active or operation.thread != get_ident():
+        raise ValueError('The private report build is no longer active.')
+    if profile.contract != operation.scope.profile.contract:
+        raise ValueError('The private report cannot use another contract site catalog.')
+    return operation.scope.facilities
+
+
 @contextmanager
-def temporary_library():
+def temporary_library(*, prepare=None, frozen_scope=None):
     """Create a new physical root; never accept a caller-supplied data path."""
     if _CURRENT.get() is not None:
         raise ValueError('Another private build operation is active.')
@@ -42,7 +55,12 @@ def temporary_library():
     if scope() is not None:
         raise ValueError('Private builds do not use the testing library.')
     with TemporaryDirectory(prefix='msapo-private-build-') as directory:
-        operation = _Operation(Path(directory).resolve(), get_ident())
+        operation = _Operation(Path(directory).resolve(), get_ident(), scope=frozen_scope)
+        # Only the server-owned staging function sees the shared read scope.
+        # It places verified immutable inputs in this new disposable root
+        # before the private storage guard is enabled.
+        if prepare is not None:
+            prepare(operation.root)
         token = _CURRENT.set(operation)
         try:
             yield
@@ -53,9 +71,18 @@ def temporary_library():
 
 def inspect_sources(profile, uploads):
     """Return normal extraction/review evidence; retain no originals on disk."""
+    result, _ = _inspect_sources(profile, uploads)
+    return result
+
+
+def _inspect_sources(profile, uploads):
     from app.monthly_report_streamed_upload import ingest_uploaded_selection
-    with temporary_library():
-        return ingest_uploaded_selection(profile, uploads)
+    from app.monthly_report_private_scope import freeze_scope
+    scope = freeze_scope(profile)
+    with temporary_library(prepare=scope.stage, frozen_scope=scope):
+        result = ingest_uploaded_selection(profile, uploads)
+    scope.verify_current()
+    return result, scope.catalog_identity
 
 
 @dataclass(frozen=True)
@@ -64,11 +91,13 @@ class _ReviewedIntake:
     contents: tuple
     messages: tuple
     receipts: tuple
+    scope_identity: str
 
 
 def read_reviewed_intake(profile, uploads):
     """Keep only this session's immutable extraction, not a shared parse cache."""
-    return _ReviewedIntake(profile, *inspect_sources(profile, uploads))
+    result, scope_identity = _inspect_sources(profile, uploads)
+    return _ReviewedIntake(profile, *result, scope_identity)
 
 
 def _read_current_evidence(profile, uploads, intake):
@@ -77,6 +106,9 @@ def _read_current_evidence(profile, uploads, intake):
         return ingest_uploaded_selection(profile, uploads)
     if type(intake) is not _ReviewedIntake or intake.profile != profile:
         raise ValueError('This private source review belongs to a different report.')
+    operation = _CURRENT.get()
+    if operation is None or operation.scope is None or intake.scope_identity != operation.scope.catalog_identity:
+        raise ValueError('The contract site evidence changed. Read the private source list again.')
     if any(state == 'rejected' for _, state, _ in intake.receipts):
         raise ValueError('One or more reviewed files were rejected. Read the current files again.')
     # Duplicate and email-attachment inventories use the ordinary bounded
@@ -113,19 +145,32 @@ def _prepared_inputs(draft, uploads, *, reference_assets=(), page_destinations=(
     """
     from dataclasses import replace
     from app import monthly_report_library as library
-    from app.monthly_report_designs import BUILTIN_PREFIX
+    from app.monthly_report_designs import BUILTIN_PREFIX, is_master
     from app.monthly_report_model import used_asset_references, used_block_keys
+    from app.monthly_report_private_scope import draft_directory_references, freeze_scope
     from app.monthly_report_sources import prepare_pages
 
-    if (not draft.prepared_by.strip() or not draft.profile.facilities
-            or not draft.profile.template.startswith(BUILTIN_PREFIX)):
-        raise ValueError('Select a built-in design and review the sites and preparer for this private build.')
+    if not draft.prepared_by.strip() or not draft.profile.facilities:
+        raise ValueError('Review the sites and preparer for this private build.')
+    if is_master(draft.profile):
+        from app.monthly_report_private_master import freeze_master
+        master = freeze_master(draft.profile)
+    elif draft.profile.template.startswith(BUILTIN_PREFIX):
+        master = None
+    else:
+        raise ValueError('Select a pinned company master or built-in design for this private build.')
+    frozen_scope = freeze_scope(draft.profile, draft_directory_references(draft))
     page_destinations = tuple(page_destinations)
     active_slots = used_block_keys(draft)
     if any(len(destination) not in (2, 3) or destination[1] not in active_slots
            for destination in page_destinations):
         raise ValueError('Include each selected destination in the private report before output.')
-    with temporary_library():
+    def stage(root):
+        frozen_scope.stage(root)
+        if master:
+            master.stage(root)
+
+    with temporary_library(prepare=stage, frozen_scope=frozen_scope):
         extracted, _, receipts = _read_current_evidence(draft.profile, uploads, intake)
         if any(state == 'rejected' for _, state, _ in receipts):
             raise ValueError('One or more current files could not be read. Review the private source list again.')
@@ -158,18 +203,29 @@ def _prepared_inputs(draft, uploads, *, reference_assets=(), page_destinations=(
         def load(ref):
             return assets[ref] if ref in assets else library.read_asset(draft.profile.contract, draft.profile.key, ref)
 
-        yield current, load, before_scope
+        yield current, load, before_scope, master, frozen_scope
+    frozen_scope.verify_current()
+    if master:
+        master.verify_current()
+
+
+def _review_identity(draft, master, scope):
+    if master is None and not scope.has_external_evidence:
+        return draft.fingerprint
+    from hashlib import sha256
+    return sha256(('private-review-v1:' + draft.fingerprint + ':' + scope.identity + ':'
+                   + (master.identity if master else '')).encode()).hexdigest()
 
 def review_prepared(draft, uploads, *, reference_assets=(), page_destinations=(), intake=None):
     """Expose exact output checks without keeping a writable candidate alive."""
     from app.monthly_report_checks import preflight
     with _prepared_inputs(draft, uploads, reference_assets=reference_assets,
-                          page_destinations=page_destinations, intake=intake) as (current, _, before_scope):
+                          page_destinations=page_destinations, intake=intake) as (current, _, before_scope, master, scope):
         checks = list(preflight(before_scope))
         for check in preflight(current):
             if check not in checks:
                 checks.append(check)
-        return current.fingerprint, tuple(checks)
+        return _review_identity(current, master, scope), tuple(checks)
 
 
 def generate_reviewed(draft, uploads, *, acknowledged_fingerprint='', expected_fingerprint='',
@@ -178,13 +234,16 @@ def generate_reviewed(draft, uploads, *, acknowledged_fingerprint='', expected_f
     from app.monthly_report_checks import preflight
     from app.monthly_report_docx import generate_report
     with _prepared_inputs(draft, uploads, reference_assets=reference_assets,
-                          page_destinations=page_destinations, intake=intake) as (current, load, before_scope):
+                          page_destinations=page_destinations, intake=intake) as (current, load, before_scope, master, scope):
         blockers = [check.message for check in preflight(before_scope) if check.blocking]
         if blockers:
             raise ValueError(' '.join(blockers))
-        if expected_fingerprint and current.fingerprint != expected_fingerprint:
+        identity = _review_identity(current, master, scope)
+        if (master and not expected_fingerprint) or (expected_fingerprint and identity != expected_fingerprint):
             raise ValueError('The private draft changed after review. Check the current files before creating Word and PDF.')
-        return generate_report(current, acknowledged_fingerprint=acknowledged_fingerprint, asset_loader=load)
+        acknowledged = current.fingerprint if (acknowledged_fingerprint == identity or
+            not expected_fingerprint and acknowledged_fingerprint == current.fingerprint) else ''
+        return generate_report(current, acknowledged_fingerprint=acknowledged, asset_loader=load)
 
 
 def _stable_prepared_occurrences(block, draft_fingerprint):
@@ -213,18 +272,31 @@ def starting_draft(path, inspection, profile, period, prepared_by, plans, *,
     keeps previously completed dated activity out of the new month.
     """
     from hashlib import file_digest
-    from app.monthly_report_designs import BUILTIN_PREFIX
+    from app.monthly_report_designs import BUILTIN_PREFIX, is_master
     from app.monthly_report_import import MAX_DOCX_BYTES, imported_draft
     from app.monthly_report_period_roll import merge_period_checked_import
     from app.monthly_report_start_import import build_starting_import
+    from app.monthly_report_private_scope import freeze_scope
 
-    if (not prepared_by.strip() or not profile.facilities
-            or not profile.template.startswith(BUILTIN_PREFIX)):
-        raise ValueError('Review the sites, month and built-in design before creating a private draft.')
+    if not prepared_by.strip() or not profile.facilities:
+        raise ValueError('Review the sites, month and preparer before creating a private draft.')
+    if is_master(profile):
+        from app.monthly_report_private_master import freeze_master
+        master = freeze_master(profile)
+    elif profile.template.startswith(BUILTIN_PREFIX):
+        master = None
+    else:
+        raise ValueError('Select a pinned company master or built-in design for this private draft.')
+    frozen_scope = freeze_scope(profile)
     path = Path(path)
     if not 0 < path.stat().st_size <= MAX_DOCX_BYTES:
         raise ValueError('The staged starting report exceeds its upload limit.')
-    with temporary_library():
+    def stage(root):
+        frozen_scope.stage(root)
+        if master:
+            master.stage(root)
+
+    with temporary_library(prepare=stage, frozen_scope=frozen_scope):
         with path.open('rb') as original:
             if file_digest(original, 'sha256').hexdigest() != inspection.sha256:
                 raise ValueError('The starting report changed. Analyze the current upload again.')
@@ -236,7 +308,10 @@ def starting_draft(path, inspection, profile, period, prepared_by, plans, *,
         with path.open('rb') as original:
             if file_digest(original, 'sha256').hexdigest() != inspection.sha256:
                 raise ValueError('The starting report changed while mapping it. Analyze the current upload again.')
-        return projected, mapped.assets
+    frozen_scope.verify_current()
+    if master:
+        master.verify_current()
+    return projected, mapped.assets
 
 
 def builtin_plans(sections, plans, inspection, relation, *, source_view=None):
