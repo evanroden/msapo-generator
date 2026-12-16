@@ -165,7 +165,8 @@ def _open_report_page(page, title, *, events=None):
     picker = _page_nav(page).get_by_role("combobox", name="Report page")
     expect(picker).to_be_visible(timeout=90000)
     event = {"target": title, "picker_clicks": 0, "option_click_attempts": 0,
-             "option_clicks": 0, "dismissals": 0, "observed_after_error": False}
+             "option_clicks": 0, "dismissals": 0, "observed_after_error": False,
+             "initial_value": picker.input_value()}
     try:
         if not _report_page_label(title).fullmatch(picker.input_value()):
             for attempt in range(3):
@@ -184,6 +185,9 @@ def _open_report_page(page, title, *, events=None):
                     if option.count() == 0:
                         options.evaluate("list => { list.scrollTop = list.scrollHeight; }")
                     event["option_click_attempts"] += 1
+                    event["matched_option"] = option.inner_text(timeout=5000)
+                    event["matched_id"] = option.get_attribute("id", timeout=5000)
+                    event["matched_box"] = option.bounding_box(timeout=5000)
                     option.click(timeout=5000)
                     event["option_clicks"] += 1
                 except (BrowserTimeout, AssertionError):
@@ -610,6 +614,14 @@ def _exercise(browser_type, engine):
                                app_root_mounted=page.locator(blank_start.APP_ROOT).count() > 0)
                 (OUT / f"{engine}-{sequence + 1}-failure.json").write_text(
                     json.dumps(failure, indent=2, sort_keys=True) + "\n")
+                # The fixture contains only synthetic data. Keep pager evidence
+                # in the job log when an artifact cannot be inspected directly.
+                surfaces = page.locator("[data-epc-monthly-surface]")
+                print("Synthetic pager diagnostics: " + json.dumps({
+                    "requests": diagnostics["pager_requests"],
+                    "surfaces": surfaces.evaluate_all(
+                        "nodes => nodes.map(n => n.getAttribute('data-epc-monthly-surface'))"),
+                }, sort_keys=True), flush=True)
                 raise
             finally:
                 context.close()
