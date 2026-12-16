@@ -28,6 +28,10 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      # Azure CLI output can include tenant or subscription metadata; this
+      # repository's action logs may be public.
+      AZURE_CORE_OUTPUT: none
     steps:
       - name: Check out the exact tested commit
         uses: actions/checkout@v4
@@ -47,8 +51,10 @@ jobs:
           VALIDATED_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
-          token="$(az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query accessToken --output tsv)"
-          test -n "$token"
+          if ! token="$(az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query accessToken --output tsv 2>/dev/null)" || [ -z "$token" ]; then
+            echo '::error::Could not obtain the Azure Repos token for the configured identity.'
+            exit 1
+          fi
           echo "::add-mask::$token"
           export GIT_CONFIG_COUNT=1
           # Scope the bearer to Azure Repos; origin checks must never send it
