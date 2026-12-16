@@ -293,7 +293,8 @@ def _stable_prepared_occurrences(block, draft_fingerprint):
 
 def _native_evidence(source):
     return (source.id, source.sha256, source.filename, source.suffix, source.page_texts,
-            source.pdf_text_blocks, source.attachment_parent_sha256, source.attachment_index)
+            source.pdf_text_blocks, source.attachment_parent_sha256, source.attachment_index,
+            source.needs_vision)
 
 
 def starting_design_options(profile):
