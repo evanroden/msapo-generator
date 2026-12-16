@@ -916,6 +916,13 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                 if spec.key == "thermal_capacity":
                     _fit_imported_table_columns(table, imported.columns, imported.rows)
                 _format_table(table, True, header_rows=2 if titled else 1, partial_rows=partial)
+                if spec.key == "work_orders" and not titled:
+                    # The generic 13-column table otherwise gives the site
+                    # label the same narrow width as a month, splitting names
+                    # and headings into single-letter fragments. Apply the
+                    # existing guarded rolling-grid geometry to the copy.
+                    from app.monthly_report_rolling_grid_style import fit_narrow_rolling_grid
+                    fit_narrow_rolling_grid(table._tbl, imported.columns)
                 if spec.key == "subcontractor_matrix":
                     from app.monthly_report_roster_pagination import keep_contact_groups
                     keep_contact_groups(table, imported.columns)

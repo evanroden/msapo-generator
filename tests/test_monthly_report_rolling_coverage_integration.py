@@ -58,7 +58,7 @@ def test_prior_month_review_and_rolling_metrics_require_separate_coverage():
     assert rejected.review_notices
 
 
-def test_selected_closed_statuses_match_original_source_values():
+def test_closed_status_without_completion_dates_stays_unknown():
     period = ReportPeriod(2027, 1)
     profile = ReportProfile("Synthetic contract", "status-choice", "North",
                             (Facility("north", "Synthetic North", ("North",)),))
@@ -77,7 +77,9 @@ def test_selected_closed_statuses_match_original_source_values():
     def result(**kwargs):
         return tally_reviewed_months((review,), period, profile.facilities, **options, **kwargs).cell(
             "north", "non_pm_closed", "2027-01").value
-    assert result() == "2"
-    assert result(closed_statuses=("Closed",)) == "1"
-    assert result(closed_statuses=("Finished",)) == "1"
-    assert result(closed_statuses=()) == "0"
+    # A status can describe the current record; it does not establish the
+    # month in which that work closed. This source has no completion dates.
+    assert result() is None
+    assert result(closed_statuses=("Closed",)) is None
+    assert result(closed_statuses=("Finished",)) is None
+    assert result(closed_statuses=()) is None
