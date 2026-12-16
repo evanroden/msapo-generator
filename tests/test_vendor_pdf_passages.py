@@ -201,6 +201,7 @@ def test_legacy_draft_fingerprint_and_saved_source_stay_unchanged(monkeypatch,tm
     draft=replace(draft,sections=tuple(replace(x,included=False) if x.key=='rfi' else x for x in draft.sections))
     old=asdict(draft)
     assert old.pop('cover_recovery_request') is None
+    assert old.pop('water_draft_review') is None  # Not in the historical schema.
     old.pop('source_row_reviews',None)
     old.pop("omitted_sections", None)  # Absent from the historical schema.
     old.pop("source_coverage_receipts", None)
@@ -216,6 +217,7 @@ def test_legacy_draft_fingerprint_and_saved_source_stay_unchanged(monkeypatch,tm
         block.pop('asset_instances')
         assert block.pop('cover_original') is None
         assert block.pop('client_asset_deferrals') == ()
+        assert block.pop('water_prose_references') == ()
     # Same immutable parent fixture independently produced this golden.
     assert draft.fingerprint == '5d05b281dd7371faa5be889a6bb73778e37a5174dbbf971623e71aaf6926e4c0'
     assert draft.fingerprint == sha256(json.dumps(old,sort_keys=True,ensure_ascii=False).encode()).hexdigest()

@@ -124,6 +124,7 @@ def test_absent_scope_record_preserves_legacy_source_and_report_fingerprints(sam
     assert source_record.pop("client_page_include_overrides") == ()
     draft_record = asdict(draft)
     draft_record.pop("cover_recovery_request")  # Private intent did not exist in old reports.
+    assert draft_record.pop("water_draft_review") is None  # Also absent historically.
     draft_record.pop("source_row_reviews", None)
     draft_record.pop("omitted_sections", None)  # Absent from the historical schema.
     draft_record.pop("source_coverage_receipts", None)
@@ -135,6 +136,7 @@ def test_absent_scope_record_preserves_legacy_source_and_report_fingerprints(sam
         block.pop("asset_instances")
         block.pop("cover_original")
         block.pop("client_asset_deferrals")
+        assert block.pop("water_prose_references") == ()
     for source in draft_record["sources"]:
         source.pop("scope_review")
         source.pop("pdf_text_blocks")
