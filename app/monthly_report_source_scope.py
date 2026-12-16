@@ -522,6 +522,36 @@ def _covered_use(use, source, profile, period, *, sources=()):
     return False
 
 
+def mapped_cmms_scope_problem(draft, source):
+    """Validate included, mapped CMMS facts even with a known file-level site."""
+    if source.suffix not in {".csv", ".xlsx"}:
+        return ""
+    names = Counter(" ".join(site.title.casefold().split()) for site in draft.profile.facilities)
+    for use in source_uses(draft, source.id):
+        kind, key, value, refs = use
+        if kind != "rows" or key not in {"service_calls", "work_orders"}:
+            continue
+        columns, rows = value
+        expected = (("Facility", "WO #", "Finish Date", "Area", "Task Code-Description", "Tag #")
+                    if key == "service_calls" else ("Month", "Facility", "PM completed", "CM completed", "Total completed"))
+        if tuple(columns) != expected:
+            continue  # Non-CMMS custom tables still use their ordinary scope rules.
+        mapped = source.classification == "CMMS export" or any(
+            _source_id(_decode(ref[len(USE_PREFIX):]).get("reference")) == source.id
+            for ref in refs if ref.startswith(USE_PREFIX))
+        if not mapped:
+            continue
+        if key == "work_orders" and not any(any(cell.strip() for cell in row[2:]) for row in rows):
+            continue  # A generated grid with no counts is not a fact from the source.
+        site_column = int(key == "work_orders")
+        if any(len(row) != len(columns) or names[" ".join(row[site_column].casefold().split())] != 1
+               for row in rows if any(cell.strip() for cell in row)):
+            return "A mapped work-order table still has a row outside the report's confirmed sites. Review or remove that row from the report."
+        if not _covered_use(use, source, draft.profile, draft.period, sources=draft.sources):
+            return "The mapped work-order fields no longer match their accepted source review. Review the mapping again or remove its linked rows."
+    return ""
+
+
 def included_scope_valid(draft, source):
     uses = source_uses(draft, source.id)
     if not uses:

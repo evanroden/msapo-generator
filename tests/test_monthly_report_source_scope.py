@@ -451,13 +451,15 @@ def test_isolated_replay_scope_correction_has_exact_durable_report_ack(monkeypat
     assert any(item.value == "QA working report SHA256: " + active.draft.fingerprint for item in app.caption)
 
 
-def test_mapped_scope_preserves_only_exact_prior_uncited_service_rows(sample):
+@pytest.mark.parametrize("known_site", [False, True])
+def test_mapped_scope_preserves_only_exact_prior_uncited_service_rows(sample, known_site):
     from app.monthly_report_setup import merge_report_block
 
     draft, _ = sample
     content, _ = ingest(draft.profile, "mapped.csv",
         b"ID,Finished,Facility,Task\nAUTO-1,2026-09-02,Demo North,Synthetic inspection\n")
-    source = replace(content.source, facility="")
+    assert content.source.facility == "Demo North"
+    source = content.source if known_site else replace(content.source, facility="")
     mapped = map_cmms(content.tables[0], CMMSMapping("Finished", "ID", facility="Facility",
         description="Task", finish_date_means_completed=True), draft.profile, PERIOD,
         source_reference(source, 1), scope_source=source)
@@ -476,5 +478,11 @@ def test_mapped_scope_preserves_only_exact_prior_uncited_service_rows(sample):
         edited = replace(merged, rows=tuple(rows))
         assert site_blockers(replace(combined, blocks=(edited, grid)))
     assert site_blockers(replace(combined, sources=(replace(source, sha256="f" * 64),)))
+    foreign = replace(prior, rows=(("Outside the report", *prior.rows[0][1:]),))
+    with_foreign = merge_report_block(foreign, imported, spec, spec, profile=draft.profile)
+    assert with_foreign.rows == foreign.rows + imported.rows  # Require review; never delete it.
+    assert site_blockers(replace(combined, blocks=(with_foreign, grid)))
+    edited_facts = replace(merged, rows=(merged.rows[0], (*merged.rows[1][:3], "Edited area", *merged.rows[1][4:])))
+    assert site_blockers(replace(combined, blocks=(edited_facts, grid)))
     empty = replace(imported, rows=())
     assert merge_report_block(prior, empty, spec, spec, profile=draft.profile) == prior

@@ -513,7 +513,8 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
         primary_outside = bool(primary and primary.strip().casefold().replace("’", "'") not in
                                {name.replace("’", "'") for name in names})
         foreign_included = bool(facility and facility not in names and source.id in included_sources)
-        from app.monthly_report_source_scope import included_scope_valid
+        from app.monthly_report_source_scope import included_scope_valid, mapped_cmms_scope_problem
+        cmms_problem = mapped_cmms_scope_problem(draft, source) if source.id in included_sources else ""
         unknown_included = ((not facility or source.scope_review) and source.id in included_sources
                             and not included_scope_valid(draft, source))
         if primary_outside:
@@ -525,6 +526,9 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
             checks.append(ReportCheck("source_facility",
                 f"{source.filename} is marked for {source.facility}, outside this report's selected sites. "
                 "Correct its source details or remove the linked content.", True, source.id,(source_target(draft,source),)))
+        elif cmms_problem:
+            checks.append(ReportCheck("source_facility", cmms_problem, True, source.id,
+                                      (source_target(draft, source),)))
         elif unknown_included:
             checks.append(ReportCheck("source_facility",
                 f"Establish the site scope of {source.filename} before including its content. "
