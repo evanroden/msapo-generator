@@ -102,14 +102,48 @@ def _active_draft(base, evidence, selections, notes):
     return draft, tuple(routes)
 
 
-def _review_carried_pictures(st, state):
-    from app.monthly_report_asset_review import approve_all_assets, pending_asset_indexes
+def _apply_approved_pictures(draft, approved):
+    """Reapply only exact, still-current picture approvals across draft rebuilds.
+
+    Approvals bind the asset, caption, destination and current source context.
+    A changed source or picture simply stops matching and is reviewed again.
+    """
+    from app.monthly_report_asset_review import (asset_fingerprint, normalize_asset_reviews,
+                                                 refresh_asset_source_context)
+    approved = set(approved)
+    if not approved:
+        return draft
+    blocks = []
+    for block in draft.blocks:
+        if not block.asset_hashes:
+            blocks.append(block)
+            continue
+        block = normalize_asset_reviews(refresh_asset_source_context(block, draft.sources))
+        current = {asset_fingerprint(block, n) for n in range(len(block.asset_hashes))}
+        matched = tuple(sorted(current & approved))
+        if not matched:
+            blocks.append(block)
+            continue
+        blocks.append(replace(block,
+                              client_asset_reviews=tuple(dict.fromkeys((*block.client_asset_reviews, *matched))),
+                              client_reviewed_fingerprint=block.fingerprint,
+                              client_asset_deferrals=tuple(v for v in block.client_asset_deferrals
+                                                           if v not in matched)))
+    return replace(draft, blocks=tuple(blocks))
+
+
+def _review_carried_pictures(st, state, draft):
+    """Review the exact active draft that Check and Create will validate."""
+    from app.monthly_report_asset_review import (asset_fingerprint, pending_asset_indexes,
+                                                 refresh_asset_source_context)
     from app.monthly_report_model import used_block_keys
     from app.monthly_report_sections import readable_label
 
-    draft = state['draft']
     active = used_block_keys(draft)
-    pending = tuple((block, pending_asset_indexes(block)) for block in draft.blocks
+    refreshed = tuple(refresh_asset_source_context(block, draft.sources)
+                      if block.source != 'Omit' and block.key in active else block
+                      for block in draft.blocks)
+    pending = tuple((block, pending_asset_indexes(block)) for block in refreshed
                     if block.source != 'Omit' and block.key in active)
     pending = tuple((block, indexes) for block, indexes in pending if indexes)
     if not pending:
@@ -131,9 +165,10 @@ def _review_carried_pictures(st, state):
         if missing:
             st.caption('A carried picture is unavailable. Return to the starting review and use a verified replacement.')
         if st.button('Use these reviewed pictures', key=prefix + '_approve_pictures', disabled=missing):
-            keys = {block.key for block, _ in pending}
-            state['draft'] = replace(draft, blocks=tuple(approve_all_assets(block) if block.key in keys else block
-                                                        for block in draft.blocks))
+            approved = set(state.get('approved_pictures', ()))
+            approved.update(asset_fingerprint(block, n) for block, _ in pending
+                            for n in range(len(block.asset_hashes)))
+            state['approved_pictures'] = tuple(sorted(approved))
             st.rerun()
 
 
@@ -219,7 +254,7 @@ def _review_pdf(st, state, draft, contents, uploads):
         state.pop('checked', None)
 
 
-def render(st, scope, seed, *, container_key):
+def render(st, scope, seed, *, container_key, chart_review=None):
     from app.monthly_report_sources import MAX_FILE_BYTES, SUPPORTED
     from app.reference_preview import discard_reference_scope
     from app.monthly_report_output_ui import (MAX_INLINE_FINAL_PDF_BYTES,
@@ -235,11 +270,24 @@ def render(st, scope, seed, *, container_key):
     with st.expander('Build a private copy without saving', key=container_key):
         st.caption('Uses the built-in layout, not the installed design. Nothing is added to the report library or unfinished drafts.')
         if state is None:
+            chart_choice = None
+            if chart_review and st.toggle('Review the organization picture', key=container_key + '_chart_open_' + scope):
+                chart_identity, load_preview = chart_review
+                try:
+                    picture = load_preview()
+                except (ValueError, OSError):
+                    st.caption('The original organization picture could not be displayed. It was not selected.')
+                else:
+                    st.image(picture.data, caption='Organization picture from the starting report')
+                    st.caption('This moves the reviewed picture from the contact-list slot to the chart slot in this copy only. Separate contact information stays in place.')
+                    if st.checkbox('Use this picture as the organization chart in this private copy',
+                                   key=container_key + '_chart_checked_' + scope):
+                        chart_choice = chart_identity
             if not st.button('Start a private copy', key='monthly_private_stage_start_' + scope):
                 return
             state = _new_state(scope)
             try:
-                state['draft'], state['assets'] = seed()
+                state['draft'], state['assets'] = seed(chart_choice) if chart_choice else seed()
             except (ValueError, OSError) as exc:
                 st.error(str(exc))
                 return
@@ -271,10 +319,11 @@ def render(st, scope, seed, *, container_key):
             st.caption(f'{len(evidence)} sources read. Only checked pages go into Word and PDF.')
         for message in messages:
             st.caption(message)
-        _review_carried_pictures(st, state)
         notes = st.text_area('Reviewed notes for Monthly Activity (optional)', key=prefix + '_notes')
         _review_pdf(st, state, state['draft'], evidence, uploads)
         draft, routes = _active_draft(state['draft'], evidence, state['selections'], notes)
+        draft = _apply_approved_pictures(draft, state.get('approved_pictures', ()))
+        _review_carried_pictures(st, state, draft)
         key = (draft.fingerprint, routes, upload_key)
         if state.get('output_key') != key:
             state.pop('output_key', None)

@@ -2008,7 +2008,7 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
     # The private built-in layout does not inherit native furniture. Review
     # the same evidence, but do not require unrelated native-art decisions.
     if not missing and staged[0] is not None and actor.strip():
-        from app.monthly_report_private_build import builtin_plans
+        from app.monthly_report_private_build import builtin_plans, private_chart_candidate
         private_plans = builtin_plans(sections, plans, inspection, analysis.site_relation, source_view=source_view)
         if private_plans is None:
             from app.monthly_report_staged_private_ui import retire_if_active
@@ -2016,23 +2016,31 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
         from app.monthly_report_testing import scope as testing_scope
         if private_plans is not None and testing_scope() is None:
             from app.monthly_report_staged_private_ui import active_on_this_render, render as render_private_copy
-            def private_seed():
+            chart_item = private_chart_candidate(sections, private_plans, inspection)
+            def chart_preview():
+                from app.monthly_report_import import read_import_image
+                return read_import_image(path, chart_item, preview=True, source_view=source_view)
+
+            def private_seed(chart_choice=None):
                 from app.monthly_report_branding import apply_defaults
                 from app.monthly_report_designs import BUILTIN_PREFIX
-                from app.monthly_report_private_build import starting_draft
+                from app.monthly_report_private_build import private_chart_assignment, starting_draft
                 from app.monthly_report_render_jobs import work_slot
                 source_period = ReportPeriod(*analysis.source_period) if analysis.source_period else None
                 cover = next((plan for plan in private_plans if plan.get("key") == "cover"), {})
+                reviewed = (private_chart_assignment(sections, private_plans, inspection, chart_choice)
+                            if chart_choice else private_plans)
                 with work_slot(preview=True):
                     draft, assets = starting_draft(path, inspection,
                         replace(candidate, template=BUILTIN_PREFIX + "standard", imported_from=""),
-                        period, actor, private_plans, source_period=source_period, source_view=source_view,
+                        period, actor, reviewed, source_period=source_period, source_view=source_view,
                         cover_choice_explicit=bool(cover.get("cover_choice_explicit") or cover.get("cover_photo_omitted")))
                 reviewed_assets = dict(assets)
                 return apply_defaults(draft, reviewed_assets), tuple(reviewed_assets.items())
             render_private_copy(st, _signature((p, review_scope, incarnation,
                                 tuple(plan_signature(plan) for plan in private_plans))), private_seed,
-                                container_key=p + '_private_stage_expander')
+                                container_key=p + '_private_stage_expander',
+                                chart_review=((inspection.sha256, chart_item.id), chart_preview) if chart_item else None)
             if active_on_this_render(st):
                 return True  # Do not offer a shared save alongside the active private copy.
     st.caption("Saving remembers this design and its site information for next month. Saved content is shared in this public internal-testing app. Your entered name records the change; it is not a login.")
