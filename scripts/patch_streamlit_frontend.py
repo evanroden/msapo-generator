@@ -31,6 +31,7 @@ try:
     from scripts.streamlit_textarea_default import TEXTAREA_BUNDLE, repair_textarea_default
     from scripts.streamlit_text_input_default import TEXT_INPUT_BUNDLE, repair_text_input_default
     from scripts.streamlit_dataframe_action_owners import repair_dataframe_action_owners
+    from scripts.streamlit_dataframe_edit_flush import DATAFRAME_BUNDLE, repair_dataframe_edit_flush
 except ModuleNotFoundError:  # Direct `python scripts/...` entrypoint.
     from streamlit_forward_cache import repair_forward_cache
     from streamlit_expander_motion import repair_expander_motion
@@ -41,6 +42,7 @@ except ModuleNotFoundError:  # Direct `python scripts/...` entrypoint.
     from streamlit_textarea_default import TEXTAREA_BUNDLE, repair_textarea_default
     from streamlit_text_input_default import TEXT_INPUT_BUNDLE, repair_text_input_default
     from streamlit_dataframe_action_owners import repair_dataframe_action_owners
+    from streamlit_dataframe_edit_flush import DATAFRAME_BUNDLE, repair_dataframe_edit_flush
 
 STREAMLIT_VERSION = "1.61.1"
 INDEX_BUNDLE = "index.bE3scgDe.js"
@@ -80,6 +82,7 @@ class Publication:
     dataframe_action_owners: bool
     cold_source_gesture: bool
     textarea_default: bool
+    dataframe_edit_flush: bool
 
 
 def _references(raw):
@@ -157,7 +160,7 @@ def _locked_sources(scripts):
 def _publication(sources, members, scalar_date, *, virtualizer_resize=True,
                  floating_resize=True, queued_scroll=True, latest_scroll_close=True,
                  selection_safe_close=True, no_cache_advertisements=True, instant_expander=True,
-                 tab_navigation=True, text_input_default=None, dataframe_action_owners=None, cold_source_gesture=None, textarea_default=None, date_clear_focus=None):
+                 tab_navigation=True, text_input_default=None, dataframe_action_owners=None, cold_source_gesture=None, textarea_default=None, date_clear_focus=None, dataframe_edit_flush=None):
     # Calls reconstructing a named historical recipe must retain its bytes.
     # An unqualified publication means the current recipe, including first
     # text-input display; explicit flags still reconstruct every old version.
@@ -175,6 +178,8 @@ def _publication(sources, members, scalar_date, *, virtualizer_resize=True,
         textarea_default = cold_source_gesture
     if date_clear_focus is None:
         date_clear_focus = textarea_default
+    if dataframe_edit_flush is None:
+        dataframe_edit_flush = date_clear_focus
     if not floating_resize:
         originals = json.loads(MANIFEST_PATH.read_bytes())["members"]
         sources = {name: raw for name, raw in sources.items() if name in originals}
@@ -216,6 +221,8 @@ def _publication(sources, members, scalar_date, *, virtualizer_resize=True,
         repaired[TEXT_INPUT_BUNDLE] = repair_text_input_default(sources[TEXT_INPUT_BUNDLE])
     if textarea_default:
         repaired[TEXTAREA_BUNDLE] = repair_textarea_default(sources[TEXTAREA_BUNDLE])
+    if dataframe_edit_flush:
+        repaired[DATAFRAME_BUNDLE] = repair_dataframe_edit_flush(sources[DATAFRAME_BUNDLE])
     # This digest binds all original source pins, their graph, exact repair
     # bytes, configuration and naming recipe. A whole-generation name handles
     # the five-chunk native ESM cycle without circular final-byte hashes.
@@ -239,7 +246,7 @@ def _publication(sources, members, scalar_date, *, virtualizer_resize=True,
     names[INDEX_BUNDLE] = _entry_name(payloads[INDEX_BUNDLE])
     return Publication(names, payloads, scalar_date, virtualizer_resize, floating_resize, queued_scroll,
                        queued_scroll and latest_scroll_close, generation, selection_safe_close, no_cache_advertisements, instant_expander,
-                       selection_safe_close and tab_navigation, text_input_default, dataframe_action_owners, cold_source_gesture, textarea_default)
+                       selection_safe_close and tab_navigation, text_input_default, dataframe_action_owners, cold_source_gesture, textarea_default, dataframe_edit_flush)
 
 
 def _legacy_variants(sources):
@@ -271,12 +278,13 @@ def _validated_publications(static_dir, installed_version):
     # The first two are current outputs. The exact previous overlay-only
     # generations remain fully reconstructable upgrade inputs, including all
     # immutable members and preloads. Preserve their original identity recipe.
-    publications = tuple(_publication(sources, members, flag, date_clear_focus=True) for flag in (False, True)) + tuple(_publication(sources, members, flag, virtualizer_resize=guard,
+    publications = tuple(_publication(sources, members, flag, date_clear_focus=True, dataframe_edit_flush=flush)
+                         for flush in (True, False) for flag in (False, True)) + tuple(_publication(sources, members, flag, virtualizer_resize=guard,
                                      floating_resize=floating, queued_scroll=scroll,
                                      latest_scroll_close=latest, selection_safe_close=selection,
                                      no_cache_advertisements=no_refs, instant_expander=instant,
                                      tab_navigation=tab, text_input_default=text_default,
-                                     dataframe_action_owners=action_owners, cold_source_gesture=cold_gesture, textarea_default=textarea, date_clear_focus=False)
+                                     dataframe_action_owners=action_owners, cold_source_gesture=cold_gesture, textarea_default=textarea, date_clear_focus=False, dataframe_edit_flush=False)
                          for textarea, cold_gesture, action_owners, text_default, tab, instant, no_refs, selection, latest, scroll, floating, guard in (
                              (True, True, True, True, True, True, True, True, True, True, True, True),
                              (False, True, True, True, True, True, True, True, True, True, True, True),
@@ -352,6 +360,7 @@ def _receipt(publication):
             "text_input_default": publication.text_input_default,
             "textarea_default": publication.textarea_default,
             "dataframe_action_owners": publication.dataframe_action_owners,
+            "dataframe_edit_flush": publication.dataframe_edit_flush,
             "cold_source_gesture": publication.cold_source_gesture,
             "combobox_bundle": publication.names[COMBOBOX_BUNDLE],
             "combobox_sha256": sha256(publication.payloads[COMBOBOX_BUNDLE]).hexdigest(),
