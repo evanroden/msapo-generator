@@ -30,6 +30,7 @@ from scripts import qa_monthly_live as live
 from scripts import blank_start
 from scripts import click_retry
 from scripts import image_decode
+from scripts.qa_monthly_picker_delivery import CLIENT_INIT as PICKER_CLIENT_INIT, PickerDelivery
 from scripts.workspace_browser_observations import CLIENT_INIT, CLIENT_SNAPSHOT
 from scripts.qa_large_source_pdf import _large_source_pdf
 
@@ -179,8 +180,10 @@ def _report_page_label(title):
     return re.compile(r"^\d+ of \d+ · " + re.escape(title) + r"$")
 
 
-def _open_report_page(page, title, *, events=None):
+def _open_report_page(page, title, *, events=None, delivery=None):
     """Use the real page picker and record any lost-open retries."""
+    if delivery is not None:
+        delivery.boundary("request", title)
     picker = _page_nav(page).get_by_role("combobox", name="Report page")
     expect(picker).to_be_visible(timeout=90000)
     event = {"target": title, "picker_clicks": 0, "option_click_attempts": 0,
@@ -220,16 +223,18 @@ def _open_report_page(page, title, *, events=None):
     finally:
         if events is not None:
             events.append(event)
+        if delivery is not None:
+            delivery.boundary("boundary_end", title)
 
 
 def _section_action(page, field, traffic, *, keyboard, expected_value, pager_events=None,
-                    navigation_events=None):
+                    navigation_events=None, delivery=None):
     """Time the production pager's single Next to a focused Activity editor."""
     # The preceding page change can briefly mount an older widget value before
     # Streamlit restores the accepted edit. Compare with the known edit, never
     # treat that transient value as the baseline for preservation.
     expect(field).to_have_value(expected_value, timeout=90000)
-    _open_report_page(page, "Organizational Chart", events=pager_events)
+    _open_report_page(page, "Organizational Chart", events=pager_events, delivery=delivery)
     # Positive readiness for the page just opened, then require the departed
     # page's editor to unmount: a page swap that never completes still
     # fails, a slow prune on a loaded runner does not.
@@ -351,7 +356,9 @@ def _exercise(browser_type, engine):
                           or (urlparse(route.request.url).hostname == "127.0.0.1"
                               and urlparse(route.request.url).port == 8534)
                           else (external.append(route.request.url), route.abort()))
+            delivery = PickerDelivery()
             context.add_init_script(CLIENT_INIT)
+            context.add_init_script(PICKER_CLIENT_INIT)
             page = context.new_page()
             traffic = {"http_requests": 0, "ws_sent": 0, "ws_received": 0}
 
@@ -361,6 +368,11 @@ def _exercise(browser_type, engine):
             def observe_socket(socket):
                 socket.on("framesent", lambda _: count("ws_sent"))
                 socket.on("framereceived", lambda _: count("ws_received"))
+                address = urlparse(socket.url)
+                if (address.hostname == "127.0.0.1" and address.port == 8534
+                        and address.path == "/_stcore/stream"):
+                    socket.on("framesent", delivery.sent)
+                    socket.on("framereceived", delivery.received)
 
             page.on("request", lambda _: count("http_requests"))
             page.on("websocket", observe_socket)
@@ -369,6 +381,7 @@ def _exercise(browser_type, engine):
                 f"{request.method} {urlparse(request.url).path} {request.failure}"))
             page.on("console", lambda message: diagnostics["console_errors"].append(message.text[:300])
                     if message.type == "error" else None)
+            page.on("console", lambda message: delivery.browser_message(message.text))
             try:
                 blank_start_reloads, navigation_started = blank_start.open_app(page, URL, diagnostics)
                 # Include initial app bootstrap separately from the press-to-image
@@ -384,7 +397,7 @@ def _exercise(browser_type, engine):
                 expect(page.get_by_text(re.compile(r"^QA fixture state: known-value prefill"))).to_be_visible(timeout=90000)
                 expect(_page_nav(page).get_by_role("combobox", name="Report page")).to_have_value(
                     _report_page_label("Cover"), timeout=90000)
-                _open_report_page(page, _ACTIVITY_PAGE, events=diagnostics["pager_requests"])
+                _open_report_page(page, _ACTIVITY_PAGE, events=diagnostics["pager_requests"], delivery=delivery)
                 field = page.locator(qa.ACTIVITY).get_by_role("textbox", name="Activity summary", exact=True)
                 expect(field).to_be_visible(timeout=90000)
                 qa.scroll_pair(page, qa.ACTIVITY)
@@ -415,7 +428,7 @@ def _exercise(browser_type, engine):
                 beta = gallery.source_pdf(f"control-{sequence}-{engine}", 2)
                 large = _large_source_pdf(f"large-{sequence}-{engine}")
                 activity = page.locator(qa.ACTIVITY)
-                _open_report_page(page, "Sources", events=diagnostics["pager_requests"])
+                _open_report_page(page, "Sources", events=diagnostics["pager_requests"], delivery=delivery)
                 manager = page.get_by_role("button", name="Manage source files", exact=True)
                 if manager.count():
                     manager.click()
@@ -434,7 +447,7 @@ def _exercise(browser_type, engine):
                 done = page.get_by_role("button", name="Done with source files", exact=True)
                 expect(done).to_have_count(1, timeout=90000)
                 done.click()
-                _open_report_page(page, _ISSUES_PAGE, events=diagnostics["pager_requests"])
+                _open_report_page(page, _ISSUES_PAGE, events=diagnostics["pager_requests"], delivery=delivery)
                 issue = page.locator(gallery.ISSUES)
                 qa.scroll_pair(page, gallery.ISSUES)
                 gallery.open_gallery(issue)
@@ -444,7 +457,7 @@ def _exercise(browser_type, engine):
                 thumbnail_decoded_ns = time.monotonic_ns()
                 thumbnail_seconds = time.perf_counter() - upload_started
 
-                _open_report_page(page, _ACTIVITY_PAGE, events=diagnostics["pager_requests"])
+                _open_report_page(page, _ACTIVITY_PAGE, events=diagnostics["pager_requests"], delivery=delivery)
                 # Newest rendered revision must win after a real edit. This
                 # distinguishes a decoded old raster from a current result.
                 qa.scroll_pair(page, qa.ACTIVITY)
@@ -496,7 +509,7 @@ def _exercise(browser_type, engine):
                 edit_commit_seconds = time.perf_counter() - update_started
                 edit_counts = _change_counts(before_edit, _snapshot(page, traffic))
 
-                _open_report_page(page, _ISSUES_PAGE, events=diagnostics["pager_requests"])
+                _open_report_page(page, _ISSUES_PAGE, events=diagnostics["pager_requests"], delivery=delivery)
                 # Larger-file evidence latency: first page and a late page
                 # of the 48-page photographic PDF, decoded in the gallery.
                 # The gallery inspects one source file at a time and pages
@@ -556,7 +569,7 @@ def _exercise(browser_type, engine):
                     "synthetic-preview-latency.pdf",
                     issue.get_by_role("button", name="Preview synthetic-preview-latency.pdf · page 1", exact=True),
                     traffic, diagnostics["gallery_picker_requests"])
-                _open_report_page(page, _ACTIVITY_PAGE, events=diagnostics["pager_requests"])
+                _open_report_page(page, _ACTIVITY_PAGE, events=diagnostics["pager_requests"], delivery=delivery)
                 navigation_pairs = {}
                 for keyboard in (False, True):
                     method = "keyboard" if keyboard else "pointer"
@@ -564,7 +577,7 @@ def _exercise(browser_type, engine):
                         _section_action(page, field, traffic, keyboard=keyboard,
                                         expected_value=revised,
                                         pager_events=diagnostics["pager_requests"],
-                                        navigation_events=diagnostics["navigation_attempts"])
+                                        navigation_events=diagnostics["navigation_attempts"], delivery=delivery)
                         for _ in range(2)]
                 assert field.input_value() == revised, "Manual edit was lost after navigation."
                 assert not external and not errors, {"external": external, "pageerrors": errors}
@@ -573,6 +586,7 @@ def _exercise(browser_type, engine):
                                  "blank_start_reloads": blank_start_reloads,
                                  "blank_starts": diagnostics["blank_starts"],
                                  "pager_requests": diagnostics["pager_requests"],
+                                 "picker_delivery": list(delivery.events),
                                  "gallery_picker_requests": diagnostics["gallery_picker_requests"],
                                  "source_kind": "pdf",
                                  "browser_version": browser.version,
@@ -626,7 +640,8 @@ def _exercise(browser_type, engine):
                 page.screenshot(path=str(OUT / f"{engine}-{sequence + 1}-failure.png"))
                 # Keep what the browser saw; a failed run writes no browser.json.
                 failure = dict(diagnostics, error=str(exc)[:2000], url=page.url,
-                               app_root_mounted=page.locator(blank_start.APP_ROOT).count() > 0)
+                               app_root_mounted=page.locator(blank_start.APP_ROOT).count() > 0,
+                               picker_delivery=delivery.failure_evidence(page))
                 (OUT / f"{engine}-{sequence + 1}-failure.json").write_text(
                     json.dumps(failure, indent=2, sort_keys=True) + "\n")
                 raise
