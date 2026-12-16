@@ -39,6 +39,30 @@ def _signature(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
+def _fingerprinted_uploads(uploads):
+    """Identify native chooser streams without copying their original bytes.
+
+    A broken chooser item must not prevent good siblings from being read. The
+    caller displays a retry instruction for each item we could not identify.
+    """
+    from pathlib import Path
+    from app.monthly_report_streamed_upload import upload_sha256
+
+    selected, unavailable = [], []
+    for upload in uploads or ():
+        name = str(getattr(upload, "name", ""))
+        try:
+            selected.append((name, upload, upload_sha256(upload)))
+        except (OSError, ValueError):
+            unavailable.append(Path(name.replace("\\", "/")).name or "unnamed file")
+    return tuple(selected), tuple(unavailable)
+
+
+def _warn_unavailable_uploads(names):
+    for name in names:
+        st.warning(f"Could not read {name}. Choose this file again; the other files remain available.")
+
+
 def _retry_section_upload(local_key, signature):
     """Retire only the selection that displayed this retry action."""
     if st.session_state.get(local_key + "_read") == signature:
@@ -1607,20 +1631,33 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
         reserve_empty_uploader(local_key + "_upload", upload_label)
         upload = st.file_uploader(upload_label, type=sorted(s.lstrip(".") for s in sources.SUPPORTED),
                                  accept_multiple_files=True, key=local_key + "_upload", **evidence_upload_options())
-        picked = tuple((u.name, u.getvalue()) for u in (upload or ()))
-        signature = _signature([(name, hashlib.sha256(raw).hexdigest()) for name, raw in picked])
+        identified, unavailable = _fingerprinted_uploads(upload)
+        _warn_unavailable_uploads(unavailable)
+        picked = tuple((name, stream) for name, stream, _ in identified)
+        signature = _signature([(name, digest) for name, _, digest in identified])
         if picked and st.session_state.get(local_key + "_read") != signature:
             before = {c.source.id for c in contents}
             owners = source_destinations(contents, bindings, blocks)
+            from app.monthly_report_streamed_upload import ingest_uploaded_selection
+
+            def checkpoint(updated):
+                for content in updated:
+                    if content.source.id not in before:
+                        bindings[content.source.id] = destination
+                st.session_state[key] = updated
+                st.session_state[key + "_section_routes"] = bindings
+
             with st.spinner("Reading files and checking duplicates…"):
-                contents, messages = sources.ingest_batch(profile, picked, contents)
+                contents, messages, _ = ingest_uploaded_selection(
+                    profile, (stream for _, stream in picked), contents,
+                    expected_hashes=(digest for _, _, digest in identified),
+                    on_checkpoint=checkpoint)
             messages = list(messages)
             fresh_ids = tuple(c.source.id for c in contents if c.source.id not in before)
             for content in contents:
                 if content.source.id not in before:
                     bindings[content.source.id] = destination
-            for _, raw in picked:
-                identity = hashlib.sha256(raw).hexdigest()
+            for _, _, identity in identified:
                 assigned = owners.get(identity, set())
                 if identity in before and not assigned:
                     bindings[identity] = destination
@@ -1636,6 +1673,8 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
         retried = render_failed_file_retries(profile, period,
             st.session_state.get(prefix + "_revision", 0), local_key, picked, contents,
             messages=st.session_state.get(local_key + "_messages", ()))
+        if unavailable:
+            st.session_state[local_key + "_failed_original"] = True
         if retried is not None:
             old_ids = {content.source.id for content in contents}
             contents, messages, _ = retried
@@ -2107,17 +2146,23 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
     uploaded = st.file_uploader(intake_label, type=sorted(s.lstrip(".") for s in sources.SUPPORTED),
                                 accept_multiple_files=True, key=picker_key,
                                 **callback_options, **evidence_upload_options())
-    picked = tuple((u.name, u.getvalue()) for u in (uploaded or ()))
-    selected_ids = {hashlib.sha256(raw).hexdigest() for _, raw in picked}
+    identified, unavailable = _fingerprinted_uploads(uploaded)
+    _warn_unavailable_uploads(unavailable)
+    selected_ids = {digest for _, _, digest in identified}
     # A native uploader retains removed bytes. Other uploads must not undo
     # Remove; release each tombstone only after that exact file leaves this
     # chooser, so clearing/reselecting is a new explicit intake decision.
     removed_key = local_key + "_removed_selection_ids"
-    removed = set(st.session_state.get(removed_key, ())) & selected_ids
+    removed = set(st.session_state.get(removed_key, ()))
+    # A temporarily unreadable chooser file may be the removed original. Do
+    # not release its tombstone until the complete selection can be identified.
+    if not unavailable:
+        removed &= selected_ids
     st.session_state[removed_key] = tuple(removed)
-    picked = tuple((name, raw) for name, raw in picked if hashlib.sha256(raw).hexdigest() not in removed)
-    signature = _signature([(name, hashlib.sha256(raw).hexdigest()) for name, raw in picked])
-    picked_ids = {hashlib.sha256(raw).hexdigest() for _, raw in picked}
+    identified = tuple(item for item in identified if item[2] not in removed)
+    picked = tuple((name, stream) for name, stream, _ in identified)
+    signature = _signature([(name, digest) for name, _, digest in identified])
+    picked_ids = {digest for _, _, digest in identified}
     if st.session_state.get(local_key + "_context") != context:
         old = st.session_state.pop(local_key + "_job", None)
         if old:
@@ -2384,13 +2429,24 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
     # an old completed read must never apply in the same render that replaces
     # its source with different bytes.
     if picked and st.session_state.get(local_key + "_read") != signature:
-        contents, messages = sources.ingest_batch(profile, picked, contents)
+        from app.monthly_report_streamed_upload import ingest_uploaded_selection
+        contents, messages, receipts = ingest_uploaded_selection(
+            profile, (stream for _, stream in picked), contents,
+            expected_hashes=(digest for _, _, digest in identified),
+            on_checkpoint=lambda updated: st.session_state.__setitem__(evidence_key, updated))
+        # An old reader result cannot use the earlier digest when a chooser
+        # stream changed between identification and staging in this render.
+        picked_ids.difference_update(
+            digest for (_, _, digest), (_, status, message) in zip(identified, receipts)
+            if status == "rejected" and "selected file changed while" in message)
         st.session_state[evidence_key] = contents
         st.session_state[local_key + "_messages"] = messages
     from app.monthly_report_source_recovery_ui import render_failed_file_retries
     retried = render_failed_file_retries(profile, period,
         st.session_state.get(prefix + "_revision", 0), local_key, picked, contents,
             messages=st.session_state.get(local_key + "_messages", ()))
+    if unavailable:
+        st.session_state[local_key + "_failed_original"] = True
     if retried is not None:
         contents, messages, _ = retried
         st.session_state[evidence_key] = contents

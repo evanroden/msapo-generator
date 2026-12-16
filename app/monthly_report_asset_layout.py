@@ -13,7 +13,7 @@ from app.monthly_report_page_reference import page_identity
 
 
 def document_page_indexes(block, sources):
-    if block.key != 'improvements':
+    if block.key not in ('improvements', 'accounts_receivable_pdf'):
         return frozenset()
     from app.monthly_report_asset_instances import valid_instances
     from app.monthly_report_asset_review import current_source_page_review_matches

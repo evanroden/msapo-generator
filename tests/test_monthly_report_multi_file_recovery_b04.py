@@ -3,7 +3,7 @@
 Actual malformed bytes; AppTest supplies the chooser values, not a browser.
 No external reader, production storage, or synthetic parser exception.
 """
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from io import BytesIO
 
 from streamlit.testing.v1 import AppTest
@@ -13,6 +13,7 @@ from app import monthly_report_sources as sources
 from app import monthly_report_upload_ui as ui
 from app import receipt_jobs
 from app.monthly_report_model import ResolvedBlock, synthetic_profiles
+from app.monthly_report_streamed_upload import StagedUpload
 from test_monthly_report_malformed_batch_conservation_a86 import _valid_pdf, _valid_png
 from test_monthly_report_parser_failure_integrity import oversized_png_header
 from test_monthly_source_intake_recovery import APP
@@ -49,7 +50,13 @@ def test_multiple_real_failures_retry_independently_then_replace_same_names(monk
     attempts = []
 
     def record_ingest(profile_, name, raw, **kwargs):
-        attempts.append((name, sha256(raw).hexdigest()))
+        if isinstance(raw, StagedUpload):
+            with raw.path.open("rb") as stream:
+                digest = file_digest(stream, "sha256").hexdigest()
+            assert digest == raw.sha256
+        else:
+            digest = sha256(raw).hexdigest()
+        attempts.append((name, digest))
         return original_ingest(profile_, name, raw, **kwargs)
 
     monkeypatch.setattr(sources, "ingest", record_ingest)
