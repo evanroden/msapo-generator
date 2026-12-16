@@ -1587,7 +1587,8 @@ def _retry_email_attachments(raw, source):
     return attachments
 
 
-def ingest_batch(profile: ReportProfile, files: tuple[tuple[str, bytes], ...], existing: tuple[SourceContent, ...] = ()) -> tuple[tuple[SourceContent, ...], tuple[str, ...]]:
+def ingest_batch(profile: ReportProfile, files: tuple[tuple[str, bytes], ...], existing: tuple[SourceContent, ...] = (),
+                 *, on_checkpoint=None) -> tuple[tuple[SourceContent, ...], tuple[str, ...]]:
     # One action-private digest tier, retaining immutable bytes under a fixed
     # 64-MiB budget; not a shared Streamlit/global mutable extraction object.
     digests = ContentDigests()
@@ -1731,6 +1732,10 @@ def ingest_batch(profile: ReportProfile, files: tuple[tuple[str, bytes], ...], e
         text_size += added
         queue.extend((name, data, depth + 1, digest, index, False)
                      for index, (name, data) in enumerate(attachments, 1))
+        if on_checkpoint is not None:
+            # A completed parent or direct attachment must remain reachable
+            # even if a later item interrupts this batch before it returns.
+            on_checkpoint(tuple(sources.values()))
     return tuple(sources.values()), tuple(messages)
 
 

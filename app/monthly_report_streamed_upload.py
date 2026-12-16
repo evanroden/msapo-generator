@@ -98,9 +98,10 @@ def stage_upload(upload, limit: int, *, on_progress: Callable[[int], None] | Non
 
 def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None, on_checkpoint=None,
                               expected_hashes=None):
-    """Admit one source at a time; each successful sibling is checkpointable.
+    """Admit one source at a time; checkpoint each completed original.
 
     Return (contents, messages, file receipts). Receipts contain no file bytes.
+    An email and each admitted direct attachment can checkpoint independently.
     A broken upload is isolated from its siblings. Unexpected BaseException is
     deliberately propagated after the anonymous stage has been reclaimed.
     """
@@ -133,10 +134,10 @@ def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None
                 # checks. Never publish changed bytes under that earlier choice.
                 if expected_hashes is not None and staged.sha256 != expected_hashes[index]:
                     raise ValueError("The selected file changed while it was being read. Choose it again.")
-                previous = contents
                 before = {c.source.sha256 for c in contents}
+                checkpoint_options = {'on_checkpoint': on_checkpoint} if on_checkpoint is not None else {}
                 contents, new_messages = sources.ingest_batch(
-                    profile, ((filename, staged),), contents)
+                    profile, ((filename, staged),), contents, **checkpoint_options)
                 for message in new_messages:
                     if message not in messages:
                         messages.append(message)
@@ -155,8 +156,6 @@ def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None
                     receipts.append((filename, "restored", f"Restored attachments from: {filename}. Existing source reviews are unchanged."))
                 else:
                     receipts.append((filename, "duplicate", f"Duplicate skipped: {filename}. Existing source reviews are unchanged."))
-                if on_checkpoint is not None and contents != previous:
-                    on_checkpoint(contents)
         except (ValueError, OSError) as exc:
             if isinstance(exc, OSError):
                 reason = "The file could not be staged. Retry this file."
