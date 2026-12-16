@@ -27,11 +27,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Bootstrap the CA bundle before using HTTPS for Ubuntu's signed archives.
 # This avoids stale HTTP proxy indexes pointing at packages already rotated
 # off the security mirror. Apt still verifies the same Ubuntu signatures.
-RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates \
+# Bootstrap TLS from the signed, stable base release without depending on
+# changing -updates indexes. Keep every repository signature check enabled.
+RUN printf '%s\n' 'deb http://archive.ubuntu.com/ubuntu noble main' > /tmp/ubuntu-bootstrap.list \
+    && apt-get -o Dir::Etc::sourcelist=/tmp/ubuntu-bootstrap.list -o Dir::Etc::sourceparts=- \
+        -o Acquire::By-Hash=force -o Acquire::http::No-Cache=true update \
+    && DEBIAN_FRONTEND=noninteractive apt-get -o Dir::Etc::sourcelist=/tmp/ubuntu-bootstrap.list \
+        -o Dir::Etc::sourceparts=- install -y --no-install-recommends ca-certificates \
+    && rm /tmp/ubuntu-bootstrap.list \
     && sed -i 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|https://security.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources \
     && rm -rf /var/lib/apt/lists/* \
-    && apt-get update \
+    && apt-get -o Acquire::By-Hash=force -o Acquire::https::No-Cache=true update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         python3.12 \
         python3.12-venv \
