@@ -44,12 +44,14 @@ class CoverageLedger:
     sections: int | None
     tables: int | None
     images: int
-    rows: int
+    rows: int | None
     facts: int
     ai_attempts: int | None
     ai_pages_covered: int | None
     items: tuple[CoverageItem, ...]
     compressed_images: int = 0
+    deferred_review: int = 0
+    deferred_excluded: int = 0
 
     @property
     def limited(self):
@@ -63,7 +65,7 @@ class CoverageLedger:
 
     @property
     def needs_review(self):
-        return sum(item.state in ("review", "blocked") for item in self.items)
+        return self.deferred_review + sum(item.state in ("review", "blocked") for item in self.items)
 
     @property
     def applied(self):
@@ -71,7 +73,7 @@ class CoverageLedger:
 
     @property
     def excluded(self):
-        return sum(item.state == "excluded" for item in self.items)
+        return self.deferred_excluded + sum(item.state == "excluded" for item in self.items)
 
 
 def _digest(value):
@@ -152,7 +154,7 @@ def exclude_from_coverage(draft, item, reason, *, content=None):
     return replace(draft, source_coverage_receipts=(*kept, record))
 
 
-def source_coverage(draft, source, content=None, *, byte_count=None):
+def source_coverage(draft, source, content=None, *, byte_count=None, include_word_rows=True):
     """Inventory every parser-visible page, table row, image and reading notice.
 
     SourceContent is optional after a cold reload. Without it, workbook row
@@ -178,6 +180,7 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
                      if use[0] in {"text", "rows", "follow_up", "organization"}
                      and _covered_use(use, source, draft.profile, draft.period, sources=draft.sources))
     rows = tuple(getattr(content, "tables", ()) or ())
+    word_tables = tuple(getattr(content, "docx_tables", ()) or ()) if source.suffix == ".docx" else ()
     pictures = tuple(getattr(content, "image_items", ()) or ())
     candidate_images = {int(n) for n in source.needs_vision if type(n) is int}
     candidate_images.update(n for n, _ in pictures if type(n) is int)
@@ -310,11 +313,45 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
                 reason=("Exact accepted row in destination." if result else
                         "Source row has no exact accepted destination."),
                 destination=result)
+    deferred_review = deferred_excluded = 0
+    excluded_ids = {identity for identity, _ in exclusions} | {identity for identity, _ in legacy_exclusions}
+    for table in word_tables:
+        if not table.row_digests:
+            add(f"word:{table.item_id}:empty", "table", table.item_number,
+                (table.part, table.position), state="blocked",
+                reason="This original Word table has no readable rows; inspect the original item.")
+        row_prefix = f"word:{table.item_id}:row:"
+        if not include_word_rows:
+            page_excluded = (dict(source.client_page_exclusions).get(table.item_number)
+                             == page_fingerprint(source, table.item_number))
+            matching_ids = {identity for identity in excluded_ids if identity.startswith(row_prefix)}
+            if page_excluded:
+                deferred_excluded += len(table.row_digests)
+            elif not matching_ids:
+                repeated = table.row_roles.count("repeated_header")
+                deferred_excluded += repeated
+                deferred_review += len(table.row_digests) - repeated
+            else:
+                for index, (digest, role) in enumerate(zip(table.row_digests, table.row_roles), 1):
+                    identity = row_prefix + str(index)
+                    value = (table.part, table.position, table.word_section, index, digest, role)
+                    if role == "repeated_header" or (identity in matching_ids and (identity, _digest(value)) in exclusions):
+                        deferred_excluded += 1
+                    else:
+                        deferred_review += 1
+            continue
+        for index, (digest, role) in enumerate(zip(table.row_digests, table.row_roles), 1):
+            repeated = role == "repeated_header"
+            add(row_prefix + str(index), "row", table.item_number,
+                (table.part, table.position, table.word_section, index, digest, role),
+                state="excluded" if repeated else "review",
+                reason=("Proved repeated Word header; its original row is retained." if repeated else
+                        "Original Word row retained; no exact accepted row destination is proved."))
     if len(rows) > page_count:
         add("tables:page-mismatch", "parser", 0, (len(rows), page_count),
             state="blocked",
             reason="Parsed table indexes exceed the retained source items; re-read the original.")
-    if content is None and source.suffix in (".csv", ".xlsx"):
+    if content is None and source.suffix in (".csv", ".xlsx", ".docx"):
         add("tables:unavailable", "parser", 0, source.sha256, state="blocked",
             reason="Table-row inventory unavailable after reload; inspect saved extraction.")
 
@@ -350,11 +387,14 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
 
     # The current reader has no persisted, per-page paid-AI attempt receipt;
     # null is deliberate, rather than interpreting accepted facts as 100% AI coverage.
+    row_count = (None if content is None and source.suffix in (".csv", ".xlsx", ".docx") else
+                 sum(len(t.rows) for t in rows) + sum(len(t.row_digests) for t in word_tables))
     return CoverageLedger(source.id, source_revision, source.filename, page_count,
                           byte_count, None,
-                          len(rows) if content is not None else None, len(candidate_images), sum(len(t.rows) for t in rows),
+                          len(rows) + len(word_tables) if content is not None else None, len(candidate_images), row_count,
                           len(source.facts), None, None, tuple(items),
-                          compressed_images=_compressed_for_source(source))
+                          compressed_images=_compressed_for_source(source),
+                          deferred_review=deferred_review, deferred_excluded=deferred_excluded)
 
 
 def _compressed_for_source(source) -> int:
