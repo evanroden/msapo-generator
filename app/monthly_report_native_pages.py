@@ -51,6 +51,10 @@ class NativePages:
         self.source_header_scope = source_header_scope
         self.reserved_source_sections = set()
         self.support = set()
+        # Keep identity and origin of separators invented by this render. A
+        # later heading removal may otherwise leave an empty first page, but
+        # an original Word section boundary is never disposable on that basis.
+        self.reflow_boundaries = {}
         self.headings = {original[p - 1] for p in headings}
         divider_sections = {section_by_pos.get(p) for p in headings
                             if _is_native_divider_background(original[p - 1], _text(original[p - 1]))}
@@ -300,3 +304,4 @@ class NativePages:
                 # Without this ownership a later report-only omission retains
                 # the empty boundary and may print a blank section page.
                 self.logical_owner[paragraph] = self.logical_owner.get(nodes[-1])
+                self.reflow_boundaries[paragraph] = (self.regions.index(region), nodes[-1])

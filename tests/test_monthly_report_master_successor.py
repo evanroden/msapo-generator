@@ -176,6 +176,10 @@ def test_reviewed_ar_statement_stays_in_its_section_in_actual_word_and_pdf(pair)
         assert actual.size == expected.size
         assert ImageChops.difference(actual.convert('RGB'), expected.convert('RGB')).getbbox() is None
         with fitz.open(stream=package.pdf, filetype='pdf') as pdf:
+            # This no-cover synthetic master used to leave a blank first page
+            # when its excluded organization heading was the only content
+            # before a renderer-generated reflow separator.
+            assert pdf[0].get_text().strip() or pdf[0].get_image_info(xrefs=True)
             # Resource dictionaries may be inherited by every page; count
             # only actually painted occurrences of the statement image.
             pages = [page for page in pdf if page.get_image_info(xrefs=True)]
