@@ -1074,16 +1074,46 @@ def _table(element, columns, rows, *, physical_indices=(), continuation=False, k
                     Paragraph(node, None).paragraph_format.keep_with_next = index < len(band_output) - 1
 
 
-# Owner decision (2026-12-11, #1174): contacts converted from a picture-only
-# source receive this standard native layout automatically. The fallback is
-# scoped to the known contact schema only; every other block (and any contact
-# table with different columns) still requires source table geometry.
-_CONTACT_TITLES = ("Facility", "Role", "Name", "Phone", "Email")
+# Contact tables with recognized identity fields can use neutral geometry if
+# the pinned design has no native contact table. Values and headings are never
+# inferred or reordered; ambiguous/non-contact tables keep the existing guard.
 _CONTACT_WEIGHTS = (135, 115, 145, 115, 165)
 
 
-def _section_table_width(document):
-    """Usable text width in twips for a synthesized standard table."""
+def _contact_column_weights(columns):
+    """Recognize a contact schema without changing the user's column values."""
+    if not 2 <= len(columns) <= 12:
+        return None
+    names = {"name", "contact", "contact name", "contact person", "person", "employee"}
+    locations = {"facility", "site", "location", "building", "hospital"}
+    roles = {"role", "title", "position", "job title"}
+    phones = {"phone", "phone number", "telephone", "telephone number", "mobile", "cell"}
+    emails = {"email", "email address", "e mail", "e mail address"}
+    normalized = tuple(" ".join(re.findall(r"[a-z0-9]+", str(value).casefold())) for value in columns)
+    if not set(normalized) & names or not set(normalized) & (locations | roles | phones | emails):
+        return None
+    return tuple(145 if value in names else 135 if value in locations else
+                 115 if value in roles or value in phones else 165 if value in emails else 120
+                 for value in normalized)
+
+
+def _section_table_width(document, element=None):
+    """Usable width in twips for the physical section owning an inserted table."""
+    if element is not None:
+        node = element.getnext()
+        while node is not None:
+            properties = (node if node.tag == qn("w:sectPr") else
+                          node.find("./" + qn("w:pPr") + "/" + qn("w:sectPr")))
+            if properties is not None:
+                size, margins = properties.find(qn("w:pgSz")), properties.find(qn("w:pgMar"))
+                try:
+                    total = int(size.get(qn("w:w"))) - int(margins.get(qn("w:left"))) - int(margins.get(qn("w:right")))
+                except (AttributeError, TypeError, ValueError):
+                    break
+                if 2500 <= total <= 20000:
+                    return total
+                break
+            node = node.getnext()
     try:
         section = document.sections[-1]
         total = int((section.page_width - section.left_margin - section.right_margin) / 635)
@@ -1092,14 +1122,14 @@ def _section_table_width(document):
     return total if 2500 <= total <= 20000 else 9360
 
 
-def _standard_contact_table(total):
-    """A plain five-column contact table skeleton with standard geometry.
+def _standard_contact_table(total, weights=_CONTACT_WEIGHTS):
+    """A plain contact table skeleton with bounded, page-width geometry.
 
     Geometry and neutral formatting only: ``_table`` writes the current
     header and rows into it exactly as it writes a borrowed source table.
     """
-    weight_total = sum(_CONTACT_WEIGHTS)
-    widths = [max(1, total * weight // weight_total) for weight in _CONTACT_WEIGHTS]
+    weight_total = sum(weights)
+    widths = [max(1, total * weight // weight_total) for weight in weights]
     widths[widths.index(max(widths))] += total - sum(widths)
 
     def cell(width, *, header=False):
@@ -3150,20 +3180,29 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         if tables:
             anchors = table_prototypes.get(block.key)
             if not anchors:
-                width = len(tables[0][0])
-                prototype = next((table for table in all_tables
-                                  if len(table.find(qn("w:tr")).findall(qn("w:tc"))) == width), None)
-                if prototype is None:
-                    prototype = all_tables[0] if all_tables else None
-                if prototype is None and block.key == "contact_matrix" and all(
-                        tuple(columns) == _CONTACT_TITLES for columns, *_ in tables):
-                    # #1174: picture-converted contacts use the standard
-                    # layout; the guard below still refuses every other
-                    # geometry-less table.
-                    prototype = _standard_contact_table(_section_table_width(document))
-                if prototype is None:
-                    raise NativeLayoutError(f"The source has no native table geometry for {block.key}.")
-                anchors = [(append_native(sec, prototype), prototype)]
+                weights = (tuple(_contact_column_weights(columns) for columns, *_ in tables)
+                           if block.key == "contact_matrix" else ())
+                if weights and all(value is not None for value in weights):
+                    # Use each table's own literal schema, not an unrelated
+                    # client's table or a sibling table's column positions.
+                    anchors = []
+                    for value in weights:
+                        anchor = append_native(sec, _standard_contact_table(9360, value))
+                        prototype = _standard_contact_table(_section_table_width(document, anchor), value)
+                        for child in list(anchor):
+                            anchor.remove(child)
+                        for child in prototype:
+                            anchor.append(deepcopy(child))
+                        anchors.append((anchor, prototype))
+                else:
+                    width = len(tables[0][0])
+                    prototype = next((table for table in all_tables
+                                      if len(table.find(qn("w:tr")).findall(qn("w:tc"))) == width), None)
+                    if prototype is None:
+                        prototype = all_tables[0] if all_tables else None
+                    if prototype is None:
+                        raise NativeLayoutError(f"The source has no native table geometry for {block.key}.")
+                    anchors = [(append_native(sec, prototype), prototype)]
             last = None
             emitted = set()
             # Column sets already emitted populated in this block: the repeat
