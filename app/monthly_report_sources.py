@@ -1320,7 +1320,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             tables, image_items = checkpoint.tables, list(checkpoint.image_items)
             pdf_ocr_spans = list(checkpoint.ocr_spans)
             docx_tables = list(checkpoint.docx_tables)
-            if (suffix in (".jpg", ".jpeg") and
+            if (suffix in ocr.SUPPORTED_IMAGE_SUFFIXES and suffix != ".mpo" and
                     "A color primary picture was identified; its auxiliary frame remains available for review." in source.notices):
                 jpeg_primary_page = source.selected_pages[0] if len(source.selected_pages) == 1 else None
         elif suffix == ".pdf":
@@ -1381,7 +1381,9 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                             pdf_text_blocks.extend(spans)
         elif suffix in ocr.SUPPORTED_IMAGE_SUFFIXES:
             from app.mpo_images import disguised_jpeg_inventory, frame_count
-            disguised = disguised_jpeg_inventory(raw) if suffix in (".jpg", ".jpeg") else None
+            # Camera files can be renamed with any supported image extension.
+            # Inspect JPEG/MPO bytes rather than assuming a filename's codec.
+            disguised = disguised_jpeg_inventory(raw) if suffix != ".mpo" else None
             if suffix == ".mpo" or disguised is not None:
                 count, jpeg_primary_page = (frame_count(raw), None) if suffix == ".mpo" else disguised
                 for index in range(count):
@@ -1859,8 +1861,8 @@ def page_image(profile: ReportProfile, content: SourceContent, number: int, *, p
     elif source.suffix in ocr.SUPPORTED_IMAGE_SUFFIXES:
         # A multi-frame original can be named .jpg/.jpeg. Preserve that source
         # suffix and hash, but address the verified MPO frame by its item index.
-        mpo = source.suffix == ".mpo" or (source.suffix in (".jpg", ".jpeg")
-                                          and len(source.page_texts) > 1)
+        mpo = (source.suffix == ".mpo" or
+               "MPO pictures are separate source pages in their original order; review each picture before inclusion." in source.notices)
         result = normalize_report_image(raw, ".mpo" if mpo else source.suffix, dpi=96 if preview else 200,
                                         contract=profile.contract, key=profile.key,
                                         **({"frame_index": number - 1} if mpo else {}))
