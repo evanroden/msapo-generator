@@ -18,7 +18,8 @@ from test_monthly_report_upload_ui import button, select, upload
 def utility_pdf():
     with fitz.open() as pdf:
         page = pdf.new_page()
-        page.insert_text((50, 50), "Utility results. Facility: Demonstration North Facility.")
+        page.insert_text((50, 50), "Utility results")
+        page.insert_text((50, 65), "Facility: Demonstration North Facility")
         page.insert_text((50, 80), "Report date: 2026-09-30")
         page.insert_text((50, 110), "Electricity consumption: 1250 kWh. Synthetic test data.")
         return pdf.tobytes()

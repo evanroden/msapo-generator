@@ -51,6 +51,32 @@ history. Stop on divergent refs and report the mismatch. Gate a production
 release on a passing test result tied to the **same** full commit and confirm
 the served build after deployment. Do not enable two-way mirroring.
 
+### Guarded synchronization preparation
+
+`.github/workflows/azure-repos-sync.yml` is disabled unless the repository
+variable `AZURE_REPOS_SYNC_ENABLED` is explicitly set to `true`. When enabled,
+it runs only after the GitHub `Tests` workflow succeeds for a push to this
+repository's `main`. It checks out that exact full commit, checks that GitHub
+`main` still names it, and fast-forwards the Azure Repos `main` only if its
+current commit is already a known ancestor in the GitHub checkout. An unknown,
+newer or divergent Azure commit stops the operation; the job never fetches
+Azure-only history into GitHub and never force-pushes. It rechecks both refs
+afterwards. Since GitHub and Azure cannot be locked as one transaction, a GitHub
+push during synchronization can leave the previously tested commit in Azure;
+the job reports that race and waits for the next successful current-head run.
+
+The workflow requires an approved, federated identity with write access only
+to the intended Azure Repos repository, and the private repository secrets
+`AZURE_REPOS_SYNC_CLIENT_ID`, `AZURE_REPOS_SYNC_TENANT_ID`,
+`AZURE_REPOS_SYNC_SUBSCRIPTION_ID` and `AZURE_REPOS_SYNC_URL`. Use the
+credential-free HTTPS `dev.azure.com` repository URL for the last secret. The
+Azure access token is masked and sent only to that host. The current public
+GitHub origin is read without that Azure token; a future private GitHub origin
+needs separately scoped GitHub read authentication. Configure and validate
+this identity and sync in a nonproduction setting before enabling the variable.
+The sync does not deploy an image or change Azure storage, backup or app
+configuration. Azure promotion remains manual under the procedure below.
+
 ## Pipeline and access checklist
 
 1. Have an authorized Azure administrator configure a federated service

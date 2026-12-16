@@ -94,7 +94,9 @@ def matches_retry(request, package, scope, revision):
 # The finished bytes exist only in the current browser session. Shared report
 # history persists a draft, not an immutable PDF, so this viewer must never
 # imply that a saved revision can be reopened or silently regenerated.
-MAX_INLINE_FINAL_PDF_BYTES = 25 * 1024 * 1024
+# Existing saved-version export callers use this as their preview admission
+# bound. It now follows the exact-file store, not the former 25 MiB proxy cap.
+from app.monthly_report_final_preview_store import MAX_FINAL_PDF_BYTES as MAX_INLINE_FINAL_PDF_BYTES
 
 
 def _final_pdf_scope(prefix: str, session_scope: str) -> str:
@@ -138,39 +140,8 @@ def replace_current_session_pdf_package(prefix: str, session_scope: str, package
     st.session_state[prefix + "_package"] = package
 
 
-def _smaller_final_pdf_view(pdf: bytes, prefix: str, session_scope: str):
-    """Return a lower-resolution view copy of an oversized finished PDF (#1243).
-
-    The download keeps the exact bytes. The view keeps page count and page
-    size, is built once per PDF for this session, and is None when even the
-    lowest step does not fit the view budget.
-    """
-    from app.monthly_report_render_jobs import RenderBusy, work_slot
-
-    identity = (_final_pdf_scope(prefix, session_scope), sha256(pdf).hexdigest(),
-                MAX_INLINE_FINAL_PDF_BYTES)
-    key = prefix + "_finished_pdf_view_copy"
-    cached = st.session_state.get(key)
-    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == identity:
-        return cached[1]
-    # Do not retain a derivative belonging to a different report or scope.
-    st.session_state.pop(key, None)
-    view = None
-    try:
-        import pymupdf as fitz
-        from app.monthly_report_preview import downsampled_preview_pdf
-        with work_slot(preview=True), fitz.open(stream=pdf, filetype="pdf") as document:
-            view = downsampled_preview_pdf(document, MAX_INLINE_FINAL_PDF_BYTES)
-    except RenderBusy:
-        # Admission is transient: never cache it as a permanent failure.
-        raise
-    except Exception:
-        view = None
-    st.session_state[key] = (identity, view)
-    return view
-
-
-def render_current_session_pdf_preview(package, draft, prefix: str, *, session_scope: str) -> None:
+def render_current_session_pdf_preview(package, draft, prefix: str, *, session_scope: str,
+                                       heading="Final PDF · current draft", description=None) -> None:
     """Inspect the exact current package, never a saved draft or another session.
 
     The common bounded source viewer rasterizes only visible pages behind a
@@ -184,24 +155,23 @@ def render_current_session_pdf_preview(package, draft, prefix: str, *, session_s
         return
     identity = final_pdf_artifact_identity(package)
     with st.container(key=prefix + "_finished_pdf_view"):
-        st.markdown("**Final PDF · current draft**")
-        st.caption("This session's generated PDF only; shared history stores the draft, not PDF bytes. "
-                   "PDF inspection does not certify native Word layout.")
+        st.markdown(f"**{heading}**")
+        st.caption(description or ("This session's generated PDF only; shared history stores the draft, not PDF bytes. "
+                   "The preview uses the same PDF as your download; PDF inspection does not certify native Word layout."))
         view = package.pdf if identity is not None and package.pdf.startswith(b"%PDF-") else None
-        if view is not None and len(view) > MAX_INLINE_FINAL_PDF_BYTES:
-            from app.monthly_report_render_jobs import RenderBusy
-            try:
-                view = _smaller_final_pdf_view(package.pdf, prefix, session_scope)
-            except RenderBusy:
-                st.info("PDF preview is temporarily busy. Download PDF remains available.")
-                st.button("Retry PDF preview", key=prefix + "_retry_finished_pdf_view")
-                return
         if view is None:
             st.info("In-app PDF preview unavailable. Download PDF remains available.")
             return
+        with st.expander("File verification", expanded=False):
+            st.caption("Word SHA-256")
+            st.code(identity[1], language=None)
+            st.caption("PDF SHA-256 · download and preview source")
+            st.code(identity[2], language=None)
         from app.reference_preview import render_reference
         render_reference(key="finished_report_pdf",
                          owner_scope=_final_pdf_scope(prefix, session_scope),
                          title="Finished report PDF", raw=view,
                          filename=package.pdf_name or "report.pdf",
-                         focus_on_open=True)
+                         focus_on_open=True, exact_final=True,
+                         is_current=lambda: (st.session_state.get(prefix + "_package") is package
+                                             and package.fingerprint == draft.fingerprint))

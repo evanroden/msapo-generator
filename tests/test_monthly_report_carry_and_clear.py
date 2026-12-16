@@ -43,7 +43,10 @@ def test_same_submission_retains_review_but_a_new_submission_owns_its_month(monk
         assert check_review_binding(report) is None
 
     next_month = start_report_month(report, NOV)
-    assert not any(i.category == "proposal" and i.included for i in next_month.follow_ups)
+    carried = next(i for i in next_month.follow_ups if i.key == item.key)
+    assert carried.included and carried.carried_from == OCT.key and not carried.reviewed_fingerprint
+    assert any(i.category == "proposal" and i.text == proposal.text for i in next_month.follow_ups)
+    assert any(c.code == "follow_up" and c.blocking for c in preflight(next_month))
     assert not blocks(next_month)["proposals"].text
     assert not blocks(next_month)["accounts_receivable"].rows
     assert blocks(next_month)["capital_renewal"] == capital

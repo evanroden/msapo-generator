@@ -261,9 +261,25 @@ def create_shell(path: Path) -> None:
     path.write_bytes(_save(document))
 
 
+def _divider_asset(section, blocks):
+    """An explicit current divider is a design choice; an empty one is not."""
+    divider = blocks.get('divider_' + section.key)
+    if divider is not None:
+        return divider.asset_hashes[0] if divider.source != 'Omit' and divider.asset_hashes else ''
+    return section.divider_asset
+
+
 def outline(draft: ReportDraft) -> tuple[tuple[str, tuple[str, ...], int], ...]:
     """Include dedicated image pages; text/table overflow remains an estimate."""
-    blocks = {b.key: b for b in draft.blocks if b.source != "Omit"}
+    from app.monthly_report_designs import _digest
+    try:
+        native_design = bool(_digest(draft.profile))
+    except (OSError, ValueError):
+        # An unresolvable design still gets the previous conservative estimate;
+        # the actual generator reports the design problem separately.
+        native_design = True
+    all_blocks = {b.key: b for b in draft.blocks}
+    blocks = {key: block for key, block in all_blocks.items() if block.source != "Omit"}
     result = []
     def image_count(spec, block):
         from app.monthly_report_visuals import org_groups, photo_count
@@ -275,8 +291,9 @@ def outline(draft: ReportDraft) -> tuple[tuple[str, tuple[str, ...], int], ...]:
     for section in included_sections(draft.sections):
         images = sum(image_count(b, blocks[b.key]) for b in section.blocks if b.key in blocks)
         has_other = any(blocks[b.key].text or blocks[b.key].rows or blocks[b.key].extra_tables for b in section.blocks if b.key in blocks)
+        divider = int(native_design or bool(_divider_asset(section, all_blocks)))
         result.append((f"{section.number}. {section.title}",
-                       tuple(b.key for b in section.blocks if b.key in blocks), 1 + max(1, images + int(has_other))))
+                       tuple(b.key for b in section.blocks if b.key in blocks), divider + max(1, images + int(has_other))))
     return tuple(result)
 
 
@@ -738,18 +755,20 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
     document.add_paragraph("Confidential — intended for the report recipients. Do not distribute without permission.")
     document.add_paragraph("Create. Sustain. Empower.")
     for section in sections:
-        _configure_section(document.add_section(WD_SECTION_START.NEW_PAGE), content=False)
-        divider = blocks.get("divider_" + section.key)
-        divider_asset = (divider.asset_hashes[0] if divider.source != "Omit" and divider.asset_hashes else "") if divider else section.divider_asset
+        divider_asset = _divider_asset(section, blocks)
         if divider_asset:
+            _configure_section(document.add_section(WD_SECTION_START.NEW_PAGE), content=False)
             if asset_loader is None:
                 raise ValueError("The divider image could not be resolved.")
             _divider_background(document, asset_loader(divider_asset))
-        _display_page(document, label=f"Section {section.number}" if not section.appendix else f"Appendix {section.number}", title=section.title, light=bool(divider_asset))
+            _display_page(document, label=f"Section {section.number}" if not section.appendix else f"Appendix {section.number}", title=section.title, light=True)
         configure_content(document.add_section(WD_SECTION_START.NEW_PAGE))
         heading = document.add_heading(f"{section.number}. {section.title}", 1)
+        # An explicit body-page heading starts at the printable top in both
+        # the full report and a standalone section preview. Inherited before
+        # spacing is treated differently at a document start by renderers.
+        heading.paragraph_format.space_before = Pt(0)
         mark_target(heading, section.key, sections.index(section))
-        chart_emitted = False
         diagram_emitted = False
         for spec in section.blocks:
             block = blocks.get(spec.key)
@@ -765,10 +784,10 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                 # must be evaluated separately, never rewritten by this path.
                 heading = document.add_heading("Facility contacts", 2)
                 heading.paragraph_format.page_break_before = True
-            # A short landscape workflow must not occupy the chart's page.
+            # Each outage diagram has its own page after any earlier diagram.
             # Place authored text on the new page, or attach the break to
             # the first diagram when the block has no authored text.
-            workflow_starts_page = (section.key == "organization" and chart_emitted
+            workflow_starts_page = (section.key == "organization" and diagram_emitted
                                     and spec.key in ("business_hours_workflow", "after_hours_workflow")
                                     and bool(block.text.strip() or block.asset_hashes))
             text_start = len(_body_items(document))
@@ -818,9 +837,9 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                 # The page break belongs to the next image paragraph. A
                 # standalone break paragraph can consume an unwanted page
                 # when a large preceding source page nearly fills the sheet.
-                if partner is not None and _stacked_pair(raw, partner):
-                    # Two slides of one deck (such as the two outage workflows)
-                    # share a page, one above the other, as in the source report.
+                if (spec.key not in ("business_hours_workflow", "after_hours_workflow")
+                        and partner is not None and _stacked_pair(raw, partner)):
+                    # Other matching slides may share a page, as in the source.
                     _picture(document, raw, height=3.95,
                              page_break_before=page > 0 or (workflow_starts_page and not text_items),
                              alt_text=diagram_alt)
@@ -911,8 +930,6 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                 placed_tables.append(((getattr(imported, "anchor", ""), _body_items(document)[table_start:]), imported))
             _follow_anchors(text_items, placed_tables)
             _after_pictures(text_items, picture_items, placed_tables)
-            if spec.key == "org_chart" and (block.org_nodes or block.asset_hashes):
-                chart_emitted = True
             if spec.key in ("org_chart", "business_hours_workflow", "after_hours_workflow") and (
                     block.org_nodes or block.asset_hashes):
                 diagram_emitted = True
@@ -950,8 +967,10 @@ def generate_report(draft: ReportDraft, *, acknowledged_fingerprint: str = "",
 def _generate_report(draft, *, acknowledged_fingerprint='', asset_loader=None, source_view=None):
     from app.monthly_report_source_view_runtime import render_operation
     from app.monthly_report_text_cleanup import clean_draft
-    from app.monthly_report_asset_site_scope import scope_asset_tables_to_report
+    from app.monthly_report_asset_site_scope import asset_scope_issues, scope_asset_tables_to_report
     draft, _ = clean_draft(draft)
+    if problems := asset_scope_issues(draft):
+        raise ValueError(" ".join(problems))
     draft = scope_asset_tables_to_report(draft)
     with render_operation(draft, source_view) as operation:
         return _generate_verified_report(draft, acknowledged_fingerprint=acknowledged_fingerprint,

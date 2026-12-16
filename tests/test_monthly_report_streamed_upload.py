@@ -211,3 +211,65 @@ def test_staged_source_publish_exception_does_not_erase_prior_original(profile, 
     assert stored_path.read_bytes() == before
     assert not sources._path(profile, staged.sha256, ".txt").exists()
     assert all(not p.name.startswith(".pending-") for p in stored_path.parent.iterdir())
+
+
+def test_upload_digest_uses_bounded_reads_and_restores_cursor():
+    from app.monthly_report_streamed_upload import upload_sha256
+
+    class CursorUpload(MemoryUpload):
+        def tell(self):
+            return self.offset
+
+    data = b'bounded synthetic original' * 100_000
+    upload = CursorUpload('large.docx', data)
+    upload.seek(19)
+    assert upload_sha256(upload) == hashlib.sha256(data).hexdigest()
+    assert upload.offset == 19
+
+
+def test_failed_retry_rechecks_and_streams_only_selected_file(profile):
+    from app.monthly_report_model import ReportPeriod
+    from app.monthly_report_source_recovery import failed_source_retries, retry_failed_source
+
+    class CursorUpload(MemoryUpload):
+        def tell(self):
+            return self.offset
+
+    contents, _, _ = ingest_uploaded_selection(profile, [MemoryUpload('accepted.txt', b'kept')])
+    broken = CursorUpload('failed.txt', b'synthetic retry evidence')
+    selected = (('accepted.txt', CursorUpload('accepted.txt', b'kept')), ('failed.txt', broken))
+    period = ReportPeriod(2026, 1)
+    request = failed_source_retries(profile, period, 1, selected, contents)[0]
+    recovered, notices = retry_failed_source(profile, period, 1, selected, contents, request)
+    assert len(recovered) == 2 and not any(message.startswith('Not read:') for message in notices)
+    assert sources.source_bytes(profile, recovered[1].source) == broken.data
+    assert broken.offset == 0
+
+
+def test_failed_retry_refuses_bytes_changed_after_selection_check(profile):
+    from app.monthly_report_model import ReportPeriod
+    from app.monthly_report_source_recovery import failed_source_retries, retry_failed_source
+
+    class ChangingUpload(MemoryUpload):
+        def __init__(self):
+            super().__init__('failed.txt', b'first synthetic content')
+            self.starts = 0
+        def tell(self):
+            return self.offset
+        def seek(self, offset, whence=0):
+            if offset == 0:
+                self.starts += 1
+                # Initial search and retry validation each restore offset 0;
+                # the fifth seek starts the later staging pass.
+                if self.starts == 5:
+                    self.data = b'different synthetic content'
+                    self.real_size = len(self.data)
+            return super().seek(offset, whence)
+
+    upload = ChangingUpload()
+    files = ((upload.name, upload),)
+    period = ReportPeriod(2026, 1)
+    request = failed_source_retries(profile, period, 1, files, ())[0]
+    with pytest.raises(ValueError, match='changed'):
+        retry_failed_source(profile, period, 1, files, (), request)
+    assert not sources._path(profile, hashlib.sha256(upload.data).hexdigest(), '.txt').exists()

@@ -247,6 +247,7 @@ def _contact_label(columns, row, index):
 
 
 def _contact_rows(columns, rows, p, field, *, vendor=False):
+    from app.monthly_report_vendor_groups import canonical_vendor_heading
     edited = []
     remove_index = None
     for index, row in enumerate(rows):
@@ -260,7 +261,7 @@ def _contact_rows(columns, rows, p, field, *, vendor=False):
             values = []
             for col, heading in enumerate(columns):
                 value = row[col] if col < len(row) else ""
-                agreement = vendor and heading.strip().casefold() == "msa"
+                agreement = vendor and canonical_vendor_heading(heading) == "msa"
                 values.append(
                     st.text_input(
                         "Agreement status (MSA)" if agreement else (heading or "Detail " + str(col + 1)),

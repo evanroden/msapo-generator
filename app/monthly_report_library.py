@@ -152,8 +152,13 @@ def _contract_directory(contract: str) -> str:
     return slug + "-" + hashlib.sha256(contract.encode()).hexdigest()[:12]
 
 
-def _root() -> Path:
+def _coordination_root() -> Path:
     return _data_dir() / "monthly_reports"
+
+
+def _root() -> Path:
+    from app.monthly_report_private_build import current_root
+    return current_root() or _coordination_root()
 
 
 def _profile_path(contract: str, key: str, *, snapshots: bool = False) -> Path:
@@ -163,6 +168,12 @@ def _profile_path(contract: str, key: str, *, snapshots: bool = False) -> Path:
 def _qa_path_guard(path: Path) -> None:
     """Fail closed on stale/foreign paths, even if a job cached a Path before reset."""
     from app.monthly_report_testing import scope
+    from app.monthly_report_private_build import current_root
+    private_root = current_root()
+    if private_root is not None:
+        if not Path(path).resolve().is_relative_to(private_root):
+            raise LibraryError("Private report operations cannot access shared report files.")
+        return
     if scope() is None:
         return
     root = _root()  # Revalidates the current generation on every operation.

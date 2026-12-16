@@ -6,17 +6,19 @@ source's own extracted fields and labeled page lines — no paid reader. A
 draft is only a proposal: nothing enters the report until the operator
 reviews it and chooses to use it, after which it is ordinary editable
 monthly wording. Legacy untouched auto-fills (pre-decision saves carrying
-the water-auto marker) still refresh or withdraw with their sources, and
-are never overwritten once edited.
+the water-auto marker) are kept only while supported, never refreshed from
+new findings, and never overwritten once edited.
 """
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, replace
 from hashlib import sha256
 
 from app.monthly_report_content_policy import contains_price, contains_private_contact, page_fingerprint
 from app.monthly_report_model import ReportDraft, ReportPeriod, ReportProfile, ReportSource, ResolvedBlock
+from app.monthly_report_page_reference import page_identity
 from app.monthly_report_source_details import date_in_period, explicit_service_date, facility_choice
 from app.monthly_report_source_scope import page_site_conflicts, reviewed_scope, visual_source_scope_valid
 
@@ -67,74 +69,98 @@ def _words(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
+def _eligible_water_pages(source, period, profile, only_pages=None):
+    """Validate precisely the source pages eligible to support Water wording."""
+    if (source.classification != "Water treatment" or not _in_period(source, period)
+            or not visual_source_scope_valid(source, profile)):
+        return {}
+    review = reviewed_scope(source, profile)
+    keys = set(review["facilities"]) if review else {facility_choice(source, profile)}
+    facilities = tuple(site for site in profile.facilities if site.key in keys)
+    if not facilities:
+        return {}
+    page_profile = replace(profile, facilities=facilities)
+    pages = {}
+    excluded = dict(source.client_page_exclusions)
+    selected = set(source.selected_pages)
+    if only_pages is not None:
+        selected &= only_pages
+    for number in sorted(selected):
+        if not 1 <= number <= len(source.page_texts) or number in source.needs_vision:
+            continue
+        page = source.page_texts[number - 1]
+        if (number in excluded and excluded[number] == page_fingerprint(source, number)
+                or page_site_conflicts(page, page_profile)):
+            continue
+        labeled, when = explicit_service_date(page)
+        if labeled and (when is None or not period.start <= when <= period.end):
+            continue
+        anchors = {_words(line) for line in page.splitlines() if line.strip()}
+        fields = ("findings:", "out of range:", "out of limit:", "follow-up:", "action:", "actions:")
+        pages[number] = (page, anchors | {line[len(label):].strip() for line in anchors
+                                   for label in fields if line.startswith(label)})
+    return pages
+
+
+def _anchored_pages(pages, needle):
+    return (number for number, (_page, anchors) in pages.items() if needle in anchors)
+
+
+def _field_observations(source, pages, *, field_only_legacy=False):
+    fields = ((source.findings, ""), (source.out_of_limit, "Out of range: "),
+              (source.follow_ups, "Follow-up: "), (source.actions, ""))
+    if not field_only_legacy:
+        fields += ((source.recommendations, "Recommendation: "),)
+    for field, prefix in fields:
+        for line in _safe_lines(field):
+            # Whole-file metadata alone cannot establish a page reference.
+            yield line, prefix, _anchored_pages(pages, _words(line))
+
+
+def _observations(source, pages):
+    """Yield exact printable observations and all pages supporting each."""
+    yield from _field_observations(source, pages)
+    # Supplement extracted fields with complete labeled or explicit exception lines.
+    for number, (page, _anchors) in pages.items():
+        for raw in page.splitlines():
+            line = raw.strip()
+            if not line or contains_price(line) or contains_private_contact(line):
+                continue
+            lowered = line.casefold()
+            label = next((label for label, _p in _PAGE_LABELS if lowered.startswith(label)), None)
+            if label is None and not any(phrase in lowered for phrase in _EXCEPTION_PHRASES):
+                continue
+            text = line[len(label):].strip() if label else line
+            if text:
+                prefix = next((p for lab, p in _PAGE_LABELS if lab == label), "") if label else ""
+                yield text, prefix, iter((number,))
+
+
+def _group_heading(source, period):
+    label = next((line for candidate in (source.vendor, source.filename)
+                  for line in _safe_lines(candidate)), "Water treatment report")
+    return f"{label}, {source.service_date or period.label}:"
+
+
 def _evidence(sources: tuple[ReportSource, ...], period: ReportPeriod, profile: ReportProfile):
     from app.monthly_report_sources import source_reference
 
     groups, references = [], []
     for source in sources:
-        if (source.classification != "Water treatment" or not _in_period(source, period)
-                or not visual_source_scope_valid(source, profile)):
-            continue
-        review = reviewed_scope(source, profile)
-        keys = set(review["facilities"]) if review else {facility_choice(source, profile)}
-        facilities = tuple(site for site in profile.facilities if site.key in keys)
-        if not facilities:
-            continue
-        page_profile = replace(profile, facilities=facilities)
-        pages = {}
-        excluded = dict(source.client_page_exclusions)
-        for number in sorted(set(source.selected_pages)):
-            if not 1 <= number <= len(source.page_texts) or number in source.needs_vision:
+        pages = _eligible_water_pages(source, period, profile)
+        lines, cited, seen = [], set(), set()
+        for line, prefix, support in _observations(source, pages):
+            key = _words(line)
+            if key in seen:
                 continue
-            page = source.page_texts[number - 1]
-            if (number in excluded and excluded[number] == page_fingerprint(source, number)
-                    or page_site_conflicts(page, page_profile)):
-                continue
-            labeled, when = explicit_service_date(page)
-            if labeled and (when is None or not period.start <= when <= period.end):
-                continue
-            anchors = {_words(line) for line in page.splitlines() if line.strip()}
-            fields = ("findings:", "out of range:", "out of limit:", "follow-up:", "action:", "actions:")
-            pages[number] = (page, anchors | {line[len(label):].strip() for line in anchors
-                                       for label in fields if line.startswith(label)})
-        lines, cited = [], set()
-        seen = set()
-        for field, prefix in ((source.findings, ""), (source.out_of_limit, "Out of range: "),
-                              (source.follow_ups, "Follow-up: "), (source.actions, ""),
-                              (source.recommendations, "Recommendation: ")):
-            for line in _safe_lines(field):
-                # The fields summarize a whole file; they don't establish what
-                # page it came from. Require an actual retained source anchor.
-                number = next((n for n, (_page, anchors) in pages.items() if _words(line) in anchors), None)
-                if number is not None and _words(line) not in seen:
-                    lines.append("- " + prefix + line)
-                    seen.add(_words(line))
-                    cited.add(number)
-        # Supplement with the retained pages' own labeled lines and explicit
-        # exception statements the field extraction did not capture. Whole
-        # source lines only — nothing is paraphrased or invented.
-        for number, (page, _anchors) in sorted(pages.items()):
-            for raw in page.splitlines():
-                line = raw.strip()
-                if not line or contains_price(line) or contains_private_contact(line):
-                    continue
-                lowered = line.casefold()
-                label = next((label for label, _p in _PAGE_LABELS
-                              if lowered.startswith(label)), None)
-                if label is None and not any(phrase in lowered for phrase in _EXCEPTION_PHRASES):
-                    continue
-                text = line[len(label):].strip() if label else line
-                if not text or _words(text) in seen:
-                    continue
-                prefix = next((p for lab, p in _PAGE_LABELS if lab == label), "") if label else ""
-                lines.append("- " + prefix + text)
-                seen.add(_words(text))
+            number = next(support, None)
+            if number is not None:
+                lines.append("- " + prefix + line)
+                seen.add(key)
                 cited.add(number)
         if not lines:
             continue
-        label = next((line for candidate in (source.vendor, source.filename)
-                      for line in _safe_lines(candidate)), "Water treatment report")
-        group = "\n".join((f"{label}, {source.service_date or period.label}:", *lines))
+        group = "\n".join((_group_heading(source, period), *lines))
         if sum(len(g) + 2 for g in groups) + len(group) > _MAX_COMPOSED:
             break  # don't publish a truncated finding or a detached citation
         groups.append(group)
@@ -219,36 +245,137 @@ def untouched_auto_fill(block: ResolvedBlock | None) -> bool:
     return bool(marker) and marker == _MARKER + _digest(block.text)
 
 
-def auto_water_update(draft: ReportDraft) -> ReportDraft:
-    """Maintain only legacy untouched auto-fills; never create one.
+def _match_bullet_occurrences(bullets: list[str], keys: dict[str, set[str]]) -> bool:
+    """Assign one distinct historical raw-text dedup key to each old bullet."""
+    owners: dict[str, int] = {}
+    for occurrence in range(len(bullets)):
+        pending = [occurrence]
+        previous: dict[str, int] = {}
+        for current in pending:
+            for key in keys.get(bullets[current], ()):
+                if key in previous:
+                    continue
+                previous[key] = current
+                if key in owners:
+                    pending.append(owners[key])
+                    continue
+                # An unused key ends the path. Reassign earlier matches back
+                # along it so a flexible bullet never blocks a narrower one.
+                while (matched := previous[key]) != occurrence:
+                    old_key = next(k for k in keys[bullets[matched]] if owners.get(k) == matched)
+                    owners[key] = matched
+                    key = old_key
+                owners[key] = occurrence
+                break
+            else:
+                continue
+            break
+        else:
+            return False
+    return True
 
-    Drafting is now an explicit review flow (propose_water_update). A saved
-    block still carrying an untouched water-auto marker refreshes or
-    withdraws with its sources exactly as before; operator wording, edited
-    fills, deliberate clears and blanks are left alone.
+
+def _field_only_legacy_supports(source, eligible, bullets, numbers):
+    """The earlier cited writer deduped within each field, not across fields."""
+    wanted = Counter(bullets)
+    available = Counter()
+    cited = set()
+    for line, prefix, support in _field_observations(source, eligible, field_only_legacy=True):
+        bullet = "- " + prefix + line
+        if bullet in wanted and (supporting := tuple(support)):
+            available[bullet] += 1
+            cited.update(supporting)
+    return cited == numbers and all(available[b] >= n for b, n in wanted.items())
+
+
+def _existing_cited_wording(draft: ReportDraft, text: str, references: tuple[str, ...]) -> bool:
+    """Whole-source review metadata can change without changing a cited original."""
+    # Legacy _evidence wrote each group's page refs contiguously in the
+    # same source order as the text. Reuse that order, not today's upload order.
+    pages: dict[str, set[int]] = {}
+    last_source = None
+    for ref in references:
+        identity = page_identity(ref)
+        if identity is None or not re.fullmatch(r"[0-9a-f]{64}:[0-9]{1,6}:[0-9a-f]{64}", ref):
+            return False
+        source_id, number = identity
+        if source_id in pages and source_id != last_source:
+            return False  # Cannot assign an interleaved legacy receipt to one group.
+        last_source = source_id
+        numbers = pages.setdefault(source_id, set())
+        if number in numbers:
+            return False  # Ambiguous revisions of the same cited page.
+        numbers.add(number)
+
+    originals = [source for source in draft.sources if source.id in pages]
+    if (len(originals) != len(pages) or {s.id for s in originals} != pages.keys()
+            or any(source.sha256 != source.id for source in originals)):
+        return False  # Only original content-addressed sources are comparable.
+
+    # Prove the legacy text itself, not a capped proposal or its preferred
+    # deduplicated citations. No new source/page can justify any old bullet.
+    by_id = {source.id: source for source in originals}
+    groups = text.split("\n\n")
+    if len(groups) != len(pages):
+        return False
+    supports_deduped = supports_field_only = True
+    for group, (source_id, numbers) in zip(groups, pages.items()):
+        source = by_id[source_id]
+        lines = group.splitlines()
+        if (len(lines) < 2 or lines[0] != _group_heading(source, draft.period)
+                or any(not line.startswith("- ") for line in lines[1:])):
+            return False
+        eligible = _eligible_water_pages(source, draft.period, draft.profile, numbers)
+        if set(eligible) != numbers:
+            return False
+        bullets = lines[1:]
+        wanted = set(bullets)
+        keys: dict[str, set[str]] = {}
+        cited = set()
+        for line, prefix, support in _observations(source, eligible):
+            bullet = "- " + prefix + line
+            if bullet in wanted:
+                supporting = tuple(support)
+                if supporting:
+                    keys.setdefault(bullet, set()).add(_words(line))
+                    cited.update(supporting)
+        # The historical formatter deduped raw text before adding prefixes.
+        # Different raw keys can render identically, but a key can't prove
+        # multiple occurrences (even if multiple fields/pages provide it).
+        supports_deduped = (supports_deduped and cited == numbers
+                            and _match_bullet_occurrences(bullets, keys))
+        supports_field_only = (supports_field_only
+                               and _field_only_legacy_supports(source, eligible, bullets, numbers))
+        if not (supports_deduped or supports_field_only):
+            return False
+    return True
+
+
+def auto_water_update(draft: ReportDraft) -> ReportDraft:
+    """Withdraw stale legacy wording, but never publish new wording automatically.
+
+    A legacy marker identifies generated text, not approval of future evidence.
+    Keep existing wording while its original page references remain eligible.
+    An unedited fill that lost its evidence can be offered again as a proposal;
+    saved shared versions, operator edits, and deliberate clears are untouched.
     """
     if "water" in draft.omitted_sections:
         return draft
     block = next((b for b in draft.blocks if b.key == WATER_UPDATE_KEY), None)
-    if block is None:
+    if (not untouched_auto_fill(block) or block.source == "Omit"
+            or block.ai_written or block.ai_paragraphs):
         return draft
-    marker = next((r for r in block.references if r.startswith(_MARKER)), "")
-    if not marker:
-        return draft
-    current = block.text
-    if ((block.source == "Omit" and (marker or current.strip()))
-            or block.ai_written or block.ai_paragraphs
-            or marker != _MARKER + _digest(current)):
-        return draft
-    text, references = _evidence(draft.sources, draft.period, draft.profile)
-    old_generated = {r[len(_AUTO_PAGE):] for r in block.references if r.startswith(_AUTO_PAGE)}
+
+    old_generated = tuple(r[len(_AUTO_PAGE):] for r in block.references if r.startswith(_AUTO_PAGE))
+    if old_generated:
+        if _existing_cited_wording(draft, block.text, old_generated):
+            return draft  # New evidence can create a proposal, not printable prose.
+    else:
+        text, _ = _evidence(draft.sources, draft.period, draft.profile)
+        if block.text == text:
+            return draft  # An older marker can lack page receipts; require exact text.
     preserved = tuple(r for r in block.references if r not in old_generated
                       and not r.startswith((_MARKER, _AUTO_PAGE)))
-    generated = ((_MARKER + _digest(text), *references,
-                  *(_AUTO_PAGE + r for r in references)) if text else ())
-    desired = tuple(dict.fromkeys((*preserved, *generated)))
-    if block.text == text and block.references == desired:
-        return draft
-    updated = replace(block, source="This month", text=text, references=desired,
+    updated = replace(block, text="", references=preserved,
                       reviewed_fingerprint="", client_reviewed_fingerprint="")
     return replace(draft, blocks=tuple(updated if b.key == WATER_UPDATE_KEY else b for b in draft.blocks))

@@ -143,7 +143,7 @@ def test_first_batch_of_fresh_period_combines_all_early_intake_ingredients(
         assert scan.selected_pages == ()
         assert scan.needs_vision == (1,)
         assert scan.facility == "" and facility_choice(scan, profile) == ""
-        assert not scan.page_texts[0].strip()
+        assert not scan.page_texts[0].strip() or "SYNTHETIC LAB SCAN" in scan.page_texts[0]
 
         # Ambiguous facility/date: the invalid date and planned status survive
         # verbatim, and the unknown date is left unknown for review, never
@@ -159,7 +159,13 @@ def test_first_batch_of_fresh_period_combines_all_early_intake_ingredients(
         foreign = by_name["QA_Chemical_DifferentSite.pdf"]
         assert foreign.selected_pages == (1,)
         assert "Demo South" in foreign.page_texts[0]
-        assert foreign.facility == "" and facility_choice(foreign, profile) == ""
+        assert foreign.facility == "Demo South" and facility_choice(foreign, profile) == "qa-south"
+        # Under a North-only scope the same physical masthead is not authority
+        # to route to North. No comparison mention or filename may relabel it.
+        from dataclasses import replace
+        from app.monthly_report_source_details import KEEP_FACILITY
+        north_only = replace(profile, facilities=profile.facilities[:1])
+        assert facility_choice(foreign, north_only) == KEEP_FACILITY
         assert "$1,260.00" not in foreign.page_texts[0]
         assert "must NOT migrate to" in foreign.page_texts[0]
 

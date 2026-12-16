@@ -68,12 +68,12 @@ def test_known_published_table_totals_partition_by_site_date_status_category_and
     _, reviewed = source(rows)
     original = review_record(reviewed)
     result = tally(reviewed)
-    assert (result.overall.total, result.overall.completed, result.overall.open) == (6, 3, 3)
+    assert (result.overall.total, result.overall.completed, result.overall.open) == (4, 1, 3)
     assert [(g.key, g.total, g.completed, g.open) for g in result.work_types] == [
-        ("PM", 3, 2, 1), ("Non-PM", 2, 1, 1), ("unknown", 1, 0, 1)]
-    assert [(g.key, g.total) for g in result.sites] == [("north", 3), ("south", 3)]
+        ("PM", 1, 0, 1), ("Non-PM", 2, 1, 1), ("unknown", 1, 0, 1)]
+    assert [(g.key, g.total) for g in result.sites] == [("north", 1), ("south", 3)]
     assert {g.key: g.total for g in result.trades} == {
-        "named:HVAC": 2, "named:Electrical": 1, "named:Plumbing": 2, "unknown": 1}
+        "named:HVAC": 1, "named:Electrical": 1, "named:Plumbing": 1, "unknown": 1}
     for groups in (result.work_types, result.sites, result.trades):
         receipts = [key for g in groups for key in g.row_keys]
         assert len(receipts) == len(set(receipts)) == result.overall.total
@@ -81,15 +81,15 @@ def test_known_published_table_totals_partition_by_site_date_status_category_and
         assert sum(g.completed for g in groups) == result.overall.completed
         assert sum(g.open for g in groups) == result.overall.open
     assert [d.disposition for d in result.dispositions] == [
-        "counted", "counted", "counted", "counted", "needs_review", "needs_review",
+        "needs_review", "counted", "counted", "needs_review", "needs_review", "needs_review",
         "counted", "needs_review", "needs_review", "counted", "needs_review"]
-    assert result.summary_table().rows[0] == ("All reviewed rows in scope", "6", "3", "3")
-    assert len(result.overall.row_keys) == 6
+    assert result.summary_table().rows[0] == ("All reviewed rows in scope", "4", "1", "3")
+    assert len(result.overall.row_keys) == 4
     assert review_record(reviewed) == original
     assert tally(restore_review(json.loads(json.dumps(original)))) == result
 
 
-def test_same_real_order_case_variants_require_review_but_other_dates_and_sites_do_not():
+def test_same_site_order_case_variants_require_review_across_dates_but_not_sites():
     _, reviewed = source((
         ("W-5", "North", "2026-09-01", "Open", "PM", "HVAC", ""),
         ("w-5", "North", "2026-09-01", "Closed", "PM", "HVAC", ""),
@@ -97,14 +97,17 @@ def test_same_real_order_case_variants_require_review_but_other_dates_and_sites_
         ("W-5", "South", "2026-09-01", "Open", "PM", "HVAC", ""),
     ))
     result = tally(reviewed)
-    assert result.overall.total == 2
+    assert result.overall.total == 1
     assert [d.disposition for d in result.dispositions] == [
-        "needs_review", "needs_review", "counted", "counted"]
+        "needs_review", "needs_review", "needs_review", "counted"]
     ignored = exclude_row(reviewed, reviewed.rows[1].key,
                           expected_revision=reviewed.revision, excluded=True)
-    assert tally(ignored).overall.total == 2  # Exclusion alone never picks a winning duplicate.
+    assert tally(ignored).overall.total == 1  # Exclusion alone never picks a winning duplicate.
     fixed = correct_row(reviewed, reviewed.rows[1].key, {"work_order": "W-6"},
                         expected_revision=reviewed.revision)
+    assert tally(fixed).overall.total == 2
+    fixed = correct_row(fixed, fixed.rows[2].key, {"work_order": "W-7"},
+                        expected_revision=fixed.revision)
     assert tally(fixed).overall.total == 4
     with pytest.raises(ValueError, match="changed"):
         count_reviewed_work_orders(fixed, approved_revision=reviewed.revision,
@@ -113,22 +116,34 @@ def test_same_real_order_case_variants_require_review_but_other_dates_and_sites_
     assert fixed.rows[1].origin == reviewed.rows[1].origin
 
 
-def test_annual_coverage_reuses_exact_rows_without_recounting_other_periods_or_sites():
+def test_spacing_and_case_share_one_identity_without_guessing_punctuation():
+    _, reviewed = source((
+        ("W  5", "North", "2026-09-01", "Open", "PM", "", ""),
+        ("w 5", "North", "2026-09-02", "Open", "PM", "", ""),
+        ("W-5", "North", "2026-09-03", "Open", "PM", "", ""),
+        ("w 5", "South", "2026-09-04", "Open", "PM", "", ""),
+    ))
+    result = tally(reviewed)
+    assert [item.disposition for item in result.dispositions] == [
+        "needs_review", "needs_review", "counted", "counted"]
+    assert result.overall.total == 2
+
+
+def test_annual_coverage_refuses_reused_id_across_months_but_keeps_other_site():
     _, reviewed = source((
         ("R-1", "North", "2026-09-01", "Closed", "PM", "HVAC", ""),
         ("r-1", "North", "2026-09-05", "Open", "Repair", "Electrical", ""),
         ("R-1", "South", "2026-09-01", "Open", "PM", "HVAC", ""),
         ("R-1", "North", "2026-10-07", "Open", "PM", "HVAC", ""),
     ))
-    assert tally(reviewed).overall.total == 3
+    assert tally(reviewed).overall.total == 1
     north = summarize_coverage(reviewed, (attestation(reviewed, "north"),),
         contract=PROFILE.contract, profile_key=PROFILE.key, site="north",
         months=("2026-09", "2026-10"), as_of=date(2026, 11, 17))
     south = summarize_coverage(reviewed, (attestation(reviewed, "south"),),
         contract=PROFILE.contract, profile_key=PROFILE.key, site="south",
         months=("2026-09",), as_of=date(2026, 11, 17))
-    assert [(m.total, m.completed, m.open, m.pm, m.non_pm) for m in north] == [
-        (2, 1, 1, 1, 1), (1, 0, 1, 1, 0)]
+    assert all(m.total is None and m.issues for m in north)
     assert [(m.total, m.completed, m.open) for m in south] == [(1, 0, 1)]
     covered = tuple(CoveredMonth(site, metric, month, reviewed.source_reference)
         for site, metric, month in (
@@ -140,11 +155,11 @@ def test_annual_coverage_reuses_exact_rows_without_recounting_other_periods_or_s
         approved_revisions={reviewed.source_reference: reviewed.revision},
         pm_categories=("PM",), covered_months=covered,
         coverage_approvals={(c.site, c.metric, c.month): c.source_reference for c in covered})
-    assert counted.cell("north", "pm_received", "2026-09").value == "1"
-    assert counted.cell("north", "non_pm_received", "2026-09").value == "1"
-    assert counted.cell("north", "pm_received", "2026-10").value == "1"
+    assert counted.cell("north", "pm_received", "2026-09").value is None
+    assert counted.cell("north", "non_pm_received", "2026-09").value is None
+    assert counted.cell("north", "pm_received", "2026-10").value is None
     assert counted.cell("south", "pm_received", "2026-09").value == "1"
-    assert len(set(counted.cell("north", "pm_received", "2026-09").source_rows)) == 1
+    assert counted.review_notices
 
 
 def test_coverage_unknown_for_same_day_duplicates_even_without_cached_normalizer_warning():
@@ -200,7 +215,7 @@ def test_a_list_and_annual_grid_cannot_both_publish_totals_for_same_source():
         flow.reviewed_tables(draft, grid_bound)
 
 
-def test_another_exports_grid_cannot_be_recounted_in_list_and_distinct_dates_remain_valid():
+def test_another_exports_grid_cannot_be_recounted_in_list_even_on_different_dates():
     original_content, _ = source((("REF-1", "North", "2026-09-01", "Open", "PM", "", ""),))
     same_content, _ = source((
         ("ref-1", "North", "2026-09-01", "Open", "PM", "", ""),
@@ -227,10 +242,9 @@ def test_another_exports_grid_cannot_be_recounted_in_list_and_distinct_dates_rem
             expected_block=draft.blocks[0].fingerprint)
     clean = flow.prepare_bundle(draft, different_content)
     draft = flow.store_bundle(draft, clean)
-    published = flow.publish_bundle(draft, clean, expected_revision=flow.revision(clean),
-        expected_block=draft.blocks[0].fingerprint)
-    assert published.blocks[0].extra_tables[:4] == frames
-    assert published.blocks[0].extra_tables[-1].rows[0][1] == "1"
+    with pytest.raises(ValueError, match="annual grids"):
+        flow.publish_bundle(draft, clean, expected_revision=flow.revision(clean),
+            expected_block=draft.blocks[0].fingerprint)
 
 
 def test_other_exports_published_list_cannot_be_recounted_in_annual_grid(monkeypatch):

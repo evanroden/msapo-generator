@@ -16,7 +16,7 @@ from app.monthly_report_model import ReportTable, ResolvedBlock
 from app.monthly_report_work_order_normalized import (
     FIELDS, ColumnMapping as ColumnMapping, correct_row, exclude_row, restore_review, review_record,
 )
-from app.monthly_report_cross_source_conflicts import claim as source_claim, compare as compare_claims
+from app.monthly_report_cross_source_conflicts import claim as source_claim, compare as compare_claims, work_order_identity
 from app.monthly_report_work_order_counts import count_reviewed_work_orders
 from app.monthly_report_work_order_coverage import CoverageDecision, restore_decision
 from app.monthly_report_work_order_csv_review import review_spreadsheet
@@ -467,7 +467,7 @@ def reviewed_tables(draft, bundle, *, include_trades=False, skip_rows=(), allow_
         for row in review.rows:
             if row.excluded:
                 continue
-            identity = ((row.site, row.work_date, row.work_order.casefold())
+            identity = (work_order_identity(row.site, row.work_order)
                         if bundle["kind"] == "workorders" else (row.site, row.wo.casefold()))
             if identity in identities:
                 raise ValueError("Duplicate work-order identities across source groups need correction or explicit omission.")
@@ -519,10 +519,10 @@ def publish_bundle(draft, bundle, *, expected_revision, expected_block, include_
             raise ValueError("Previously included rows were edited or removed. Keep those edits; remove this review's remaining report tables before including a replacement.")
         remaining.remove(old)
     # An annual grid from a different source may have counted these exact
-    # reviewed site/date/ID events without publishing a detailed row list.
+    # reviewed site/ID work orders without publishing a detailed row list.
     # Do not let the list path publish those events a second time.
     if bundle["kind"] == "workorders":
-        incoming_ids = {(row.site, row.work_date, row.work_order.casefold())
+        incoming_ids = {work_order_identity(row.site, row.work_order)
             for group in bundle["groups"] if group["record"] and not group["omitted"]
             for row in restored_group(bundle, group).rows if not row.excluded and not row.issues}
         for raw in draft.source_row_reviews:
@@ -542,7 +542,7 @@ def publish_bundle(draft, bundle, *, expected_revision, expected_block, include_
                 continue
             group = other["groups"][index]
             if group["record"] and not group["omitted"]:
-                grid_ids = {(row.site, row.work_date, row.work_order.casefold())
+                grid_ids = {work_order_identity(row.site, row.work_order)
                     for row in restored_group(other, group).rows
                     if not row.excluded and not row.issues}
                 if incoming_ids & grid_ids:
