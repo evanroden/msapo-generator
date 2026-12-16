@@ -854,23 +854,45 @@ def drafting_request(block_key, sources, period, vendors=(), tags=(), instructio
     # Every string in asdict(f) is serialized into the outbound JSON, not
     # just the visible quote/text. Historical status, flags and vendor fields
     # can carry a private amount/contact even with a clean technical quote.
-    def permitted_fact(f):
-        # Generated opaque identities are hexadecimal digests, not prose. A
-        # digest ending in e.g. "9cad" must not be mistaken for CAD currency.
-        # Legacy/malformed identifiers still pass through the normal filter.
-        identities = ((f.id, r"fact-[0-9a-f]{20}"),
-                      (f.source_id, r"[0-9a-f]{64}"))
-        if any(not isinstance(value, str) or
-               (not re.fullmatch(pattern, value) and
-                (contains_price(value) or contains_private_contact(value)))
-               for value, pattern in identities):
+    by_source = {s.id: s for s in sources}
+
+    def generated_identity(f):
+        """Prove a digest identity was derived from this exact evidence.
+
+        A digest shape alone never exempts stored wording: the identity must
+        recompute from the owning source and this fact's own content under a
+        supported generated family. Legacy, malformed or unverifiable
+        identifiers keep the full price/contact filter.
+        """
+        source = by_source.get(f.source_id)
+        if source is None:
             return False
+        derived = {"fact-" + digest((source.id, f.page))[:20]}
+        if source.sha256:
+            derived.add("fact-" + digest((source.sha256, f.page, f.kind, f.text, f.quote))[:20])
+        return f.id in derived
+
+    def permitted_fact(f):
         fields = (f.kind, f.text, f.quote, f.date, f.facility, f.vendor,
                   f.status, *f.tags, *f.flags)
-        return all(isinstance(value, str)
+        if not all(isinstance(value, str)
                    and not contains_price(value)
                    and not contains_private_contact(value)
-                   for value in fields)
+                   for value in fields):
+            return False
+        # A generated identity ends in hexadecimal, which can spell a currency
+        # token (e.g. "9cad"); only a recomputed derivation exempts it.
+        if not generated_identity(f) and (not isinstance(f.id, str)
+                or contains_price(f.id) or contains_private_contact(f.id)):
+            return False
+        # The source reference is exempt only as the owning source's proven
+        # content identity (intake binds source.id to the source sha256).
+        source = by_source.get(f.source_id)
+        if source is not None and source.id and source.id == source.sha256:
+            return True
+        return (isinstance(f.source_id, str)
+                and not contains_price(f.source_id)
+                and not contains_private_contact(f.source_id))
     facts = tuple(f for f in candidates if permitted_fact(f))
     if not facts:
         if candidates:

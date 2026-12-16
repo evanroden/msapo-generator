@@ -262,18 +262,53 @@ def test_request_is_strict_json_and_uses_retry_policy(monkeypatch):
     assert seen[0]["timeout"] and seen[0]["model"] == ai.ANTHROPIC_MODEL
 
 
-def test_opaque_generated_ids_are_not_mistaken_for_cad_prices():
+def test_derived_digest_ids_are_not_mistaken_for_cad_prices(monkeypatch):
+    monkeypatch.setattr(ai, "digest", lambda value: "0123456789abcdef9cad" + "0" * 44)
     source, _ = prepared()
-    fact_id = "fact-abcdefabcdefabcd9cad"
-    source_id = "a" * 60 + "9cad"
-    assert ai.contains_price(fact_id) and ai.contains_price(source_id)
-    fact = replace(source.facts[0], id=fact_id, source_id=source_id)
-    source = replace(source, id=source_id, facts=(fact,))
+    fact = source.facts[0]
+    assert fact.id == "fact-0123456789abcdef9cad" and ai.contains_price(fact.id)
     _, payload, selected = ai.drafting_request("activity_summary", (source,), PERIOD)
     sent = json.loads(payload[0]["text"].splitlines()[-1])
     assert selected == (fact,)
-    assert sent["facts"][0]["id"] == fact_id
-    assert sent["facts"][0]["source_id"] == source_id
+    assert sent["facts"][0]["id"] == fact.id
+
+
+def test_proven_source_identity_is_not_mistaken_for_a_cad_price():
+    source, _ = prepared()
+    source_id = "a" * 60 + "9cad"
+    assert ai.contains_price(source_id)
+    original = source.facts[0]
+    fact = replace(original, source_id=source_id, source_sha256=source_id,
+                   id="fact-" + ai.digest((source_id, original.page, original.kind,
+                                           original.text, original.quote))[:20])
+    source = replace(source, id=source_id, sha256=source_id, facts=(fact,))
+    _, _, selected = ai.drafting_request("activity_summary", (source,), PERIOD)
+    assert selected == (fact,)
+
+
+def test_uderived_digest_shaped_id_keeps_the_full_filter():
+    source, _ = prepared()
+    forged = replace(source.facts[0], id="fact-abcdefabcdefabcd9cad")
+    assert ai.contains_price(forged.id)
+    source = replace(source, facts=(forged,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
+def test_unbound_digest_shaped_source_id_keeps_the_full_filter():
+    source, _ = prepared()
+    fact = replace(source.facts[0], source_id="a" * 60 + "9cad")
+    source = replace(source, facts=(fact,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
+def test_legacy_hex_id_without_price_tokens_is_unchanged():
+    source, _ = prepared()
+    fact = replace(source.facts[0], id="fact-" + "1" * 20)
+    source = replace(source, facts=(fact,))
+    _, _, selected = ai.drafting_request("activity_summary", (source,), PERIOD)
+    assert selected == (fact,)
 
 
 @pytest.mark.parametrize("change", [
@@ -284,10 +319,9 @@ def test_opaque_generated_ids_are_not_mistaken_for_cad_prices():
     {"flags": ("Contact: tech@example.com",)},
     {"tags": ("Cost: 2500 CAD",)},
 ])
-def test_opaque_id_exception_does_not_exempt_other_fact_fields(change):
+def test_derived_id_exemption_does_not_exempt_other_fact_fields(change):
     source, _ = prepared()
-    values = {"id": "fact-abcdefabcdefabcd9cad", **change}
-    fact = replace(source.facts[0], **values)
+    fact = replace(source.facts[0], **change)
     source = replace(source, facts=(fact,))
     with pytest.raises(ValueError, match="pricing"):
         ai.drafting_request("activity_summary", (source,), PERIOD)
