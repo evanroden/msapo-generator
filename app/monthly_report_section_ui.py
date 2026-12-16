@@ -2028,6 +2028,7 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                 from app.monthly_report_branding import apply_defaults
                 from app.monthly_report_private_build import (private_chart_assignment, starting_design_profile,
                                                               starting_draft)
+                from app.monthly_report_private_starting_reference import starting_reference
                 from app.monthly_report_render_jobs import work_slot
                 source_period = ReportPeriod(*analysis.source_period) if analysis.source_period else None
                 cover = next((plan for plan in private_plans if plan.get("key") == "cover"), {})
@@ -2037,9 +2038,12 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     draft, assets = starting_draft(path, inspection,
                         starting_design_profile(candidate, design_choice),
                         period, actor, reviewed, source_period=source_period, source_view=source_view,
+                        proposal_analysis=analysis,
+                        source_filename=st.session_state.get(prefix + "_uploaded_filename", Path(path).name),
                         cover_choice_explicit=bool(cover.get("cover_choice_explicit") or cover.get("cover_photo_omitted")))
                 reviewed_assets = dict(assets)
-                return apply_defaults(draft, reviewed_assets), tuple(reviewed_assets.items())
+                draft = apply_defaults(draft, reviewed_assets)
+                return draft, tuple(reviewed_assets.items()), starting_reference(path, draft, inspection.sha256)
             render_private_copy(st, _signature((p, review_scope, incarnation,
                                 tuple(plan_signature(plan) for plan in private_plans))), private_seed,
                                 container_key=p + '_private_stage_expander',
