@@ -31,15 +31,27 @@ def export_reviewed_snapshot(current, saved, *, acknowledged_fingerprint='', own
     if not owner or scope(current) != scope(saved.draft):
         raise ValueError('That saved version belongs to different report sites or month.')
     d = saved.draft
+    contract, key, _, _ = scope(d)
+
+    def require_current_version():
+        try:
+            found = library.load_snapshot_version(contract, key, d.period, saved.revision)
+        except (ValueError, OSError) as exc:
+            raise ValueError('The saved version is unavailable. Select it again before exporting.') from exc
+        if found != saved:
+            raise ValueError('The saved version changed. Select it again before exporting.')
+
+    require_current_version()
     blockers = [item.message for item in preflight(d) if item.blocking]
     if blockers:
         raise ValueError(' '.join(blockers))
     candidate = render_candidate(d)
-    contract, key, _, _ = scope(d)
-    return generate_report(
+    package = generate_report(
         candidate, acknowledged_fingerprint=acknowledged_fingerprint, reuse_owner=owner,
         asset_loader=lambda ref: library.read_asset(contract, key, ref),
     )
+    require_current_version()
+    return package
 
 
 def _retire(st, active, *, keep_active=False):

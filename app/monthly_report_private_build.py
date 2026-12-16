@@ -239,7 +239,8 @@ def generate_reviewed(draft, uploads, *, acknowledged_fingerprint='', expected_f
         if blockers:
             raise ValueError(' '.join(blockers))
         identity = _review_identity(current, master, scope)
-        if (master and not expected_fingerprint) or (expected_fingerprint and identity != expected_fingerprint):
+        if ((identity != current.fingerprint and not expected_fingerprint)
+                or (expected_fingerprint and identity != expected_fingerprint)):
             raise ValueError('The private draft changed after review. Check the current files before creating Word and PDF.')
         acknowledged = current.fingerprint if (acknowledged_fingerprint == identity or
             not expected_fingerprint and acknowledged_fingerprint == current.fingerprint) else ''
