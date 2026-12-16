@@ -18,6 +18,8 @@ CSS = """
 .report-preview figure { margin:0 0 16px; }
 .report-preview-page { width:100%; background:white; position:relative; box-shadow:0 1px 6px #18382b26; }
 .report-preview-page img { position:absolute; inset:0; display:block; width:100%; height:100%; }
+.report-preview-link { position:absolute; padding:0; border:0; background:transparent; cursor:pointer; }
+.report-preview-link:focus-visible { outline:3px solid #275e4a; outline-offset:1px; }
 .report-preview-placeholder { position:absolute; inset:20px; color:#64746d; text-align:center; }
 .report-preview figcaption { text-align:center; padding-top:7px; }
 @media (prefers-color-scheme:dark) {
@@ -308,7 +310,7 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
     // Deliver pages in bounded batches while the editor is in view. Keep
     // compressed JPEGs only up to a per-pane limit; a large report then
     // falls back to visible-page requests instead of growing without bound.
-    const eager = Boolean(data.ready && !data.stale &&
+    const eager = Boolean(data.preloadAll !== false && data.ready && !data.stale &&
         workspace?.querySelector('.st-key-monthly_page_navigation_top'));
     if (state.cacheLayout !== layout) {
         state.cacheLayout = layout;
@@ -366,6 +368,8 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
                 (index === state.page && visibleNow() && supplied.size < 2));
             if (!keep || !wanted) {
                 if (image && !keep) image.remove();
+                page.querySelectorAll('.report-preview-link').forEach(link => link.remove());
+                delete page.dataset.links;
                 return;
             }
             if (!image) {
@@ -375,6 +379,45 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
             }
             const src = 'data:image/jpeg;base64,' + wanted.image;
             if (image.getAttribute('src') !== src) image.setAttribute('src', src);
+            const links = wanted.links || [];
+            const linkKey = JSON.stringify(links);
+            if (page.dataset.links !== linkKey) {
+                page.querySelectorAll('.report-preview-link').forEach(link => link.remove());
+                for (const link of links) {
+                    if (!Number.isInteger(link.page) || link.page < 0 || link.page >= sizes.length ||
+                        !Array.isArray(link.rect) || link.rect.length !== 4 ||
+                        !link.rect.every(value => Number.isFinite(value) && value >= 0 && value <= 1)) continue;
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = 'report-preview-link';
+                    button.setAttribute('aria-label', 'Go to page ' + (link.page + 1));
+                    button.title = 'Go to page ' + (link.page + 1);
+                    button.dataset.targetPage = String(link.page);
+                    button.dataset.targetY = String(link.targetY);
+                    button.style.left = (100 * link.rect[0]) + '%';
+                    button.style.top = (100 * link.rect[1]) + '%';
+                    button.style.width = (100 * (link.rect[2] - link.rect[0])) + '%';
+                    button.style.height = (100 * (link.rect[3] - link.rect[1])) + '%';
+                    page.append(button);
+                }
+                page.dataset.links = linkKey;
+            }
+            // V2 can rerender the same DOM without changing the link data. Bind
+            // every button to this invocation so a disposed closure cannot make
+            // a visible link inert after an ordinary fragment update.
+            page.querySelectorAll('.report-preview-link').forEach(button => {
+                button.onclick = () => {
+                    const targetIndex = Number(button.dataset.targetPage);
+                    const target = scroll.querySelector('figure[data-index="' + targetIndex + '"]');
+                    const targetPage = target?.querySelector('.report-preview-page');
+                    if (!active || !target || !targetPage) return;
+                    const targetY = Number(button.dataset.targetY);
+                    const y = Number.isFinite(targetY) ? Math.max(0, Math.min(1, targetY)) : 0;
+                    state.page = targetIndex; state.positioned = true; state.restore = false;
+                    scroll.scrollTop = target.offsetTop - scroll.offsetTop + y * targetPage.clientHeight;
+                    remember(); changed();
+                };
+            });
         });
     }
     materializePages();
@@ -610,7 +653,7 @@ def _preview_component(_runtime):
     return st.components.v2.component('report_preview_surface', html=HTML, css=CSS, js=JS)
 
 
-def render_view(*, key, generation, title, ticket=None, images=(), status='', stale=False, on_change, view_scope=None, pending=False, on_poll=None, acknowledged_viewport=None, focus_on_open=False, background_pending=False):
+def render_view(*, key, generation, title, ticket=None, images=(), links=(), status='', stale=False, on_change, view_scope=None, pending=False, on_poll=None, acknowledged_viewport=None, focus_on_open=False, background_pending=False, preload_all=True):
     view = _preview_component(Runtime.instance())
     applied = acknowledged_viewport or {'visible': False, 'pages': (0,), 'dpi': 96}
     # The native container arrives before the asynchronous browser component.
@@ -620,6 +663,7 @@ def render_view(*, key, generation, title, ticket=None, images=(), status='', st
         return view(key=key, data={
             'generation': generation, 'title': title, 'viewScope': str(view_scope or key), 'ready': ticket is not None and not stale, 'stale': bool(stale),
             'focusOnOpen': bool(focus_on_open),
+            'preloadAll': bool(preload_all),
             'sizes': ticket.sizes if ticket else (), 'status': status, 'pending': bool(pending),
             'backgroundPending': bool(background_pending),
             'initialPage': ticket.initial_page if ticket else 0,
@@ -627,6 +671,7 @@ def render_view(*, key, generation, title, ticket=None, images=(), status='', st
             'acknowledgedViewport': {'visible': bool(applied['visible']), 'pages': list(applied['pages']),
                                      'dpi': applied['dpi'], 'generation': generation,
                                      'ticketKey': ticket.key if ticket else None},
-            'pages': [{'index': index, 'image': b64encode(raw).decode('ascii')} for index, raw in images],
+            'pages': [{'index': index, 'image': b64encode(raw).decode('ascii'),
+                       'links': dict(links).get(index, ())} for index, raw in images],
         }, default={'viewport': None, 'poll': None}, on_viewport_change=on_change,
             on_poll_change=on_poll or (lambda: None), height='content')

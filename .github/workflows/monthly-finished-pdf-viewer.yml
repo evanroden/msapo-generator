@@ -5,6 +5,8 @@ on:
       - '.github/workflows/monthly-finished-pdf-viewer.yml'
       - 'app/monthly_report_guided.py'
       - 'app/monthly_report_output_ui.py'
+      - 'app/monthly_report_final_preview_store.py'
+      - 'tests/test_monthly_final_pdf_preview_downsample_1243.py'
       - 'app/reference_preview.py'
       - 'app/monthly_report_preview_view.py'
       - 'app/monthly_report_preview_store.py'

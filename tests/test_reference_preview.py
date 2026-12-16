@@ -141,9 +141,10 @@ def retained_reference_callbacks(monkeypatch):
     monkeypatch.setattr(reference_preview, 'reference_pdf', normalized)
     monkeypatch.setattr(store, 'pages', pages)
 
-    def render(owner_scope, raw):
+    def render(owner_scope, raw, *, exact_final=False):
         reference_preview.render_reference(key='source', owner_scope=owner_scope,
-                                           title='Synthetic original', raw=raw, filename='source.pdf')
+                                           title='Synthetic original', raw=raw, filename='source.pdf',
+                                           exact_final=exact_final)
         owner = reference_preview._owner(owner_scope)
         return SimpleNamespace(owner=owner, entry=owner['entries']['source'],
                                surface=fragments[-1], view=rendered[-1])
@@ -158,6 +159,21 @@ def retained_reference_callbacks(monkeypatch):
     yield SimpleNamespace(store=store, state=state, rendered=rendered, work=work,
                           render=render, request=request)
     store.close()
+
+
+def test_final_page_remains_visible_when_pdf_link_metadata_is_unreadable(retained_reference_callbacks, monkeypatch):
+    harness = retained_reference_callbacks
+    monkeypatch.setattr(reference_preview, 'FINAL_STORE', harness.store)
+    def unreadable(*args):
+        raise RuntimeError('Invalid synthetic PDF annotation')
+    monkeypatch.setattr(harness.store, 'links', unreadable, raising=False)
+    target = harness.render('synthetic-link-failure', pdf_bytes(1), exact_final=True)
+    harness.request(target)
+    target.surface()
+    assert harness.rendered[-1]['images']
+    assert harness.rendered[-1]['links'] == ()
+    assert harness.rendered[-1]['preload_all'] is False
+    assert 'Some links unavailable' in harness.rendered[-1]['status']
 
 
 def test_reference_acknowledges_only_applied_view_not_unhandled_widget_state(retained_reference_callbacks):
