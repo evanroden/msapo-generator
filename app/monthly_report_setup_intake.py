@@ -34,6 +34,10 @@ def _selection(upload) -> tuple:
     return tuple((u.name, u.size, getattr(u, "file_id", "")) for u in upload or ())
 
 
+def _request_retry(scope):
+    st.session_state[scope + "_retry_requested"] = True
+
+
 def render(profile, period, prompt=None) -> None:
     """Supporting-file picker and Copilot paste field on the setup page."""
     from app import monthly_report_sources as sources
@@ -51,8 +55,11 @@ def render(profile, period, prompt=None) -> None:
                                   label_visibility="collapsed", **evidence_upload_options())
         contents = st.session_state.get(scope + "_contents", ())
         selection = _selection(upload)
-        if upload and selection != st.session_state.get(scope + "_read"):
-            if selection != st.session_state.get(scope + "_attempt"):
+        retry_requested = st.session_state.pop(scope + "_retry_requested", False)
+        new_attempt = selection != st.session_state.get(scope + "_attempt")
+        if (upload and selection != st.session_state.get(scope + "_read")
+                and (new_attempt or retry_requested)):
+            if new_attempt:
                 # A new chooser must not inherit errors or receipts from an
                 # earlier selection if this attempt is interrupted.
                 st.session_state.pop(scope + "_messages", None)
@@ -80,7 +87,8 @@ def render(profile, period, prompt=None) -> None:
             st.session_state.pop(scope + "_attempt", None)
         if st.session_state.get(scope + "_read_error"):
             st.error("Reading was interrupted. Completed files are kept; retry the selection.")
-            st.button("Retry reading files", key=scope + "_retry_read")
+            st.button("Retry reading files", key=scope + "_retry_read",
+                      on_click=_request_retry, args=(scope,))
         receipts = st.session_state.get(scope + "_receipts", ())
         messages = st.session_state.get(scope + "_messages", ())
         for _name, result, message in receipts:
