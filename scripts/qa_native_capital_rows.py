@@ -30,6 +30,7 @@ def settled(page, *, step, key=None, primary=None, imported=None, contains=None,
     # unset optional arrives as `undefined`, not `null`; `!== null` would
     # treat "no check requested" as a check that can never pass.
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+    print(f"Native capital: waiting for {step}", flush=True)
     try:
         page.wait_for_function("""args => {
       const node=document.querySelector('[' + args.name + ']');
@@ -65,6 +66,7 @@ def settled(page, *, step, key=None, primary=None, imported=None, contains=None,
             f"script_state={last['script_state']!r}; "
             f"last_receipt={last['receipt']!r}") from error
     assert page.get_by_test_id("stException").count() == 0
+    print(f"Native capital: completed {step}", flush=True)
     return json.loads(page.locator("[" + NAME + "]").get_attribute(NAME))
 
 def inspect_files(word, pdf):
@@ -93,6 +95,7 @@ def exercise(browser, name):
     context=browser.new_context(viewport={"width":1280,"height":900},accept_downloads=True)
     context.add_cookies([{"name":"epc_device_id","value":secrets.token_hex(16),"url":URL}])
     report={"browser":name,"physical_device":False,"passed":False,"external":[],"page_errors":[]}
+    print(f"Native capital: starting {name}", flush=True)
     def route(request):
         if urlparse(request.request.url).hostname in {"localhost","127.0.0.1"}:
             request.continue_()
@@ -189,6 +192,7 @@ def exercise(browser, name):
         settled(page, step="close reopened editor", key="capital_renewal", primary=0, imported=2, contains=MARKER, saved=True, revision=1)
         page.screenshot(path=str(path/"narrow-reopen.png"),full_page=True)
         page.get_by_role("button",name="Generate synthetic Word and PDF",exact=True).click()
+        print(f"Native capital: downloading outputs for {name}", flush=True)
         files={}
         for kind,extension in (("Word","docx"),("PDF","pdf")):
             button=page.get_by_role("button",name="Download synthetic "+kind,exact=True)
@@ -210,7 +214,9 @@ def exercise(browser, name):
     finally:
         report['widget_delivery']=delivery
         (path/"result.json").write_text(json.dumps(report,indent=2))
+        print(f"Native capital: saving browser trace for {name}", flush=True)
         context.tracing.stop(path=str(path/"trace.zip"))
+        print(f"Native capital: closing browser context for {name}", flush=True)
         context.close()
 
 def main():
