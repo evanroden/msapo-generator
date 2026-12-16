@@ -9,7 +9,7 @@ from app import monthly_report_workflow_recovery as recovery
 from app import monthly_report_workflow_standards as workflows
 from app.monthly_report_model import ResolvedBlock, default_sections
 from test_monthly_report_contract_workflows import image_block, report
-from test_monthly_report_contract_workflow_ui import button, start
+from test_monthly_report_contract_workflow_ui import APP, button, start
 
 
 @pytest.fixture(autouse=True)
@@ -82,20 +82,30 @@ def test_missing_or_corrupt_picture_is_never_published():
     assert library.load_snapshot("Contract A", "site", snapshot.draft.period) == snapshot
 
 
-def test_operator_can_preview_and_explicitly_save_an_earlier_procedure():
-    snapshot, _ = saved_source()
-    current = report(blocks=(ResolvedBlock("business_hours_workflow", "This month"),), key="current")
+def test_operator_can_preview_and_use_an_earlier_procedure_in_one_action():
+    snapshot, assets = saved_source()
+    notes = "Keep this report's note"
+    contacts = ResolvedBlock("contact_matrix", "This month", text="Keep current contacts")
+    current = report(blocks=(ResolvedBlock("business_hours_workflow", "This month", text=notes),
+                             contacts), key="current")
     app = start(current)
     button(app, "Find reviewed procedures in earlier reports").click().run()
     assert not app.exception and workflows.load_standards("Contract A").revision == 0
     candidate = recovery.find_reviewed("Contract A", "business_hours_workflow").candidates[0]
     next(widget for widget in app.selectbox if widget.label == "Earlier report").set_value(candidate).run()
     assert not app.exception and not workflows.load_standards("Contract A").workflows
-    button(app, "Save this procedure as the default").click().run()
+    button(app, "Use here and save as contract default").click().run()
     assert not app.exception
     assert workflows.load_standards("Contract A").workflows[0].block.asset_hashes == candidate.references
-    assert app.session_state["draft"] == current
+    result = app.session_state["draft"]
+    assert result.blocks[0].asset_hashes == candidate.references
+    assert result.blocks[0].text == notes and result.blocks[1] == contacts
+    assert app.session_state["assets"] == assets and app.session_state["explicit"]
+    assert any("added to this report" in message.value for message in app.success)
     assert library.load_snapshot("Contract A", "site", snapshot.draft.period) == snapshot
+    before = workflows.load_standards("Contract A")
+    app.run()
+    assert app.session_state["draft"] == result and workflows.load_standards("Contract A") == before
 
 
 def test_search_limit_is_reported_instead_of_claiming_all_reports_were_checked(monkeypatch):
@@ -113,12 +123,108 @@ def test_old_preview_action_does_not_publish_after_current_report_changes():
     button(app, "Find reviewed procedures in earlier reports").click().run()
     candidate = recovery.find_reviewed("Contract A", "business_hours_workflow").candidates[0]
     next(widget for widget in app.selectbox if widget.label == "Earlier report").set_value(candidate).run()
-    button(app, "Save this procedure as the default").click()
+    button(app, "Use here and save as contract default").click()
     app.session_state["draft"] = replace(current, prepared_by="Another editor")
     app.run()
     assert not app.exception
     assert any("changed" in warning.value for warning in app.warning)
     assert workflows.load_standards("Contract A").revision == 0
+
+
+@pytest.mark.parametrize('changed', ('contract', 'period', 'incarnation', 'block'))
+def test_pending_earlier_choice_is_retired_if_report_scope_or_content_changes(changed):
+    saved_source()
+    current = report(blocks=(ResolvedBlock('business_hours_workflow', 'This month'),), key='current')
+    app = start(current)
+    button(app, 'Find reviewed procedures in earlier reports').click().run()
+    candidate = recovery.find_reviewed('Contract A', 'business_hours_workflow').candidates[0]
+    next(widget for widget in app.selectbox if widget.label == 'Earlier report').set_value(candidate).run()
+    button(app, 'Use here and save as contract default').click()
+    if changed == 'contract':
+        current = replace(current, profile=replace(current.profile, contract='Contract B'))
+    elif changed == 'period':
+        current = replace(current, period=replace(current.period, month=11))
+    elif changed == 'incarnation':
+        app.session_state['test_rich_text_epoch'] = 'new-editor'
+    else:
+        current = replace(current, blocks=(replace(current.blocks[0], text='Newer note'),))
+    app.session_state['draft'] = current
+    app.run()
+    assert not app.exception and app.session_state['draft'] == current
+    assert any('changed' in warning.value for warning in app.warning)
+    assert workflows.load_standards('Contract A').revision == 0
+    assert workflows.load_standards('Contract B').revision == 0
+    app.run()
+    assert workflows.load_standards('Contract A').revision == 0
+
+
+def test_competing_default_after_save_does_not_apply_another_picture(monkeypatch):
+    saved_source()
+    current = report(blocks=(ResolvedBlock('business_hours_workflow', 'This month', text='Keep'),), key='current')
+    app = start(current)
+    button(app, 'Find reviewed procedures in earlier reports').click().run()
+    candidate = recovery.find_reviewed('Contract A', 'business_hours_workflow').candidates[0]
+    next(widget for widget in app.selectbox if widget.label == 'Earlier report').set_value(candidate).run()
+    publish = recovery.save_candidate
+    other, other_assets = image_block(color='red')
+
+    def publish_and_compete(*args, **kwargs):
+        state = publish(*args, **kwargs)
+        other_draft = report(blocks=(other,), key='competing')
+        workflows.save_standard(other_draft, other, other_assets, expected_revision=state.revision,
+                                expected_fingerprint=other.fingerprint, confirmed=True)
+        return state
+
+    monkeypatch.setattr(recovery, 'save_candidate', publish_and_compete)
+    button(app, 'Use here and save as contract default').click().run()
+    assert not app.exception and app.session_state['draft'] == current
+    assert not app.session_state['explicit'] and app.session_state['assets'] == {}
+    assert workflows.load_standards('Contract A').workflows[0].block.asset_hashes == other.asset_hashes
+    assert any('saved as a contract default, but could not be added' in warning.value for warning in app.warning)
+
+
+@pytest.mark.parametrize('key', workflows.WORKFLOW_KEYS)
+def test_recovered_picture_is_available_at_another_site_in_the_same_slot_only(key):
+    reviewed, assets = image_block(key=key, color='red')
+    snapshot, _ = saved_source(key='original', block=reviewed)
+    other_key = next(part for part in workflows.WORKFLOW_KEYS if part != key)
+    untouched = ResolvedBlock(other_key, 'This month')
+    current = report(blocks=(ResolvedBlock(key, 'This month'), untouched), key='current')
+    app = start(current, script=APP.replace('business_hours_workflow', key))
+    button(app, 'Find reviewed procedures in earlier reports').click().run()
+    candidate = recovery.find_reviewed('Contract A', key).candidates[0]
+    next(widget for widget in app.selectbox if widget.label == 'Earlier report').set_value(candidate).run()
+    button(app, 'Use here and save as contract default').click().run()
+    assert not app.exception and app.session_state['draft'].blocks[0].asset_hashes == reviewed.asset_hashes
+    assert app.session_state['draft'].blocks[1] == untouched
+    assert app.session_state['assets'] == assets
+    future = replace(report(blocks=(ResolvedBlock(key, 'This month'), untouched), key='another-site'),
+                     sections=default_sections())
+    recovered_assets = {}
+    later = workflows.apply_defaults(future, recovered_assets)
+    assert later.blocks[0].asset_hashes == reviewed.asset_hashes and later.blocks[1] == untouched
+    assert recovered_assets == assets
+    foreign = replace(future, profile=replace(future.profile, contract='Contract B'))
+    assert workflows.apply_defaults(foreign, {}) == foreign
+    assert library.load_snapshot('Contract A', 'original', snapshot.draft.period) == snapshot
+
+
+def test_choosing_one_of_multiple_reviewed_pictures_uses_that_exact_picture():
+    first, _ = saved_source(key='first')
+    red, _ = image_block(color='red')
+    saved_source(key='second', block=red)
+    current = report(blocks=(ResolvedBlock('business_hours_workflow', 'This month'),), key='current')
+    app = start(current)
+    button(app, 'Find reviewed procedures in earlier reports').click().run()
+    result = recovery.find_reviewed('Contract A', 'business_hours_workflow')
+    assert len(result.candidates) == 2
+    selected = next(candidate for candidate in result.candidates if candidate.references == red.asset_hashes)
+    assert selected.references != first.draft.blocks[0].asset_hashes
+    next(widget for widget in app.selectbox if widget.label == 'Earlier report').set_value(selected).run()
+    assert len(app.get('imgs')) + len(app.get('image')) >= 1
+    button(app, 'Use here and save as contract default').click().run()
+    assert not app.exception and app.session_state['draft'].blocks[0].asset_hashes == red.asset_hashes
+    assert workflows.load_standards('Contract A').workflows[0].block.asset_hashes == red.asset_hashes
 
 
 def test_earlier_version_keeps_reviewed_picture_when_latest_removed_it():

@@ -11,26 +11,8 @@ def _queue(key, value):
     st.session_state[key] = value
 
 
-def render_recovery(draft, block, revision, has_default, root):
+def render_recovery(draft, block, revision, has_default, root, *, request_key, scope):
     search_key = root + "_earlier_search"
-    request_key = root + "_earlier_request"
-    notice_key = root + "_earlier_notice"
-    notice = st.session_state.pop(notice_key, "")
-    if notice:
-        st.success(notice)
-    request = st.session_state.pop(request_key, None)
-    if request:
-        try:
-            if (request["draft"] != draft.fingerprint or request["block"] != block.fingerprint
-                    or request["contract"] != draft.profile.contract):
-                raise ValueError("This report changed. Review the earlier procedure again.")
-            recovery.save_candidate(draft.profile.contract, block.key, request["candidate"],
-                                    actor=draft.prepared_by, expected_revision=request["revision"])
-            st.session_state[notice_key] = (
-                "Contract default saved from the earlier report. Use the default above to add it to this report.")
-            st.rerun()
-        except (ValueError, OSError) as exc:
-            st.warning(literal(exc))
     if st.button("Find reviewed procedures in earlier reports", key=root + "_find_earlier"):
         try:
             with st.spinner("Checking earlier reports for reviewed procedures…"):
@@ -50,7 +32,7 @@ def render_recovery(draft, block, revision, has_default, root):
                    "Open an earlier report and review its procedure pictures first.")
         return
     st.caption("Choose a saved report to inspect its reviewed procedure. "
-               "Only the pictures are saved as a contract default; notes stay in their report.")
+               "The pictures can be used here and saved for this contract; notes stay in their report.")
     def label(item):
         kind = "starting report" if item.kind == "import" else f"saved version {item.revision}"
         return literal(item.profile_title) + " · " + item.period + " · " + kind
@@ -65,8 +47,12 @@ def render_recovery(draft, block, revision, has_default, root):
     except (ValueError, OSError) as exc:
         st.warning("This earlier procedure cannot be displayed. " + literal(exc))
         return
-    receipt = {"draft": draft.fingerprint, "block": block.fingerprint,
-               "contract": draft.profile.contract, "candidate": selected, "revision": revision}
+    receipt = {"scope": scope, "key": block.key, "fingerprint": block.fingerprint,
+               "draft": draft.fingerprint, "candidate": selected, "revision": revision,
+               "action": "recover"}
     identity = _signature((selected, draft.fingerprint, block.fingerprint, revision))
-    st.button("Replace default with this procedure" if has_default else "Save this procedure as the default",
-              key=root + "_adopt_earlier_" + identity, on_click=_queue, args=(request_key, receipt))
+    st.button("Use here and replace contract default" if has_default else "Use here and save as contract default",
+              key=root + "_adopt_earlier_" + identity,
+              help="Replace this report's procedure pictures and save them for this contract. "
+                   "Notes, contacts and earlier reports stay unchanged.",
+              on_click=_queue, args=(request_key, receipt))
