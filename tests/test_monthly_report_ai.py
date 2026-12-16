@@ -364,3 +364,60 @@ def test_noncanonical_source_id_and_private_instructions_remain_blocked():
     with pytest.raises(ValueError, match="private contacts"):
         ai.drafting_request("activity_summary", (source,), PERIOD,
                             instruction="Contact tech@example.com")
+
+
+def test_matching_source_hash_field_cannot_hide_private_legacy_text():
+    source, _ = prepared()
+    private = "Contact synthetic.person@example.invalid"
+    fact = replace(source.facts[0], source_sha256=private)
+    # Legacy records can have equal but non-digest source strings. Equality
+    # alone does not make that serialized field safe to send outward.
+    source = replace(source, sha256=private, facts=(fact,))
+    with pytest.raises(ValueError, match="private contacts"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
+@pytest.mark.parametrize("change", [
+    {"id": ["malformed", "identifier"]},
+    {"tags": "Contact synthetic.person@example.invalid"},
+    {"flags": "Cost: 2500 CAD"},
+    {"source_sha256": ["not", "a", "digest"]},
+    {"page_sha256": "Contact synthetic.person@example.invalid"},
+])
+def test_malformed_identity_or_sequence_fields_cannot_bypass_filter(change):
+    source, _ = prepared()
+    fact = replace(source.facts[0], **change)
+    source = replace(source, facts=(fact,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
+def test_exact_page_digest_is_not_mistaken_for_a_cad_price():
+    source, _ = prepared()
+    page = source.page_texts[0] + " Synthetic reference 209257."
+    page_hash = ai.page_digest(page)
+    assert page_hash.endswith("9cad") and ai.contains_price(page_hash)
+    fact = replace(source.facts[0], page_sha256=page_hash)
+    source = replace(source, page_texts=(page, *source.page_texts[1:]), facts=(fact,))
+    _, payload, selected = ai.drafting_request("activity_summary", (source,), PERIOD)
+    sent = json.loads(payload[0]["text"].splitlines()[-1])
+    assert selected == (fact,)
+    assert sent["facts"][0]["page_sha256"] == page_hash
+
+
+def test_multiple_facts_reuse_the_same_checked_page_digest(monkeypatch):
+    source, _ = prepared()
+    first = source.facts[0]
+    second = replace(first, text="Inspected PMP-1.", quote="inspected PMP-1")
+    second = replace(second, id="fact-" + ai.digest((source.sha256, second.page, second.kind,
+                                                      second.text, second.quote))[:20])
+    source = replace(source, facts=(first, second))
+    calls = []
+    original = ai.page_digest
+    def counted(page):
+        calls.append(True)
+        return original(page)
+    monkeypatch.setattr(ai, "page_digest", counted)
+    _, _, selected = ai.drafting_request("activity_summary", (source,), PERIOD)
+    assert selected == (first, second)
+    assert len(calls) == 1
