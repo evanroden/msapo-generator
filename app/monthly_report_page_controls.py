@@ -289,8 +289,16 @@ def _move_included_page(contents, blocks, content, block, number, destination, c
         # The source's last page supplied the durable route after a reload.
         route_ref = SOURCE_ROUTE_PREFIX + ":".join((block.key, source.id, source.sha256))
         removed = replace(removed, references=tuple(dict.fromkeys((*removed.references, route_ref))))
-    prepared = sources.prepare_pages(profile, (moved_content,), ((source.id, destination, number),))
-    incoming = next(b for b in prepared if b.key == destination)
+    blank_references = []
+    prepared = sources.prepare_pages(profile, (moved_content,), ((source.id, destination, number),),
+                                     blank_references=blank_references)
+    if (source.id, number) in blank_references:
+        raise ValueError(f"Page {number} prints blank and cannot move to another section. "
+                         "Its original and review are retained. No pages were changed. "
+                         "Use the page’s remove action to leave it out of the report.")
+    incoming = next((b for b in prepared if b.key == destination), None)
+    if incoming is None:
+        raise ValueError(f"Page {number} could not be prepared for that section. No pages were changed.")
     merged = merge_blocks(target, incoming)
     if target is not None and target.source == "Omit":
         # An empty left-out slot receives the page as retained content; the
