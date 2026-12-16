@@ -138,7 +138,12 @@ def _prepared_inputs(draft, uploads, *, reference_assets=(), page_destinations=(
         current = draft
         if page_destinations:
             reviewed_contents = tuple(replace(c, source=reviewed[c.source.id]) for c in extracted)
-            inserted = prepare_pages(draft.profile, reviewed_contents, tuple(page_destinations))
+            blank_references = []
+            inserted = prepare_pages(draft.profile, reviewed_contents, tuple(page_destinations),
+                                     period=draft.period, blank_references=blank_references)
+            if blank_references:
+                raise ValueError('A selected source page is visually blank and remains in its original file. '
+                                 'Leave that page out of the private copy before creating it.')
             from app.monthly_report_setup import merge_blocks
             blocks = {b.key: b for b in draft.blocks}
             for block in inserted:
