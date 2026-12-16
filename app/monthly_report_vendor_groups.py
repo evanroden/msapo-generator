@@ -7,6 +7,8 @@ contact record.
 """
 from __future__ import annotations
 
+import re
+
 from app.monthly_report_model import ReportTable
 
 
@@ -21,8 +23,14 @@ _NAME_COLUMNS = {"vendor", "vendor name", "company", "contractor", "supplier", "
 _DETAIL_COLUMNS = {"phone", "phone number", "telephone", "email", "email address", "msa", "agreement status"}
 
 
+def canonical_vendor_heading(value):
+    """Recognize a numbered MSA heading without changing its displayed text."""
+    label = " ".join(str(value).casefold().split())
+    return "msa" if re.fullmatch(r"msa\s*(?:\(\d{1,3}\))?", label) else label
+
+
 def _normalized(row):
-    return tuple(" ".join(str(value).casefold().split()) for value in row)
+    return tuple(canonical_vendor_heading(value) for value in row)
 
 
 def _is_header(row):
