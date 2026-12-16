@@ -24,6 +24,9 @@ _ASSET_BLOCK_KEYS = frozenset({"end_of_life"})
 _ITEM_RANGE = re.compile(
     r"(?i)\bitems?\s+(\d{1,6})(\s*(?:-|\u2013|\u2014|to|through)\s*)(\d{1,6})\b")
 _ITEM_NUMBER = re.compile(r"\d{1,6}\Z")
+_CAMPUS_BAND = re.compile(r"\b(?:site|campus|facility|hospital|annex|medical center)\b", re.I)
+SCOPE_REVIEW_MESSAGE = ("Some covered-asset rows have an unrecognized or missing site. "
+                        "Review their site or remove them from this report before creating files.")
 
 
 def _known_facilities(profile):
@@ -46,6 +49,49 @@ def _campus_column(columns):
 def _band_label(row):
     """A row whose only text sits in its first cell: a group header or a one-line note."""
     return bool(row) and str(row[0]).strip() and not any(str(cell).strip() for cell in row[1:])
+
+
+def asset_scope_issues(draft):
+    """Find explicit ambiguous campus evidence before any rows are filtered.
+
+    A missing site on a populated site-column row and a campus-like band not
+    in the contract directory cannot safely inherit the previous campus. The
+    original table is retained; this is a review gate, not a row deletion.
+    """
+    from app.monthly_report_model import included_sections
+    specs = {spec.key: spec for section in included_sections(draft.sections)
+             for spec in section.blocks if spec.key in _ASSET_BLOCK_KEYS}
+    blocks = [block for block in draft.blocks
+              if block.key in specs and block.source != 'Omit']
+    if not blocks:
+        return ()
+    facilities = _known_facilities(draft.profile)
+
+    def ambiguous(rows, columns):
+        site_columns = [index for index, title in enumerate(columns)
+                        if _SITE_COLUMN.fullmatch(re.sub(r'[^a-z0-9]', '', str(title).casefold()))]
+        if len(site_columns) > 1 and rows:
+            return True
+        if site_columns:
+            index = site_columns[0]
+            for row in rows:
+                if not any(str(cell or '').strip() for cell in row):
+                    continue
+                label = str(row[index] or '').strip() if index < len(row) else ''
+                if _band_label(row) and index == 0 and not _CAMPUS_BAND.search(label):
+                    continue  # A non-site category band is not an asset row.
+                if not label or not _campus_key(label, facilities):
+                    return True
+            return False
+        return any(_band_label(row) and _CAMPUS_BAND.search(str(row[0]))
+                   and not _campus_key(row[0], facilities) for row in rows)
+
+    for block in blocks:
+        columns = tuple(column.title for column in specs[block.key].columns)
+        if ambiguous(block.rows, columns) or any(ambiguous(table.rows, table.columns)
+                                                 for table in block.extra_tables):
+            return (SCOPE_REVIEW_MESSAGE,)
+    return ()
 
 
 def _filter_rows(rows, columns, *, facilities, selected):

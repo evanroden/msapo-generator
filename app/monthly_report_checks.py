@@ -158,9 +158,12 @@ def _annual_work_order_month_cells(key, table):
 def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck, ...]:
     from app.monthly_report_text_cleanup import clean_draft
     draft, _ = clean_draft(draft)  # template leftovers and bad characters never warn
-    from app.monthly_report_asset_site_scope import scope_asset_tables_to_report
+    from app.monthly_report_asset_site_scope import asset_scope_issues, scope_asset_tables_to_report
+    asset_site_problems = asset_scope_issues(draft)
     draft = scope_asset_tables_to_report(draft)  # other campuses' asset rows never warn either
     checks = []
+    for problem in asset_site_problems:
+        checks.append(ReportCheck("asset_site_scope", problem, True, "end_of_life"))
     from app.monthly_report_receivable_intake import check_review_binding
     receivable_problem = check_review_binding(draft)
     if receivable_problem is not None:
