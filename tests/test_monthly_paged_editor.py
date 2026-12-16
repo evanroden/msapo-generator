@@ -214,3 +214,54 @@ interval();
 assert.equal(scrolled,1,'the actual new page still scrolls into position');
 """
     subprocess.run(["node", "-e", node_test], cwd=ROOT, check=True)
+
+
+def test_optimistic_picker_cannot_expose_or_focus_departing_page(monkeypatch):
+    """The actual CSS gates the native input attribute before a server commit."""
+    from types import SimpleNamespace
+    import pytest
+    from app import monthly_report_paged_editor as paged
+
+    playwright = pytest.importorskip('playwright.sync_api')
+    markup = []
+    monkeypatch.setattr(paged.st, 'html', markup.append)
+    draft = SimpleNamespace(sections=())
+    paged.render_page_surface(draft, paged.COVER)
+    paged.render_page_surface(draft, paged.REVIEW)
+    fixture = '''<div class="st-key-epc_workspace_monthly">
+      <div data-testid="stLayoutWrapper"><div class="st-key-monthly_page_navigation_top">
+        <input aria-label="Report page" role="combobox" value="1 of 1 · Cover">
+      </div></div>
+      <div id="receipt"></div>
+      <div id="body" style="height:100px"><button type="button" id="cover">Cover control</button></div>
+    </div><button id="outside">Other workflow</button>'''
+    with playwright.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(headless=True)
+        except playwright.Error as error:
+            pytest.skip(str(error).splitlines()[0])
+        with browser.new_page(viewport={'width': 390, 'height': 844}) as page:
+            page.set_content(fixture)
+            receipt = page.locator('#receipt')
+            receipt.evaluate('(node, html) => {node.innerHTML=html}', markup[0])
+            picker = page.get_by_role('combobox', name='Report page')
+            body = page.locator('#body')
+            cover = page.locator('#cover')
+            assert cover.is_visible()
+            initial_box = body.evaluate('node => node.getBoundingClientRect().toJSON()')
+            picker.evaluate('node => node.setAttribute("value", "")')
+            assert cover.is_visible()  # Opening an empty filter does not hide the current page.
+            picker.evaluate('node => node.setAttribute("value", "Review and download")')
+            assert not cover.is_visible()
+            assert body.evaluate('node => node.getBoundingClientRect().toJSON()') == initial_box
+            assert picker.is_visible() and page.locator('#outside').is_visible()
+            cover.evaluate('node => node.focus()')
+            assert cover.evaluate('node => document.activeElement !== node')
+            picker.evaluate('node => node.setAttribute("value", "1 of 1 · Cover")')
+            assert cover.is_visible()  # The Escape/rejected-save value restores the body.
+            picker.evaluate('node => node.setAttribute("value", "Review and download")')
+            assert not cover.is_visible()
+            receipt.evaluate('(node, html) => {node.innerHTML=html}', markup[1])
+            body.evaluate('node => {node.innerHTML="<h2>Review and download</h2>"}')
+            assert page.get_by_role('heading', name='Review and download').is_visible()
+        browser.close()
