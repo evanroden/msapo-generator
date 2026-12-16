@@ -1172,6 +1172,11 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                    max_new_text: int | None) -> tuple[SourceContent, tuple[tuple[str, bytes], ...]]:
     from app.monthly_report_content_policy import suggested_pages
     limit = file_size_limit(suffix)
+    # A PDF parser can read the request-owned stage directly. Bind that file to
+    # the admitted size and digest before even using a warm extraction cache.
+    # Keep its identity to detect replacement or modification during parsing.
+    staged_pdf_identity = (_verified_staged_pdf(staged)
+                           if staged is not None and suffix == ".pdf" else None)
     with span("hash_cache_lookup"):
         path, cache = _path(profile, digest, suffix), _path(profile, digest, ".json")
         stage = cache.with_name(digest + ".parse-stage.json")
@@ -1295,8 +1300,8 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             except (ValueError, TypeError, LookupError, AttributeError):
                 library._qa_path_guard(stage)
                 checkpoint = None
-        # Native DOCX reads the stage; other parsers get one buffer after admission.
-        if staged is not None and suffix != ".docx" and raw is None and checkpoint is None:
+        # DOCX and PDF read the stage; other parsers get one buffer after admission.
+        if staged is not None and suffix not in (".docx", ".pdf") and raw is None and checkpoint is None:
             with staged.path.open("rb") as stream:
                 raw = stream.read(limit + 1)
             if len(raw) != size:
@@ -1319,7 +1324,9 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                     "A color primary picture was identified; its auxiliary frame remains available for review." in source.notices):
                 jpeg_primary_page = source.selected_pages[0] if len(source.selected_pages) == 1 else None
         elif suffix == ".pdf":
-            with fitz.open(stream=raw, filetype="pdf") as pdf:
+            pdf_input = (fitz.open(str(staged.path), filetype="pdf") if staged is not None
+                         else fitz.open(stream=raw, filetype="pdf"))
+            with pdf_input as pdf:
                 if pdf.is_encrypted and not pdf.authenticate(""):
                     raise ValueError("PDF needs a password. Upload an unlocked copy.")
                 if len(pdf) > MAX_PAGES:
@@ -1446,6 +1453,10 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             text, attachments, extra = _email(raw) if suffix == ".eml" else _msg(raw)
             page_texts = [text]
             notices.extend(extra)
+        if staged_pdf_identity is not None:
+            # Do not persist an extraction or a resumable checkpoint from a
+            # stage that changed while the PDF engine was reading it.
+            _verified_staged_pdf(staged, expected=staged_pdf_identity)
         if checkpoint is None:
             record_span("source_extraction", perf_counter() - extraction_started)
             extracted_chars = sum(map(len, page_texts))
@@ -1488,6 +1499,27 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             pass
         return content, attachments
 
+
+
+def _verified_staged_pdf(staged: StagedUpload, *, expected=None):
+    """Verify a request-owned PDF without an upload-sized allocation.
+
+    The state comparison catches replacement or same-size modification during
+    extraction, while the digest proves the bytes match the admitted receipt.
+    Linux stages are anonymous descriptor paths, so symlinks are intentional.
+    """
+    def identity(stat):
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+    with staged.path.open("rb") as stream:
+        before = identity(os.fstat(stream.fileno()))
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        after = identity(os.fstat(stream.fileno()))
+    named = identity(staged.path.stat())
+    if (before != after or after != named or before[2] != staged.size
+            or digest != staged.sha256 or (expected is not None and before != expected)):
+        raise ValueError("Staged PDF changed or failed integrity verification.")
+    return before
 
 
 def _file_sha256(path: Path) -> str:
