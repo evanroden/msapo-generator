@@ -57,7 +57,7 @@ def test_actual_menu_acceptance_survives_finished_run_cleanup_until_one_native_f
     _, scripts = bundle
     sources, members = compat._locked_sources(scripts)
     before = compat._publication(sources, members, False, dataframe_action_owners=False)
-    after = compat._publication(sources, members, False)
+    after = compat._publication(sources, members, False, dataframe_edit_flush=False)
     dataframe = sources[DATAFRAME_BUNDLE]
     assert sha256(dataframe).hexdigest() == DATAFRAME_SHA256
     assert before.names[compat.INDEX_BUNDLE] == "index.enfra-frontend-6591a5e7450a.js"
@@ -87,7 +87,7 @@ def test_exact_cleanup_only_changes_and_native_guards_batcher_and_consumption_ar
             repair.repair_dataframe_action_owners(unknown)
     for scalar_date in (False, True):
         old = compat._publication(sources, members, scalar_date, dataframe_action_owners=False)
-        new = compat._publication(sources, members, scalar_date, cold_source_gesture=False)
+        new = compat._publication(sources, members, scalar_date, cold_source_gesture=False, dataframe_edit_flush=False)
         # Compare normalized import edges to prove no other behavior changed.
         def normalized(publication, name):
             raw = publication.payloads[name]
