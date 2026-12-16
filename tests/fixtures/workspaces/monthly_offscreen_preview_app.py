@@ -1,0 +1,59 @@
+"""Synthetic, isolated fixture for off-screen paged preview preparation."""
+import json
+import os
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import streamlit as st
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from app.monthly_report_model import ReportPeriod, ResolvedBlock, default_sections, synthetic_draft, synthetic_profiles
+from app.monthly_report_paged_editor import prepare_next
+from app.monthly_report_section_preview_ui import STORE, render_section_preview, set_paged_preview_page
+
+root = Path(os.environ.get('EPC_DATA_DIR', '')).resolve()
+marker = root / 'monthly-dom-synthetic-only.marker'
+if (os.environ.get('EPC_MONTHLY_DOM_FIXTURE') != '1' or not marker.is_file()
+        or marker.read_text(encoding='ascii') != 'synthetic-monthly-dom-v1'):
+    st.error('This fixture requires isolated synthetic test storage.')
+    st.stop()
+
+st.set_page_config(layout='wide')
+st.session_state.setdefault('test_page', 'activity')
+if st.button('Next test section'):
+    st.session_state.test_page = 'water'
+page = st.session_state.test_page
+base = synthetic_draft(synthetic_profiles()[0], ReportPeriod(2026, 9))
+sections = tuple(section for section in default_sections() if section.key in ('activity', 'water'))
+draft = replace(base, sections=sections, blocks=(
+    ResolvedBlock('activity_summary', 'This month', text='Synthetic activity preview.'),
+    ResolvedBlock('water_reports', 'This month', text='Synthetic water preview.')))
+set_paged_preview_page('offscreen_browser', page, enabled=True)
+
+
+@st.fragment(run_every=1)
+def diagnostics():
+    # Read-only observation: this fragment does not advance the preview queue.
+    state = st.session_state.get('offscreen_browser_ordered_previews', {})
+    owner = state.get('owner', '')
+    ready, warm = [], []
+    for key, entry in state.get('cache', {}).items():
+        ticket = entry.get('ticket')
+        if ticket and STORE.available(owner, ticket):
+            ready.append(key)
+            if STORE.prepared_pages(owner, ticket, dpi=120):
+                warm.append(key)
+    value = {'active': state.get('paged_active'), 'ready': sorted(ready),
+             'warm': sorted(warm), 'visible': state.get('visible', {})}
+    encoded = json.dumps(value, separators=(',', ':'))
+    st.markdown('<span id="offscreen-diagnostics" data-state=\'' + encoded + '\'></span>',
+                unsafe_allow_html=True)
+
+
+diagnostics()
+st.markdown('<div style="height:2200px">Synthetic editor content; preview is below the fold.</div>',
+            unsafe_allow_html=True)
+render_section_preview(draft, page, {}, 'offscreen_browser')
+prepare_next(draft, {}, 'offscreen_browser', page)
