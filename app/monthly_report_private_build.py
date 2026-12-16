@@ -320,6 +320,33 @@ def starting_draft(path, inspection, profile, period, prepared_by, plans, *,
     return projected, mapped.assets
 
 
+def private_chart_candidate(sections, plans, inspection):
+    """Offer one reviewed contact diagram, never a guessed replacement chart."""
+    section = next((s for s in sections if s.key == 'organization'), None)
+    plan = next((p for p in plans if p.get('key') == 'organization'), None)
+    if (section is None or plan is None or plan.get('omit') or not plan.get('approved')
+            or plan.get('source_sha256') != inspection.sha256):
+        return None
+    destinations = plan.get('destinations', {})
+    selected = set(plan.get('selected', ()))
+    if (any(destinations.get(identity) == 'org_chart' for identity in selected)
+            or any(entry[0] == 'org_chart' for key in ('new_assets', 'preserved_assets')
+                   for entry in plan.get(key, ()))):
+        return None
+    matches = [item for item in section.items if item.kind == 'image' and item.id in selected
+               and destinations.get(item.id) == 'contact_matrix']
+    return matches[0] if len(matches) == 1 else None
+
+
+def private_chart_assignment(sections, plans, inspection, choice):
+    """Move the exact approved diagram, without changing shared plans or contact tables."""
+    item = private_chart_candidate(sections, plans, inspection)
+    if item is None or choice != (inspection.sha256, item.id):
+        raise ValueError('The organization picture changed. Review the current picture before using it.')
+    return tuple(dict(plan, destinations={**plan['destinations'], item.id: 'org_chart'})
+                 if plan.get('key') == 'organization' else plan for plan in plans)
+
+
 def builtin_plans(sections, plans, inspection, relation, *, source_view=None):
     """Adapt only design furniture for a built-in copy of the exact reviewed content."""
     from app.monthly_report_native_art_review import native_cover_furniture_ids
