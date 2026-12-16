@@ -164,7 +164,7 @@ def is_artwork_key(key):
     return key in ARTWORK_KEYS or key.startswith("divider_")
 
 
-def source_uses(draft, source_id):
+def source_uses(draft, source_id, *, primary_rows_only=False):
     """Included contributions, preserving the ordinary source provenance model."""
     uses = []
     def cites(references):
@@ -175,11 +175,13 @@ def source_uses(draft, source_id):
         if block.key not in keys or block.source == "Omit":
             continue
         broad = cites(block.references)
-        if block.text.strip() and broad:
+        if block.text.strip() and broad and not primary_rows_only:
             uses.append(("text", block.key, block.text, block.references))
         if any(cell.strip() for row in block.rows for cell in row) and broad:
             columns = tuple(c.title for c in specs.get(block.key).columns) if block.key in specs else ()
             uses.append(("rows", block.key, (columns, block.rows), block.references))
+        if primary_rows_only:
+            continue
         for table in block.extra_tables:
             if any(cell.strip() for row in table.rows for cell in row) and (broad or cites((table.reference,))):
                 uses.append(("rows", block.key, (table.columns, table.rows), block.references))
@@ -191,6 +193,8 @@ def source_uses(draft, source_id):
             uses.append(("artwork" if is_artwork_key(block.key) else "image", block.key, None, ()))
         if block.org_nodes and broad:
             uses.append(("organization", block.key, None, ()))
+    if primary_rows_only:
+        return tuple(uses)
     sections = {section.key for section in included_sections(draft.sections)}
     for item in draft.follow_ups:
         key = "issues" if item.category == "issue" else "proposals"
@@ -536,7 +540,7 @@ def mapped_cmms_scope_problem(draft, source):
         return ""
     names = Counter(" ".join(site.title.casefold().split()) for site in draft.profile.facilities)
     specs = {spec.key: spec for section in included_sections(draft.sections) for spec in section.blocks}
-    for use in source_uses(draft, source.id):
+    for use in source_uses(draft, source.id, primary_rows_only=True):
         kind, key, value, refs = use
         if kind != "rows" or key not in _CMMS_SCHEMAS:
             continue

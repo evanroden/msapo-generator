@@ -498,5 +498,17 @@ def test_mapped_scope_preserves_only_exact_prior_uncited_service_rows(sample, kn
             custom = replace(merged, references=(source_reference(source, 1),))
             changed = replace(combined, blocks=(custom, grid), sections=(changed_section,))
             assert not site_blockers(changed)
+    if known_site:
+        from app.monthly_report_model import ReportTable
+        notes = ReportTable(("Local Notes",), (("Checked by operator",),))
+        supplemented = replace(merged, extra_tables=(notes,))
+        with_notes = replace(combined, blocks=(supplemented, grid))
+        assert not site_blockers(with_notes)
+        assert site_blockers(replace(with_notes, blocks=(replace(with_foreign, extra_tables=(notes,)), grid)))
+        outside, _ = ingest(draft.profile, "outside.csv", b"Site,Note\nOutside Campus,Independent note\n")
+        linked = replace(notes, reference=source_reference(outside.source, 1))
+        with_linked = replace(combined, sources=(source, outside.source),
+                              blocks=(replace(merged, extra_tables=(linked,)), grid))
+        assert any(check.block_key == outside.source.id for check in site_blockers(with_linked))
     empty = replace(imported, rows=())
     assert merge_report_block(prior, empty, spec, spec, profile=draft.profile) == prior
