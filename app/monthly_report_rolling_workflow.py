@@ -13,7 +13,7 @@ from app.monthly_report_model import BandedWorkOrderTable, ReportTable, Resolved
 from app.monthly_report_cross_source_conflicts import work_order_identity
 from app.monthly_report_work_order_coverage import restore_decision
 from app.monthly_report_work_order_rolling import (
-    COUNT_POLICY, METRICS, CoveredMonth, bind_six_month_bands, bind_template_grids, rolling_labels, rolling_months,
+    COUNT_POLICY, LEGACY_COUNT_POLICIES, METRICS, CoveredMonth, bind_six_month_bands, bind_template_grids, rolling_labels, rolling_months,
     requires_recount, tally_reviewed_months,
 )
 
@@ -46,7 +46,7 @@ def _table(value):
 
 def validate_receipt(receipt):
     if (not isinstance(receipt, dict) or receipt.get("schema") != 1
-            or ("count_policy" in receipt and receipt["count_policy"] != COUNT_POLICY)
+            or ("count_policy" in receipt and receipt["count_policy"] not in (*LEGACY_COUNT_POLICIES, COUNT_POLICY))
             or type(receipt.get("group_index")) is not int or receipt["group_index"] < 0
             or not all(isinstance(receipt.get(k), str) and receipt[k] for k in
                        ("review_revision", "coverage_revision"))
@@ -172,8 +172,6 @@ def publish(draft, bundle, *, expected_revision, expected_block, group_index,
     review = flow.restored_group(bundle, group)
     if review.questions or any(row.excluded for row in review.rows):
         raise ValueError("Resolve source columns and omitted rows before claiming complete grid coverage.")
-    if review.mapping.completed_date is None and any(m.endswith("_closed") for m in metrics) and not closed_statuses:
-        raise ValueError("Choose at least one closed status when no completion-date column exists.")
     frame_set, bindings = _frames(draft)
     current = next((b for b in draft.blocks if b.key == "work_orders"), ResolvedBlock("work_orders", "This month"))
     if current.fingerprint != expected_block:

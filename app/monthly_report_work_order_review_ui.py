@@ -295,9 +295,7 @@ def render_reviewed_rows(draft, blocks, prefix, content):
                         widget = local + "_grid_" + name
                         st.checkbox(label, value=default, key=widget)
                         grid_fields.append((name, widget))
-                    widget = local + "_grid_closed_statuses"
-                    st.text_input("Closed statuses when no completion-date column exists", value="Closed, Complete", key=widget)
-                    grid_fields.append(("closed_statuses", widget))
+                    st.caption("Closed totals require a completion date. A status or received date alone cannot establish when work closed.")
                     widget = local + "_grid_confirmed"
                     st.checkbox("I reviewed the rows and confirmed coverage for the selected measures", key=widget)
                     grid_fields.append(("confirmed", widget))

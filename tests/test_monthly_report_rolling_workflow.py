@@ -17,7 +17,7 @@ from app.monthly_report_work_order_review_ui import apply_request
 from app.monthly_report_work_order_rolling import rolling_labels
 
 
-def prepared(tmp_path, monkeypatch):
+def prepared(tmp_path, monkeypatch, *, completion_column=True):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     profile = ReportProfile("Synthetic contract", "grid-workflow", "Two sites", (
         Facility("north", "Example North", ("North",)),
@@ -26,6 +26,10 @@ def prepared(tmp_path, monkeypatch):
     raw = (b"Work Order #,Site,Received Date,Closed Date,Status,PM/Non-PM\n"
            b"N-1,North,2026-12-05,2027-01-03,Closed,Non-PM\n"
            b"S-1,South,2026-12-12,,Open,Non-PM\n")
+    if not completion_column:
+        raw = (b"Work Order #,Site,Received Date,Status,PM/Non-PM\n"
+               b"N-1,North,2026-12-05,Closed,Non-PM\n"
+               b"S-1,South,2026-12-12,Open,Non-PM\n")
     content, _ = sources.ingest(profile, "synthetic.csv", raw)
     headings = ("PM Received", "Non-PM Received", "PM Closed", "Non-PM Closed")
     frames = tuple(masters.MasterTable("work_orders", i, f"master-table:test:{i}",
@@ -128,7 +132,36 @@ def test_missing_completion_date_leaves_closed_grid_blank_without_losing_receive
     assert tables[3].rows[0][-2:] == ('', '')
     assert check_binding(result) is None
     saved = flow.saved_bundle(result, content.source.id, 'workorders')
-    assert saved['grid_receipt']['count_policy'] == 'site_order_v2'
+    assert saved['grid_receipt']['count_policy'] == 'site_order_v3'
+
+
+def test_undated_source_and_legacy_grid_require_closure_date_review(tmp_path, monkeypatch):
+    draft, content, bundle, _, _, _ = prepared(tmp_path, monkeypatch, completion_column=False)
+    result = apply_grid(draft, bundle)
+    tables = result.blocks[0].extra_tables
+    assert tables[1].rows[0][-2:] == ('1', '0')
+    assert tables[3].rows[0][-2:] == ('', '')
+    saved = flow.saved_bundle(result, content.source.id, 'workorders')
+    assert saved['grid_receipt']['count_policy'] == 'site_order_v3'
+    assert check_binding(result) is None
+
+    # A previously accepted v2 count may have used the received date as its
+    # close date. Keep its values but block output until the source is reviewed.
+    saved['grid_receipt']['count_policy'] = 'site_order_v2'
+    legacy = flow.store_bundle(result, saved, expected_revision=flow.revision(
+        flow.saved_bundle(result, content.source.id, 'workorders')))
+    assert legacy.blocks == result.blocks
+    assert check_binding(legacy)
+
+
+def test_unaffected_v2_grid_with_completion_dates_remains_readable(tmp_path, monkeypatch):
+    draft, content, bundle, _, _, _ = prepared(tmp_path, monkeypatch)
+    result = apply_grid(draft, bundle)
+    saved = flow.saved_bundle(result, content.source.id, 'workorders')
+    saved['grid_receipt']['count_policy'] = 'site_order_v2'
+    legacy = flow.store_bundle(result, saved, expected_revision=flow.revision(
+        flow.saved_bundle(result, content.source.id, 'workorders')))
+    assert check_binding(legacy) is None
 
 
 def test_rollover_rejects_stale_source_linked_grid_before_clearing_receipts(tmp_path, monkeypatch):
