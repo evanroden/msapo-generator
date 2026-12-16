@@ -141,7 +141,7 @@ def test_visible_edit_retains_inflight_unchanged_successor_without_new_work():
     assert not ui.eligible(s, 'water')
 
 
-def test_successor_initial_page_is_prepared_without_claiming_visible_readiness(monkeypatch):
+def test_successor_pages_are_prepared_initial_page_first_without_claiming_visible_readiness(monkeypatch):
     from dataclasses import replace
     from app.monthly_report_preview_store import PreviewStore
     from test_monthly_report_preview_store import sample
@@ -163,16 +163,23 @@ def test_successor_initial_page_is_prepared_without_claiming_visible_readiness(m
     s['cache'] = {'activity': {'fingerprint': 'a', 'ticket': current},
                   'water': {'fingerprint': 'w', 'ticket': following}}
     s['generations'] = {'activity': 1, 'water': 2}
+    order = []
+    prepare = store.prepare_next_page
+    def tracked(*args, **kwargs):
+        result = prepare(*args, **kwargs)
+        order.append(store.prepared_pages(s['owner'], following))
+        return result
+    monkeypatch.setattr(store, 'prepare_next_page', tracked)
     try:
         assert ui._background_preparation_pending(s, 'activity')
         ui._advance_raster_preparation(s)
         fn, args, future = submitted.pop()
         assert args[-1]()
         future.set_result(fn(*args))
-        assert store.prepared_pages(s['owner'], following) == (2,)
+        assert order == [(2,), (0, 2), (0, 1, 2)]
         assert not ui._pending(s, 'water')
         ui._advance_raster_preparation(s)
-        assert not submitted, 'The unopened section must not consume the rest of the raster budget'
+        assert not submitted
         assert not ui._background_preparation_pending(s, 'activity')
         s['wanted']['activity'] = 'edited'
         assert not args[-1](), 'Visible edits must cancel speculative work'
@@ -180,6 +187,168 @@ def test_successor_initial_page_is_prepared_without_claiming_visible_readiness(m
         s['visible'] = {'training': True}
         refresh_preparation(s)
         assert not args[-1](), 'Navigation must cancel the old successor'
+    finally:
+        store.close()
+
+
+def test_successor_byte_budget_does_not_prevent_preparation_after_navigation(monkeypatch):
+    from app.monthly_report_preview_store import PreviewStore, MAX_PAGE_BYTES
+    from test_monthly_report_preview_store import sample
+
+    store = PreviewStore()
+    submitted = []
+    class Worker:
+        def submit(self, fn, *args):
+            future = Future()
+            submitted.append((fn, args, future))
+            return future
+    monkeypatch.setattr(ui, 'STORE', store)
+    monkeypatch.setattr(ui, '_PREVIEW_WORKER', Worker())
+    monkeypatch.setattr(ui, '_PREVIEW_SLOT', BoundedSemaphore(1))
+    monkeypatch.setattr(ui, 'NEXT_RASTER_BYTES', MAX_PAGE_BYTES, raising=False)
+    s = state(); s['preparing'] = ('water',)
+    current = store.put(s['owner'], sample(1))
+    following = store.put(s['owner'], sample(3))
+    s['cache'] = {'activity': {'fingerprint': 'a', 'ticket': current},
+                  'water': {'fingerprint': 'w', 'ticket': following}}
+    try:
+        ui._advance_raster_preparation(s)
+        fn, args, future = submitted.pop()
+        outcome = fn(*args)
+        assert outcome == 'speculative_limit'
+        future.set_result(outcome)
+        ui._advance_raster_preparation(s)
+        assert not submitted and not ui._background_preparation_pending(s, 'activity')
+        assert store.prepared_pages(s['owner'], following) == (0,)
+        s['visible'] = {'water': True}
+        s['preparing'] = ()
+        ui._advance_raster_preparation(s)
+        fn, args, future = submitted.pop()
+        future.set_result(fn(*args))
+        ui._advance_raster_preparation(s)
+        assert store.prepared_pages(s['owner'], following) == (0, 1, 2)
+    finally:
+        store.close()
+
+
+def test_successor_batch_stops_between_pages_when_visible_work_arrives(monkeypatch):
+    from contextlib import contextmanager
+    from app import monthly_report_render_jobs as jobs
+    from app.monthly_report_preview_store import PreviewStore
+    from test_monthly_report_preview_store import sample
+
+    store = PreviewStore()
+    submitted, leases = [], []
+    class Worker:
+        def submit(self, fn, *args):
+            future = Future()
+            submitted.append((fn, args, future))
+            return future
+    @contextmanager
+    def work_slot(**_kwargs):
+        leases.append('acquire')
+        try:
+            yield
+        finally:
+            leases.append('release')
+    monkeypatch.setattr(jobs, 'work_slot', work_slot)
+    monkeypatch.setattr(ui, 'STORE', store)
+    monkeypatch.setattr(ui, '_PREVIEW_WORKER', Worker())
+    monkeypatch.setattr(ui, '_PREVIEW_SLOT', BoundedSemaphore(1))
+    s = state(); s['preparing'] = ('water',)
+    current = store.put(s['owner'], sample(1))
+    following = store.put(s['owner'], sample(3))
+    s['cache'] = {'activity': {'fingerprint': 'a', 'ticket': current},
+                  'water': {'fingerprint': 'w', 'ticket': following}}
+    prepare = store.prepare_next_page
+    def interrupt(*args, **kwargs):
+        result = prepare(*args, **kwargs)
+        s['queue']['activity'] = s['requests']['activity']
+        return result
+    monkeypatch.setattr(store, 'prepare_next_page', interrupt)
+    try:
+        ui._advance_raster_preparation(s)
+        fn, args, future = submitted.pop()
+        assert fn(*args) == 'obsolete'
+        future.set_result('obsolete')
+        assert leases == ['acquire', 'release']
+        assert store.prepared_pages(s['owner'], following) == (0,)
+    finally:
+        store.close()
+
+
+def test_successor_page_budget_stops_heartbeat_and_active_section_continues(monkeypatch):
+    from app.monthly_report_preview_store import PreviewStore
+    from test_monthly_report_preview_store import sample
+
+    store = PreviewStore()
+    submitted = []
+    class Worker:
+        def submit(self, fn, *args):
+            future = Future()
+            submitted.append((fn, args, future))
+            return future
+    monkeypatch.setattr(ui, 'STORE', store)
+    monkeypatch.setattr(ui, '_PREVIEW_WORKER', Worker())
+    monkeypatch.setattr(ui, '_PREVIEW_SLOT', BoundedSemaphore(1))
+    monkeypatch.setattr(ui, 'NEXT_RASTER_PAGES', 2)
+    s = state(); s['preparing'] = ('water',)
+    current = store.put(s['owner'], sample(1))
+    following = store.put(s['owner'], sample(3))
+    s['cache'] = {'activity': {'fingerprint': 'a', 'ticket': current},
+                  'water': {'fingerprint': 'w', 'ticket': following}}
+    try:
+        ui._advance_raster_preparation(s)
+        fn, args, future = submitted.pop()
+        future.set_result(fn(*args))
+        ui._advance_raster_preparation(s)
+        assert not submitted and not ui._background_preparation_pending(s, 'activity')
+        assert store.prepared_pages(s['owner'], following) == (0, 1)
+        s['visible'] = {'water': True}; s['preparing'] = ()
+        ui._advance_raster_preparation(s)
+        fn, args, future = submitted.pop()
+        future.set_result(fn(*args))
+        ui._advance_raster_preparation(s)
+        assert store.prepared_pages(s['owner'], following) == (0, 1, 2)
+    finally:
+        store.close()
+
+
+def test_global_limit_on_successor_can_retry_when_section_opens(monkeypatch):
+    from app.monthly_report_preview_store import PreviewStore, MAX_PAGE_BYTES
+    from test_monthly_report_preview_store import sample
+
+    store = PreviewStore()
+    submitted = []
+    class Worker:
+        def submit(self, fn, *args):
+            future = Future()
+            submitted.append((fn, args, future))
+            return future
+    monkeypatch.setattr(ui, 'STORE', store)
+    monkeypatch.setattr(ui, '_PREVIEW_WORKER', Worker())
+    monkeypatch.setattr(ui, '_PREVIEW_SLOT', BoundedSemaphore(1))
+    s = state(); s['preparing'] = ('water',)
+    current = store.put(s['owner'], sample(1))
+    following = store.put(s['owner'], sample(2))
+    s['cache'] = {'activity': {'fingerprint': 'a', 'ticket': current},
+                  'water': {'fingerprint': 'w', 'ticket': following}}
+    original_limit = store.disk_limit
+    store.disk_limit = store.stats()['pdf_bytes'] + MAX_PAGE_BYTES - 1
+    try:
+        ui._advance_raster_preparation(s)
+        fn, args, future = submitted.pop()
+        assert fn(*args) == 'speculative_limit'
+        future.set_result('speculative_limit')
+        ui._advance_raster_preparation(s)
+        assert not submitted and following.key not in s.get('raster_limited', ())
+        store.disk_limit = original_limit
+        s['visible'] = {'water': True}; s['preparing'] = ()
+        ui._advance_raster_preparation(s)
+        fn, args, future = submitted.pop()
+        future.set_result(fn(*args))
+        ui._advance_raster_preparation(s)
+        assert store.prepared_pages(s['owner'], following) == (0, 1)
     finally:
         store.close()
 

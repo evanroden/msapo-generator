@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from threading import BoundedSemaphore
-from time import monotonic
+from time import monotonic, sleep
 from uuid import uuid4
 
 import streamlit as st
@@ -24,13 +24,18 @@ PREVIEW_HEIGHT = 760
 # are bounded across all visitors by STORE, rather than once for each session.
 ORDERED_CACHE_BYTES = 256 * 1024
 DEBOUNCE_SECONDS = 0.75
+# Successor work yields to the current editor and is bounded per preview,
+# across resolutions, as well as by the existing process-wide store limit.
+RASTER_BATCH_PAGES = 8
+NEXT_RASTER_PAGES = 8
+NEXT_RASTER_BYTES = 8 * 1024 * 1024
 _PREVIEW_WORKER = ThreadPoolExecutor(max_workers=3, thread_name_prefix='report-preview')
 # Three *waiting* workers only: work_slot still admits one heavy assembly.
 _PREVIEW_SLOT = BoundedSemaphore(3)
 
 
 def _build_preview_entry(draft, section_key, assets, title, owner=None,
-                         is_current=None, revision=None):
+                         is_current=None, revision=None, prepare_initial=False, release_slot=True):
     def loader(ref):
         return assets.get(ref) or library.read_asset(draft.profile.contract, draft.profile.key, ref)
     try:
@@ -50,6 +55,20 @@ def _build_preview_entry(draft, section_key, assets, title, owner=None,
         if is_current is not None and not is_current():
             return {'busy': True}  # Never publish an obsolete computed PDF.
         ticket = STORE.put(owner or uuid4().hex, preview)
+        if prepare_initial and is_current is not None and is_current():
+            # The Sources editor has no preview component to poll for this
+            # speculative task. Warm the next cover's first page in the same
+            # bounded worker so it is ready before navigation.
+            try:
+                from app.monthly_report_render_jobs import work_slot
+                with work_slot(preview=True, wait_seconds=0):
+                    STORE.prepare_next_page(owner, ticket, dpi=120, is_current=is_current,
+                                            preferred_index=ticket.initial_page)
+            except (RenderBusy, OSError, ValueError, RuntimeError):
+                pass  # The valid PDF can still use ordinary visible-page rendering.
+            if not is_current():
+                STORE.discard(owner, ticket)
+                return {'busy': True}
         return {'ticket': ticket, 'pages': ticket.pages}
     except RenderBusy:
         return {'busy': True}
@@ -57,12 +76,68 @@ def _build_preview_entry(draft, section_key, assets, title, owner=None,
         return {'error': str(exc) if isinstance(exc, ValueError) else
                 'The section preview could not update. Your edits are still here. Retry the preview when ready.'}
     finally:
+        if release_slot:
+            _PREVIEW_SLOT.release()
+
+
+def _build_latest_source_cover(state, owner):
+    """Coalesce a small number of source edits inside the admitted worker.
+
+    Sources has no mounted preview to deliver a heartbeat. If an edit
+    supersedes an in-flight cover, use the newest request before releasing
+    this worker; the main thread still validates its exact generation before
+    publishing the result. Work and retries stay bounded by the same slot.
+    """
+    fingerprint, generation = '', 0
+    try:
+        attempts, registration_deadline = 0, monotonic() + 1
+        while attempts < 3:
+            request = state.get('requests', {}).get('cover')
+            latest = state.get('wanted', {}).get('cover')
+            current_generation = state.get('generations', {}).get('cover', 0)
+            registered_generation = state.get('request_generations', {}).get('cover')
+            if not request or request[0] != latest or registered_generation != current_generation:
+                if not state.get('paged_sources') or monotonic() >= registration_deadline:
+                    break
+                # The editor registers a fingerprint before it finishes the
+                # matching scoped payload. Wait briefly instead of reusing an
+                # old request or spending the conversion retry budget on it.
+                sleep(.01)
+                continue
+            fingerprint, draft, assets, title = request
+            generation = current_generation
+            attempts += 1
+            def current():
+                return (state.get('owner') == owner and eligible(state, 'cover')
+                        and state.get('wanted', {}).get('cover') == fingerprint
+                        and state.get('generations', {}).get('cover', 0) == generation
+                        and state.get('request_generations', {}).get('cover') == generation)
+            entry = _build_preview_entry(draft, 'cover', assets, title, owner,
+                                         current, fingerprint, True, False)
+            if current():
+                if entry.get('busy') and state.get('paged_sources') and attempts < 3:
+                    # No source-page preview heartbeat exists to restart a
+                    # temporarily busy job. Retry briefly within this slot.
+                    sleep(.1 * attempts)
+                    continue
+                return {'_prefetch_fingerprint': fingerprint,
+                        '_prefetch_generation': generation, **entry}
+            if isinstance(entry.get('ticket'), PreviewTicket):
+                STORE.discard(owner, entry['ticket'])
+            if not state.get('paged_sources'):
+                break
+            registration_deadline = monotonic() + 1
+        return {'_prefetch_fingerprint': fingerprint, '_prefetch_generation': generation,
+                'busy': True}
+    finally:
         _PREVIEW_SLOT.release()
 
 
 def _discard(state, entry):
     if isinstance(entry.get('ticket'), PreviewTicket):
         STORE.discard(state.get('owner'), entry['ticket'])
+        for field in ('raster_limited', 'raster_speculative_limited'):
+            state.get(field, set()).discard(entry['ticket'].key)
 
 
 def _remember_previous_preview(state, section, entry):
@@ -91,11 +166,12 @@ def _reset_report_preview_identity(state, identity):
         _discard(state, entry)
     for field in ('wanted', 'queue', 'cache', 'requests', 'last_good',
                   'visible', 'page_requests', 'ready_after', 'timers',
-                  'generations', 'source_revisions'):
+                  'generations', 'request_generations', 'source_revisions'):
         state[field] = {}
     state['report_identity'] = identity
     state['preparing'] = ()
     state['raster_limited'] = set()
+    state['raster_speculative_limited'] = set()
     state['preparation_order'] = ()
     # A worker already running on the old report is discarded when complete,
     # because its obsolete wanted fingerprint is no longer registered.
@@ -110,7 +186,7 @@ def _sync_preview_order(state, order):
         for field in ('cache', 'last_good'):
             _discard(state, state.get(field, {}).pop(section, {}))
         for field in ('wanted', 'queue', 'requests', 'visible', 'page_requests',
-                      'ready_after', 'timers', 'generations', 'source_revisions'):
+                      'ready_after', 'timers', 'generations', 'request_generations', 'source_revisions'):
             state.get(field, {}).pop(section, None)
     state['preparing'] = tuple(key for key in state.get('preparing', ())
                                if key not in removed)
@@ -150,18 +226,34 @@ def _preparation_dpi(state, section, ticket):
     return 120
 
 
-def _prepare_raster_page(owner, ticket, dpi, is_current):
+def _prepare_raster_page(owner, ticket, dpi, max_prepared_bytes, is_current):
     from app.monthly_report_render_jobs import work_slot
     try:
-        # Fail fast behind visible conversions/exports, with existing cgroup
-        # memory admission. Each lease decodes only one bounded page.
-        with work_slot(preview=True, wait_seconds=0):
-            return STORE.prepare_next_page(owner, ticket, dpi=dpi, is_current=is_current,
-                                           preferred_index=ticket.initial_page)
+        # Warm a small batch without waiting for a browser heartbeat between
+        # pages. Release admission and check cancellation after every page
+        # so visible work can take the next lease.
+        for _ in range(RASTER_BATCH_PAGES):
+            if not is_current():
+                return 'obsolete'
+            with work_slot(preview=True, wait_seconds=0):
+                result = STORE.prepare_next_page(owner, ticket, dpi=dpi, is_current=is_current,
+                                                 preferred_index=ticket.initial_page,
+                                                 max_prepared_bytes=max_prepared_bytes)
+            if result == 'limited' and max_prepared_bytes is not None:
+                return 'speculative_limit'
+            if result != 'preparing':
+                return result
+            if max_prepared_bytes is not None:
+                warm = STORE.prepared_pages(owner, ticket, dpi=dpi)
+                if warm is None:
+                    return 'obsolete'
+                if ticket.initial_page in warm and len(warm) >= NEXT_RASTER_PAGES:
+                    return 'preparing'
+        return 'preparing'
     except RenderBusy:
         return 'busy'
     except (OSError, ValueError):
-        return 'limited'
+        return 'speculative_limit' if max_prepared_bytes is not None else 'limited'
     finally:
         _PREVIEW_SLOT.release()
 
@@ -195,8 +287,11 @@ def _advance_raster_preparation(state):
         except Exception:
             outcome = 'limited'
         state['raster_running'] = None
-        if outcome == 'limited':
+        still_current = state.get('cache', {}).get(key, {}).get('ticket') == ticket
+        if outcome == 'limited' and still_current:
             state.setdefault('raster_limited', set()).add(ticket.key)
+        if outcome == 'speculative_limit' and still_current:
+            state.setdefault('raster_speculative_limited', set()).add(ticket.key)
         if outcome == 'busy':
             state['raster_retry_after'] = monotonic() + 2
     if (state.get('running')
@@ -219,8 +314,9 @@ def _advance_raster_preparation(state):
             continue
         dpi = _preparation_dpi(state, key, ticket)
         warm = STORE.prepared_pages(state['owner'], ticket, dpi=dpi)
-        if (warm is None or (speculative and ticket.initial_page in warm)
-                or (not speculative and len(warm) == ticket.pages)):
+        if (warm is None or len(warm) == ticket.pages
+                or (speculative and (ticket.key in state.get('raster_speculative_limited', ())
+                    or (ticket.initial_page in warm and len(warm) >= NEXT_RASTER_PAGES)))):
             continue
         if not _PREVIEW_SLOT.acquire(False):
             return
@@ -245,9 +341,11 @@ def _advance_raster_preparation(state):
             if scope() is not None:
                 from contextvars import copy_context
                 future = _PREVIEW_WORKER.submit(copy_context().run, _prepare_raster_page,
-                                                owner, ticket, dpi, is_current)
+                                                owner, ticket, dpi,
+                                                NEXT_RASTER_BYTES if speculative else None, is_current)
             else:
-                future = _PREVIEW_WORKER.submit(_prepare_raster_page, owner, ticket, dpi, is_current)
+                future = _PREVIEW_WORKER.submit(_prepare_raster_page, owner, ticket, dpi,
+                                                NEXT_RASTER_BYTES if speculative else None, is_current)
         except Exception:
             _PREVIEW_SLOT.release()
             return
@@ -278,8 +376,9 @@ def _background_preparation_pending(state, section):
         dpi = _preparation_dpi(state, key, ticket)
         warm = STORE.prepared_pages(state['owner'], ticket, dpi=dpi)
         speculative = not _is_visible(state, key)
-        if (warm is not None and ((speculative and ticket.initial_page not in warm)
-                or (not speculative and len(warm) < ticket.pages))):
+        if (warm is not None and len(warm) < ticket.pages
+                and (not speculative or (ticket.key not in state.get('raster_speculative_limited', ())
+                     and (ticket.initial_page not in warm or len(warm) < NEXT_RASTER_PAGES)))):
             return True
     return False
 
@@ -292,21 +391,28 @@ def _advance_preview_queue(state):
             entry = future.result()
         except Exception:
             entry = {'error': 'The section preview could not update. Your edits are still here.'}
+        source_prefetch = '_prefetch_fingerprint' in entry
+        prepared_fingerprint = entry.pop('_prefetch_fingerprint', fingerprint)
+        prepared_generation = entry.pop('_prefetch_generation', state.get('running_generation', 0))
         # Fingerprint equality alone is insufficient after A -> B -> A while
         # A#1 is in flight. Only the exact admitted request generation can
         # publish A#3's result, including its labels and raster ticket.
-        if (eligible(state, section) and state['wanted'].get(section) == fingerprint
+        if (eligible(state, section) and state['wanted'].get(section) == prepared_fingerprint
                 and state.get('generations', {}).get(section, 0)
-                    == state.get('running_generation', 0)):
+                    == prepared_generation):
             if entry.get('busy'):
-                request = state.get('running_request')
+                request = (state.get('requests', {}).get(section)
+                           if source_prefetch else state.get('running_request'))
                 if request is not None and eligible(state, section):
                     state['queue'].setdefault(section, request)
                     state['retry_after'] = monotonic() + 2
             else:
+                queued = state['queue'].get(section)
+                if queued and queued[0] == prepared_fingerprint:
+                    state['queue'].pop(section, None)
                 previous = state['cache'].pop(section, {})
                 _discard(state, previous)
-                state['cache'][section] = {'fingerprint': fingerprint, **entry}
+                state['cache'][section] = {'fingerprint': prepared_fingerprint, **entry}
                 if not entry.get('error'):
                     past = state.setdefault('last_good', {}).pop(section, {})
                     _discard(state, past)
@@ -343,14 +449,17 @@ def _advance_preview_queue(state):
         # When the hidden QA workflow is active, the worker must inherit its
         # physical storage namespace. Ordinary live scheduling is unchanged.
         from app.monthly_report_testing import scope
+        if state.get('paged_sources') and ready == 'cover':
+            function, arguments = _build_latest_source_cover, (state, owner)
+        else:
+            function = _build_preview_entry
+            arguments = (draft, ready, assets, title, owner, is_current, fingerprint)
         if scope() is not None:
             from contextvars import copy_context
-            future = _PREVIEW_WORKER.submit(copy_context().run, _build_preview_entry,
-                                            draft, ready, assets, title,
-                                            owner, is_current, fingerprint)
+            future = _PREVIEW_WORKER.submit(copy_context().run, function,
+                                            *arguments)
         else:
-            future = _PREVIEW_WORKER.submit(_build_preview_entry, draft, ready, assets, title,
-                                            owner, is_current, fingerprint)
+            future = _PREVIEW_WORKER.submit(function, *arguments)
     except Exception:
         _PREVIEW_SLOT.release()
         state['cache'][ready] = {'fingerprint': fingerprint, 'error': 'The preview could not start. Your edits are still here.'}
@@ -365,7 +474,7 @@ def _ordered_preview_state(prefix):
     state = st.session_state.setdefault(prefix + '_ordered_previews', {
         'wanted': {}, 'queue': {}, 'cache': {}, 'last_good': {}, 'running': None,
     })
-    for name in ('visible', 'requests', 'page_requests', 'ready_after', 'timers', 'last_good'):
+    for name in ('visible', 'requests', 'request_generations', 'page_requests', 'ready_after', 'timers', 'last_good'):
         state.setdefault(name, {})
     state.setdefault('owner', uuid4().hex)
     _bound_ordered_preview_cache(state)
@@ -378,6 +487,7 @@ def set_paged_preview_page(prefix, page, *, enabled):
     active = page if enabled and page not in (None, 'sources', 'report_review') else None
     state['paged_mode'] = bool(enabled)
     state['paged_active'] = active
+    state['paged_sources'] = bool(enabled and page == 'sources')
     queued = set(state['queue'])
     retired = set()
     if enabled:
@@ -637,6 +747,8 @@ def _register_preview_request(state, section_key, fingerprint, draft, assets, ti
     """
     prior = state['wanted'].get(section_key)
     if prior == fingerprint:
+        state.setdefault('request_generations', {}).setdefault(
+            section_key, state.get('generations', {}).get(section_key, 0))
         return
     # A revised request supersedes this pane's queued (not yet running) render.
     cancel_queued_preview((state['owner'], section_key))
@@ -655,6 +767,7 @@ def _register_preview_request(state, section_key, fingerprint, draft, assets, ti
     state['queue'].pop(section_key, None)
     scope, needed_assets = _request_scope(draft, section_key, assets)
     state['requests'][section_key] = (fingerprint, scope, needed_assets, title)
+    state.setdefault('request_generations', {})[section_key] = state['generations'][section_key]
     state['ready_after'][section_key] = monotonic() + DEBOUNCE_SECONDS if prior else 0
 
 

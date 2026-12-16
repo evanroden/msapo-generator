@@ -3,6 +3,7 @@
 Complex tables, mixed diagrams, authored captions, and uncertain page boundaries
 retain their source layout. These changes never edit the saved design or assets.
 """
+from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -587,8 +588,46 @@ def _proved_table_widths(props, rows, widths, body_width):
     return True
 
 
+def _widen_flowing_contact_table(document, table, props, columns, rows, widths, body_width):
+    """Widen only a simple fixed grid; keep unproved long tables in page flow."""
+    layout = props.find(qn('w:tblLayout'))
+    declared = props.find(qn('w:tblW'))
+    alignment = props.find(qn('w:jc'))
+    if (layout is None or layout.get(qn('w:type')) != 'fixed'
+            or declared is None
+            or (declared.get(qn('w:type')) == 'dxa'
+                and declared.get(qn('w:w')) != str(sum(widths)))
+            or (alignment is not None and alignment.get(qn('w:val')) != 'center')
+            or body_width - 120 <= sum(widths)):
+        return
+    if any(next(table.iter(qn('w:' + name)), None) is not None for name in (
+            'tblCellSpacing', 'bidiVisual', 'tblOverlap', 'tblPrEx',
+            'gridBefore', 'gridAfter', 'wBefore', 'wAfter')):
+        return
+    style = Table(table, document._body).style
+    styles, seen = [], set()
+    while style is not None and style.style_id not in seen:
+        styles.append(style.element)
+        seen.add(style.style_id)
+        style = style.base_style
+    if style is not None or not _safe_generic_table_styles(styles):
+        return
+    for root in (table, *styles):
+        for name in ('tblBorders', 'tcBorders'):
+            for borders in root.iter(qn('w:' + name)):
+                try:
+                    if any(border.get(qn('w:space'), '0') != '0'
+                           or not 0 <= int(border.get(qn('w:sz'), '0')) <= 16
+                           for border in borders):
+                        return
+                except ValueError:
+                    return
+    _stretch_simple_table(table, props, columns, rows, widths, body_width)
+    Table(table, document._body).alignment = WD_TABLE_ALIGNMENT.CENTER
+
+
 def _center_contact_table(document, plan, table):
-    """Center a short, isolated table within the section's body margins."""
+    """Balance a proved isolated table without disturbing uncertain page flow."""
     if table.tag != qn('w:tbl') or not _page_end_after(table):
         return
     separator = table.getprevious()
@@ -601,7 +640,7 @@ def _center_contact_table(document, plan, table):
         return
     rows = table.findall(qn('w:tr'))
     columns = grid.findall(qn('w:gridCol'))
-    if not 2 <= len(rows) <= 6 or not 3 <= len(columns) <= 6:
+    if not 2 <= len(rows) <= 50 or not 3 <= len(columns) <= 6:
         return
     try:
         widths = [int(column.get(qn('w:w'))) for column in columns]
@@ -636,11 +675,13 @@ def _center_contact_table(document, plan, table):
                     return
             except (ValueError, TypeError):
                 return
-    if (not _proved_table_widths(props, rows, widths, geometry[0] - geometry[2] - geometry[3])
-            or not _bounded_contact_height(document, table, rows, widths, geometry)):
+    body_width = geometry[0] - geometry[2] - geometry[3]
+    if not _proved_table_widths(props, rows, widths, body_width):
         return
-    _stretch_simple_table(table, props, columns, rows, widths,
-                          geometry[0] - geometry[2] - geometry[3])
+    if len(rows) > 6 or not _bounded_contact_height(document, table, rows, widths, geometry):
+        _widen_flowing_contact_table(document, table, props, columns, rows, widths, body_width)
+        return
+    _stretch_simple_table(table, props, columns, rows, widths, body_width)
     placement = OxmlElement('w:tblpPr')
     for name, value in {'vertAnchor': 'margin', 'horzAnchor': 'margin',
                         'tblpXSpec': 'center', 'tblpYSpec': 'center'}.items():

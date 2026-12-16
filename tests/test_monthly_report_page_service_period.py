@@ -52,8 +52,12 @@ def test_direct_preparation_rejects_the_wrong_month_before_rasterizing():
                       ((example.source.id, 'improvements', 1),), period=PERIOD)
 
 
-def test_preflight_checks_already_included_exact_source_page():
-    example = content('SERVICE REPORT\nService date: 2026-08-29\nInspected pump.')
+@pytest.mark.parametrize('text', [
+    'SERVICE REPORT\nService date: 2026-08-29\nInspected pump.',
+    'SERVICE REPORT\nService date: 2026-09-03 | Service date: 2026-08-29',
+])
+def test_preflight_checks_already_included_exact_source_page(text):
+    example = content(text)
     source = example.source
     ref = source_reference(source, 1)
     asset = 'a' * 64 + '.png'
@@ -68,3 +72,33 @@ def test_preflight_checks_already_included_exact_source_page():
     unlinked = replace(block, references=(), asset_provenance=())
     assert not any(check.code == 'source_page_period'
                    for check in preflight(replace(draft, blocks=(unlinked,))))
+
+
+@pytest.mark.parametrize('text', [
+    'Service date: 2026-09-03 | Service date: 2026-08-29',
+    'Sample date: 2026-08-30  Report date: 2026-09-02',
+    'Facility: Demo North  Service date: 2026-08-29',
+    'Inspection date: 08/29/2026  Report date: 09/02/2026',
+    'Service date: September 3, 2026 | Service date: August 29, 2026',
+    'Service period: 2026-08-30 to 2026-09-03',
+    'Sample dates: 2026-09-29 – 2026-10-02',
+])
+def test_inline_or_range_event_dates_do_not_hide_a_different_month(text):
+    assert page_service_period_conflict(text, PERIOD, 'water_reports')
+    example = content(text)
+    assert route_pages((example,), synthetic_profiles()[0], period=PERIOD)[0].action == 'blocked'
+    with pytest.raises(ValueError, match='outside the reporting month'):
+        prepare_pages(synthetic_profiles()[0], (example,),
+                      ((example.source.id, 'water_reports', 1),), period=PERIOD)
+
+
+@pytest.mark.parametrize('text', [
+    'Service date: 2026-09-03 | Report date: 2026-10-02',
+    'Service period: 2026-09-01 to 2026-09-30',
+    'Previous service date: 2026-08-29\nService date: 2026-09-03',
+    'Service date: 2026-09-03; Previous service date: 2026-08-29',
+    'Previous  service date: 2026-08-29\nService date: 2026-09-03',
+    'Report date: 2026-10-02\nSample date: 2026-09-30',
+])
+def test_report_issue_or_explicit_history_does_not_become_an_event_conflict(text):
+    assert not page_service_period_conflict(text, PERIOD, 'water_reports')
