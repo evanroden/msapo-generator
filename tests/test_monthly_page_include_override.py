@@ -4,8 +4,8 @@ Detection default-deselects signature-only, legal-only and blank pages.
 The operator may include one deliberately, with a receipt bound to the
 exact page content. Pricing (page or caption) and wrong-site evidence
 stay hard-blocked. Near-blank pages are surfaced for an explicit choice
-instead of being silently suggested. A blank page that reaches the
-generated output is flagged in preflight.
+instead of being silently suggested. A selected sheet that prints blank
+is kept in the exact original and cannot create a report occurrence.
 """
 from dataclasses import replace
 
@@ -191,18 +191,83 @@ def test_section_review_offers_deliberate_override_for_legal_page(monkeypatch, t
     assert len(app.session_state["test_blocks"]["vendor_reports"].asset_hashes) == 2
 
 
-def test_deliberately_included_blank_page_raises_no_warning(content):
+def test_deliberately_selected_blank_sheet_stays_reference_only(content):
+    from app.monthly_report_sources import source_bytes
+
     result, profile = content
-    source = replace(overridden(result.source, 4), selected_pages=(4,))
+    raw = source_bytes(profile, result.source)
+    source = replace(overridden(result.source, 4), selected_pages=(4,),
+                     captions=((4, "THIS CAPTION MUST NOT PRINT"),))
+    # Captions are part of exact page identity, so review the final version.
+    source = overridden(source, 4)
+    retained = []
     blocks = prepare_pages(profile, (replace(result, source=source),),
-                           ((source.id, "water_reports"),))
-    assert blocks
-    from app.monthly_report_model import ReportDraft, SectionSpec
-    from app.monthly_report_sections import known_sections
-    water = next(b for b in blocks if b.key == "water_reports")
-    sections = tuple(SectionSpec(s.key, s.number, s.title, s.blocks, s.divider_asset,
-                                 True, s.appendix) for s in known_sections())
-    draft = ReportDraft(profile, PERIOD, "Synthetic Editor", sections, (water,),
-                        synthetic=True, sources=(source,))
-    checks = preflight(draft)
-    assert not [c for c in checks if c.code == "blank_output_page"]
+                           ((source.id, "water_reports"),), blank_references=retained)
+    assert blocks == () and retained == [(source.id, 4)]
+    assert source.selected_pages == (4,) and page_include_overridden(source, 4)
+    assert source_bytes(profile, source) == raw
+
+
+def test_mixed_deliberate_selection_keeps_printable_pages_and_drops_blank_caption(content):
+    from app.monthly_report_page_reference import page_identity
+
+    result, profile = content
+    source = replace(result.source, selected_pages=(3, 4, 6),
+                     captions=((4, "THIS CAPTION MUST NOT PRINT"),))
+    source = reviewed(overridden(source, 3, 4), 6)
+    retained = []
+    blocks = prepare_pages(profile, (replace(result, source=source),),
+                           ((source.id, "water_reports"),), blank_references=retained)
+    assert retained == [(source.id, 4)]
+    assert len(blocks) == 1 and len(blocks[0].asset_hashes) == 2
+    assert [page_identity(ref) for ref in blocks[0].references] == [(source.id, 3), (source.id, 6)]
+    assert not any("MUST NOT PRINT" in caption for caption in blocks[0].asset_captions)
+
+    from io import BytesIO
+    from zipfile import ZipFile
+    from app.monthly_report_docx import generate_report
+    from app.monthly_report_model import default_sections, synthetic_draft
+
+    sample = synthetic_draft(profile, PERIOD)
+    actual_spec = next(spec for section in default_sections() for spec in section.blocks
+                       if spec.key == 'water_reports')
+    draft = replace(sample, sources=(source,), blocks=(*sample.blocks, blocks[0]),
+                    sections=tuple(replace(s, blocks=(*s.blocks, actual_spec)) if s.key == 'water' else s
+                                   for s in sample.sections))
+    from app.monthly_report_library import read_asset
+    package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint,
+                              asset_loader=lambda ref: read_asset(profile.contract, profile.key, ref))
+    assert package.pdf, package.pdf_error
+    with ZipFile(BytesIO(package.docx)) as word:
+        rendered = word.read('word/document.xml')
+        assert b'MUST NOT PRINT' not in rendered and b'page/item 3' in rendered and b'page/item 6' in rendered
+    with fitz.open(stream=package.pdf, filetype='pdf') as pdf:
+        pages = [page.get_text() for page in pdf]
+        assert not any('MUST NOT PRINT' in text for text in pages)
+        assert any('page/item 3' in text for text in pages)
+        assert any('page/item 6' in text for text in pages)
+
+
+
+def test_automatic_completion_keeps_reviewed_blank_without_retrying(monkeypatch, tmp_path):
+    from test_monthly_report_section_uploads import button, section_app
+    from app import monthly_report_sources as sources
+
+    calls = []
+    original = sources.prepare_pages
+    def prepare(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(sources, 'prepare_pages', prepare)
+    app = section_app(monkeypatch, tmp_path, pdf_bytes(''), label='Scorecard files')
+    next(w for w in app.radio if w.label == 'Section').set_value('utility_analysis').run()
+    next(w for w in app.toggle if w.label == 'Review individual pages').set_value(True).run()
+    next(w for w in app.checkbox if 'include it despite' in w.label).check().run()
+    button(app, 'Include page').click().run()
+    assert not app.exception and not app.error
+    assert not app.session_state['test_blocks']
+    assert page_include_overridden(app.session_state['test_sources'][0], 1)
+    assert len(calls) == 1
+    assert 'synthetic_evidence_section_utility_analysis_auto_include' not in app.session_state
+    app.run()
+    assert len(calls) == 1
