@@ -790,14 +790,14 @@ def exercise(browser_type, name):
         check(name, "vendor pages have no competing Activity checkbox",
               page.locator(ACTIVITY).get_by_role("checkbox", name="Add reviewed vendor service pages", exact=True).count() == 0)
         scroll_pair(page, ACTIVITY)
-        actual = current_image(page, ACTIVITY, selected_page=2)
+        actual = current_image(page, ACTIVITY, selected_page=1)
         baseline = capture(page, name, "actual-activity-current", ready_pair="monthly_activity")
         activity = pair_state(baseline, "activity")
         check(name, "actual generated Activity imagery is mounted", bool(activity["surface"]) and any(i["loaded"] for i in activity["images"]), activity)
         check(name, "Activity preview is its section output", all(activity["heading"] in i["alt"] for i in activity["images"]), activity["images"])
         check(name, "long text produced real multiple preview pages", int(activity["page"].split("/")[1]) >= 2, activity["page"])
-        check(name, "first real Activity preview opens after its identified title divider",
-              activity["page"].startswith("2 /"), activity["page"])
+        check(name, "generic Activity preview opens on its first content page",
+              activity["page"].startswith("1 /"), activity["page"])
         duplicates = baseline["duplicateIds"]
         framework = [item for item in duplicates if "glide" in item[0].lower()]
         REPORT["browsers"][name]["framework_duplicate_ids"] = framework
@@ -828,11 +828,11 @@ def exercise(browser_type, name):
         preview_scroll = actual.locator(".report-preview-scroll")
         preview_scroll.press("Home")
         expect(actual.locator(".report-preview-position")).to_have_text(re.compile(r"^1 /"))
-        divider_image = actual.locator('figure[data-index="0"] img')
-        expect(divider_image).to_be_visible(timeout=30000)
-        expect(divider_image).to_have_js_property('complete', True)
-        check(name, "native keyboard still reaches the retained divider page",
-              divider_image.evaluate('node=>node.naturalWidth>0'))
+        first_image = actual.locator('figure[data-index="0"] img')
+        expect(first_image).to_be_visible(timeout=30000)
+        expect(first_image).to_have_js_property('complete', True)
+        check(name, "native keyboard still reaches the first content page",
+              first_image.evaluate('node=>node.naturalWidth>0'))
         distance = preview_scroll.evaluate("""node => {
           const second=node.querySelector('figure[data-index="1"]');
           if (!second) throw Error('The real report has no second preview page');
