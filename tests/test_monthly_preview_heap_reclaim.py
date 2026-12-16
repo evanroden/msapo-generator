@@ -49,7 +49,7 @@ def test_repeated_large_pdf_ingest_does_not_retain_native_store(monkeypatch, tmp
 @pytest.mark.skipif(os.name != "posix", reason="POSIX conversion lease")
 def test_reclaim_only_runs_inside_a_preview_conversion_lease(monkeypatch, tmp_path):
     calls = []
-    monkeypatch.setattr(jobs, "_root", lambda: tmp_path)
+    monkeypatch.setattr(jobs, "_coordination_root", lambda: tmp_path)
     monkeypatch.setattr("app.office_process.require_idle", lambda wait_seconds=0: None)
     monkeypatch.setattr(jobs, "_reclaim_preview_heap", lambda: calls.append("preview"))
     try:

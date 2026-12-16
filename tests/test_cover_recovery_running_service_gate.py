@@ -226,7 +226,7 @@ def test_only_exact_valid_runtime_bookkeeping_is_outside_content_inventory(tmp_p
     if name=='.active-office.json':
         # Write the marker through the app's own code path so this fixture can
         # never drift from the real payload shape.
-        monkeypatch.setattr('app.monthly_report_library._root', lambda: root)
+        monkeypatch.setattr('app.monthly_report_library._coordination_root', lambda: root)
         import app.office_process as office_process
         office_process._record(os.getpid())
         raw=path.read_bytes()
