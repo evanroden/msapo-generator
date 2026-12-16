@@ -306,7 +306,7 @@ def _review_pdf(st, state, draft, contents, uploads):
         state.pop('checked', None)
 
 
-def render(st, scope, seed, *, container_key, chart_review=None):
+def render(st, scope, seed, *, container_key, chart_review=None, design_options=()):
     from app.monthly_report_sources import MAX_FILE_BYTES, SUPPORTED
     from app.reference_preview import discard_reference_scope
     from app.monthly_report_output_ui import (MAX_INLINE_FINAL_PDF_BYTES,
@@ -320,8 +320,20 @@ def render(st, scope, seed, *, container_key, chart_review=None):
         _retire(st, state)
         state = None
     with st.expander('Build a private copy without saving', key=container_key):
-        st.caption('Uses the built-in layout, not the installed design. Nothing is added to the report library or unfinished drafts.')
+        st.caption('Nothing is added to the report library or unfinished drafts.')
         if state is None:
+            design_choice = None
+            if design_options:
+                labels = dict(design_options)
+                design_choice = (st.radio('Design for this private copy', list(labels), format_func=labels.get,
+                                          key=container_key + '_design_' + scope)
+                                 if len(labels) > 1 else next(iter(labels)))
+                if design_choice == 'master':
+                    st.caption('Uses this report’s pinned company master after checking its prepared working copy.')
+                else:
+                    st.caption('Uses a generic built-in design for this copy.')
+            else:
+                st.caption('Uses a generic built-in design for this copy.')
             chart_choice = None
             if chart_review and st.toggle('Review the organization picture', key=container_key + '_chart_open_' + scope):
                 chart_identity, load_preview = chart_review
@@ -339,13 +351,19 @@ def render(st, scope, seed, *, container_key, chart_review=None):
                 return
             state = _new_state(scope)
             try:
-                state['draft'], state['assets'] = seed(chart_choice) if chart_choice else seed()
+                if design_options:
+                    state['draft'], state['assets'] = seed(chart_choice, design_choice)
+                    state['design_label'] = labels[design_choice]
+                else:
+                    state['draft'], state['assets'] = seed(chart_choice) if chart_choice else seed()
             except (ValueError, OSError) as exc:
                 st.error(str(exc))
                 return
             if st.session_state.get(_KEY) is not None:
                 return  # A newer private scope was opened while this seed was prepared.
             st.session_state[_KEY] = state
+        if state.get('design_label'):
+            st.caption('Design: ' + state['design_label'])
         prefix, owner = state['prefix'], state['owner']
         if st.button('Close this private copy', key=prefix + '_close'):
             _retire(st, state)

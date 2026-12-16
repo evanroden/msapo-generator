@@ -269,6 +269,26 @@ def _native_evidence(source):
             source.pdf_text_blocks, source.attachment_parent_sha256, source.attachment_index)
 
 
+def starting_design_options(profile):
+    """Offer only a master already pinned to this report, plus a generic copy."""
+    from app.monthly_report_designs import is_master
+
+    generic = ('generic', 'Generic built-in design')
+    return (('master', 'Installed company master'), generic) if is_master(profile) else (generic,)
+
+
+def starting_design_profile(profile, selection):
+    """Keep the exact pin, or explicitly choose the generic diagnostic design."""
+    from dataclasses import replace
+    from app.monthly_report_designs import BUILTIN_PREFIX, is_master
+
+    if selection == 'master' and is_master(profile):
+        return profile
+    if selection == 'generic':
+        return replace(profile, template=BUILTIN_PREFIX + 'standard', imported_from='')
+    raise ValueError('The selected private report design is no longer available. Review the design choice again.')
+
+
 def starting_draft(path, inspection, profile, period, prepared_by, plans, *,
                    source_period, source_view=None, cover_choice_explicit=False):
     """Build from the live starting-report review, never from a shared draft.
@@ -348,7 +368,7 @@ def private_chart_assignment(sections, plans, inspection, choice):
 
 
 def builtin_plans(sections, plans, inspection, relation, *, source_view=None):
-    """Adapt only design furniture for a built-in copy of the exact reviewed content."""
+    """Use the exact reviewed content without the uploaded design's furniture."""
     from app.monthly_report_native_art_review import native_cover_furniture_ids
     from app.monthly_report_start_import import cover_photo_choice_pending
 
@@ -364,7 +384,7 @@ def builtin_plans(sections, plans, inspection, relation, *, source_view=None):
                 return None
             result.append(plan)
             continue
-        # Only the cover photo carries across. Built-in formatting cannot
+        # Only the cover photo carries across. An independent design cannot
         # approve, inherit, or publish rejected native art, logos or footers.
         # Still require this exact review's current photo or No-photo choice.
         design_only = ('Other cover artwork has no confirmed photograph or logo role.',
@@ -384,7 +404,7 @@ def builtin_plans(sections, plans, inspection, relation, *, source_view=None):
         additions = tuple(item for item in plan.get('new_assets', ()) if item[0] == 'cover_photo')
         if plan.get('omit'):
             selected, additions = (), ()
-        # Same left-behind contract as a content-only import: the built-in
+        # Same left-behind contract as a content-only import: the chosen
         # design and library logos supply the cover; other source artwork
         # stays in the original file and is never guessed or dropped silently.
         clean = dict(plan, selected=selected, destinations=dict.fromkeys(selected, 'cover_photo'),
