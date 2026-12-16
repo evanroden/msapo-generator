@@ -142,8 +142,17 @@ def _hash_generation_part(value):
 
     def text(item):
         # Likewise for follow-ups recorded before their month stamp existed.
-        if isinstance(item, ReportFollowUp) and not item.update_period:
-            return str(item).replace(", update_period=''", "")
+        if isinstance(item, ReportFollowUp):
+            # The same empty-field rule as followup_record(): an absent month
+            # stamp or original-item reference leaves earlier digests
+            # unchanged, while a populated value remains part of the digest.
+            # Rebuild the dataclass repr field by field so only the field
+            # itself is omitted, never matching text inside a value.
+            from dataclasses import fields
+            optional = ("update_period", "source_item_ref")
+            parts = [f"{f.name}={getattr(item, f.name)!r}" for f in fields(item)
+                     if f.repr and not (f.name in optional and not getattr(item, f.name))]
+            return f"{type(item).__name__}({', '.join(parts)})"
         return str(item)
 
     raw = json.dumps(structured, sort_keys=True, separators=(",", ":"), default=text)
