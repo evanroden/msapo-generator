@@ -136,3 +136,31 @@ def test_the_account_selector_is_never_hidden():
 
     assert any(_COLLAPSED_MARKER in text for text in _captions(app))
     assert "Account / contract *" in {field.label for field in app.selectbox}
+
+
+def test_pdf_failure_offers_direct_excel_download_without_email(monkeypatch):
+    """Keep the completed workbook one click away when PDF conversion fails."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app import expense_ui
+
+    st = Mock()
+    monkeypatch.setattr(expense_ui, "st", st)
+    package = SimpleNamespace(
+        pdf_error="Synthetic timeout", pdf_bytes=b"",
+        workbook_bytes=b"test workbook", basename="Expense",
+    )
+    expense_ui._render_generated_package(
+        details=object(), package=package, eml_bytes=b"stale draft",
+    )
+
+    st.warning.assert_called_once()
+    assert "export it to PDF before sending" in st.warning.call_args.args[0]
+    st.expander.assert_not_called()
+    st.selectbox.assert_not_called()
+    st.link_button.assert_not_called()
+    st.download_button.assert_called_once()
+    assert st.download_button.call_args.args[0] == "Download completed Excel report"
+    assert st.download_button.call_args.kwargs["type"] == "primary"
+    assert st.download_button.call_args.kwargs["data"] == package.workbook_bytes

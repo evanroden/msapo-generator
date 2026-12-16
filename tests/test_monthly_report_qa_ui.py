@@ -182,6 +182,14 @@ def test_browser_reconnect_returns_to_same_qa_period_and_recovers_activity(monke
     assert not reopened.error
 
 
+CARRIED_PROPOSAL_DECISION = "Confirm this proposal's decision and whether it belongs in this report."
+
+
+def carried_proposal_errors(app):
+    """Every error shown, with the reviewer pointer after the decision text trimmed."""
+    return [e.value.replace(" Check this item in Proposals above.", "") for e in app.error]
+
+
 def test_browser_reconnect_returns_to_changed_qa_period_and_recovers_activity(monkeypatch, tmp_path):
     first = visit(monkeypatch, tmp_path)
     next(b for b in first.button if b.label == "Load known-value report").click().run()
@@ -189,6 +197,12 @@ def test_browser_reconnect_returns_to_changed_qa_period_and_recovers_activity(mo
     # the saved two-site profile stays the editor's report.
     set_period(first, month=10).run()
     assert not first.exception
+    # Carrying the September proposal into October is protected by design: it
+    # stays unresolved until the reviewer confirms it for the new month.
+    assert carried_proposal_errors(first) == [CARRIED_PROPOSAL_DECISION]
+    next(b for b in first.button if b.label == "Confirm unchanged").click().run()
+    assert not first.exception
+    assert not first.error
     expected = "Synthetic reviewed October pump work, edited before refresh."
     next(w for w in first.text_area if w.label == "Activity summary").set_value(expected).run()
     assert not first.exception
@@ -423,3 +437,20 @@ def test_qa_entry_site_keys_fall_back_to_fixture_sites():
         "qa-north", "qa-south")
     assert _qa_entry_site_keys(fixture_profile, fixture.CONTRACT,
                                "gone", profiles) == ("qa-north", "qa-south")
+
+
+def test_browser_reconnect_keeps_unresolved_carried_proposal_protection(monkeypatch, tmp_path):
+    first = visit(monkeypatch, tmp_path)
+    next(b for b in first.button if b.label == "Load known-value report").click().run()
+    set_period(first, month=10).run()
+    expected = "Synthetic reviewed October pump work, left with the proposal unconfirmed."
+    next(w for w in first.text_area if w.label == "Activity summary").set_value(expected).run()
+    assert carried_proposal_errors(first) == [CARRIED_PROPOSAL_DECISION]
+
+    # Recovery restores the edit, and the unconfirmed proposal still blocks.
+    reopened = visit(monkeypatch, tmp_path)
+    assert not reopened.exception
+    assert period_value(reopened)[1] == 10
+    assert next(w for w in reopened.text_area if w.label == "Activity summary").value == expected
+    assert any("Recovered your unfinished changes" in s.value for s in reopened.success)
+    assert carried_proposal_errors(reopened) == [CARRIED_PROPOSAL_DECISION]

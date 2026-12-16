@@ -195,7 +195,9 @@ def test_fresh_report_ui_automatically_uses_master_and_keeps_it_when_saved(tmp_p
     app.run()
     next(w for w in app.text_input if w.label == "Site name").set_value("Synthetic New Site").run()
     assert not any(w.label == "Use ENFRA template" for w in app.button)
-    assert any("master design version 1" in w.value for w in app.caption)
+    # Version details are no longer repeated on the Start page; the saved
+    # report below must still pin the exact installed master.
+    assert designs.master_state()["default"] == digest
     next(w for w in app.text_input if w.label == "Your name").set_value("Editor").run()
     next(w for w in app.button if w.label == "Start this report").click().run()
     assert not app.exception
