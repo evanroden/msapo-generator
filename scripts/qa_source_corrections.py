@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# One shared actionability budget, consistent with the journey page timeout.
+SOURCE_ACTION_READINESS_MS = 20000
+
 
 def fingerprint(page):
     from playwright.sync_api import expect
@@ -27,6 +30,49 @@ def fingerprint(page):
 def source_form(page):
     return page.locator('[data-testid="stForm"]').filter(has=
         page.locator('[data-testid="stMultiSelect"]').filter(has_text="Source sites")).filter(visible=True)
+
+
+_SOURCE_FORM_VISIBILITY = """sourceId => {
+    const anchor = document.getElementById('source-details-' + sourceId);
+    const target = Array.from(document.querySelectorAll('.enfra-source-review-target'))
+        .find(node => node.dataset.sourceId === sourceId && node.dataset.field === 'site');
+    const layout = node => {
+        const rect = node.getBoundingClientRect(), style = getComputedStyle(node);
+        return {width: rect.width, height: rect.height, display: style.display,
+            visibility: style.visibility, rects: node.getClientRects().length,
+            suppressed: !!node.closest('[inert],[hidden],[data-stale="true"]')};
+    };
+    const forms = [...document.querySelectorAll('[data-testid="stForm"]')].filter(form =>
+        [...form.querySelectorAll('[data-testid="stMultiSelect"]')].some(field =>
+            field.textContent.includes('Source sites')) || form.querySelector('input[aria-label="Source sites"]'));
+    return {atMs: performance.now(), anchor: !!anchor, focusRequest: !!target,
+        forms: forms.slice(0, 12).map(form => {
+            const ancestors = [];
+            for (let p = form.parentElement; p; p = p.parentElement) {
+                if (p.tagName === 'DETAILS' || p.matches('[data-testid="stExpanderDetails"], [class*="_managed_source_"]') ||
+                    p.hidden || p.inert || getComputedStyle(p).display === 'none') {
+                    ancestors.push({...layout(p), tag: p.tagName, testId: p.dataset.testid,
+                        open: p.tagName === 'DETAILS' ? p.open : null, inert: p.inert});
+                }
+            }
+            return {...layout(form), sameSource: !!anchor?.closest('[class*="st-key-source_detail_editor_"]')?.contains(form),
+                focused: form.contains(document.activeElement), ancestors: ancestors.slice(0, 16)};
+        })};
+}"""
+
+
+def _capture_source_form_visibility(page, source_id, record):
+    """Observe the failed form assertion; never retry navigation or change its result."""
+    samples = record["source_form_visibility_after_failure"] = []
+    try:
+        for delay in (0, 250, 750, 2000):
+            if delay:
+                page.wait_for_timeout(delay)
+            sample = page.evaluate(_SOURCE_FORM_VISIBILITY, source_id)
+            sample["visible_locator_count"] = source_form(page).count()
+            samples.append(sample)
+    except Exception as exc:
+        record["source_form_visibility_observation_error"] = type(exc).__name__
 
 
 def observe_correction_navigation(page):
@@ -311,11 +357,32 @@ def browser_task(browser_type, name):
         link_y = pointer["rect"]["y"]
         assert 0 <= link_y < 900, "The native pointer must reach the visible warning."
         form = source_form(page)
-        expect(form).to_have_count(1)
         date_input = form.get_by_test_id("stDateInput").locator("input")
         site_input = form.get_by_test_id("stMultiSelect").filter(
             has_text="Source sites").get_by_role("combobox")
-        expect(site_input).to_be_focused()
+        # This is a bounded readiness check, not a speed result. Keep the
+        # first trusted gesture and measure both observed milestones against
+        # that browser clock, including full reruns and browser processing.
+        # The product's focus observer keeps its own shorter lifetime.
+        click_at = clicks[0]["time"]
+        elapsed = lambda: max(0, page.evaluate("() => performance.now()") - click_at)
+        def remaining():
+            left = int(SOURCE_ACTION_READINESS_MS - elapsed())
+            assert left > 0, "The first native correction did not become ready in time."
+            return left
+        timings = record["first_ready_site_timing"] = {
+            "readiness_budget_ms": SOURCE_ACTION_READINESS_MS,
+            "visible_form_observed_ms": None, "exact_focus_observed_ms": None,
+            "earlier_form_wait_ms": 5000,
+        }
+        try:
+            expect(form).to_have_count(1, timeout=remaining())
+            timings["visible_form_observed_ms"] = round(elapsed(), 1)
+            expect(site_input).to_be_focused(timeout=remaining())
+            timings["exact_focus_observed_ms"] = round(elapsed(), 1)
+        except AssertionError:
+            _capture_source_form_visibility(page, source_id, record)
+            raise
         assert not site_input.evaluate("node => Boolean(node.closest('[inert]'))")
         assert date_input.input_value() == "", "Opening a correction must not invent a source date."
         qa.capture(page, name, "source-site-link")

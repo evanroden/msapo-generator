@@ -21,6 +21,21 @@ def assert_isolated_route(page):
         raise AssertionError("Synthetic navigation left its authorized isolated route.")
 
 
+SECTIONS = (("organization", "Organizational Chart"),
+            ("subcontractors", "Sub-Contractor Status"),
+            ("training", "Training Summary"))
+
+
+def prepared_links(page):
+    return page.locator('a[href="#report-prepared-by"]:not([data-stale="true"] *)')
+
+
+def section_links(page, key, title):
+    pair = page.locator(f'.st-key-epc_pair_monthly_{key}:not([data-stale="true"] *)')
+    live.open_report_editor(page, title, pair)
+    return pair.locator('a[href="#report-prepared-by"]:not([data-stale="true"] *)')
+
+
 def exercise(browser, method):
     context = browser.new_context(viewport={"width": 1365, "height": 900})
     context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": live.URL}])
@@ -34,8 +49,7 @@ def exercise(browser, method):
         empty = live.await_fixture_state(page, "empty")
         state = live.load_fixture(page, "prefill", previous_generation=empty["generation"])
         field = page.get_by_role("textbox", name="Prepared by", exact=True)
-        activity = page.get_by_role("textbox", name="Activity summary", exact=True)
-        expect(activity).to_be_visible(timeout=60000)
+        activity = live.open_activity_editor(page)
         page.wait_for_function("""() => Boolean(document.querySelector('.epc-workspace')?.dataset.epcFullRender) &&
             document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state')==='notRunning'""",
             timeout=20000)
@@ -44,17 +58,21 @@ def exercise(browser, method):
         assert original
         field.fill("")
         field.press("Tab")
-        links = page.locator('a[href="#report-prepared-by"]')
-        # The three compact sections each expose an editor hint and a preview
-        # correction link. Keep the exact count, then activate one real link.
-        expect(links).to_have_count(6, timeout=45000)
-        for section in ("organization", "subcontractors", "training"):
-            expect(page.locator(
-                f'.st-key-epc_pair_monthly_{section} a[href="#report-prepared-by"]'
-            )).to_have_count(2)
+        links = prepared_links(page)
+        paged = page.locator('.st-key-monthly_page_navigation_top').get_by_role(
+            "combobox", name="Report page", exact=True).count() == 1
+        # One page mounts at a time in paged mode. Confirm all six links
+        # across the three real pages, or together in the scrolling layout.
+        for section, title in SECTIONS:
+            current = section_links(page, section, title)
+            expect(current).to_have_count(2, timeout=45000)
+            expect(links).to_have_count(2 if paged else 6, timeout=45000)
         expect(field).to_have_value("")
-        link = page.locator('.st-key-epc_pair_monthly_organization').get_by_role(
-            'link', name='Enter Prepared by', exact=True).first
+        organization = section_links(page, *SECTIONS[0])
+        # Each pair deliberately has two distinct copies (editor and preview).
+        # The one inside the editor is the keyboard/pointer target here.
+        link = organization.and_(page.locator('[data-testid="stAlert"] a'))
+        expect(link).to_have_count(1, timeout=45000)
         link.scroll_into_view_if_needed()
         expect(link).to_be_visible()
         if method == "pointer":
@@ -83,10 +101,12 @@ def exercise(browser, method):
         page.keyboard.press("Tab")
         expect(links).to_have_count(0, timeout=45000)
         expect(field).to_have_value("Synthetic Live Navigation Reviewer")
-        expect(activity).to_have_value(original)
+        for section, title in SECTIONS:
+            expect(section_links(page, section, title)).to_have_count(0, timeout=45000)
+        expect(live.open_activity_editor(page)).to_have_value(original)
         page.reload(wait_until="domcontentloaded")
         expect(field).to_have_value("Synthetic Live Navigation Reviewer", timeout=45000)
-        expect(activity).to_have_value(original, timeout=45000)
+        expect(live.open_activity_editor(page)).to_have_value(original, timeout=45000)
         assert_isolated_route(page)
         from scripts.qa_public_build import running_code_marker
         expect(running_code_marker(page)).to_have_text("Running code: " + live.EXPECTED)

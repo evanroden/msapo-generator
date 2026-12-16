@@ -619,3 +619,29 @@ def test_financial_page_choice_remount_and_explicit_clear_do_not_grant(monkeypat
     app.checkbox[0].uncheck().run();app.run();app.checkbox[0].check().run()
     assert app.multiselect[0].value==[] and list(app.multiselect[0].proto.default)==[]
     assert not app.session_state.filtered_state.get('blocks',{})
+
+
+def test_reviewed_mbcx_batch_uses_the_same_remaining_image_bound(monkeypatch,tmp_path):
+    # #1418: the reviewed MBCx batch adds pages against the report's remaining
+    # image budget, not a fresh allowance; refusal names the file/page and the
+    # corrective action, adds nothing and keeps existing pictures.
+    from app.monthly_report_content_policy import page_fingerprint
+    from app import monthly_report_section_uploads as section_uploads
+    p,c,_=setup(monkeypatch,tmp_path);pdf=fitz.open()
+    for text in ('Technical observations: pump pressure 125 psi and stable performance.','ENFRA client savings: $125.'):
+        pdf.new_page().insert_text((40,80),text)
+    c,_=sources.ingest(p,'mixed-enfra.pdf',pdf.tobytes());pdf.close()
+    s=replace(c.source,classification='MBCx',facility=p.facilities[0].title,service_date='2026-09-01',selected_pages=(1,))
+    s=replace(s,client_page_reviews=((1,page_fingerprint(s,1)),))
+    c=replace(c,source=s)
+    existing,=sources.prepare_pages(p,(c,),((s.id,'mbcx_report'),))
+    held=library.read_asset(p.contract,p.key,existing.asset_hashes[0])
+    before=asdict(existing);original=sources.source_bytes(p,c.source)
+    m=api()
+    monkeypatch.setattr(sources,'MAX_PREPARED_IMAGES_BYTES',len(held)+1)
+    monkeypatch.setattr(section_uploads,'MAX_PREPARED_IMAGES_BYTES',len(held)+1)
+    with pytest.raises(ValueError,match=r'page 2 of mixed-enfra\.pdf.*No pages were added'):
+        m.include_reviewed_batch(p,c,(2,),{existing.key:existing},source_confirmed=True,
+            visual_fingerprints=((2,m.page_review_fingerprint(s,2)),),financial_semantics=m.SEMANTICS)
+    assert asdict(existing)==before
+    assert sources.source_bytes(p,c.source)==original

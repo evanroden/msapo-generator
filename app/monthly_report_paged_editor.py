@@ -16,6 +16,8 @@ import os
 import streamlit as st
 
 COVER = "cover"
+SOURCES = "sources"
+REVIEW = "report_review"
 ENV = "EPC_MONTHLY_PAGED_EDITOR"
 
 
@@ -49,9 +51,13 @@ def page_keys(draft) -> tuple[str, ...]:
     return (COVER,) + tuple(section.key for section in draft.sections)
 
 
+def work_pages(draft):
+    return (SOURCES, *page_keys(draft), REVIEW)
+
+
 def page_title(draft, key: str) -> str:
-    if key == COVER:
-        return "Cover"
+    if key in (SOURCES, COVER, REVIEW):
+        return {SOURCES: "Sources", COVER: "Cover", REVIEW: "Review and download"}[key]
     from app.monthly_report_section_help import editor_section_title
     section = next((s for s in draft.sections if s.key == key), None)
     if section is None:
@@ -61,7 +67,7 @@ def page_title(draft, key: str) -> str:
 
 def current_page(draft, prefix: str) -> str:
     """The page this run renders. A request made in this run is not applied."""
-    keys = page_keys(draft)
+    keys = work_pages(draft)
     page = st.session_state.get(_page_key(prefix), COVER)
     if page not in keys:
         page = COVER
@@ -70,7 +76,7 @@ def current_page(draft, prefix: str) -> str:
 
 
 def neighbours(draft, page: str) -> tuple[str | None, str | None]:
-    keys = page_keys(draft)
+    keys = work_pages(draft)
     index = keys.index(page) if page in keys else 0
     previous = keys[index - 1] if index > 0 else None
     following = keys[index + 1] if index + 1 < len(keys) else None
@@ -81,38 +87,96 @@ def _request(prefix, target):
     st.session_state[_request_key(prefix)] = target
 
 
+def open_correction(draft, prefix):
+    """Mount the owner of a correction already validated by its subsystem.
+
+    This selects a surface before rendering widgets, never grants approval or
+    changes a target. A real correction only succeeds at its native field.
+    """
+    if not enabled(prefix):
+        return
+    for route, destination in (
+        ("_source_detail_navigation_open", SOURCES),
+        ("_manager_page_navigation_open", SOURCES),
+        ("_page_navigation_open", "water"),
+        ("_financial_correction_open", "mbcx"),
+        ("_ai_correction_open", None),
+        ("_photo_caption_navigation_open", None),
+        ("_followup_navigation_pending", None),
+    ):
+        request = st.session_state.get(prefix + route)
+        if not isinstance(request, dict):
+            continue
+        target = request.get("target")
+        if request.get("source_page"):
+            destination = "activity"
+        if not destination:
+            category = getattr(target, "category", "")
+            if category in ("issue", "proposal"):
+                destination = "issues" if category == "issue" else "proposals"
+            else:
+                block = getattr(target, "block_key", "")
+                owners = [section.key for section in draft.sections if section.included
+                          and any(spec.key == block for spec in section.blocks)]
+                if len(owners) == 1:
+                    destination = owners[0]
+        if destination in work_pages(draft):
+            if route == "_source_detail_navigation_open":
+                from app.monthly_report_source_detail_navigation import FIELDS
+                field = FIELDS.get(request.get("code"))
+                if field:
+                    st.session_state[prefix + "_source_review_target"] = (
+                        target.source_id, field, request["nonce"])
+            st.session_state[_page_key(prefix)] = destination
+            return
+
+
 def _choose(prefix, widget_key):
     _request(prefix, st.session_state.get(widget_key))
 
 
+def render_workflow_actions(slot, prefix):
+    """Two stable native destinations alongside the section picker."""
+    with slot.container(key="monthly_workflow_actions", horizontal=True):
+        st.button("Sources", key=prefix + "_editor_sources", on_click=_request,
+                  args=(prefix, SOURCES), width="stretch")
+        st.button("Review and download", key=prefix + "_editor_review", on_click=_request,
+                  args=(prefix, REVIEW), width="stretch")
+
+
 def render_navigation(draft, prefix: str, page: str, *, where: str) -> None:
     """Back, a page list and Next. Clicks only record a request (see finish)."""
-    keys = page_keys(draft)
+    keys = work_pages(draft)
     previous, following = neighbours(draft, page)
     select_key = prefix + "_editor_page_select_" + where
     st.session_state[select_key] = page
-    with st.container(key="monthly_page_navigation_" + where, horizontal=True,
+    with st.container(key="monthly_page_navigation_" + where, horizontal=True, width="content",
                       vertical_alignment="center"):
         st.button("Back", key=prefix + "_editor_page_back_" + where, disabled=previous is None,
                   on_click=_request, args=(prefix, previous),
                   help=("Save this page and open " + page_title(draft, previous)) if previous else None)
-        st.selectbox("Report page", keys, key=select_key, label_visibility="collapsed",
-                     format_func=lambda key: f"{keys.index(key) + 1} of {len(keys)} · {page_title(draft, key)}",
+        st.selectbox("Report page", keys, key=select_key, label_visibility="collapsed", width=210,
+                     format_func=lambda key: (page_title(draft, key) if key in (SOURCES, REVIEW) else
+                         f"{page_keys(draft).index(key) + 1} of {len(page_keys(draft))} · {page_title(draft, key)}"),
                      on_change=_choose, args=(prefix, select_key))
         st.button("Next", key=prefix + "_editor_page_next_" + where, disabled=following is None,
-                  type="primary", on_click=_request, args=(prefix, following),
+                  on_click=_request, args=(prefix, following),
                   help=("Save this page and open " + page_title(draft, following)) if following else None)
-    if where == "top" and st.session_state.pop(prefix + "_editor_page_scroll_top", False):
-        from uuid import uuid4
-        st.markdown('<span hidden data-epc-page-open="' + uuid4().hex + '"></span>',
-                    unsafe_allow_html=True)
     if where == "top":
+        # The optional scroll nonce must not move the native delta paths of
+        # the section picker, controls or entire workspace after the pager.
+        # A preview fragment can interrupt the replacement run and otherwise
+        # leave two copies of the same section at the old and new positions.
+        scroll_marker = st.empty()
+        if st.session_state.pop(prefix + "_editor_page_scroll_top", False):
+            from uuid import uuid4
+            scroll_marker.markdown('<span hidden data-epc-page-open="' + uuid4().hex + '"></span>',
+                                   unsafe_allow_html=True)
         # Targets for "#report-section-<key>" links (monthly_report_page_jump.js).
         with st.container(key="monthly_page_jumps"):
             for key in keys:
-                if key != COVER:
-                    st.button(page_title(draft, key), key="monthly_page_jump_" + key,
-                              on_click=_request, args=(prefix, key))
+                st.button(page_title(draft, key), key="monthly_page_jump_" + key,
+                          on_click=_request, args=(prefix, key))
 
 
 def setup_navigation_slot():
@@ -129,11 +193,11 @@ def render_setup_navigation(slot, *, ready: bool, help: str | None = None) -> bo
     """Fill the setup slot; True when Next was pressed. Safe with a None slot."""
     if slot is None:
         return False
-    with slot.container(key="monthly_page_navigation_setup", horizontal=True,
+    with slot.container(key="monthly_page_navigation_setup", horizontal=True, width="content",
                         vertical_alignment="center"):
         st.button("Back", key="monthly_setup_back", disabled=True)
         st.markdown("**Report setup**")
-        return st.button("Next", key="monthly_setup_next", type="primary", disabled=not ready,
+        return st.button("Next", key="monthly_setup_next", disabled=not ready,
                          help=help or "Choose the contract, sites and month, and enter your name.")
 
 
@@ -181,7 +245,7 @@ def prepare_next(draft, assets, prefix: str, page: str) -> None:
 def finish(draft, prefix: str) -> None:
     """Apply a requested page change after this page's edits were saved."""
     target = st.session_state.pop(_request_key(prefix), None)
-    if target is None or target not in page_keys(draft):
+    if target is None or target not in work_pages(draft):
         return
     if target == st.session_state.get(_page_key(prefix)):
         return

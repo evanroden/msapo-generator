@@ -199,7 +199,7 @@ def test_preview_pages_are_the_images_embedded_in_deterministic_docx():
     block = replace(block, client_reviewed_fingerprint=block.fingerprint)
     loader = lambda ref: photo.getvalue()
     draft = draft_for(block, "image_grid")
-    assert outline(draft)[0][2] == 3  # divider plus two photo pages
+    assert outline(draft)[0][2] == 2  # two photo pages; no generic divider
     docx = assemble_docx(draft, asset_loader=loader)
     with ZipFile(BytesIO(docx)) as zip:
         images = [zip.read(n) for n in zip.namelist() if n.startswith("word/media/")]

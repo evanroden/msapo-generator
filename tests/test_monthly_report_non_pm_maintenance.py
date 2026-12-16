@@ -257,3 +257,18 @@ def test_synthetic_120_calls_render_docx_pdf_with_row_order_and_no_empty_pages(
         assert all(text.strip() for text in pages)
         assert all("Task" in text or "Maintenance" in text
                    for text in pages if "MX-" in text)
+
+
+def test_hospital_staff_work_goes_to_maintenance_and_vendor_work_to_activity():
+    # Section 5 holds work done by ENFRA or by the hospital's own staff;
+    # vendor and subcontractor work goes to Monthly Activity (owner, #1360).
+    review = fixture(COLUMNS, (row("0061", performer="Hospital staff"),
+                               row("0062", performer="Subcontractor")))
+    result = project(review)
+    assert [r[0] for r in result.onsite_table.rows] == ["0061"]
+    assert [r[0] for r in result.vendor_activity_table.rows] == ["0062"]
+    unknown = fixture(COLUMNS, (row("0063", performer="Employee 012"),))
+    reviewer = project(unknown, corrections={unknown.rows[0].key: {"performer": "Hospital staff"}})
+    assert [r[0] for r in reviewer.onsite_table.rows] == ["0063"]
+    ruled = project(unknown, site_performer_rules={"north": {"Employee 012": "Hospital staff"}})
+    assert [r[0] for r in ruled.onsite_table.rows] == ["0063"]

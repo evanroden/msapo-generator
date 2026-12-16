@@ -459,6 +459,28 @@ def _source_month_notice(contents, period):
             f"This report remains set to {period.label}; no files were moved.")
 
 
+def _remaining_image_budget(profile, attached_blocks, scope_draft, accepted):
+    """Image budget left for a new Add, counting the pages the report already holds (#1418).
+
+    Every add path checks against what remains, not a fresh full allowance, so
+    two additions cannot together pass the limit. The outgoing accepted batch
+    is freed only where its page refs are part of the held set; an accepted
+    batch that was never saved into those blocks stays counted, so replacing
+    it can never push the report over the cap.
+    """
+    from app.monthly_report_section_uploads import report_page_bytes, _report_page_refs
+    held = attached_blocks if attached_blocks is not None else (
+        {block.key: block for block in scope_draft.blocks} if scope_draft is not None else {})
+    used = report_page_bytes(profile, held)
+    if accepted:
+        held_refs = set(_report_page_refs(held))
+        freeable = {key: replace(block, asset_hashes=tuple(
+            ref for ref in block.asset_hashes if ref in held_refs))
+            for key, block in accepted[1].items()}
+        used = max(0, used - report_page_bytes(profile, freeable))
+    return max(0, MAX_PREPARED_IMAGES_BYTES - used)
+
+
 def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, field, *, retain_accepted=False,
                    attached_blocks=None, included_source_ids=(), show_intake=True, selected_source_id=None,
                    visible=True, scope_draft=None, shown_source_page=None, section_page_owners=()):
@@ -509,7 +531,11 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                 st.session_state[key] = contents
                 st.session_state[key + "_messages"] = messages
                 st.session_state[key + "_upload_receipts"] = receipts
-                status.update(label=f"Finished processing {len(receipts)} file(s).", state="complete")
+                failed_count = sum(result not in _READ_RESULTS for _, result, _ in receipts)
+                if failed_count:
+                    status.update(label=f"{failed_count} file(s) need attention.", state="error")
+                else:
+                    status.update(label=f"Finished processing {len(receipts)} file(s).", state="complete")
             # Remount the native uploader; it owns the original browser bytes
             # until its widget is retired. Only small receipts survive reruns.
             # The next user rerun remounts the uploader. Do not force a
@@ -532,7 +558,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             )
         if upload and st.session_state.get(key + "_attempted_selection") == _selection_identity(upload):
             from app.monthly_report_source_recovery_ui import render_failed_file_retries
-            picked = tuple((u.name, u.getvalue()) for u in upload)
+            picked = tuple((u.name, u) for u in upload)
             retried = render_failed_file_retries(profile, period,
                 st.session_state.get(prefix + "_revision", 0), key, picked, contents,
                 messages=st.session_state.get(key + "_messages", ()))
@@ -723,14 +749,14 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                 st.checkbox(f"I checked this page and want to include it despite: {reason}",
                             key=override_key)
             elif overridden:
-                st.caption("Included by your deliberate override of the page detection. Exclude the page to undo it.")
+                st.caption("Selected by your deliberate review. Pages that print blank stay in the original only.")
             if (blocked_content or site_conflict) and page in selected_pages:
                 st.error("Leave this page out. Pages with prices cannot be included; legal-only, blank or signature-only pages need the deliberate override below."
                          if blocked_content else
                          "Leave this page out. It names a site outside this report's selected sites.")
             fingerprint = page_fingerprint(source, page)
             reviews = dict(source.client_page_reviews)
-            st.caption("Include confirms that you checked this page and caption: relevant work and no prices. Legal-only, blank or signature-only pages are included only with the deliberate override above. That review is kept until the page or caption changes.")
+            st.caption("Include confirms that you checked this page and caption: relevant work and no prices. Legal or signature-only pages, and pages detected as blank, need deliberate review. Pages that print blank stay in the original only. That review is kept until the page or caption changes.")
             left = _undecided_pages(content, source)
             checked = sum(page_allowed(source, n, profile=profile) for n in source.selected_pages if n in sources.image_numbers(content))
             st.caption(f"{checked} pages ready to include · {len(left)} pages still need a decision")
@@ -839,16 +865,16 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     from app.monthly_report_section_uploads import included_pages
     from collections import defaultdict
     destinations = []
-    defaults = {"Vendor service": "vendor_reports", "Water treatment": "water_reports",
+    defaults = {"Vendor service": "improvements", "Water treatment": "water_reports",
                 "MBCx": "mbcx_report", "Utility results": "utility_analysis",
                 "Improvement / training photo": "improvements"}
     labels = {AUTO_PAGE_ROUTE: "Automatic: each page by its heading, otherwise by the file type",
               "Do not embed": "Keep as reference only",
-              "vendor_reports": "Maintenance — vendor and subcontractor service reports",
+              "vendor_reports": "Maintenance — ENFRA or hospital staff work only",
               "water_reports": "Water treatment — chemical/service pages",
               "mbcx_report": "MBCx — commissioning report pages",
               "utility_analysis": "Monthly scorecards — utility results and charts",
-              "improvements": "Monthly activity — progress photos",
+              "improvements": "Monthly activity — vendor service reports and photos",
               "accounts_receivable_pdf": "Accounts Receivable — statement pages"}
     manual_key = key + "_manual_page_routes"
     manual = dict(st.session_state.get(manual_key, {}))
@@ -986,8 +1012,13 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     if st.button("Add selected pages and tables to report", key=key + "_add_selection_" + signature[:16],
                  disabled=not destinations and not blocks):
         try:
+            blank_references = []
             with st.spinner("Adding reviewed pages and tables…"):
-                prepared = sources.prepare_pages(profile, contents, tuple(destinations)) if destinations else ()
+                prepared = sources.prepare_pages(
+                    profile, contents, tuple(destinations),
+                    remaining_image_bytes=_remaining_image_budget(
+                        profile, attached_blocks, scope_draft,
+                        accepted), blank_references=blank_references, period=period) if destinations else ()
             if retain_accepted and accepted and accepted[0] == signature:
                 # Retrying the exact accepted selection keeps its occurrences.
                 # A real remove/re-add clears that batch and allocates new IDs.
@@ -1003,6 +1034,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                                                  tuple(content.source for content in contents))
                 st.session_state[pending_key] = False
                 st.session_state.pop(failure_key, None)
+            _blank_reference_notice(blank_references)
             return tuple(c.source for c in contents), blocks, specs
         except (ValueError, OSError) as exc:
             if retain_accepted:
@@ -1013,6 +1045,14 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     if accepted:
         return tuple(accepted[3]), dict(accepted[1]), dict(accepted[2])
     return tuple(c.source for c in contents), {}, {}
+
+
+def _blank_reference_notice(refs):
+    if not refs:
+        return
+    count = len(refs)
+    st.caption(f"{count} selected page{'s print' if count != 1 else ' prints'} blank and "
+               f"{'remain' if count != 1 else 'remains'} in the original files only.")
 
 
 def set_source_manager_open(key, opened):
@@ -1197,11 +1237,11 @@ def _move_page_controls(source, page, prefix, field, block, destination, scope, 
     Maintenance workspaces, so a page moved into any supported destination
     keeps a supported return path through that section's page controls.
     """
-    move_labels = {"vendor_reports": "Maintenance — vendor and subcontractor service reports",
+    move_labels = {"vendor_reports": "Maintenance — ENFRA or hospital staff work only",
                    "water_reports": "Water treatment — chemical/service pages",
                    "mbcx_report": "MBCx — commissioning report pages",
                    "utility_analysis": "Monthly scorecards — utility results and charts",
-                   "improvements": "Monthly activity — progress photos",
+                   "improvements": "Monthly activity — vendor service reports and photos",
                    "accounts_receivable_pdf": "Accounts Receivable — statement pages"}
     move_options = tuple(name for name in sources.PAGE_DESTINATIONS if name != destination)
     p = prefix + "_" + source.id
@@ -1416,11 +1456,11 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
             st.checkbox(f"I checked this page and want to include it despite: {reason}",
                         key=override_key)
         elif overridden:
-            st.caption("Included by your deliberate override of the page detection. Exclude the page to undo it.")
+            st.caption("Selected by your deliberate review. Pages that print blank stay in the original only.")
         if ar_upload:
             st.caption("Include confirms that you checked this page and caption. The statement prints as uploaded, amounts included.")
         else:
-            st.caption("Include confirms that you checked this page and caption: relevant work and no prices. Legal-only, blank or signature-only pages are included only with the deliberate override above.")
+            st.caption("Include confirms that you checked this page and caption: relevant work and no prices. Legal or signature-only pages, and pages detected as blank, need deliberate review. Pages that print blank stay in the original only.")
         if section_omitted:
             st.caption("This section is left out. Restore its retained content before adding pages.")
         if len(image_pages) > 1:
@@ -1662,7 +1702,7 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
                 pairs = frozenset((source.id, page) for page in plan.pages)
                 try:
                     prepared = prepare_section_pages(
-                        profile, (plan.content,), destination, shadow, assets, only_pages=pairs)
+                        profile, (plan.content,), destination, shadow, assets, only_pages=pairs, period=period)
                 except (ValueError, OSError) as exc:
                     all_exceptions.append(
                         f"{source.filename}: Could not include screened pages: {exc}")
@@ -1815,16 +1855,28 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
                         st.error(previous_failure[1])
                     elif retry:
                         try:
+                            blank_references = []
                             with st.spinner("Including reviewed technical report pages…"):
                                 additions = prepare_section_pages(
                                     profile, (content,), destination, blocks, assets,
-                                    only_pages=frozenset(expected))
+                                    only_pages=frozenset(expected), blank_references=blank_references,
+                                    period=period)
                         except (ValueError, OSError) as exc:
                             message = "Reviewed pages were not added: " + str(exc)
                             st.session_state[failure_key] = (request["fingerprint"], message)
                             st.error(message)
                         else:
                             st.session_state.pop(failure_key, None)
+                            if blank_references and st.session_state.get(request_key) == request:
+                                # Only printable occurrences await a merge acknowledgement.
+                                # Otherwise the same blank reference would retry every render.
+                                printable = tuple(n for n in request["pages"]
+                                                  if (identity, n) not in blank_references)
+                                if printable:
+                                    st.session_state[request_key] = {**request, "pages": printable}
+                                else:
+                                    st.session_state.pop(request_key, None)
+                                _blank_reference_notice(blank_references)
         current_pages = tuple(n for n in sources.image_numbers(revised)
                               if (selected, n) in owned)
         current_is_compact = (current_pages and not _undecided_pages(revised, revised.source)
@@ -1857,8 +1909,11 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
     st.text("Add destination: " + title)
     if st.button("Add reviewed pages", key=local_key + "_apply", disabled=not ready, type="primary"):
         try:
+            blank_references = []
             with st.spinner("Adding the reviewed pages…"):
-                additions = prepare_section_pages(profile, scoped, destination, blocks, assets)
+                additions = prepare_section_pages(profile, scoped, destination, blocks, assets,
+                                                  blank_references=blank_references, period=period)
+            _blank_reference_notice(blank_references)
         except (ValueError, OSError) as exc:
             st.error(str(exc))
             st.caption("Your existing report is unchanged. The selected files and reviews are retained for another attempt.")
@@ -2247,7 +2302,7 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
                     profile, tuple(selected),
                     tuple((content.source.id, "improvements") for content in selected
                           if content.source.selected_pages),
-                    remaining_image_bytes=max(0, MAX_PREPARED_IMAGES_BYTES - held_bytes))
+                    remaining_image_bytes=max(0, MAX_PREPARED_IMAGES_BYTES - held_bytes), period=period)
                 changed = {content.source.id: content for content in selected}
                 contents = tuple(changed.get(content.source.id, content) for content in contents)
                 st.session_state[evidence_key] = contents

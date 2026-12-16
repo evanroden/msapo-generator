@@ -92,7 +92,7 @@ def test_generic_mixed_run_emits_original_document_not_grid_and_keeps_receipts()
     matches=[s for s in output.inline_shapes if output.part.related_parts[s._inline.graphic.graphicData.pic.blipFill.blip.embed].blob==assets[block.asset_hashes[1]]]
     assert len(matches)==1 and matches[0].width>Inches(5) and matches[0].height>Inches(6)
     assert current.fingerprint==before
-    assert outline(current)[0][2]==4  # divider estimate + photo / document / photo
+    assert outline(current)[0][2]==3  # photo / document / photo, no unrequested divider
     assert 'Service page' in [p.text for p in output.paragraphs]
 
 

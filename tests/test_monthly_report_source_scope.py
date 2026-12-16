@@ -449,3 +449,66 @@ def test_isolated_replay_scope_correction_has_exact_durable_report_ack(monkeypat
         assert output.startswith(b"PK")
     assert any(item.value == "QA durable report SHA256: " + active.draft.fingerprint for item in app.caption)
     assert any(item.value == "QA working report SHA256: " + active.draft.fingerprint for item in app.caption)
+
+
+@pytest.mark.parametrize("known_site", [False, True])
+def test_mapped_scope_preserves_only_exact_prior_uncited_service_rows(sample, known_site):
+    from app.monthly_report_setup import merge_report_block
+
+    draft, _ = sample
+    content, _ = ingest(draft.profile, "mapped.csv",
+        b"ID,Finished,Facility,Task\nAUTO-1,2026-09-02,Demo North,Synthetic inspection\n")
+    assert content.source.facility == "Demo North"
+    source = content.source if known_site else replace(content.source, facility="")
+    mapped = map_cmms(content.tables[0], CMMSMapping("Finished", "ID", facility="Facility",
+        description="Task", finish_date_means_completed=True), draft.profile, PERIOD,
+        source_reference(source, 1), scope_source=source)
+    imported, grid = mapped.blocks
+    spec = mapped.specs[0]
+    prior = replace(imported, references=(), rows=((imported.rows[0][0], "MANUAL-1", "2026-09-03",
+                    "Entered area", "Independent note", "DEMO-1"),))
+    merged = merge_report_block(prior, imported, spec, spec, profile=draft.profile)
+    assert merged.rows == prior.rows + imported.rows
+    combined = replace(draft, sources=(source,), blocks=(merged, grid),
+        sections=(SectionSpec("maintenance", "5", "Onsite service calls", mapped.specs),))
+    assert not site_blockers(combined)
+    for index in (0, 1):
+        rows = list(merged.rows)
+        rows[index] = ("Outside the report", *rows[index][1:])
+        edited = replace(merged, rows=tuple(rows))
+        assert site_blockers(replace(combined, blocks=(edited, grid)))
+    assert site_blockers(replace(combined, sources=(replace(source, sha256="f" * 64),)))
+    foreign = replace(prior, rows=(("Outside the report", *prior.rows[0][1:]),))
+    with_foreign = merge_report_block(foreign, imported, spec, spec, profile=draft.profile)
+    assert with_foreign.rows == foreign.rows + imported.rows  # Require review; never delete it.
+    assert site_blockers(replace(combined, blocks=(with_foreign, grid)))
+    edited_facts = replace(merged, rows=(merged.rows[0], (*merged.rows[1][:3], "Edited area", *merged.rows[1][4:])))
+    assert site_blockers(replace(combined, blocks=(edited_facts, grid)))
+    for changed_column in (replace(spec.columns[0], title="Site"),
+                           replace(spec.columns[0], key="custom_site")):
+        changed_schema = replace(spec, columns=(changed_column, *spec.columns[1:]))
+        changed_section = replace(combined.sections[0], blocks=(changed_schema, mapped.specs[1]))
+        # A current source receipt keeps this bound even when a visible title
+        # or stable key changed. The chart must never become a custom waiver.
+        for service_rows in (merged, with_foreign, edited_facts):
+            changed = replace(combined, blocks=(service_rows, grid), sections=(changed_section,))
+            assert any("columns changed" in check.message for check in site_blockers(changed))
+        if known_site and changed_column.key == "custom_site":
+            # A truly custom, known-site table was never bound by CMMS review.
+            custom = replace(merged, references=(source_reference(source, 1),))
+            changed = replace(combined, blocks=(custom, grid), sections=(changed_section,))
+            assert not site_blockers(changed)
+    if known_site:
+        from app.monthly_report_model import ReportTable
+        notes = ReportTable(("Local Notes",), (("Checked by operator",),))
+        supplemented = replace(merged, extra_tables=(notes,))
+        with_notes = replace(combined, blocks=(supplemented, grid))
+        assert not site_blockers(with_notes)
+        assert site_blockers(replace(with_notes, blocks=(replace(with_foreign, extra_tables=(notes,)), grid)))
+        outside, _ = ingest(draft.profile, "outside.csv", b"Site,Note\nOutside Campus,Independent note\n")
+        linked = replace(notes, reference=source_reference(outside.source, 1))
+        with_linked = replace(combined, sources=(source, outside.source),
+                              blocks=(replace(merged, extra_tables=(linked,)), grid))
+        assert any(check.block_key == outside.source.id for check in site_blockers(with_linked))
+    empty = replace(imported, rows=())
+    assert merge_report_block(prior, empty, spec, spec, profile=draft.profile) == prior

@@ -93,7 +93,7 @@ def render_cover_photograph(blocks, prefix, assets, asset_loader, *, scope, repo
         st.session_state[cycle_key] = cycle
     identity = _signature((scope, cycle["token"], block.fingerprint))
     st.markdown('<span id="report-cover-photograph"></span>', unsafe_allow_html=True)
-    with st.expander("Change cover photograph", expanded=False):
+    with st.expander("Change cover photograph", expanded=False, key=prefix + "_cover_photo_panel"):
         st.caption("Changes this report’s photograph. Logos and saved report designs stay unchanged.")
         if block.source == "Omit" or not block.asset_hashes:
             st.caption("No cover photograph in this report (optional).")
@@ -167,7 +167,7 @@ def _picture_error(exc):
     return "This picture could not be read. Export a fresh PNG or JPEG; your current artwork is retained."
 
 
-def _upload_picture(block, title, prefix, assets):
+def _upload_picture(block, title, prefix, assets, *, profile=None):
     noun = title if title.startswith("ENFRA") else title.lower()
     upload = picture_uploader(
         "New " + noun,
@@ -183,6 +183,9 @@ def _upload_picture(block, title, prefix, assets):
             else:
                 from app.monthly_report_image_upload import read_photo_upload_detailed
                 outcome = read_photo_upload_detailed(upload)
+                from app.monthly_report_image_upload import bind_photo_original
+                bind_photo_original(outcome, contract=profile.contract if profile else None,
+                                    key=profile.key if profile else None)
                 if outcome.compressed:
                     st.caption(outcome.line)
                 raw = outcome.data
@@ -237,7 +240,7 @@ def render_cover(draft, blocks, prefix, assets, field, asset_loader):
             st.markdown("**Change cover photo**")
             st.caption("The cover photo is optional. Your current photo stays until you use a replacement or remove it.")
             original = block = result.get("cover_photo", ResolvedBlock("cover_photo", "Omit"))
-            block = _upload_picture(block, "Cover photo", prefix, assets)
+            block = _upload_picture(block, "Cover photo", prefix, assets, profile=draft.profile)
             if block.asset_hashes and block.source != "Omit" and st.button("Remove cover photo", key=prefix + "_remove_photo"):
                 block = preserve_asset_reviews(block, replace(
                     block, source="Omit", asset_hashes=(), asset_captions=(),

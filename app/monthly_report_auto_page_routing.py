@@ -31,14 +31,10 @@ _HEADINGS = (
     ("utility", "utility_analysis", re.compile(
         r"^(?:utility(?:\s+(?:analysis|results?|scorecard|report|usage|consumption))|"
         r"monthly (?:utility|energy) (?:report|scorecard|analysis))\b", re.I)),
-    # Vendor and subcontractor service report pages print in Section 5,
-    # Maintenance Schedule / In-House Maintenance (owner, 11 Dec 2026, #1360).
-    # Water-treatment reports stay in Section 7; Section 6 is the contact table.
-    ("maintenance", "vendor_reports", re.compile(
+    ("activity", "improvements", re.compile(
         r"^(?:(?:vendor|service|maintenance|technical)\s+(?:service |visit |activity |activities )?report|"
-        r"service visit)\b", re.I)),
-    ("maintenance", "vendor_reports", SERVICE_SUMMARY_HEADING),
-    ("activity", "improvements", re.compile(r"^monthly activity(?: summary)?\b", re.I)),
+        r"service visit|monthly activity(?: summary)?)\b", re.I)),
+    ("activity", "improvements", SERVICE_SUMMARY_HEADING),
     ("photos", "improvements", re.compile(
         r"^(?:progress (?:photos?|images?)|site work photos?)\b", re.I)),
     ("proposals", None, re.compile(
@@ -56,7 +52,7 @@ _HEADINGS = (
         r"thermal capacity|standing (?:data|information))\b", re.I)),
 )
 _CLASSIFICATION = {
-    "Vendor service": ("maintenance", "vendor_reports"),
+    "Vendor service": ("activity", "improvements"),
     "Water treatment": ("water", "water_reports"),
     "MBCx": ("mbcx", "mbcx_report"),
     "Utility results": ("utility", "utility_analysis"),
@@ -241,6 +237,11 @@ def route_pages(contents, profile=None, *, period=None, overrides=None, owned=No
                 section = ("accounts_receivable" if override == "accounts_receivable_pdf" else
                            next((name for name, slot, _ in _HEADINGS if slot == override), "activity"))
                 base = (source.id, source.filename, number, section)
+            from app.monthly_report_source_details import page_service_period_conflict
+            if page_service_period_conflict(text, period, destination):
+                result.append(PageRoute(*base, None, "blocked",
+                    "This page contains a service date outside the report month. Leave the page out or use a separately reviewed in-month item."))
+                continue
             if destination is None:
                 if section == "unclassified":
                     # A selected page whose classification names no section

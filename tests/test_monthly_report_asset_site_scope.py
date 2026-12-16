@@ -184,7 +184,7 @@ def test_rendered_single_site_report_shows_only_its_campus(sites):
     from io import BytesIO
     from docx import Document
     from app.monthly_report_docx import assemble_docx
-    block = asset_block(text=INTRO, extra_tables=(BANDED,))
+    block = asset_block(text=INTRO, extra_tables=(replace(BANDED, rows=BANDED.rows[:-2]),))
     draft = draft_for([NORTH], block)
     output = Document(BytesIO(assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint)))
     text = "\n".join(cell.text for table in output.tables for row in table.rows for cell in row.cells)
@@ -194,6 +194,37 @@ def test_rendered_single_site_report_shows_only_its_campus(sites):
 
 def test_scoped_render_raises_no_warnings(sites):
     from app.monthly_report_checks import preflight
-    block = asset_block(text=INTRO, extra_tables=(BANDED,))
+    block = asset_block(text=INTRO, extra_tables=(replace(BANDED, rows=BANDED.rows[:-2]),))
     draft = draft_for([NORTH], block)
     assert not preflight(draft)
+
+
+@pytest.mark.parametrize('table', [
+    CAMPUS_COLUMN,  # A populated row has no facility.
+    BANDED,  # An unknown campus-like band follows another campus.
+    ReportTable(('Facility', 'Asset'), (('Unknown Hospital', 'Synthetic asset'),)),
+])
+def test_ambiguous_asset_campus_blocks_both_output_paths_without_changing_source(sites, table):
+    from app.monthly_report_checks import preflight
+    from app.monthly_report_docx import assemble_docx, generate_report
+    block = asset_block(extra_tables=(table,))
+    draft = draft_for([NORTH], block)
+    before = draft.fingerprint
+    assert any(item.code == 'asset_site_scope' and item.blocking for item in preflight(draft))
+    for generate in (assemble_docx, generate_report):
+        with pytest.raises(ValueError, match='unrecognized or missing site'):
+            generate(draft, acknowledged_fingerprint=before)
+    assert draft.fingerprint == before and draft.blocks[0].extra_tables == (table,)
+
+
+def test_asset_scope_review_is_limited_to_included_content(sites):
+    from app.monthly_report_checks import preflight
+    block = asset_block(extra_tables=(CAMPUS_COLUMN,))
+    draft = draft_for([NORTH], block)
+    for ignored in (replace(draft, sections=(replace(SECTION, included=False),)),
+                    replace(draft, blocks=(replace(block, source='Omit'),))):
+        assert not any(item.code == 'asset_site_scope' for item in preflight(ignored))
+    corrected = replace(CAMPUS_COLUMN, rows=(CAMPUS_COLUMN.rows[0],
+        CAMPUS_COLUMN.rows[1], ('North Campus', 'Unattributed spare', '')))
+    approved = replace(draft, blocks=(replace(block, extra_tables=(corrected,)),))
+    assert not any(item.code == 'asset_site_scope' for item in preflight(approved))

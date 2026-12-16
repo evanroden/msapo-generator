@@ -82,6 +82,10 @@ def _digest(value):
 
 def contract_facilities(profile: ReportProfile) -> tuple[Facility, ...]:
     """Use the contract directory even when this report covers only one site."""
+    from app.monthly_report_private_build import private_contract_facilities
+    frozen = private_contract_facilities(profile)
+    if frozen is not None:
+        return frozen
     state = directory.load_directory(profile.contract)
     found = list(s.facility for s in state.sites if s.active) if state else []
     from app import contracts

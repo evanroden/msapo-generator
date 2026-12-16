@@ -23,7 +23,7 @@ import pytest
 
 from app import expense_report as expense
 from app import monthly_report_render_jobs as jobs
-from conftest import requires_libreoffice
+from conftest import accessible_office_executable, requires_libreoffice
 
 
 def workbook_bytes():
@@ -96,7 +96,12 @@ else:
         process.wait = lambda timeout=None: deadline(wait, timeout=timeout)
         return process
     monkeypatch.setattr(subprocess, 'Popen', bounded_popen)
-    unrelated = actual_popen([sys.executable, '-c', 'import time; time.sleep(30)'], start_new_session=True)
+    # Keep the control alive until the fixture closes its pipe. A timed sleep
+    # could expire during a slow real conversion and falsely look like an
+    # unrelated process was killed by the cleanup under test. The pipe also
+    # closes if the test process exits unexpectedly, so no orphan is left.
+    unrelated = actual_popen([sys.executable, '-c', 'import sys; sys.stdin.buffer.read()'],
+                             stdin=subprocess.PIPE, start_new_session=True)
     def child_running():
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         connection.settimeout(.3)
@@ -119,8 +124,12 @@ else:
                 pass
         for process in state['started']:
             process.wait(timeout=5)
-        unrelated.kill()
-        unrelated.wait(timeout=5)
+        unrelated.stdin.close()
+        try:
+            unrelated.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            unrelated.kill()
+            unrelated.wait(timeout=5)
 
 
 @pytest.mark.parametrize('mode', ['timeout', 'cancel'])
@@ -166,8 +175,12 @@ def test_small_real_calc_output_remains_valid_after_timeout_cleanup(owned_calc, 
     assert not child_running()
     # Restore the executable lookup while keeping the same shared conversion
     # lease/storage. The following call uses the real installed Calc binary.
-    real_bin = next(path / name for path in map(Path, os.environ['PATH'].split(os.pathsep))
-                    for name in ('libreoffice', 'soffice') if (path / name).is_file())
+    real_bin = accessible_office_executable()
+    if real_bin is None:
+        # Collection proved this environment converts, so the binary that
+        # satisfied the probe must still be readable now; anything else is a
+        # broken environment, not a reason to skip.
+        pytest.fail('LibreOffice conversion was available at collection but no readable binary remains on PATH')
     monkeypatch.setattr(expense.shutil, 'which', lambda _: str(real_bin))
     original = workbook_bytes()
     rendered = expense.convert_expense_workbook_to_pdf(original)

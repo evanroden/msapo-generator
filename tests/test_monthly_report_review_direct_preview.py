@@ -99,6 +99,43 @@ def test_direct_review_renders_unvisited_section_on_first_activation(monkeypatch
         store.close()
 
 
+def test_review_overview_browses_every_page_in_bounded_batches(monkeypatch, tmp_path):
+    app, store = setup(monkeypatch, tmp_path)
+    try:
+        def seven_pages(draft, loader, *, ticket_only=False):
+            with fitz.open() as pdf:
+                for number in range(1, 8):
+                    pdf.new_page().insert_text((72, 72), f'Synthetic page {number}')
+                return ReportPreview(pdf.tobytes(), len(pdf), preview_fingerprint(draft), draft.period.label)
+        calls = []
+        pages = store.pages
+        def recording(owner, ticket, indexes, **kwargs):
+            calls.append(indexes)
+            return pages(owner, ticket, indexes, **kwargs)
+        monkeypatch.setattr(review_ui, 'preview_report', seven_pages)
+        monkeypatch.setattr(store, 'pages', recording)
+        click_preview(app)
+        assert calls == [(0, 1), (2, 3)]
+        assert any('Pages 1–4 of 7' in c.value for c in app.caption)
+        assert any(e.label.startswith('Included sections (') for e in app.expander)
+        next(b for b in app.button if b.label == 'Next pages').click().run()
+        assert not app.exception
+        assert any('Pages 5–7 of 7' in c.value for c in app.caption)
+        assert any('Draft page 5 of 7 · selected' in c.value for c in app.caption)
+        next(w for w in app.number_input if w.label == 'Draft preview page').set_value(7).run()
+        assert any('Draft page 7 of 7 · selected' in c.value for c in app.caption)
+        saved = preview_state(app)
+        next(w for w in app.number_input if w.label == 'Draft preview page').set_value(None).run()
+        assert not app.exception and preview_state(app) == saved
+        assert any('Enter a page number' in c.value for c in app.caption)
+        next(w for w in app.number_input if w.label == 'Draft preview page').set_value(7).run()
+        next(w for w in app.checkbox if w.label == 'Open selected page larger').check().run()
+        assert not app.exception and len(app.image) == 4
+        assert all(0 < len(request) <= 2 for request in calls)
+    finally:
+        store.close()
+
+
 def test_unchanged_repeat_click_keeps_one_ticket_and_one_render(monkeypatch, tmp_path):
     app, store = setup(monkeypatch, tmp_path)
     try:

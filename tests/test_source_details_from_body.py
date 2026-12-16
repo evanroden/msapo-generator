@@ -65,11 +65,13 @@ def test_existing_date_and_unreadable_date_are_never_replaced():
     assert establish_from_body(garbled, profile, PERIOD).service_date == "sometime"
 
 
-def test_site_named_once_is_established_and_two_sites_are_not():
+def test_native_site_label_is_established_but_mentions_are_not():
     profile = synthetic_profiles()[1]
     first, second = profile.facilities[0], profile.facilities[1]
     one = establish_from_body(make(profile, f"Site visit at {first.title}."), profile, PERIOD)
-    assert one.facility == first.key
+    assert one.facility == ""
+    primary = establish_from_body(make(profile, f"Site: {first.title}"), profile, PERIOD)
+    assert primary.facility == first.key
     both = establish_from_body(make(profile, f"Visited {first.title} and {second.title}."), profile, PERIOD)
     assert both.facility == ""
 

@@ -23,6 +23,7 @@ from scripts import qa_monthly_live as live
 
 WATER = ".st-key-epc_pair_monthly_water"
 CAPTION = "Synthetic conductivity check; follow-up remains pending."
+REVIEWED_UPDATE = "Synthetic reviewed Water wording, explicitly applied."
 NAME = "Synthetic water treatment - long source name for the September review.pdf"
 
 
@@ -115,7 +116,7 @@ def source_pdf():
             page.insert_text((45, 140), "Facility: Demo North")
             page.insert_text((45, 170), "Service date: 2026-09-17")
             page.insert_text((45, 200), "Vendor: Synthetic Chemical Vendor")
-            page.insert_text((45, 240), f"Synthetic water page {number}: conductivity inspected.")
+            page.insert_text((45, 240), f"Findings: Conductivity inspected on synthetic page {number}.")
             page.insert_text((45, 275), "Follow-up sample remains pending.")
         return pdf.tobytes()
 
@@ -408,10 +409,8 @@ def exercise(page, name, qa):
         upload(page, raw)
         state = wait_pages(page, [1, 2], pending=[])
         unchanged(state)
-        # The uploaded vendor report fills the monthly Water update.
-        update = state["working"]["water_update"]
-        assert update is not None and update["source"] == "This month"
-        assert baseline_update is None or update["text_sha256"] != baseline_update["text_sha256"]
+        # A fresh upload retains source pages without silently writing report wording.
+        assert state["working"]["water_update"] == baseline_update
         assert len(state["working"]["sources"]) == 1
         record("desktop-auto-included", state)
         expect(water.get_by_role("button", name="Add reviewed pages", exact=True)).to_have_count(0)
@@ -494,15 +493,53 @@ def exercise(page, name, qa):
         state = wait_pages(page, [2, 1], pending=[])
         unchanged(state)
         record("narrow-exact-warning-return", state)
+        draft_offer = water.get_by_text("Draft Water update from PDF (optional)", exact=True)
+        draft_offer.click()
+        water.get_by_role("button", name="Draft update from PDF", exact=True).click()
+        review = water.get_by_role("textbox", name="Review and edit draft", exact=True)
+        expect(review).to_have_value(re.compile(r"Conductivity inspected on synthetic page 1\."))
+        assert wait_pages(page, [2, 1], pending=[])["working"]["water_update"] == baseline_update
+        use = water.get_by_role("button", name="Use / replace update", exact=True)
+        expect(use).to_be_disabled()
+        approval = water.get_by_role("checkbox", name="I checked this draft against the water report", exact=True)
+        approval_before_edit = approval.locator("xpath=ancestor::*[@data-testid='stCheckbox'][1]")
+        previous_approval_key = approval_before_edit.evaluate("""node => {
+          for (let owner = node; owner; owner = owner.parentElement) {
+            const key = [...owner.classList].find(name => name.includes('_water_draft_review_'));
+            if (key) return key;
+          }
+          return null;
+        }""")
+        assert previous_approval_key, "Water approval must have a text-bound native owner."
+        review.fill(REVIEWED_UPDATE)
+        review.press("Tab")
+        expect(review).to_have_value(REVIEWED_UPDATE)
+        # The edited-text approval is a different widget. Do not interact with
+        # an old checkbox while the native text commit replaces its owner.
+        expect(water.locator('.' + previous_approval_key)).to_have_count(0, timeout=12000)
+        expect(approval).not_to_be_checked()
+        live.click_native_checkbox_label(water, "I checked this draft against the water report")
+        expect(approval).to_be_checked(timeout=8000)
+        expect(use).to_be_enabled(timeout=8000)
+        use.click()
+        expected_update = {"source": "This month", "text_sha256": sha256(REVIEWED_UPDATE.encode()).hexdigest()}
+        page.wait_for_function("""expected => {
+          const nodes = document.querySelectorAll('[data-enfra-water-receipt]');
+          if (!nodes.length) return false;
+          const states = JSON.parse(nodes[nodes.length-1].dataset.enfraWaterReceipt);
+          return [states.working, states.durable].every(({water_update: u}) =>
+            u?.source === expected.source && u?.text_sha256 === expected.text_sha256);
+        }""", arg=expected_update, timeout=12000)
+        record("reviewed-update-explicitly-applied", wait_pages(page, [2, 1], pending=[]))
         page.reload(wait_until="domcontentloaded")
         state = wait_pages(page, [2, 1], pending=[])
         unchanged(state)
         qa.scroll_pair(page, WATER, inset=90)
         open_water_preview(page, water, qa, observations)
+        assert state["durable"]["water_update"] == expected_update
         record("narrow-current-preview", state)
         water.get_by_role("button", name="Back to editing", exact=True).click()
 
-        from scripts import qa_monthly_live as live
         live.ROOT = out
         live.EVIDENCE = {"checks": {}, "events": [], "artifacts": {}, "synthetic_only": True}
         live.request_qa_generation(page, "water-page-journey")
@@ -514,11 +551,13 @@ def exercise(page, name, qa):
             xml = etree.fromstring(package.read("word/document.xml"))
             text = "\n".join(xml.xpath('//*[local-name()="t"]/text()'))
             assert text.count(CAPTION) == 1
+            assert text.count(REVIEWED_UPDATE) == 1
             media = {sha256(package.read(n)).hexdigest() for n in package.namelist() if n.startswith("word/media/")}
             for item in state["working"]["pages"]:
                 assert item["asset"].split(".")[0] in media
         with pymupdf.open(stream=pdf, filetype="pdf") as document:
             assert sum(p.get_text().count(CAPTION) for p in document) == 1
+            assert sum(p.get_text().count(REVIEWED_UPDATE) for p in document) == 1
             observations["output_pdf_pages"] = len(document)
         observations["exports"] = live.EVIDENCE
         observations["result"] = "passed"

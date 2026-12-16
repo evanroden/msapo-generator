@@ -280,8 +280,16 @@ def test_durable_phase_survives_stderr_failure_and_diagnostic_failure_never_mask
     finally:phases._ACTIVE.reset(active)
 
 
-def test_workflow_only_adds_bounded_always_collection_without_changing_caps_or_commands():
-    path=ROOT/'.github/workflows/cover-photo-resources.yml';text=path.read_text()
+_COVER_WORKFLOW = ROOT / '.github/workflows/cover-photo-resources.yml'
+_SERVICE_OPT_IN = '            --env MSAPO_CI_STAGE_RECEIPTS=1 --env GITHUB_SHA \\\n'
+_BROWSER_OPT_IN = "        env:\n          MSAPO_CI_STAGE_RECEIPTS: '1'\n"
+_SERVICE_STEP = '      - name: Run actual marked Streamlit service at 512 MiB and half a CPU\n'
+_BROWSER_STEP = (
+    '      - name: Native two-visitor upload, automatic preparation, explicit Use, recovery and real output\n'
+)
+
+
+def _assert_bounded_cover_workflow(text):
     line='          set -o pipefail; sudo python3 scripts/workspace_cover_process_observations.py --emit test-artifacts/cover-service-data/cover-memory-phases.jsonl | python scripts/workspace_cover_process_observations.py --receive test-artifacts/cover-service/cover-memory-phases.jsonl\n'
     assert text.count(line)==1
     assert '      - name: Retain final service diagnostics\n        if: always()' in text
@@ -290,7 +298,58 @@ def test_workflow_only_adds_bounded_always_collection_without_changing_caps_or_c
         "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || github.run_id }}\n"
         "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n\n")
     assert text.count(concurrency)==1
-    original=text.replace(line,'').replace(concurrency,'')
-    assert hashlib.sha256(original.encode()).hexdigest()=='ac3a7d457adefb6f675f3a53d85bea0b0d3a9ffc835deaf01c0330f7818b9dfd'
+    # The diagnostic opt-in is allowed only in these two synthetic steps.
+    assert text.count(_SERVICE_OPT_IN) == 1
+    assert text.count(_BROWSER_OPT_IN) == 1
+    assert text.count('MSAPO_CI_STAGE_RECEIPTS') == 2
+    assert text.count('GITHUB_SHA') == 1
+    service_start = text.index(_SERVICE_STEP) + len(_SERVICE_STEP)
+    service_end = text.index('      - name:', service_start)
+    assert _SERVICE_OPT_IN in text[service_start:service_end]
+    browser_start = text.index(_BROWSER_STEP) + len(_BROWSER_STEP)
+    browser_end = text.index('      - name:', browser_start)
+    assert _BROWSER_OPT_IN in text[browser_start:browser_end]
+
+    original = text.replace(line, '').replace(concurrency, '')
+    original = original.replace(_SERVICE_OPT_IN, '').replace(_BROWSER_OPT_IN, '')
+    assert hashlib.sha256(original.encode()).hexdigest() == (
+        'ac3a7d457adefb6f675f3a53d85bea0b0d3a9ffc835deaf01c0330f7818b9dfd'
+    ), 'pinned Cover workflow changed outside the approved blocks'
     assert '--memory=512m --memory-swap=512m --cpus=0.5' in original
     assert 'timeout 660 python scripts/qa_cover_recovery_service.py' in original
+
+
+def test_workflow_only_adds_bounded_always_collection_without_changing_caps_or_commands():
+    _assert_bounded_cover_workflow(_COVER_WORKFLOW.read_text())
+
+
+@pytest.mark.parametrize(('old', 'new'), [
+    ('--env EPC_DATA_DIR=/qa-data', '--env EPC_DATA_DIR=/qa-data --env EXTRA_DIAGNOSTIC=1'),
+    ('docker run --detach --name msapo-cover-service', 'docker run --init --detach --name msapo-cover-service'),
+    ('docker run --detach --name msapo-cover-service \\\n'
+     '            --memory=512m --memory-swap=512m --cpus=0.5',
+     'docker run --detach --name msapo-cover-service \\\n'
+     '            --memory=512m --memory-swap=512m --cpus=1'),
+    ('timeout 660 python scripts/qa_cover_recovery_service.py',
+     'timeout 720 python scripts/qa_cover_recovery_service.py'),
+], ids=['unrelated-env', 'command', 'cap', 'timeout'])
+def test_workflow_guard_rejects_unapproved_edits(old, new):
+    text = _COVER_WORKFLOW.read_text()
+    assert text.count(old) == 1
+    with pytest.raises(AssertionError, match='pinned Cover workflow changed'):
+        _assert_bounded_cover_workflow(text.replace(old, new, 1))
+
+
+@pytest.mark.parametrize('opt_in', [_SERVICE_OPT_IN, _BROWSER_OPT_IN], ids=['service', 'browser'])
+@pytest.mark.parametrize('change', ['missing', 'duplicate', 'wrong-step'])
+def test_workflow_guard_requires_each_opt_in_once_in_its_own_step(opt_in, change):
+    text = _COVER_WORKFLOW.read_text()
+    assert text.count(opt_in) == 1
+    if change == 'wrong-step':
+        target = _BROWSER_STEP if opt_in == _SERVICE_OPT_IN else _SERVICE_STEP
+        assert text.count(target) == 1
+        edited = text.replace(opt_in, '', 1).replace(target, target + opt_in, 1)
+    else:
+        edited = text.replace(opt_in, opt_in * (2 if change == 'duplicate' else 0), 1)
+    with pytest.raises(AssertionError):
+        _assert_bounded_cover_workflow(edited)

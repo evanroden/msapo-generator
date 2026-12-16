@@ -1,12 +1,16 @@
 export default function(component) {
     const {data} = component;
-    const root = document.querySelector('.st-key-epc_workspace_' + CSS.escape(data.workflow));
+    const rootSelector = '.st-key-epc_workspace_' + CSS.escape(data.workflow);
+    const root = data.pagedSerial
+        ? component.parentElement?.closest(rootSelector)
+        : document.querySelector(rootSelector);
     if (!root) return;
     const geometry = globalThis.ENFRAWorkspaceGeometry;
     if (!geometry) return;
     const scrollport = root.closest('[data-testid="stMain"]');
     const app = root.closest('[data-testid="stMainBlockContainer"]');
     if (!scrollport || !app) return; // locked-version adapter fails to normal flow
+    if (data.pagedSerial && !globalThis.ENFRAMonthlyPageJump?.claimWorkspace?.(app, root, data.pagedSerial)) return;
     const state = root._epcWorkspace || (root._epcWorkspace = {});
     // A data rerender may retain the focused native toolbar. Transfer its
     // controller synchronously; do not leave an enabled control unbound until

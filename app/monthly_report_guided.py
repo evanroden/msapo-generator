@@ -351,7 +351,7 @@ def _apply_prepared(draft, blocks, additions, incoming_specs, prefix):
             incoming = incoming_specs.get(key, specs.get(key))
             if block.rows and blocks.get(key) and blocks[key].rows and specs.get(key) != incoming:
                 raise ValueError("The existing table has different columns. Match the uploaded table headings to the current section and try again; nothing was replaced.")
-            proposed[key] = merge_report_block(blocks.get(key), block, specs.get(key), incoming)
+            proposed[key] = merge_report_block(blocks.get(key), block, specs.get(key), incoming, profile=draft.profile)
     except ValueError as exc:
         st.error(str(exc))
         st.caption("Nothing was added. Your current draft is retained; correct the source and try again.")
@@ -495,11 +495,20 @@ def generation_block_actions(draft, *, conflict, checks, warnings_ok):
     return tuple(dict.fromkeys(actions))
 
 
-def render_generation_block_actions(draft, *, conflict, checks, warnings_ok):
+def render_generation_block_actions(draft, *, conflict, checks, warnings_ok, compact=False):
     """Keep the reasons and correction links in the action's own viewport."""
     actions = generation_block_actions(
         draft, conflict=conflict, checks=checks, warnings_ok=warnings_ok)
     if not actions:
+        return
+    if compact:
+        # The warnings above already contain the full text and their native
+        # correction controls. Keep fallback routes without repeating each
+        # warning below the acknowledgment or mounting another scroll box.
+        links = tuple(dict.fromkeys((target, label) for _, target, label in actions
+                                    if target != "#report-review"))
+        if links:
+            st.caption(" · ".join(f"[{label}]({target})" for target, label in links))
         return
     # Long preflight lists scroll independently so the Generate action remains
     # alongside them at narrow widths; every reason is still available.
@@ -1129,7 +1138,8 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
                 if photo and st.button("Add this photo", key=key + "_add_photo_save"):
                     from pathlib import Path
                     try:
-                        normalized = normalize_report_image(photo.getvalue(), Path(photo.name).suffix)
+                        normalized = normalize_report_image(photo.getvalue(), Path(photo.name).suffix,
+                                                            contract=state.profile.contract, key=state.profile.key)
                         reference = library.asset_reference(normalized.data, normalized.extension)
                         assets[reference] = normalized.data
                         from app.monthly_report_asset_instances import append_human_asset
@@ -1157,6 +1167,7 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
         if upload and st.button("Add page to this report" if adding_page else "Use this replacement in this report", key=key + "_replace"):
             from pathlib import Path
             image = normalize_report_image(upload.getvalue(), Path(upload.name).suffix,
+                                           contract=state.profile.contract, key=state.profile.key,
                                            line_art=spec.key in ("org_chart", "contact_matrix", "business_hours_workflow", "after_hours_workflow"),
                                            preserve_transparency=spec.key in ("brand_logo", "client_logo"))
             reference = library.asset_reference(image.data, image.extension)
@@ -1250,6 +1261,38 @@ def _render_section_editor_body_timed(draft, section, blocks, specs, state, pref
     return draft, blocks
 
 
+def _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines):
+    """Apply one delivered source acceptance to the exact Activity revision."""
+    request = st.session_state.pop(prefix + "_pending_accepted_workorders", None)
+    if request:
+        current = blocks.get("activity_summary", ResolvedBlock("activity_summary", "This month"))
+        matches = (request["contract"] == draft.profile.contract
+                   and request["profile"] == draft.profile.key
+                   and request["month"] == draft.period.key
+                   and request.get("scope") == _rich_text_scope(prefix)
+                   and any(source.id == request["source_id"]
+                           and request["reference"].split(":")[-1] == source.fingerprint
+                           for source in draft.sources))
+        before_capture = capture_baselines.get("activity_summary", current)
+        captured_expected = (request["expected"] == before_capture.fingerprint
+                             and current != before_capture
+                             and _pending_rich_text_edit(prefix, before_capture) == current)
+        if (matches and (request["expected"] == current.fingerprint or captured_expected)
+                and not _pending_rich_text_edit(prefix, current)):
+            if request["text"] not in current.text:
+                updated = replace(current, source="This month",
+                    text="\n\n".join(filter(None, (current.text, request["text"]))),
+                    references=tuple(dict.fromkeys((*current.references, request["reference"],
+                                                    *([request["scope_receipt"]] if request.get("scope_receipt") else [])))),
+                    reviewed_fingerprint="", client_reviewed_fingerprint="")
+                blocks["activity_summary"] = updated
+                _advance_rich_text_receipt(prefix, current, updated)
+                _forget_block_widgets(prefix, {"activity_summary"})
+        else:
+            st.warning("The report changed after you reviewed the work-order totals. "
+                       "Your edits are unchanged. Review the file and select Add again.")
+
+
 def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets, field,
                             *, capture_baselines=None):
     """Edit one report section without splitting standing and monthly content."""
@@ -1262,39 +1305,8 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
     if section.key in {"organization", "subcontractors", "training"} and not draft.prepared_by.strip():
         st.info("[Enter Prepared by](#report-prepared-by) to view or edit saved contact and team information.")
         return draft, blocks
-    # A source-acceptance callback is delivered before widgets redraw. Use
-    # this report's identity + the exact block revision the user reviewed;
-    # stale clicks from another month/site or changed manual edits cannot
-    # overwrite newer content.
     if section.key == "activity":
-        request = st.session_state.pop(prefix + "_pending_accepted_workorders", None)
-        if request:
-            current = blocks.get("activity_summary", ResolvedBlock("activity_summary", "This month"))
-            matches = (request["contract"] == draft.profile.contract
-                       and request["profile"] == draft.profile.key
-                       and request["month"] == draft.period.key
-                       and request.get("scope") == _rich_text_scope(prefix)
-                       and any(source.id == request["source_id"]
-                               and request["reference"].split(":")[-1] == source.fingerprint
-                               for source in draft.sources))
-            before_capture = capture_baselines.get("activity_summary", current)
-            captured_expected = (request["expected"] == before_capture.fingerprint
-                                 and current != before_capture
-                                 and _pending_rich_text_edit(prefix, before_capture) == current)
-            if (matches and (request["expected"] == current.fingerprint or captured_expected)
-                    and not _pending_rich_text_edit(prefix, current)):
-                if request["text"] not in current.text:
-                    updated = replace(current, source="This month",
-                        text="\n\n".join(filter(None, (current.text, request["text"]))),
-                        references=tuple(dict.fromkeys((*current.references, request["reference"],
-                                                        *([request["scope_receipt"]] if request.get("scope_receipt") else [])))),
-                        reviewed_fingerprint="", client_reviewed_fingerprint="")
-                    blocks["activity_summary"] = updated
-                    _advance_rich_text_receipt(prefix, current, updated)
-                    _forget_block_widgets(prefix, {"activity_summary"})
-            else:
-                st.warning("The report changed after you reviewed the work-order totals. "
-                           "Your edits are unchanged. Review the file and select Add again.")
+        _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines)
     from app.monthly_report_sections import readable_label
     draft = replace(draft, blocks=tuple(blocks.values()))
     profile, period = draft.profile, draft.period
@@ -1363,8 +1375,10 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         # section-upload panel would expose competing controls for the same
         # source and caption. The manager keeps the Activity destination and
         # its atomic, repeat-safe preparation path.
-        draft, blocks = render_guided_source_manager(
-            draft, blocks, prefix, field, _apply_prepared, _keep_missing_sources, assets=assets)
+        from app.monthly_report_paged_editor import enabled
+        if not enabled(prefix):
+            draft, blocks = render_guided_source_manager(
+                draft, blocks, prefix, field, _apply_prepared, _keep_missing_sources, assets=assets)
         from app.monthly_report_ai_ui import render_drafting
         # One shared evidence workspace: rendering this once avoids duplicated
         # source/job widget identities when every report section is visible.
@@ -1432,6 +1446,10 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                                         page_actions_open=False))
         blocks["mbcx_status"] = _review_carried_update(blocks["mbcx_status"], period, prefix)
         handled.update(("mbcx_status", "mbcx_report"))
+    if section.key == "water":
+        from app.monthly_report_water_draft_ui import render_water_draft
+        draft, blocks = render_water_draft(
+            replace(draft, blocks=tuple(blocks.values())), blocks, prefix, field)
     for original_spec in section.blocks:
         if original_spec.key in handled:
             continue
@@ -1680,8 +1698,13 @@ def _finish_review_section(prefix):
 @recover_render_busy
 def render_guided_workflow(browser_token, browser_timezone, field, move):
     from app.monthly_rerun_timing import timed_page_run
-    with timed_page_run("total_run"):
-        return _render_guided_workflow(browser_token, browser_timezone, field, move)
+    from app import monthly_report_staged_private_ui as private_build
+    private_build.begin(st)
+    try:
+        with timed_page_run("total_run"):
+            return _render_guided_workflow(browser_token, browser_timezone, field, move)
+    finally:
+        private_build.finish(st)
 
 
 def _render_guided_workflow(browser_token, browser_timezone, field, move):
@@ -1744,8 +1767,15 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     from app.monthly_report_admin_ui import render_administration_links
     render_administration_links()
     from app.monthly_report_start_ui import choose_contract, select_sites, starting_choice, identity_summary
-    with st.container(key="monthly_report_identity"):
-        st.markdown('<span id="report-contract-selector"></span>', unsafe_allow_html=True)
+    st.markdown('<span id="report-contract-selector"></span>', unsafe_allow_html=True)
+    # A returning paged report keeps native setup fields available without
+    # spending the first screen on its month, site and contract forms. A
+    # first-use report still presents those fields directly.
+    returning_identity = bool(setup_nav is not None and last_profile and not entry_active)
+    identity_surface = (st.expander("Report and month", expanded=False,
+                                    key="monthly_paged_report_identity")
+                        if returning_identity else st.container(key="monthly_report_identity"))
+    with identity_surface:
         contract = choose_contract(last_contract, field)
         if contract:
             period = month_selector(field, "report", suggested_period(operator_today(browser_timezone)))
@@ -1790,14 +1820,18 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         previous_profile=library.latest_saved_profile(contract),
         entry_sites=suggested_sites, stored_sites=stored_sites,
         selected_sites=selected_sites)
+    # On new reports, show suggested sites without requiring a disclosure click.
+    # A suggestion is still editable; display does not confirm source identity.
     initial_sites_open = st.session_state.setdefault(
         "report_sites_initially_open_" + _signature(contract),
-        not returning and not bool(suggested_sites))
+        not returning)
     # Always use the same container/label. Remembering this report after its
     # first acknowledged edit must not move existing native editors.
-    st.markdown('<span id="report-profile-details"></span>', unsafe_allow_html=True)
-    site_box = st.expander("Change report sites", expanded=initial_sites_open,
-        key="report_sites_box_" + _signature(contract))
+    with identity_surface if returning_identity else nullcontext():
+        st.markdown('<span id="report-profile-details"></span>', unsafe_allow_html=True)
+        site_box = (st.container(key="report_sites_box_" + _signature(contract)) if returning_identity
+                    else st.expander("Change report sites", expanded=initial_sites_open,
+                                     key="report_sites_box_" + _signature(contract)))
     with site_box:
         candidate, existing = select_sites(contract, profiles, remembered, field, completed_setup,
             render_details_action=lambda candidate, existing: _render_report_details_action(
@@ -1808,7 +1842,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     # Keep one native keyed container after the chooser, before either early
     # return, with all identity text in normal document flow (no nested scroll).
     identity_slot = st.container(key="monthly_report_identity_sites")
-    identity_slot.caption(identity_summary(existing or candidate) if candidate else "Select report sites.")
+    identity_text = identity_summary(existing or candidate) if candidate else "Select report sites."
+    identity_slot.caption(f"{period.label} · {identity_text}" if returning_identity else identity_text)
     if not candidate:
         setup_pages.render_setup_navigation(setup_nav, ready=False, help="Select the report sites.")
         return
@@ -1817,7 +1852,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     active_profile = existing or candidate
     start_prompt = copilot_prompt(active_profile, period, tags=active_profile.asset_tags,
                                   contract_facilities=site_choices(contract, profiles))
-    if existing or setup_nav is None:
+    if setup_nav is None or (existing and not setup_pages.enabled(
+            "report_guided_" + _signature((contract, existing.key, period.key)))):
         with st.container(key="monthly_copilot_source_intake"):
             st.caption("Copy the prompt into Microsoft 365 Copilot with your work account. No data is sent by this button.")
             render_copilot_copy(start_prompt, "monthly_start")
@@ -2079,9 +2115,13 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     draft, removed_prices = client_table_draft(complete_guided_sections(normalize_mbcx(refresh_profile_identity(st.session_state[draft_key], profile))))
     from app.monthly_report_water_update import auto_water_update
     draft = auto_water_update(draft)
-    step_spine.markdown(_monthly_step_markup(draft, prefix), unsafe_allow_html=True)
+    if setup_pages.enabled(prefix):
+        setup_pages.render_workflow_actions(step_spine, prefix)
+    else:
+        step_spine.markdown(_monthly_step_markup(draft, prefix), unsafe_allow_html=True)
+    price_notice = st.empty()
     if removed_prices:
-        st.info("Price columns were left out of this working report: " + ", ".join(removed_prices) + ". The saved original remains available. Check the remaining wording and images for prices before download.")
+        price_notice.info("Price columns were left out of this working report: " + ", ".join(removed_prices) + ". The saved original remains available. Check the remaining wording and images for prices before download.")
     # The native preparer renderer owns the unique in-page anchor and
     # correction marker immediately before the actual native input.
     from app.monthly_report_preparer_ui import render_preparer
@@ -2159,8 +2199,9 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             st.session_state.pop(undo_key, None)
             st.session_state[prefix + "_directory_undo_unavailable"] = str(exc)
         _resume_contacts(draft, prefix)
+    directory_notice = st.empty()
     if st.session_state.pop(prefix + "_directory_undo_unavailable", ""):
-        st.warning("This directory Apply cannot safely be undone automatically. "
+        directory_notice.warning("This directory Apply cannot safely be undone automatically. "
                    "The report contacts remain available for manual editing.")
     from app.monthly_report_save_status import SaveStatus
     save_status = SaveStatus(prefix, recovery_available=recovery_available)
@@ -2185,35 +2226,51 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         # Streamlit session. Retain a canonical date/site correction path for
         # every saved source, even if the upload was already processed.
         st.session_state[prefix + "_source_details_on_resume"] = True
+    # Establish exact metadata before page-specific rendering. Moving Sources
+    # in or out of the viewport must not change the report fingerprint.
+    if setup_pages.enabled(prefix):
+        from app.monthly_report_source_details import establish_from_body
+        normalized = tuple(establish_from_body(source, draft.profile, draft.period)
+                           for source in draft.sources)
+        if normalized != draft.sources:
+            draft = replace(draft, sources=normalized)
+        contents = st.session_state.get(prefix + "_evidence", ())
+        normalized_contents = tuple(
+            replace(content, source=establish_from_body(content.source, draft.profile, draft.period))
+            for content in contents)
+        if normalized_contents != contents:
+            st.session_state[prefix + "_evidence"] = normalized_contents
     from app import monthly_report_setup_intake as setup_intake
     _with_setup = setup_intake.consume(profile, period, prefix, st.session_state.get(prefix + "_evidence", ()))
     if _with_setup is not st.session_state.get(prefix + "_evidence", ()):
         st.session_state[prefix + "_evidence"] = _with_setup
-    for _note in st.session_state.pop(prefix + "_setup_intake_notes", ()):
-        st.info(_note)
+    with st.container(key="monthly_setup_intake_notices"):
+        for _note in st.session_state.pop(prefix + "_setup_intake_notes", ()):
+            st.info(_note)
     available_ids = {content.source.id for content in st.session_state.get(prefix + "_evidence", ())}
     missing = tuple(source for source in st.session_state.get(prefix + "_unavailable_sources", ())
                     if source.id not in available_ids)
     st.session_state[prefix + "_unavailable_sources"] = missing
-    if missing:
-        names = ", ".join(safe_source_name(source) for source in missing)
-        st.warning(f"Could not read saved file: {names}. Other sections remain editable. "
-                   "Re-upload a good copy or remove linked content before downloading.")
-        if st.button("Retry reading saved files", key=prefix + "_retry_missing_source"):
-            st.session_state.pop(prefix + "_evidence", None)
-            st.session_state.pop(prefix + "_unavailable_sources", None)
-            st.rerun()
-        unused = tuple(source for source in missing if source not in used_missing_sources(draft, missing))
-        if unused:
-            selected_missing = st.selectbox("Unused file to remove from this working report",
-                unused, format_func=safe_source_name, key=prefix + "_unused_source")
-            if st.button("Remove this unused file", key=prefix + "_remove_unused_source"):
-                draft = replace(draft, sources=tuple(source for source in draft.sources
-                                                     if source.id != selected_missing.id))
-                st.session_state[prefix + "_unavailable_sources"] = tuple(
-                    source for source in missing if source.id != selected_missing.id)
-                st.session_state[draft_key] = draft
+    with st.container(key="monthly_unavailable_source_notices"):
+        if missing:
+            names = ", ".join(safe_source_name(source) for source in missing)
+            st.warning(f"Could not read saved file: {names}. Other sections remain editable. "
+                       "Re-upload a good copy or remove linked content before downloading.")
+            if st.button("Retry reading saved files", key=prefix + "_retry_missing_source"):
+                st.session_state.pop(prefix + "_evidence", None)
+                st.session_state.pop(prefix + "_unavailable_sources", None)
                 st.rerun()
+            unused = tuple(source for source in missing if source not in used_missing_sources(draft, missing))
+            if unused:
+                selected_missing = st.selectbox("Unused file to remove from this working report",
+                    unused, format_func=safe_source_name, key=prefix + "_unused_source")
+                if st.button("Remove this unused file", key=prefix + "_remove_unused_source"):
+                    draft = replace(draft, sources=tuple(source for source in draft.sources
+                                                         if source.id != selected_missing.id))
+                    st.session_state[prefix + "_unavailable_sources"] = tuple(
+                        source for source in missing if source.id != selected_missing.id)
+                    st.session_state[draft_key] = draft
+                    st.rerun()
     from app.workspace_layout import workspace, workspace_section, workspace_columns
     landing_section = "monthly_cover"
     landing = landing_section if st.session_state.pop(prefix + "_land_on_editor", False) else ""
@@ -2238,13 +2295,17 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     paged = paged_editor.enabled(prefix)
     if paged and landing:
         st.session_state[prefix + "_editor_page"] = paged_editor.COVER
+    paged_editor.open_correction(draft, prefix)
     page = paged_editor.current_page(draft, prefix) if paged else None
+    show_review = not paged or page == paged_editor.REVIEW
     with workspace("monthly", prefix, navigation_key="monthly_report_navigation" if not paged else "",
-                   landing="" if paged else landing):
+                   landing="" if paged else landing, paged=paged):
         st.markdown('<span id="monthly-step-sections" class="po-step-anchor" aria-hidden="true"></span>',
                     unsafe_allow_html=True)
         if paged:
             paged_editor.render_navigation(draft, prefix, page, where="top")
+            from html import escape
+            st.html('<span hidden data-epc-monthly-surface="' + escape(page, quote=True) + '"></span>')
         else:
             with st.container(key="monthly_report_navigation"):
                 st.markdown('<span class="epc-section-navigation">'
@@ -2296,6 +2357,10 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                                          working_assets=tuple(assets.items()), working_revision=st.session_state[prefix + "_revision"],
                                          entry_upload=entry_upload, entry_stage=entry_stage,
                                          entry_active=entry_active)
+                    if source_pending:
+                        from app.monthly_report_staged_private_ui import active_on_this_render
+                        if active_on_this_render(st):
+                            return  # No ordinary editor or browser autosave while building privately.
                     if not source_pending:
                         from app.monthly_report_cover_ui import render_cover_photograph
                         blocks = render_cover_photograph(
@@ -2323,6 +2388,15 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                         proposed_draft, proposed_assets = render_pending_cover_selection(
                             replace(draft, blocks=tuple(blocks.values())), assets, contract, period, state)
                         render_section_preview(proposed_draft, "cover", proposed_assets, prefix, deferred=True)
+        if paged and page == paged_editor.SOURCES:
+            _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines)
+            st.subheader("Sources")
+            with st.expander("Copilot prompt (optional)"):
+                st.caption("Copy into Microsoft 365 Copilot with your work account. This sends nothing.")
+                render_copilot_copy(start_prompt, "monthly_start")
+            from app.monthly_report_source_manager_ui import render_guided_source_manager
+            draft, blocks = render_guided_source_manager(
+                draft, blocks, prefix, field, _apply_prepared, _keep_missing_sources, assets=assets)
         from app.monthly_report_section_help import editor_section_title
         # Editors still render under the pre-toggle inclusion first:
         # native fields delivered with a checkbox click must reach their
@@ -2373,8 +2447,6 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                         draft, blocks = _render_section_editor_body(
                             draft, section, blocks, specs, state, prefix, assets, field,
                             capture_baselines=capture_baselines, prepared=prepared)
-        if paged:
-            paged_editor.render_navigation(draft, prefix, page, where="bottom")
     changed_section_choices = {key: included for key, included in section_choices.items()
                                if next(s for s in draft.sections if s.key == key).included != included}
     if changed_section_choices:
@@ -2418,11 +2490,10 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     # source manager here instead of making all source corrections inaccessible.
     # Evaluated after the deferred apply so a just-restored Activity mounts
     # the manager inside its editor only, never twice in one pass.
-    # One section per page: the Cover page also hosts the shared manager,
-    # since Activity's editor is not mounted there.
-    if (not any(section.key == "activity" and section.included
-                for section in draft.sections)
-            or (paged and page == paged_editor.COVER)):
+    # Paged reports mount the shared source manager only on Sources.
+    # The older single-scroll layout retains its Activity or fallback owner.
+    if not paged and not any(section.key == "activity" and section.included
+                           for section in draft.sections):
         from app.monthly_report_source_manager_ui import render_guided_source_manager
         draft, blocks = render_guided_source_manager(
             draft, blocks, prefix, field, _apply_prepared, _keep_missing_sources, assets=assets)
@@ -2564,11 +2635,12 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         discard_current_session_pdf_preview(prefix, _rich_text_scope(prefix))
         st.session_state.pop(prefix + "_package", None)
         package = None
-    st.divider()
-    with st.container(key=prefix + "_review_section"):
-        st.subheader("Review and download", anchor="report-review")
+    checks = checked_draft = None
+    with st.container(key=prefix + ("_review_section" if show_review else "_recovery_section")):
+        if show_review:
+            st.subheader("Review and download", anchor="report-review")
         from app.monthly_report_picture_batch_ui import review_picture_batch
-        if prepared.strip():
+        if show_review and prepared.strip():
             from app.monthly_report_asset_review import pending_asset_indexes
             before_review = tuple((block.key, block.asset_hashes, pending_asset_indexes(block))
                                   for block in draft.blocks)
@@ -2644,289 +2716,290 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             # run: open a requested page now, else warm the next page.
             paged_editor.finish(draft, prefix)
             paged_editor.prepare_next(draft, assets, prefix, page)
-        # Every native editor, picture decision and recovery-save attempt has
-        # now reached the authoritative draft. A preview must not race an
-        # uncommitted image caption or a source-review choice in this render.
-        from app.monthly_report_review_preview_ui import render_review_preview
-        render_review_preview(draft, assets, prefix)
-        if package and package.fingerprint != draft.fingerprint:
-            from app.monthly_report_output_ui import discard_current_session_pdf_preview
-            discard_current_session_pdf_preview(prefix, _rich_text_scope(prefix))
-            st.session_state.pop(prefix + "_package", None)
-            package = None
-        from app.monthly_report_model import included_sections
-        monthly_entry_sections = monthly_entries_by_section(draft)
-        # Lack of a new update is not an error or a completion score. Only
-        # monthly-editable sections belong in this quiet optional disclosure.
-        included = included_sections(draft.sections)
-        without_new_monthly = [
-            section for section in included
-            if section.key not in monthly_entry_sections
-            and any(spec.key in MONTHLY_EDIT_KEYS for spec in section.blocks)
-        ]
-        if without_new_monthly:
-            with st.expander("Sections without new updates (optional)", expanded=False):
-                st.caption("Blank or unchanged sections are allowed; saved standing details remain.")
-                st.markdown(" · ".join(
-                    f"[{editor_section_title(section)}](#report-section-{section.key})"
-                    for section in without_new_monthly))
-        # The original size heuristic remains a preflight input, not an output-size forecast.
-        loader = lambda ref: assets[ref] if ref in assets else library.read_asset(contract, selected, ref)
-        estimated = estimate_bytes(draft, loader)
-        checks = [check for check in preflight(draft, estimated) if check.code != "empty"]
-        from app.monthly_report_checks import ReportCheck
-        dependent = used_missing_sources(draft, st.session_state.get(prefix + "_unavailable_sources", ()))
-        if dependent:
-            missing_names = ", ".join(safe_source_name(source) for source in dependent)
-            from app.monthly_report_correction_targets import source_target
-            checks.append(ReportCheck("unavailable_source",
-                f"Cannot safely generate while {missing_names} is missing. "
-                "Replace the source or remove the content linked to it first.", True,
-                targets=tuple(source_target(draft, source) for source in dependent)))
-        checked_draft = draft
-        # Planning ranges are deliberately separate from the preflight safety
-        # input estimate and from the exact bytes reported after generation.
-        # This is read-only: no additional DOCX assembly or PDF conversion.
-        if package is None:
-            from app.monthly_report_size_forecast import forecast_output_sizes, format_size_range
-            from app.config import PDF_BACKEND
-            sizes_forecast = forecast_output_sizes(
-                estimated, sources_ready=not bool(dependent), pdf_backend=PDF_BACKEND)
-            st.caption(
-                "Before creation · Word estimate: " + format_size_range(sizes_forecast.word)
-                + " · PDF estimate: " + format_size_range(sizes_forecast.pdf)
-                + ". Wide planning ranges; actual sizes appear after creation.")
-            if sizes_forecast.reason or sizes_forecast.pdf_reason:
-                st.caption(sizes_forecast.reason or sizes_forecast.pdf_reason)
-        # Read-only preflight receipt; no draft or workflow changes.
-        st.markdown('<span class="epc-review-attention-source" data-count="' +
-                    str(len(checks)) + '" aria-hidden="true"></span>', unsafe_allow_html=True)
-        if checks:
-            count = len(checks)
-            st.markdown(f"**{count} {'item needs' if count == 1 else 'items need'} attention**")
-            st.caption("Review the items that need attention below.")
-        # Several distinct preflight messages may describe the same underlying
-        # table cell or schema. Show each message but mount each native editor
-        # once per exact code/block owner to avoid duplicate Streamlit keys.
-        rendered_cell_owners = set()
-        rendered_heading_owners = set()
-        for check in checks:
-            source = next((source for source in draft.sources if source.id == check.block_key), None)
-            if source is not None and check.code in {"source_facility", "source_period", "source_date_unknown"}:
-                from html import escape
-                from hashlib import sha256
-                from app.monthly_report_source_detail_navigation import render_link as render_source_detail_link
-                with st.container(key="monthly_source_warning_" + source.id + "_" + check.code):
-                    st.markdown('<span class="enfra-source-warning" data-source-id="' +
-                        escape(source.id, quote=True) + '" data-report-identity="' +
-                        sha256(prefix.encode()).hexdigest()[:24] + '"></span>', unsafe_allow_html=True)
-                    (st.error if check.blocking else st.warning)(check.message)
-                    render_source_detail_link(check,draft,prefix)
-            else:
-                (st.error if check.blocking else st.warning)(review_message(check, draft))
-                from app.monthly_report_correction_ui import render_picture_links, render_photo_caption_links
-                render_picture_links(check, draft, prefix)
-                render_photo_caption_links(check, draft, prefix)
-                from app.monthly_report_correction_ui import render_text_warning_links
-                render_text_warning_links(check, draft, prefix)
-                from app.monthly_report_correction_ui import render_source_page_links
-                render_source_page_links(check, draft, prefix)
-                from app.monthly_report_followup_navigation import render_links
-                render_links(check, draft, prefix)
-                from app.monthly_report_financial_correction_ui import render_links as render_financial_links
-                render_financial_links(check,draft,prefix)
-                from app.monthly_report_ai_correction_ui import render_links as render_ai_links
-                render_ai_links(check,draft,prefix)
-                from app.monthly_report_correction_ui import (
-                    render_native_warning_links, render_source_recovery_links)
-                render_native_warning_links(check, draft, prefix)
-                render_source_recovery_links(check, draft, prefix)
-                from app.monthly_report_correction_ui import render_imported_table_warning_links
-                render_imported_table_warning_links(check, draft, prefix)
-                from app.monthly_report_correction_ui import render_followup_identity_recovery
-                render_followup_identity_recovery(check, draft, prefix)
-                from app.monthly_report_correction_ui import render_structure_and_followup_recovery
-                render_structure_and_followup_recovery(check, draft, prefix)
-                from app.monthly_report_non_narrative_recovery import render_links as render_cell_links
-                cell_owner = (check.code, check.block_key)
-                if not check.targets and cell_owner not in rendered_cell_owners:
-                    render_cell_links(check, draft, prefix)
-                    rendered_cell_owners.add(cell_owner)
-                from app.monthly_report_correction_ui import render_receivable_recovery
-                render_receivable_recovery(check, draft, prefix)
-                from app.monthly_report_correction_ui import (
-                    render_identity_warning_recovery, render_footer_warning_links)
-                render_identity_warning_recovery(check, draft, prefix)
-                render_footer_warning_links(check, draft, prefix)
-                from app.monthly_report_correction_ui import render_unmounted_library_recovery
-                render_unmounted_library_recovery(check, draft, prefix)
-                from app.monthly_report_table_column_recovery import (
-                    edit_fixed_column_schema, edit_unsafe_primary_heading)
-                edit_fixed_column_schema(check, draft, prefix, field)
-                if cell_owner not in rendered_heading_owners:
-                    edit_unsafe_primary_heading(check, draft, prefix, field)
-                    rendered_heading_owners.add(cell_owner)
-                from app.monthly_report_org_warning import render_chart_links, render_chart_text_safety
-                render_chart_links(check, draft, prefix)
-                render_chart_text_safety(check, draft, prefix)
-                from app.monthly_report_org_warning import render_required_chart_link
-                render_required_chart_link(check, draft, prefix)
-                from app.monthly_report_correction_ui import render_required_text_recovery
-                render_required_text_recovery(check, draft, prefix)
-        from app.monthly_report_correction_ui import render_footer_repair_editor
-        render_footer_repair_editor(draft, checks, prefix, field)
-        from app.monthly_report_org_warning import finish_chart_notice
-        finish_chart_notice(prefix)
-        from app.monthly_report_non_narrative_recovery import finish_notice as finish_cell_notice
-        finish_cell_notice(prefix)
-        recovery_notice = st.session_state.pop(prefix + "_warning_recovery_notice", None)
-        if recovery_notice:
-            st.warning(recovery_notice)
-        notice = st.session_state.pop(prefix + "_page_navigation_notice", None)
-        if notice:
-            st.warning(notice)
-        warnings_ok = not any(not c.blocking for c in checks)
-        if not warnings_ok:
-            warnings_ok = st.checkbox("I checked these specific warnings", key=prefix + "_warnings_" + draft.fingerprint)
-        blocked_reason = generation_block_reason(conflict=conflict, checks=checks, warnings_ok=warnings_ok)
-        # Re-confirm only a completely empty monthly input set. This is a
-        # soft editorial guard, never a way around mandatory preflight gates.
-        empty_confirmation_key = prefix + "_empty_generation_confirmation"
-        if st.session_state.get(empty_confirmation_key) not in (None, draft.fingerprint):
-            st.session_state.pop(empty_confirmation_key, None)
-        # File type matters: original source bytes do not predict renderer output
-        # precisely, so expose conservative ranges without another conversion.
-        from app.monthly_report_storage import readable_bytes
-        (word_min, word_max), (pdf_min, pdf_max) = estimated_output_ranges(estimated)
-        with st.expander("Page layout details (advanced)", expanded=False):
-            st.caption(f"Word estimate: about {readable_bytes(word_min)}–{readable_bytes(word_max)}")
-            st.caption(f"PDF estimate: about {readable_bytes(pdf_min)}–{readable_bytes(pdf_max)}")
-            st.caption("Method: tracked text/image bytes with Word (0.1–7×) and PDF (0.05–6×) "
-                   "margins for packaging and conversion; actual sizes appear after creation.")
-        st.caption("Creating files also attempts to save a shared version.")
-        if blocked_reason:
-            st.caption(blocked_reason)
-            render_generation_block_actions(
-                draft, conflict=conflict, checks=checks, warnings_ok=warnings_ok)
-        pressed = st.button("Create Word and PDF", key=prefix + "_generate",
-                            type="secondary" if blocked_reason else "primary", disabled=bool(blocked_reason))
-        if pressed and not monthly_entry_sections:
-            st.session_state[empty_confirmation_key] = draft.fingerprint
-        generate_anyway = False
-        if not blocked_reason and not monthly_entry_sections and (
-                st.session_state.get(empty_confirmation_key) == draft.fingerprint):
-            st.warning("No new monthly updates were entered. "
-                       "This report may contain saved details and dividers only. "
-                       "Review it before sharing.")
-            st.caption("Before generating: Review the empty report preview above, then confirm this creation.")
-            generate_anyway = st.button("Create anyway", key=prefix + "_empty_generate_anyway")
-        if (pressed and bool(monthly_entry_sections)) or generate_anyway:
-            st.session_state.pop(empty_confirmation_key, None)
-            try:
-                with st.spinner("Preparing the Word and PDF downloads…"):
-                    # Never share completed conversion bytes between visitors or
-                    # report incarnations. Include unsaved image bytes in the
-                    # scope even when their reference labels have not changed.
+        if show_review:
+            # Every native editor, picture decision and recovery-save attempt has
+            # now reached the authoritative draft. A preview must not race an
+            # uncommitted image caption or a source-review choice in this render.
+            from app.monthly_report_review_preview_ui import render_review_preview
+            render_review_preview(draft, assets, prefix, auto_activate=not paged)
+            if package and package.fingerprint != draft.fingerprint:
+                from app.monthly_report_output_ui import discard_current_session_pdf_preview
+                discard_current_session_pdf_preview(prefix, _rich_text_scope(prefix))
+                st.session_state.pop(prefix + "_package", None)
+                package = None
+            from app.monthly_report_model import included_sections
+            monthly_entry_sections = monthly_entries_by_section(draft)
+            # Lack of a new update is not an error or a completion score. Only
+            # monthly-editable sections belong in this quiet optional disclosure.
+            included = included_sections(draft.sections)
+            without_new_monthly = [
+                section for section in included
+                if section.key not in monthly_entry_sections
+                and any(spec.key in MONTHLY_EDIT_KEYS for spec in section.blocks)
+            ]
+            if without_new_monthly:
+                with st.expander("Sections without new updates (optional)", expanded=False):
+                    st.caption("Blank or unchanged sections are allowed; saved standing details remain.")
+                    st.markdown(" · ".join(
+                        f"[{editor_section_title(section)}](#report-section-{section.key})"
+                        for section in without_new_monthly))
+            # The original size heuristic remains a preflight input, not an output-size forecast.
+            loader = lambda ref: assets[ref] if ref in assets else library.read_asset(contract, selected, ref)
+            estimated = estimate_bytes(draft, loader)
+            checks = [check for check in preflight(draft, estimated) if check.code != "empty"]
+            from app.monthly_report_checks import ReportCheck
+            dependent = used_missing_sources(draft, st.session_state.get(prefix + "_unavailable_sources", ()))
+            if dependent:
+                missing_names = ", ".join(safe_source_name(source) for source in dependent)
+                from app.monthly_report_correction_targets import source_target
+                checks.append(ReportCheck("unavailable_source",
+                    f"Cannot safely generate while {missing_names} is missing. "
+                    "Replace the source or remove the content linked to it first.", True,
+                    targets=tuple(source_target(draft, source) for source in dependent)))
+            checked_draft = draft
+            # Planning ranges are deliberately separate from the preflight safety
+            # input estimate and from the exact bytes reported after generation.
+            # This is read-only: no additional DOCX assembly or PDF conversion.
+            if package is None:
+                from app.monthly_report_size_forecast import forecast_output_sizes, format_size_range
+                from app.config import PDF_BACKEND
+                sizes_forecast = forecast_output_sizes(
+                    estimated, sources_ready=not bool(dependent), pdf_backend=PDF_BACKEND)
+                st.caption(
+                    "Before creation · Word estimate: " + format_size_range(sizes_forecast.word)
+                    + " · PDF estimate: " + format_size_range(sizes_forecast.pdf)
+                    + ". Wide planning ranges; actual sizes appear after creation.")
+                if sizes_forecast.reason or sizes_forecast.pdf_reason:
+                    st.caption(sizes_forecast.reason or sizes_forecast.pdf_reason)
+            # Read-only preflight receipt; no draft or workflow changes.
+            st.markdown('<span class="epc-review-attention-source" data-count="' +
+                        str(len(checks)) + '" aria-hidden="true"></span>', unsafe_allow_html=True)
+            if checks:
+                count = len(checks)
+                st.markdown(f"**{count} {'item needs' if count == 1 else 'items need'} attention**")
+                st.caption("Review the items that need attention below.")
+            # Several distinct preflight messages may describe the same underlying
+            # table cell or schema. Show each message but mount each native editor
+            # once per exact code/block owner to avoid duplicate Streamlit keys.
+            rendered_cell_owners = set()
+            rendered_heading_owners = set()
+            for check in checks:
+                source = next((source for source in draft.sources if source.id == check.block_key), None)
+                if source is not None and check.code in {"source_facility", "source_period", "source_date_unknown"}:
+                    from html import escape
                     from hashlib import sha256
-                    asset_versions = tuple(sorted((ref, sha256(raw).digest())
-                                                  for ref, raw in assets.items()))
-                    from app import monthly_report_final_conversion_cache as final_cache
-                    report_identity = (draft.profile.contract, draft.profile.key, draft.period.key)
-                    with final_cache.owner_scope(browser_token, report_identity, asset_versions):
-                        package = generate_report(
-                            draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
-            except ValueError as exc:
-                st.error(str(exc))
-                st.caption("Your edits and saved versions are unchanged. Retry generation when the service is ready.")
-                return
-            from app.monthly_report_output_ui import replace_current_session_pdf_package
-            replace_current_session_pdf_package(prefix, _rich_text_scope(prefix), package)
-            from app.monthly_report_output_ui import record_shared_save
-            record_shared_save(prefix, package)
-            try:
-                open_issues, pending_proposals = inherited_metadata_for_save()
-                saved = library.save_snapshot(draft, expected_revision=current_revision, assets=tuple(assets.items()), entered_editor=prepared,
-                                              open_issues=open_issues,
-                                              pending_proposals=pending_proposals)
-                st.session_state[prefix + "_revision"] = saved.revision
-                st.session_state[draft_key] = saved.draft
-                _retain_reviewed_workflows(saved.draft, assets)
-                if recovery_available:
-                    try:
-                        st.session_state[prefix + "_active_generation"] = active_work.discard(
-                            browser_token, contract, selected, period,
-                            expected_revision=st.session_state.get(prefix + "_active_sequence", 0),
-                            expected_generation=st.session_state.get(prefix + "_active_generation", ""),
-                            editor_epoch=active_work._editor_epoch(
-                                st.session_state.get(prefix + "_rich_text_epoch", "")))
-                        st.session_state[prefix + "_active_sequence"] = 0
-                    except (library.LibraryError, OSError):
-                        st.warning("Your finished report was saved, but a browser working copy could not be cleared.")
-                record_report_preferences(browser_token, contract, selected)
-                record_report_period(browser_token, contract, selected, period.key)
-                record_report_preparer(browser_token, contract, selected, prepared)
-                record_shared_save(prefix, package, saved=saved)
-                save_status.shared_saved(saved.revision)
-            except (ValueError, OSError) as exc:
-                record_shared_save(prefix, package, error=str(exc))
-        if package is None:
-            from app.monthly_report_output_ui import outdated_output_status
-            outdated_output_status(prefix, _rich_text_scope(prefix), draft)
-        if package:
-            from app.monthly_report_output_ui import render_output_status, record_shared_save, package_identity, queue_retry, matches_retry
-            needs_shared_save = render_output_status(package, draft, snapshot, prefix)
-            retry_identity = package_identity(package)
-            retry_scope = _rich_text_scope(prefix)
-            retry_revision = st.session_state[prefix + "_revision"]
-            retry_key = _signature((retry_identity, retry_scope, retry_revision))
-            if needs_shared_save:
-                if conflict:
-                    st.caption("Compare the newer shared version above and continue with your draft before retrying this save.")
-                st.button("Retry saving this version", key=prefix + "_retry_package_save_" + retry_key,
-                          disabled=conflict or not prepared.strip(), on_click=queue_retry,
-                          args=(prefix, "save", retry_identity, retry_scope, retry_revision))
-                if matches_retry(output_retries["save"], package, retry_scope, retry_revision) and not conflict and prepared.strip():
-                    try:
-                        open_issues, pending_proposals = inherited_metadata_for_save()
-                        saved = library.save_snapshot(draft, expected_revision=current_revision, assets=tuple(assets.items()), entered_editor=prepared,
-                            open_issues=open_issues,
-                            pending_proposals=pending_proposals)
-                        st.session_state[prefix + "_revision"] = saved.revision
-                        st.session_state[draft_key] = saved.draft
-                        _retain_reviewed_workflows(saved.draft, assets)
-                        record_shared_save(prefix, package, saved=saved)
-                    except (ValueError, OSError) as exc:
-                        record_shared_save(prefix, package, error=str(exc))
-                    st.rerun()
-            if package.pdf is None and package.pdf_error:
-                st.button("Retry PDF", key=prefix + "_retry_pdf_" + retry_key, on_click=queue_retry,
-                          args=(prefix, "pdf", retry_identity, retry_scope, retry_revision))
-                if matches_retry(output_retries["pdf"], package, retry_scope, retry_revision):
-                    from app.monthly_report_docx import retry_report_pdf
-                    try:
-                        with st.spinner("Retrying PDF conversion…"):
-                            package = retry_report_pdf(draft, package)
-                        from app.monthly_report_output_ui import replace_current_session_pdf_package
-                        replace_current_session_pdf_package(prefix, _rich_text_scope(prefix), package)
-                        st.rerun()
-                    except ValueError as exc:
-                        st.error(str(exc))
+                    from app.monthly_report_source_detail_navigation import render_link as render_source_detail_link
+                    with st.container(key="monthly_source_warning_" + source.id + "_" + check.code):
+                        st.markdown('<span class="enfra-source-warning" data-source-id="' +
+                            escape(source.id, quote=True) + '" data-report-identity="' +
+                            sha256(prefix.encode()).hexdigest()[:24] + '"></span>', unsafe_allow_html=True)
+                        (st.error if check.blocking else st.warning)(check.message)
+                        render_source_detail_link(check,draft,prefix)
+                else:
+                    (st.error if check.blocking else st.warning)(review_message(check, draft))
+                    from app.monthly_report_correction_ui import render_picture_links, render_photo_caption_links
+                    render_picture_links(check, draft, prefix)
+                    render_photo_caption_links(check, draft, prefix)
+                    from app.monthly_report_correction_ui import render_text_warning_links
+                    render_text_warning_links(check, draft, prefix)
+                    from app.monthly_report_correction_ui import render_source_page_links
+                    render_source_page_links(check, draft, prefix)
+                    from app.monthly_report_followup_navigation import render_links
+                    render_links(check, draft, prefix)
+                    from app.monthly_report_financial_correction_ui import render_links as render_financial_links
+                    render_financial_links(check,draft,prefix)
+                    from app.monthly_report_ai_correction_ui import render_links as render_ai_links
+                    render_ai_links(check,draft,prefix)
+                    from app.monthly_report_correction_ui import (
+                        render_native_warning_links, render_source_recovery_links)
+                    render_native_warning_links(check, draft, prefix)
+                    render_source_recovery_links(check, draft, prefix)
+                    from app.monthly_report_correction_ui import render_imported_table_warning_links
+                    render_imported_table_warning_links(check, draft, prefix)
+                    from app.monthly_report_correction_ui import render_followup_identity_recovery
+                    render_followup_identity_recovery(check, draft, prefix)
+                    from app.monthly_report_correction_ui import render_structure_and_followup_recovery
+                    render_structure_and_followup_recovery(check, draft, prefix)
+                    from app.monthly_report_non_narrative_recovery import render_links as render_cell_links
+                    cell_owner = (check.code, check.block_key)
+                    if not check.targets and cell_owner not in rendered_cell_owners:
+                        render_cell_links(check, draft, prefix)
+                        rendered_cell_owners.add(cell_owner)
+                    from app.monthly_report_correction_ui import render_receivable_recovery
+                    render_receivable_recovery(check, draft, prefix)
+                    from app.monthly_report_correction_ui import (
+                        render_identity_warning_recovery, render_footer_warning_links)
+                    render_identity_warning_recovery(check, draft, prefix)
+                    render_footer_warning_links(check, draft, prefix)
+                    from app.monthly_report_correction_ui import render_unmounted_library_recovery
+                    render_unmounted_library_recovery(check, draft, prefix)
+                    from app.monthly_report_table_column_recovery import (
+                        edit_fixed_column_schema, edit_unsafe_primary_heading)
+                    edit_fixed_column_schema(check, draft, prefix, field)
+                    if cell_owner not in rendered_heading_owners:
+                        edit_unsafe_primary_heading(check, draft, prefix, field)
+                        rendered_heading_owners.add(cell_owner)
+                    from app.monthly_report_org_warning import render_chart_links, render_chart_text_safety
+                    render_chart_links(check, draft, prefix)
+                    render_chart_text_safety(check, draft, prefix)
+                    from app.monthly_report_org_warning import render_required_chart_link
+                    render_required_chart_link(check, draft, prefix)
+                    from app.monthly_report_correction_ui import render_required_text_recovery
+                    render_required_text_recovery(check, draft, prefix)
+            from app.monthly_report_correction_ui import render_footer_repair_editor
+            render_footer_repair_editor(draft, checks, prefix, field)
+            from app.monthly_report_org_warning import finish_chart_notice
+            finish_chart_notice(prefix)
+            from app.monthly_report_non_narrative_recovery import finish_notice as finish_cell_notice
+            finish_cell_notice(prefix)
+            recovery_notice = st.session_state.pop(prefix + "_warning_recovery_notice", None)
+            if recovery_notice:
+                st.warning(recovery_notice)
+            notice = st.session_state.pop(prefix + "_page_navigation_notice", None)
+            if notice:
+                st.warning(notice)
+            warnings_ok = not any(not c.blocking for c in checks)
+            if not warnings_ok:
+                warnings_ok = st.checkbox("I checked these specific warnings", key=prefix + "_warnings_" + draft.fingerprint)
+            blocked_reason = generation_block_reason(conflict=conflict, checks=checks, warnings_ok=warnings_ok)
+            # Re-confirm only a completely empty monthly input set. This is a
+            # soft editorial guard, never a way around mandatory preflight gates.
+            empty_confirmation_key = prefix + "_empty_generation_confirmation"
+            if st.session_state.get(empty_confirmation_key) not in (None, draft.fingerprint):
+                st.session_state.pop(empty_confirmation_key, None)
+            # File type matters: original source bytes do not predict renderer output
+            # precisely, so expose conservative ranges without another conversion.
             from app.monthly_report_storage import readable_bytes
-            sizes = "Actual Word (DOCX): " + readable_bytes(len(package.docx))
-            if package.pdf:
-                sizes += " · Actual PDF: " + readable_bytes(len(package.pdf))
-            st.caption(sizes)
-            st.download_button("Download DOCX", package.docx, file_name=package.docx_name,
-                               key=prefix + "_docx", on_click="ignore")
-            if package.pdf:
-                st.download_button("Download PDF", package.pdf, file_name=package.pdf_name,
-                                   mime="application/pdf", key=prefix + "_pdf", on_click="ignore")
-                from app.monthly_report_output_ui import render_current_session_pdf_preview
-                render_current_session_pdf_preview(package, draft, prefix,
-                                                   session_scope=_rich_text_scope(prefix))
-            if package.pdf_error:
-                st.warning(package.pdf_error)
-        _finish_review_section(prefix)
+            (word_min, word_max), (pdf_min, pdf_max) = estimated_output_ranges(estimated)
+            with st.expander("Page layout details (advanced)", expanded=False):
+                st.caption(f"Word estimate: about {readable_bytes(word_min)}–{readable_bytes(word_max)}")
+                st.caption(f"PDF estimate: about {readable_bytes(pdf_min)}–{readable_bytes(pdf_max)}")
+                st.caption("Method: tracked text/image bytes with Word (0.1–7×) and PDF (0.05–6×) "
+                       "margins for packaging and conversion; actual sizes appear after creation.")
+            st.caption("Creating files also attempts to save a shared version.")
+            if blocked_reason:
+                st.caption(blocked_reason)
+                render_generation_block_actions(
+                    draft, conflict=conflict, checks=checks, warnings_ok=warnings_ok, compact=paged)
+            pressed = st.button("Create Word and PDF", key=prefix + "_generate",
+                                type="secondary" if blocked_reason else "primary", disabled=bool(blocked_reason))
+            if pressed and not monthly_entry_sections:
+                st.session_state[empty_confirmation_key] = draft.fingerprint
+            generate_anyway = False
+            if not blocked_reason and not monthly_entry_sections and (
+                    st.session_state.get(empty_confirmation_key) == draft.fingerprint):
+                st.warning("No new monthly updates were entered. "
+                           "This report may contain saved details and dividers only. "
+                           "Review it before sharing.")
+                st.caption("Before generating: Review the empty report preview above, then confirm this creation.")
+                generate_anyway = st.button("Create anyway", key=prefix + "_empty_generate_anyway")
+            if (pressed and bool(monthly_entry_sections)) or generate_anyway:
+                st.session_state.pop(empty_confirmation_key, None)
+                try:
+                    with st.spinner("Preparing the Word and PDF downloads…"):
+                        # Never share completed conversion bytes between visitors or
+                        # report incarnations. Include unsaved image bytes in the
+                        # scope even when their reference labels have not changed.
+                        from hashlib import sha256
+                        asset_versions = tuple(sorted((ref, sha256(raw).digest())
+                                                      for ref, raw in assets.items()))
+                        from app import monthly_report_final_conversion_cache as final_cache
+                        report_identity = (draft.profile.contract, draft.profile.key, draft.period.key)
+                        with final_cache.owner_scope(browser_token, report_identity, asset_versions):
+                            package = generate_report(
+                                draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
+                except ValueError as exc:
+                    st.error(str(exc))
+                    st.caption("Your edits and saved versions are unchanged. Retry generation when the service is ready.")
+                    return
+                from app.monthly_report_output_ui import replace_current_session_pdf_package
+                replace_current_session_pdf_package(prefix, _rich_text_scope(prefix), package)
+                from app.monthly_report_output_ui import record_shared_save
+                record_shared_save(prefix, package)
+                try:
+                    open_issues, pending_proposals = inherited_metadata_for_save()
+                    saved = library.save_snapshot(draft, expected_revision=current_revision, assets=tuple(assets.items()), entered_editor=prepared,
+                                                  open_issues=open_issues,
+                                                  pending_proposals=pending_proposals)
+                    st.session_state[prefix + "_revision"] = saved.revision
+                    st.session_state[draft_key] = saved.draft
+                    _retain_reviewed_workflows(saved.draft, assets)
+                    if recovery_available:
+                        try:
+                            st.session_state[prefix + "_active_generation"] = active_work.discard(
+                                browser_token, contract, selected, period,
+                                expected_revision=st.session_state.get(prefix + "_active_sequence", 0),
+                                expected_generation=st.session_state.get(prefix + "_active_generation", ""),
+                                editor_epoch=active_work._editor_epoch(
+                                    st.session_state.get(prefix + "_rich_text_epoch", "")))
+                            st.session_state[prefix + "_active_sequence"] = 0
+                        except (library.LibraryError, OSError):
+                            st.warning("Your finished report was saved, but a browser working copy could not be cleared.")
+                    record_report_preferences(browser_token, contract, selected)
+                    record_report_period(browser_token, contract, selected, period.key)
+                    record_report_preparer(browser_token, contract, selected, prepared)
+                    record_shared_save(prefix, package, saved=saved)
+                    save_status.shared_saved(saved.revision)
+                except (ValueError, OSError) as exc:
+                    record_shared_save(prefix, package, error=str(exc))
+            if package is None:
+                from app.monthly_report_output_ui import outdated_output_status
+                outdated_output_status(prefix, _rich_text_scope(prefix), draft)
+            if package:
+                from app.monthly_report_output_ui import render_output_status, record_shared_save, package_identity, queue_retry, matches_retry
+                needs_shared_save = render_output_status(package, draft, snapshot, prefix)
+                retry_identity = package_identity(package)
+                retry_scope = _rich_text_scope(prefix)
+                retry_revision = st.session_state[prefix + "_revision"]
+                retry_key = _signature((retry_identity, retry_scope, retry_revision))
+                if needs_shared_save:
+                    if conflict:
+                        st.caption("Compare the newer shared version above and continue with your draft before retrying this save.")
+                    st.button("Retry saving this version", key=prefix + "_retry_package_save_" + retry_key,
+                              disabled=conflict or not prepared.strip(), on_click=queue_retry,
+                              args=(prefix, "save", retry_identity, retry_scope, retry_revision))
+                    if matches_retry(output_retries["save"], package, retry_scope, retry_revision) and not conflict and prepared.strip():
+                        try:
+                            open_issues, pending_proposals = inherited_metadata_for_save()
+                            saved = library.save_snapshot(draft, expected_revision=current_revision, assets=tuple(assets.items()), entered_editor=prepared,
+                                open_issues=open_issues,
+                                pending_proposals=pending_proposals)
+                            st.session_state[prefix + "_revision"] = saved.revision
+                            st.session_state[draft_key] = saved.draft
+                            _retain_reviewed_workflows(saved.draft, assets)
+                            record_shared_save(prefix, package, saved=saved)
+                        except (ValueError, OSError) as exc:
+                            record_shared_save(prefix, package, error=str(exc))
+                        st.rerun()
+                if package.pdf is None and package.pdf_error:
+                    st.button("Retry PDF", key=prefix + "_retry_pdf_" + retry_key, on_click=queue_retry,
+                              args=(prefix, "pdf", retry_identity, retry_scope, retry_revision))
+                    if matches_retry(output_retries["pdf"], package, retry_scope, retry_revision):
+                        from app.monthly_report_docx import retry_report_pdf
+                        try:
+                            with st.spinner("Retrying PDF conversion…"):
+                                package = retry_report_pdf(draft, package)
+                            from app.monthly_report_output_ui import replace_current_session_pdf_package
+                            replace_current_session_pdf_package(prefix, _rich_text_scope(prefix), package)
+                            st.rerun()
+                        except ValueError as exc:
+                            st.error(str(exc))
+                from app.monthly_report_storage import readable_bytes
+                sizes = "Actual Word (DOCX): " + readable_bytes(len(package.docx))
+                if package.pdf:
+                    sizes += " · Actual PDF: " + readable_bytes(len(package.pdf))
+                st.caption(sizes)
+                st.download_button("Download DOCX", package.docx, file_name=package.docx_name,
+                                   key=prefix + "_docx", on_click="ignore")
+                if package.pdf:
+                    st.download_button("Download PDF", package.pdf, file_name=package.pdf_name,
+                                       mime="application/pdf", key=prefix + "_pdf", on_click="ignore")
+                    from app.monthly_report_output_ui import render_current_session_pdf_preview
+                    render_current_session_pdf_preview(package, draft, prefix,
+                                                       session_scope=_rich_text_scope(prefix))
+                if package.pdf_error:
+                    st.warning(package.pdf_error)
+            _finish_review_section(prefix)
 
     from app.monthly_report_followup_navigation import NOTICE as FOLLOWUP_NOTICE
     pending_followup = st.session_state.pop(prefix + "_followup_navigation_pending", None)
@@ -2978,7 +3051,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     final_draft = st.session_state[draft_key]
     # Reuse only within this completed run and only for the exact draft Review
     # checked. A successful save or generation may have replaced that draft.
-    step_spine.markdown(_monthly_step_markup(
-        final_draft, prefix, checks=checks if final_draft is checked_draft else None),
-        unsafe_allow_html=True)
+    if not paged:
+        step_spine.markdown(_monthly_step_markup(
+            final_draft, prefix, checks=checks if final_draft is checked_draft else None),
+            unsafe_allow_html=True)
     _refresh_period_editors_after_commit(prefix)

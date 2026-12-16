@@ -260,3 +260,164 @@ def test_request_is_strict_json_and_uses_retry_policy(monkeypatch):
     monkeypatch.setattr(ai.anthropic, "Anthropic", Client)
     assert ai.request_json([{"type": "text", "text": "synthetic"}]) == {"facts": []}
     assert seen[0]["timeout"] and seen[0]["model"] == ai.ANTHROPIC_MODEL
+
+
+def test_derived_digest_ids_are_not_mistaken_for_cad_prices(monkeypatch):
+    monkeypatch.setattr(ai, "digest", lambda value: "0123456789abcdef9cad" + "0" * 44)
+    source, _ = prepared()
+    fact = source.facts[0]
+    assert fact.id == "fact-0123456789abcdef9cad" and ai.contains_price(fact.id)
+    _, payload, selected = ai.drafting_request("activity_summary", (source,), PERIOD)
+    sent = json.loads(payload[0]["text"].splitlines()[-1])
+    assert selected == (fact,)
+    assert sent["facts"][0]["id"] == fact.id
+
+
+def test_proven_source_identity_is_not_mistaken_for_a_cad_price():
+    source, _ = prepared()
+    source_id = "a" * 60 + "9cad"
+    assert ai.contains_price(source_id)
+    original = source.facts[0]
+    fact = replace(original, source_id=source_id, source_sha256=source_id,
+                   id="fact-" + ai.digest((source_id, original.page, original.kind,
+                                           original.text, original.quote))[:20])
+    source = replace(source, id=source_id, sha256=source_id, facts=(fact,))
+    _, _, selected = ai.drafting_request("activity_summary", (source,), PERIOD)
+    assert selected == (fact,)
+
+
+def test_uderived_digest_shaped_id_keeps_the_full_filter():
+    source, _ = prepared()
+    forged = replace(source.facts[0], id="fact-abcdefabcdefabcd9cad")
+    assert ai.contains_price(forged.id)
+    source = replace(source, facts=(forged,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
+def test_unbound_digest_shaped_source_id_keeps_the_full_filter():
+    source, _ = prepared()
+    fact = replace(source.facts[0], source_id="a" * 60 + "9cad")
+    source = replace(source, facts=(fact,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
+def test_equal_non_digest_source_strings_keep_the_full_filter():
+    source, _ = prepared()
+    bad = "Contact field ops@example.invalid"
+    fact = replace(source.facts[0], source_id=bad, source_sha256=bad)
+    source = replace(source, id=bad, sha256=bad, facts=(fact,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
+def test_nonstring_source_id_is_refused_not_raised():
+    source, _ = prepared()
+    fact = replace(source.facts[0], source_id=["not", "a", "string"])
+    source = replace(source, facts=(fact,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
+def test_derived_identity_with_nonstring_source_id_falls_back_to_filter():
+    source, _ = prepared()
+    fact = replace(source.facts[0], source_id=("tuple",), id="fact-abcdefabcdefabcd9cad")
+    source = replace(source, facts=(fact,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
+def test_legacy_hex_id_without_price_tokens_is_unchanged():
+    source, _ = prepared()
+    fact = replace(source.facts[0], id="fact-" + "1" * 20)
+    source = replace(source, facts=(fact,))
+    _, _, selected = ai.drafting_request("activity_summary", (source,), PERIOD)
+    assert selected == (fact,)
+
+
+@pytest.mark.parametrize("change", [
+    {"id": "fact-abcdefabcdefabcd9cad Cost: 2500 CAD"},
+    {"text": "Cost: 2500 CAD"},
+    {"quote": "Call tech@example.com"},
+    {"status": "Cost: 2500 CAD"},
+    {"flags": ("Contact: tech@example.com",)},
+    {"tags": ("Cost: 2500 CAD",)},
+])
+def test_derived_id_exemption_does_not_exempt_other_fact_fields(change):
+    source, _ = prepared()
+    fact = replace(source.facts[0], **change)
+    source = replace(source, facts=(fact,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
+def test_noncanonical_source_id_and_private_instructions_remain_blocked():
+    source, _ = prepared()
+    bad_id = "source Cost: 2500 CAD"
+    fact = replace(source.facts[0], source_id=bad_id)
+    source = replace(source, id=bad_id, facts=(fact,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+    source, _ = prepared()
+    source = replace(source, facts=(replace(source.facts[0], id="fact-" + "a" * 20),))
+    with pytest.raises(ValueError, match="private contacts"):
+        ai.drafting_request("activity_summary", (source,), PERIOD,
+                            instruction="Contact tech@example.com")
+
+
+def test_matching_source_hash_field_cannot_hide_private_legacy_text():
+    source, _ = prepared()
+    private = "Contact synthetic.person@example.invalid"
+    fact = replace(source.facts[0], source_sha256=private)
+    # Legacy records can have equal but non-digest source strings. Equality
+    # alone does not make that serialized field safe to send outward.
+    source = replace(source, sha256=private, facts=(fact,))
+    with pytest.raises(ValueError, match="private contacts"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
+@pytest.mark.parametrize("change", [
+    {"id": ["malformed", "identifier"]},
+    {"tags": "Contact synthetic.person@example.invalid"},
+    {"flags": "Cost: 2500 CAD"},
+    {"source_sha256": ["not", "a", "digest"]},
+    {"page_sha256": "Contact synthetic.person@example.invalid"},
+])
+def test_malformed_identity_or_sequence_fields_cannot_bypass_filter(change):
+    source, _ = prepared()
+    fact = replace(source.facts[0], **change)
+    source = replace(source, facts=(fact,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
+def test_exact_page_digest_is_not_mistaken_for_a_cad_price():
+    source, _ = prepared()
+    page = source.page_texts[0] + " Synthetic reference 209257."
+    page_hash = ai.page_digest(page)
+    assert page_hash.endswith("9cad") and ai.contains_price(page_hash)
+    fact = replace(source.facts[0], page_sha256=page_hash)
+    source = replace(source, page_texts=(page, *source.page_texts[1:]), facts=(fact,))
+    _, payload, selected = ai.drafting_request("activity_summary", (source,), PERIOD)
+    sent = json.loads(payload[0]["text"].splitlines()[-1])
+    assert selected == (fact,)
+    assert sent["facts"][0]["page_sha256"] == page_hash
+
+
+def test_multiple_facts_reuse_the_same_checked_page_digest(monkeypatch):
+    source, _ = prepared()
+    first = source.facts[0]
+    second = replace(first, text="Inspected PMP-1.", quote="inspected PMP-1")
+    second = replace(second, id="fact-" + ai.digest((source.sha256, second.page, second.kind,
+                                                      second.text, second.quote))[:20])
+    source = replace(source, facts=(first, second))
+    calls = []
+    original = ai.page_digest
+    def counted(page):
+        calls.append(True)
+        return original(page)
+    monkeypatch.setattr(ai, "page_digest", counted)
+    _, _, selected = ai.drafting_request("activity_summary", (source,), PERIOD)
+    assert selected == (first, second)
+    assert len(calls) == 1

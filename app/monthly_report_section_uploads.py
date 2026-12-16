@@ -8,15 +8,15 @@ from app.monthly_report_page_reference import page_identity
 
 
 SECTION_UPLOADS = {
-    "vendor_reports": ("Vendor service reports", "Service report files"),
-    "improvements": ("Activity progress photos", "Activity photo files"),
+    "vendor_reports": ("Supporting service reports", "Service report files"),
+    "improvements": ("Activity service reports and photos", "Activity service report files"),
     "water_reports": ("Water-treatment reports", "Water-treatment files"),
     "mbcx_report": ("System performance reports", "MBCx report files"),
     "utility_analysis": ("Monthly Scorecards", "Scorecard files"),
     "accounts_receivable_pdf": ("Accounts Receivable statement", "Accounts Receivable statement PDF"),
 }
 CLASSIFICATION_DESTINATIONS = {
-    "Vendor service": "vendor_reports", "Water treatment": "water_reports",
+    "Vendor service": "improvements", "Water treatment": "water_reports",
     "MBCx": "mbcx_report", "Utility results": "utility_analysis",
     "Improvement / training photo": "improvements",
 }
@@ -289,7 +289,7 @@ def report_page_bytes(profile, blocks, assets=None):
 
 
 def prepare_section_pages(profile, contents, destination, blocks, assets=None, *,
-                          only_pages=None):
+                          only_pages=None, blank_references=None, period=None):
     """Validate selected source/page additions; never mutate the draft.
 
     The optional subset permits only pages selected in the *current* explicit
@@ -334,7 +334,8 @@ def prepare_section_pages(profile, contents, destination, blocks, assets=None, *
     # Do not re-rasterize or recheck pages already included in this report.
     prepared = sources.prepare_pages(
         profile, contents, destinations, only_pages=frozenset(pending),
-        remaining_image_bytes=max(0, MAX_PREPARED_IMAGES_BYTES - used_bytes))
+        remaining_image_bytes=max(0, MAX_PREPARED_IMAGES_BYTES - used_bytes),
+        blank_references=blank_references, period=period)
     result = {}
     for block in prepared:
         indexes = tuple(n for n, reference in enumerate(block.references) if page_identity(reference) in pending)
