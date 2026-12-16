@@ -87,6 +87,11 @@ def _request(prefix, target):
     st.session_state[_request_key(prefix)] = target
 
 
+def cancel_request(prefix):
+    """Retire this navigation attempt without hiding a failed save."""
+    return st.session_state.pop(_request_key(prefix), None) is not None
+
+
 def open_correction(draft, prefix):
     """Mount the owner of a correction already validated by its subsystem.
 
