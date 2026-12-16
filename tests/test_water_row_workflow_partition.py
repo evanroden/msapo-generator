@@ -155,7 +155,34 @@ def before_dom_runtime_allowance(text):
     return text[:start] + lane + text[end:]
 
 
+EDIT_FLUSH_TRIGGER_LINES = (
+    "      - 'scripts/streamlit_dataframe_edit_flush.py'\n",
+    "      - 'tests/test_streamlit_dataframe_edit_flush.py'\n",
+    "      - 'tests/dataframe_edit_flush_test.cjs'\n",
+)
+
+
+def _before_dataframe_edit_flush_triggers(text):
+    """Reverse the three #1619 paths in each event without changing any jobs."""
+    for event in ('pull_request', 'push'):
+        match = re.search(
+            rf"^  {event}:\n(?:    branches: [^\n]+\n)?    paths:\n"
+            r"((?:      [^\n]+\n)+)",
+            text,
+            flags=re.M,
+        )
+        assert match is not None, f'Missing {event} path filters'
+        paths = match.group(1)
+        lines = paths.splitlines(keepends=True)
+        for trigger in EDIT_FLUSH_TRIGGER_LINES:
+            assert lines.count(trigger) == 1, f'{event} must list {trigger.strip()} exactly once'
+            lines.remove(trigger)
+        text = text[:match.start(1)] + ''.join(lines) + text[match.end(1):]
+    return text
+
+
 def validate_partition(text):
+    text = _before_dataframe_edit_flush_triggers(text)
     text = before_install_resilience(text)
     text = before_dom_runtime_allowance(text)
     text = _before_system_appearance_additions(text)
@@ -249,6 +276,19 @@ def test_partition_rejects_duplicate_suite_or_conditional_job():
     text=(ROOT/'.github/workflows/adaptive-workspaces.yml').read_text()
     for changed in (text.replace('python scripts/qa_report_row_cards.py','python scripts/qa_report_row_cards.py\n          python scripts/qa_report_row_cards.py'), text.replace('  water-row-output:\n','  water-row-output:\n    if: false\n')):
         with pytest.raises(AssertionError):validate_partition(changed)
+
+
+@pytest.mark.parametrize('trigger', EDIT_FLUSH_TRIGGER_LINES)
+def test_partition_requires_each_edit_flush_trigger_in_both_path_lists(trigger):
+    text = (ROOT/'.github/workflows/adaptive-workspaces.yml').read_text()
+    pull_request, push = text.split('  push:\n', 1)
+    for first, second in (
+        (pull_request.replace(trigger, '', 1), push),
+        (pull_request, push.replace(trigger, '', 1)),
+        (pull_request.replace(trigger, '', 1), push.replace(trigger, trigger * 2, 1)),
+    ):
+        with pytest.raises(AssertionError, match='must list .* exactly once'):
+            validate_partition(first + '  push:\n' + second)
 
 
 def test_compact_portrait_additions_cannot_weaken_old_gates():
