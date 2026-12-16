@@ -318,6 +318,14 @@ def select_visible_cover(page):
         assert box, 'Opened pager listbox has no bounds'
         page.mouse.move(box['x'] + box['width']/2, box['y'] + box['height']/2)
         page.mouse.wheel(0, -1000)
+        # The virtualized list can restore its selected-row scroll position
+        # after the wheel event. Position the list itself if that happened;
+        # the actual selection below is still one verified native pointer.
+        from playwright.sync_api import TimeoutError as BrowserTimeout
+        try:
+            page.wait_for_function(_VISIBLE_COVER_POINT, timeout=1200)
+        except BrowserTimeout:
+            menu.evaluate('(node) => { node.scrollTop = 0; }')
     # Opening and scrolling the virtual list can remount rows after the first
     # hittable sample. Require one stable native target before sending input.
     page.evaluate('delete window.qaCoverPoint')

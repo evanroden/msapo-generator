@@ -55,12 +55,13 @@ assert.equal(ready({selector:'.activity'}),false,'generic still requires decoded
 
 def test_initial_activity_capture_requires_selected_page_without_weakening_gates():
     source = SOURCE.read_text()
-    assert 'actual = current_image(page, ACTIVITY, selected_page=2)\n        baseline = capture' in source
+    assert 'actual = current_image(page, ACTIVITY, selected_page=1)\n        baseline = capture' in source
     assert 'image.wait_for(state="visible", timeout=45000)' in source
     assert 'expect(image).to_have_js_property("complete", True, timeout=20000)' in source
     assert 'timeout=20000)\n    return pair' in source
     assert 'bool(activity["surface"]) and any(i["loaded"] for i in activity["images"])' in source
-    assert 'activity["page"].startswith("2 /")' in source
+    assert 'activity["page"].startswith("1 /")' in source
+    assert 'long text produced real multiple preview pages' in source
 
 
 def test_current_image_argument_shape_preserves_all_callers():
