@@ -147,8 +147,12 @@ def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None
                     receipts.append((filename, "rejected", rejected or f"Not read: {filename}. File was not accepted."))
                 elif staged.sha256 not in before:
                     receipts.append((filename, "accepted", f"Accepted: {filename} ({staged.size:,} bytes)."))
+                elif any(content.source.sha256 not in before for content in contents):
+                    receipts.append((filename, "accepted", f"Accepted additional attachments from: {filename}."))
                 elif any(m.startswith(f"Saved source restored: {filename}.") for m in new_messages):
                     receipts.append((filename, "restored", f"Restored: {filename}. Existing source reviews are unchanged."))
+                elif any(m.startswith("Saved source restored: ") and " (attachment " in m for m in new_messages):
+                    receipts.append((filename, "restored", f"Restored attachments from: {filename}. Existing source reviews are unchanged."))
                 else:
                     receipts.append((filename, "duplicate", f"Duplicate skipped: {filename}. Existing source reviews are unchanged."))
                 if on_checkpoint is not None and contents != previous:
