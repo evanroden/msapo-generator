@@ -63,10 +63,14 @@ def _active_draft(base, evidence, selections, notes):
     from app.monthly_report_source_details import KEEP_FACILITY, facility_choice
     from app.monthly_report_source_scope import correct_scope
 
-    sources, routes = [], []
+    sources, routes = list(base.sources), []
+    prior_ids = {source.id for source in base.sources}
     site_keys = {site.key for site in base.profile.facilities}
     for c in evidence:
         source = c.source
+        if source.id in prior_ids:
+            selections.pop(source.id, None)
+            continue  # The prior report is already retained as reference evidence.
         choice = selections.get(source.id)
         if not choice or choice == _REFERENCE_ONLY:
             sources.append(replace(source, classification='Reference only', selected_pages=(), client_page_reviews=()))
@@ -352,10 +356,14 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
             state = _new_state(scope)
             try:
                 if design_options:
-                    state['draft'], state['assets'] = seed(chart_choice, design_choice)
+                    seeded = seed(chart_choice, design_choice)
                     state['design_label'] = labels[design_choice]
                 else:
-                    state['draft'], state['assets'] = seed(chart_choice) if chart_choice else seed()
+                    seeded = seed(chart_choice) if chart_choice else seed()
+                if len(seeded) == 3:
+                    state['draft'], state['assets'], state['starting_reference'] = seeded
+                else:
+                    state['draft'], state['assets'] = seeded
             except (ValueError, OSError) as exc:
                 st.error(str(exc))
                 return
@@ -385,6 +393,11 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
         intake = state.get('intake')
         evidence, messages, receipts = ((intake.contents, intake.messages, intake.receipts)
                                         if intake else ((), (), ()))
+        prior_ids = {source.id for source in state['draft'].sources}
+        duplicate_prior = any(content.source.id in prior_ids for content in evidence)
+        evidence = tuple(content for content in evidence if content.source.id not in prior_ids)
+        if duplicate_prior:
+            st.caption('The starting report is already retained as reference evidence; it is not added as a current source.')
         if receipts:
             st.caption(f'{len(evidence)} sources read. Only checked pages go into Word and PDF.')
         for message in messages:
@@ -392,6 +405,13 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
         notes = st.text_area('Reviewed notes for Monthly Activity (optional)', key=prefix + '_notes')
         _review_pdf(st, state, state['draft'], evidence, uploads)
         draft, routes = _active_draft(state['draft'], evidence, state['selections'], notes)
+        if any(item.category == 'proposal' for item in draft.follow_ups):
+            from app.monthly_report_followups import render_followups
+            def field(key, value):
+                st.session_state.setdefault(key, value)
+                return key
+            draft = render_followups(draft, prefix, field, category='proposal')
+            state['draft'] = replace(state['draft'], follow_ups=draft.follow_ups)
         draft = _apply_approved_pictures(draft, state.get('approved_pictures', ()))
         _review_carried_pictures(st, state, draft)
         key = (draft.fingerprint, routes, upload_key)
@@ -406,7 +426,8 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
                 'Check this private copy', key=prefix + '_check', disabled=not sources_ready):
             try:
                 fingerprint, checks = review_prepared(draft, uploads,
-                    reference_assets=state['assets'], page_destinations=routes, intake=intake)
+                    reference_assets=state['assets'], page_destinations=routes, intake=intake,
+                    starting_reference=state.get('starting_reference'))
             except (ValueError, OSError) as exc:
                 st.error(str(exc))
             else:
@@ -424,6 +445,7 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
                 try:
                     package = generate_reviewed(draft, uploads, reference_assets=state['assets'],
                         page_destinations=routes, expected_fingerprint=fingerprint, intake=intake,
+                        starting_reference=state.get('starting_reference'),
                         acknowledged_fingerprint=fingerprint if accept else '')
                 except (ValueError, OSError) as exc:
                     st.error(str(exc))
