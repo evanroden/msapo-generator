@@ -555,11 +555,15 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                 st.session_state[key] = contents
                 st.session_state[key + "_messages"] = messages
                 st.session_state[key + "_upload_receipts"] = receipts
-                failed_count = sum(result not in _READ_RESULTS for _, result, _ in receipts)
+                from app.monthly_report_streamed_upload import email_reading_notices, upload_failures
+                email_notices = email_reading_notices(
+                    content for content in contents if content.source.sha256 not in before)
+                failed_count = len(upload_failures(messages, receipts)) + len(email_notices)
                 if failed_count:
-                    status.update(label=f"{failed_count} file(s) need attention.", state="error")
+                    status.update(label="Some items need attention.", state="error")
                 else:
-                    status.update(label=f"Finished processing {len(receipts)} file(s).", state="complete")
+                    noun = "file" if len(receipts) == 1 else "files"
+                    status.update(label=f"Finished processing {len(receipts)} {noun}.", state="complete")
             # Remount the native uploader; it owns the original browser bytes
             # until its widget is retired. Only small receipts survive reruns.
             # The next user rerun remounts the uploader. Do not force a
@@ -577,7 +581,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             st.session_state[month_notice_key] = (
                 _source_month_notice(tuple(content for content in contents if content.source.sha256 not in before),
                                      period)
-                if receipts and all(result in _READ_RESULTS for _, result, _ in receipts)
+                if receipts and not failed_count
                 else ""
             )
         if upload and st.session_state.get(key + "_attempted_selection") == _selection_identity(upload):
@@ -606,9 +610,12 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     # Messages unrelated to the already displayed file receipt (for example,
     # a previously saved original that is now unavailable) still need review.
     receipt_messages = {receipt[2] for receipt in st.session_state.get(key + "_upload_receipts", ())}
+    from app.monthly_report_streamed_upload import email_reading_notices, upload_notice
     for message in st.session_state.get(key + "_messages", ()):
         if message not in receipt_messages and not message.startswith(("Duplicate skipped:", "Saved source restored:")):
-            st.warning(message)
+            st.warning(upload_notice(message))
+    for notice in email_reading_notices(contents):
+        st.warning(notice)
     if contents and st.session_state.get(month_notice_key):
         st.info(st.session_state[month_notice_key])
     if not contents:
@@ -1699,9 +1706,12 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
             if st.button("Use in " + title, key=local_key + "_use_saved"):
                 bindings[chosen] = destination
                 st.session_state[key + "_section_routes"] = bindings
+    from app.monthly_report_streamed_upload import email_reading_notices, upload_notice
     for message in st.session_state.get(local_key + "_messages", ()):
-        st.warning(message)
+        st.warning(upload_notice(message))
     scoped = section_contents(contents, destination, bindings, blocks)
+    for notice in email_reading_notices(scoped):
+        st.warning(notice)
     if not scoped:
         # Retained native wording/tables can outlive their source workspace.
         # Their explicit section choice must remain reachable without a file.
@@ -2588,8 +2598,12 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
                 st.session_state.pop(local_key + "_error", None)
             except (ValueError, OSError, RuntimeError) as exc:
                 st.session_state[local_key + "_error"] = str(exc)
+    from app.monthly_report_streamed_upload import email_reading_notices, upload_notice
     for message in st.session_state.get(local_key + "_messages", ()):
-        st.warning(message)
+        st.warning(upload_notice(message))
+    notice_contents = contents if managed else (content for content in contents if content.source.id in picked_ids)
+    for notice in email_reading_notices(notice_contents):
+        st.warning(notice)
     # Consume submitted item-specific scope before deriving its totals/action.
     # Otherwise one successful form submit leaves the old disabled action and
     # stale source revision on screen until an unrelated second rerun.
