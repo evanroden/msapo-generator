@@ -480,10 +480,15 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
             bounds.left < right && bounds.bottom > top && bounds.top < bottom;
     }
     function pollWhenPending() {
-        if (pollTimer !== null) clearTimeout(pollTimer);
-        pollTimer = null;
         if (!active || document.hidden || !(data.pending || data.backgroundPending) ||
-            !(visibleNow() || data.activeForPreparation)) return;
+            !(visibleNow() || data.activeForPreparation)) {
+            if (pollTimer !== null) clearTimeout(pollTimer);
+            pollTimer = null;
+            return;
+        }
+        // Repeated unrelated framework updates must not restart the clock:
+        // frequent reruns could otherwise postpone this poll indefinitely.
+        if (pollTimer !== null) return;
         pollTimer = setTimeout(() => {
             pollTimer = null;
             if (!active || document.hidden ||
