@@ -330,6 +330,15 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                             checks.append(ReportCheck("source_facility",
                                 f"Page {page} of {source.filename} names a site outside this report's selected sites. Leave that page out or remove its linked content.",
                                 True, block.key, targets))
+                        from app.monthly_report_source_details import page_service_period_conflict
+                        if (1 <= page <= len(source.page_texts)
+                                and page_service_period_conflict(source.page_texts[page - 1], draft.period, block.key)):
+                            targets = tuple(picture_target(draft, block, n, source=source, page=page)
+                                            for n in range(len(block.asset_hashes))
+                                            if reference in asset_context(block, n))
+                            checks.append(ReportCheck("source_page_period",
+                                f"Page {page} of {source.filename} contains a service date outside the report month. Leave the page out or use a separately reviewed in-month item.",
+                                True, block.key, targets))
                         if page not in source.selected_pages or not decision.allowed:
                             from app.monthly_report_mbcx_financial_pages import has_financial_page_review
                             targets = tuple(picture_target(draft, block, n, source=source, page=page)
