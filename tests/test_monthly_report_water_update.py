@@ -278,3 +278,48 @@ def test_interleaved_legacy_original_receipts_cannot_authorize_additive_fallback
     # Every referenced page is still valid; only the legacy receipt ordering is corrupt.
     ambiguous = replace(block, references=(*(ref for ref in block.references if ref != first_page_two), first_page_two))
     assert not _update(auto_water_update(replace(updated, blocks=(ambiguous,)))).text
+
+
+def test_proposal_length_cap_does_not_withdraw_supported_cited_legacy_wording():
+    from app.monthly_report_water_update import _MAX_COMPOSED
+
+    original = "Recorded synthetic observation " + "x" * 5880
+    addition = "Inspect the synthetic strainer during the next visit " + "y" * 140
+    source = _water_source(findings=original, out_of_limit="", follow_ups="", actions="",
+                           page_texts=("\n".join(("Site: Synthetic North", original, addition)),))
+    filled = _legacy_fill(_draft(sources=(source,)))
+    before = _update(filled)
+    assert len(before.text) < _MAX_COMPOSED < len(before.text) + len(addition)
+    draft = replace(filled, sources=(replace(source, recommendations=addition),))
+    assert propose_water_update(draft) is None  # The existing display cap is unchanged.
+    assert auto_water_update(draft) == draft
+
+
+def test_redundant_proposal_citation_does_not_withdraw_eligible_original_page():
+    first = "Recorded the supply observation."
+    repeated = "Recorded the return observation."
+    source = _water_source(findings=first, out_of_limit="", follow_ups="", actions="",
+        page_texts=(f"Site: Synthetic North\n{first}\n{repeated}",
+                    f"Site: Synthetic North\nFindings: {repeated}"), selected_pages=(1, 2))
+    filled = _legacy_fill(_draft(sources=(source,)))
+    before = _update(filled)
+    assert any(ref.startswith(_AUTO_PAGE + source.id + ":2:") for ref in before.references)
+    refreshed = replace(source, findings=f"{first}\n{repeated}")
+    draft = replace(filled, sources=(refreshed,))
+    assert auto_water_update(draft) == draft
+    assert propose_water_update(draft) is None
+    # A redundant page's explicit exclusion still requires rejecting the old receipt.
+    excluded = replace(refreshed, client_page_exclusions=((2, page_fingerprint(refreshed, 2)),))
+    assert not _update(auto_water_update(replace(draft, sources=(excluded,)))).text
+
+
+def test_same_receipts_do_not_bypass_legacy_original_order_or_uniqueness():
+    first, second, _ = _same_heading_originals()
+    filled = _legacy_fill(_draft(sources=(first, second)))
+    block = _update(filled)
+    markers = tuple(ref for ref in block.references if ref.startswith(_AUTO_PAGE))
+    normal = tuple(ref for ref in block.references if not ref.startswith(_AUTO_PAGE))
+    assert auto_water_update(filled) == filled
+    for invalid in (tuple(reversed(markers)), (*markers, markers[0])):
+        corrupted = replace(filled, blocks=(replace(block, references=(*normal, *invalid)),))
+        assert not _update(auto_water_update(corrupted)).text
