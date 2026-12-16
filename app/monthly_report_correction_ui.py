@@ -378,7 +378,8 @@ def render_native_warning_links(check, draft, prefix):
         return
     destination = "report-correction-" + sha256(
         (prefix + "\\0" + code + "\\0" + owner + "\\0" + revision).encode()).hexdigest()
-    st.markdown('<a class="enfra-picture-correction-link" data-report-identity="' +
+    kind = ' data-epc-preparer-correction' if code == "prepared_by" else ''
+    st.markdown('<a class="enfra-picture-correction-link"' + kind + ' data-report-identity="' +
                 _identity(prefix) + '" href="#' + destination + '">' +
                 escape(label) + '</a>', unsafe_allow_html=True)
 

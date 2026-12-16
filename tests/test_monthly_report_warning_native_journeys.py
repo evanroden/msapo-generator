@@ -152,3 +152,25 @@ render_source_recovery_links(check,current,PREFIX)
     assert app.session_state["warning-native_batch_files_open"] is True
     assert "warning-native_evidence_selected" not in app.session_state
     assert app.session_state["warning-native_draft"].sources == ()
+
+
+def test_prepared_by_warning_marks_only_the_exact_native_link():
+    app = AppTest.from_string(BASE + '''
+from app.monthly_report_correction_ui import native_warning_marker, render_native_warning_links
+from app.monthly_report_correction_targets import report_identity
+report = replace(draft(), prepared_by='')
+check = next(c for c in preflight(report) if c.code == 'prepared_by')
+marker = native_warning_marker(PREFIX, 'prepared_by', 'report', report_identity(report),
+                              'synthetic-native-preparer', kind='input')
+st.markdown('<span id="report-prepared-by"></span>' + marker, unsafe_allow_html=True)
+render_native_warning_links(check, report, PREFIX)
+render_native_warning_links(check, replace(report, prepared_by='Synthetic Editor'), PREFIX)
+''').run()
+    assert not app.exception
+    import re
+    links = [node.value for node in app.markdown if 'data-epc-preparer-correction' in node.value]
+    assert len(links) == 1
+    target = re.search(r'href="#(report-correction-[a-f0-9]{64})"', links[0]).group(1)
+    markers = [node.value for node in app.markdown if f'id="{target}"' in node.value]
+    assert len(markers) == 1
+    assert 'data-field-key="synthetic-native-preparer"' in markers[0]

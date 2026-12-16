@@ -80,8 +80,25 @@ export default function(component) {
     function focusPreparedBy(event) {
         if (data.workflow !== 'monthly' || event.defaultPrevented || event.button !== 0 ||
             event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-        const link = event.target?.closest?.('a[href="#report-prepared-by"]');
-        if (!link || !root.contains(link) || !app.querySelector('#report-prepared-by')) return;
+        const link = event.target?.closest?.('a');
+        if (!link || !app.contains(link) || root.hasAttribute('data-epc-retired-monthly')) return;
+        if (data.pagedSerial && link.matches('a.enfra-picture-correction-link[data-epc-preparer-correction]')) {
+            event.preventDefault();
+            // The paged Review has no scrolling toolbar to dispatch exact
+            // native warnings. Prepared by is already mounted above the pager.
+            // Other section owners still need their own navigation path.
+            const adapter = globalThis.ENFRAPictureCorrections;
+            const exact = adapter?.resolve(app, link, state.identity);
+            const ownsReview = () => app._epcPagedMonthlyOwner?.node === root &&
+                root.querySelector('[data-epc-monthly-surface=report_review]') &&
+                app.contains(link) && !link.closest('[data-epc-retired-monthly]');
+            if (!ownsReview() || !exact?.marker.parentElement?.querySelector('#report-prepared-by') ||
+                !exact.field.matches('input[aria-label="Prepared by"]')) return;
+            adapter.reveal(app, link, state.identity, () => !disposed && ownsReview());
+            return;
+        }
+        if (!root.contains(link) || link.getAttribute('href') !== '#report-prepared-by' ||
+            !app.querySelector('#report-prepared-by')) return;
         const fields = app.querySelectorAll('input[aria-label="Prepared by"]');
         if (fields.length !== 1 || fields[0].disabled || !fields[0].getClientRects().length) return;
         event.preventDefault();
@@ -97,8 +114,9 @@ export default function(component) {
             field.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
         });
     }
-    root.addEventListener('click', focusPreparedBy);
-    subscriptions.push(() => root.removeEventListener('click', focusPreparedBy));
+    const preparerLinkOwner = data.pagedSerial ? app : root;
+    preparerLinkOwner.addEventListener('click', focusPreparedBy);
+    subscriptions.push(() => preparerLinkOwner.removeEventListener('click', focusPreparedBy));
     const safe = document.createElement('div');
     safe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
     root.append(safe);
