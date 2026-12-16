@@ -2297,6 +2297,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         st.session_state[prefix + "_editor_page"] = paged_editor.COVER
     paged_editor.open_correction(draft, prefix)
     page = paged_editor.current_page(draft, prefix) if paged else None
+    from app.monthly_report_section_preview_ui import set_paged_preview_page
+    set_paged_preview_page(prefix, page, enabled=paged)
     show_review = not paged or page == paged_editor.REVIEW
     with workspace("monthly", prefix, navigation_key="monthly_report_navigation" if not paged else "",
                    landing="" if paged else landing, paged=paged):

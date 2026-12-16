@@ -32,6 +32,10 @@ on:
       # #990 changed both without this check running (20 Nov).
       - 'app/monthly_report_preview_view.py'
       - 'app/monthly_report_section_preview_ui.py'
+      - 'app/monthly_report_preview_preparation.py'
+      - 'scripts/qa_monthly_offscreen_preview.py'
+      - 'tests/fixtures/workspaces/monthly_offscreen_preview_app.py'
+      - 'tests/test_monthly_active_page_preview.py'
       - 'app/monthly_report_issue_page_gallery.py'
       - 'app/monthly_report_source_preview.py'
       - 'app/monthly_report_picture_group.py'
@@ -79,6 +83,9 @@ jobs:
         timeout-minutes: 6
         run: |
           python -m pytest -q             tests/test_monthly_latency_stage_receipt.py             tests/test_monthly_preview_latency_lifecycle.py             tests/test_monthly_report_preview_resources.py             tests/test_monthly_report_preview_store.py             tests/test_monthly_report_section_assembly_cache.py
+      - name: Verify off-screen current and next previews in both browser engines
+        timeout-minutes: 5
+        run: python scripts/qa_monthly_offscreen_preview.py
       - name: Measure actual source upload/gallery and real section first decoded image
         timeout-minutes: 12
         env:

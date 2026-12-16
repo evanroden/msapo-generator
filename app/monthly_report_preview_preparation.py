@@ -19,19 +19,24 @@ def next_preparation(order, visible, registered):
 
 def eligible(state, key):
     return (state.get('visible', {}).get(key, 'visible' not in state)
+            or state.get('paged_active') == key
             or key in state.get('preparing', ()))
 
 
 def refresh_preparation(state):
     """Reconcile one successor without changing request identities or budgets."""
+    visible = dict(state.get('visible', {}))
+    active = state.get('paged_active')
+    if active is not None:
+        visible[active] = True
     selected = next_preparation(state.get('preparation_order', ()),
-                                state.get('visible', {}), state.get('requests', {}))
+                                visible, state.get('requests', {}))
     # Never spend a speculative conversion while visible work is missing,
     # stale, failed or still inside its edit debounce.
     visible_ready = not any(not state.get('cache', {}).get(key)
            or state['cache'][key].get('fingerprint') != state.get('wanted', {}).get(key)
            or state['cache'][key].get('error')
-           for key, visible in state.get('visible', {}).items() if visible)
+           for key, shown in visible.items() if shown)
     state['preparing'] = selected
     for key in tuple(state.get('queue', {})):
         if not eligible(state, key) or (not visible_ready and key in selected):
