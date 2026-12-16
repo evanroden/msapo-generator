@@ -2432,6 +2432,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         unchanged_client_brand = unchanged_cover("client_logo")
 
     emitted_cover_images = set()
+    current_client_logo_nodes = set()
 
     def cover_images(element, group):
         roles = cover_roles
@@ -2465,6 +2466,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     continue
                 if not block.asset_hashes:
                     raise NativeLayoutError("The exact native image replacement has no saved artwork.")
+                if role == "client_logo":
+                    current_client_logo_nodes.add(node)
                 if image_matches(source_item, role, block.asset_hashes):
                     if role == "cover_photo":
                         _fit_unchanged_cover_photo(node, source_path, source_item, document.part)
@@ -2501,6 +2504,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     logo = blocks[logo_role]
                     if (logo.source != "Omit" and logo.asset_hashes
                             and image_matches(occurrence, logo_role, logo.asset_hashes)):
+                        if logo_role == "client_logo":
+                            current_client_logo_nodes.add(node)
                         logo_replacements.append(_contain_unchanged_cover_logo(node, source_path, occurrence, document.part, defer=True))
                         continue
             # Explicit roles belong to occurrences, not shared relationship bytes.
@@ -2524,6 +2529,9 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 continue  # The operator chose another exact occurrence; this one keeps its artwork.
             block = blocks.get(role)
             if block and block.source != "Omit" and block.asset_hashes:
+                if role == "client_logo" and ("client_logo" in exact_roles or
+                        occurrence is not None and image_matches(occurrence, role, block.asset_hashes)):
+                    current_client_logo_nodes.add(node)
                 if ((role == "client_logo" and unchanged_client_brand)
                         or (role == "brand_logo" and unchanged_master_brand)):
                     continue
@@ -2536,6 +2544,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     raise NativeLayoutError("Cover images require the saved asset resolver.")
                 new_rid, image = document.part.get_or_add_image(BytesIO(asset_loader(block.asset_hashes[0])))
                 node.set(attr, new_rid)
+                if role == "client_logo":
+                    current_client_logo_nodes.add(node)
                 for layer in node.iter():
                     if layer.get(qn("r:embed")):
                         layer.set(qn("r:embed"), new_rid)
@@ -3719,6 +3729,13 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             if anchor is None or anchor.getparent() is not body:
                 raise NativeLayoutError("The native Issues section has no safe evidence anchor. Review the selected design.")
             append_issue_evidence(document, draft, before=anchor)
+    # Exact current client-logo occurrences and a uniquely identified title
+    # are the only cover shapes eligible for collision correction.
+    from app.monthly_report_cover_collision import avoid_cover_logo_collision
+    cover_roots = tuple(original[position - 1] for position, section in section_by_pos.items()
+                        if section == "cover" and position <= (first_word_end or len(original))
+                        and original[position - 1].getparent() is body)
+    avoid_cover_logo_collision(cover_roots, current_client_logo_nodes, draft.profile.title)
     result = BytesIO()
     document.save(result)
     # Prune image relationships which became unused after old payload removal.
