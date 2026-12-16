@@ -754,6 +754,7 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
         add_entry(document, section)
     document.add_paragraph("Confidential — intended for the report recipients. Do not distribute without permission.")
     document.add_paragraph("Create. Sustain. Empower.")
+    contact_tables = []
     for section in sections:
         divider_asset = _divider_asset(section, blocks)
         if divider_asset:
@@ -871,6 +872,8 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                     for cell, value in zip(table.add_row().cells, values):
                         cell.text = "" if value is None else str(value)
                 _format_table(table, bool(spec.columns))
+                if spec.key == "contact_matrix":
+                    contact_tables.append((heading, table))
             for imported in fold_continuation_tables(block.extra_tables):
                 if not imported.columns or not any(c is not None and str(c).strip() for row in imported.rows for c in row):
                     continue
@@ -927,6 +930,8 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                             for paragraph in cell.paragraphs:
                                 for run in paragraph.runs:
                                     run.bold = index in emphasized
+                if spec.key == "contact_matrix":
+                    contact_tables.append((heading, table))
                 placed_tables.append(((getattr(imported, "anchor", ""), _body_items(document)[table_start:]), imported))
             _follow_anchors(text_items, placed_tables)
             _after_pictures(text_items, picture_items, placed_tables)
@@ -943,6 +948,9 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
         if section.key == "issues":
             from app.monthly_report_issue_evidence_render import append_issue_evidence
             append_issue_evidence(document, draft)
+    from app.monthly_report_generic_contact_balance import center_contact_table
+    for heading, table in contact_tables:
+        center_contact_table(document, heading, table)
     return _save(document)
 
 

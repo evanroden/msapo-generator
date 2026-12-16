@@ -75,6 +75,10 @@ def _geometry(plan, root):
     index = plan.owner.get(root)
     if index is None or not 0 <= index < len(plan.regions):
         return None
+    return _emitted_geometry(root)
+
+
+def _emitted_section_properties(root):
     # Section properties in Word apply to the content preceding them. Finish
     # can reserve additional header space on the emitted copy, so the source
     # plan's region properties are no longer reliable at this stage.
@@ -88,6 +92,11 @@ def _geometry(plan, root):
         if properties is not None:
             break
         node = node.getnext()
+    return properties
+
+
+def _emitted_geometry(root):
+    properties = _emitted_section_properties(root)
     if properties is None:
         return None
     alignment = properties.find(qn('w:vAlign'))
@@ -117,8 +126,8 @@ def _geometry(plan, root):
     return width, height, left, right, top, bottom
 
 
-def _paragraph_budget(document, node, available_width):
-    """Budget one simple line and its surrounding space; reject unknown layout."""
+def _paragraph_budget(document, node, available_width, *, max_font=360, max_lines=1):
+    """Budget simple lines and surrounding space; reject unknown layout."""
     paragraph = Paragraph(node, document._body)
     if any(item.tag in {qn('w:hyperlink'), qn('w:sdt'), qn('w:fldSimple'), qn('w:br')}
            for item in node.iter()):
@@ -159,12 +168,12 @@ def _paragraph_budget(document, node, available_width):
                      for size in source.iter(qn('w:szCs')))
     except (ValueError, TypeError):
         return None
-    if not fonts or max(fonts) > 360 or min(fonts) <= 0:
+    if not fonts or max(fonts) > max_font or min(fonts) <= 0:
         return None
     font = max(fonts)
     # A short recognized title must fit on one line even with a conservative
     # per-character width. Stretched, raised, or lowered text is not proved.
-    if len(paragraph.text) * font * 1.2 > available_width:
+    if len(paragraph.text) * font * 1.2 > available_width * max_lines:
         return None
     character_properties = [properties for run in paragraph.runs
                             for properties in run._r.findall(qn('w:rPr'))]
@@ -221,7 +230,7 @@ def _paragraph_budget(document, node, available_width):
             line_height = max(font * 2, line.twips)
         else:
             line_height = font * 2 * max(1, float(line))
-        return round(before + line_height + after), font, round(line_height)
+        return round(before + line_height * max_lines + after), font, round(line_height)
     except (ValueError, TypeError, AttributeError, OverflowError):
         return None
 
@@ -397,7 +406,51 @@ def _center_chart(document, plan, root, *, enlarge=False):
     paragraph.paragraph_format.space_before = Twips(before)
 
 
-def _bounded_contact_height(document, table, rows, widths, geometry):
+def _safe_generic_table_styles(styles):
+    """Accept only the built-in table's simple color/bold and line rules."""
+    for style in styles:
+        if next(style.iter(qn('w:trPr')), None) is not None:
+            return False
+        for properties in style.iter(qn('w:tcPr')):
+            if any(child.tag not in {qn('w:tcBorders'), qn('w:tcMar'), qn('w:shd')}
+                   for child in properties):
+                return False
+        for properties in style.iter(qn('w:tblPr')):
+            if any(child.tag not in {qn('w:tblStyleRowBandSize'), qn('w:tblStyleColBandSize'),
+                                     qn('w:tblInd'), qn('w:tblBorders'), qn('w:tblCellMar')}
+                   for child in properties):
+                return False
+            for indent in properties.findall(qn('w:tblInd')):
+                if indent.get(qn('w:type'), 'dxa') != 'dxa' or indent.get(qn('w:w'), '0') != '0':
+                    return False
+        for name in ('tblBorders', 'tcBorders'):
+            for borders in style.iter(qn('w:' + name)):
+                if any(border.get(qn('w:space'), '0') != '0' for border in borders):
+                    return False
+        for properties in style.iter(qn('w:pPr')):
+            for child in properties:
+                if child.tag != qn('w:spacing'):
+                    return False
+                permitted = {qn('w:before'), qn('w:after'), qn('w:line'), qn('w:lineRule')}
+                if any(key not in permitted for key in child.attrib):
+                    return False
+                try:
+                    if (int(child.get(qn('w:before'), '0')) != 0
+                            or int(child.get(qn('w:after'), '0')) != 0
+                            or not 0 < int(child.get(qn('w:line'), '240')) <= 240
+                            or child.get(qn('w:lineRule'), 'auto') != 'auto'):
+                        return False
+                except ValueError:
+                    return False
+        for properties in style.iter(qn('w:rPr')):
+            if any(child.tag not in {qn('w:color'), qn('w:b'), qn('w:bCs')}
+                   for child in properties):
+                return False
+    return True
+
+
+def _bounded_contact_height(document, table, rows, widths, geometry, *,
+                            generic=False, heading=0):
     """Refuse unknown styles or content that may exceed the printable page."""
     style = Table(table, document._body).style
     styles, seen = [], set()
@@ -406,8 +459,10 @@ def _bounded_contact_height(document, table, rows, widths, geometry):
         seen.add(style.style_id)
         style = style.base_style
     # Conditional table styles can change individual rows' fonts or spacing.
-    if any(next(item.iter(tag), None) is not None for item in styles
-           for tag in (qn('w:pPr'), qn('w:rPr'), qn('w:tblStylePr'), qn('w:tblCellSpacing'))):
+    if generic and not _safe_generic_table_styles(styles):
+        return False
+    if not generic and any(next(item.iter(tag), None) is not None for item in styles
+                           for tag in (qn('w:pPr'), qn('w:rPr'), qn('w:tblStylePr'), qn('w:tblCellSpacing'))):
         return False
     roots = [table, *styles]
     if any(next(item.iter(qn('w:tblCellSpacing')), None) is not None for item in roots):
@@ -447,15 +502,24 @@ def _bounded_contact_height(document, table, rows, widths, geometry):
             if available_width <= 0:
                 return False
             text_length = sum(len(item.text or '') for item in paragraph.iter(qn('w:t')))
-            # Bound wide glyphs and under-filled wrapped lines generously.
-            lines = max(1, ceil(4 * text_length * font / available_width))
+            # The built-in table has an independently checked simple style
+            # and explicit small fonts. Native designs retain their stricter
+            # multiplier for unknown font and spacing conventions.
+            text = ''.join(item.text or '' for item in paragraph.iter(qn('w:t')))
+            # The built-in Calibri table is generated from plain text. A
+            # 1.75-em bound per ASCII glyph still allows generous wrapping;
+            # unknown fonts and non-ASCII characters use the larger bound.
+            factor = (1.75 if generic and text.isascii()
+                      and document.styles['Normal'].font.name == 'Calibri'
+                      else 2 if generic else 4)
+            lines = max(1, ceil(factor * text_length * font / available_width))
             heights.append(lines * line_height + one_line - line_height + 2 * margin_bound)
         row_height = max(heights)
         for height in row.iter(qn('w:trHeight')):
             row_height = max(row_height, int(height.get(qn('w:val'))))
         total += row_height
     # A margin-anchored table is centered inside the finalized body rectangle.
-    return total <= geometry[1] - geometry[4] - geometry[5]
+    return total <= geometry[1] - geometry[4] - geometry[5] - 2 * heading
 
 
 def _stretch_simple_table(table, props, columns, rows, widths, body_width):
