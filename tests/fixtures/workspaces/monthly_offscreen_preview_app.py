@@ -55,7 +55,13 @@ def diagnostics():
                 warm.append(key)
     value = {'active': state.get('paged_active'), 'ready': sorted(ready),
              'warm': sorted(warm), 'visible': state.get('visible', {}),
-             'pageCounts': page_counts, 'warmPages': warm_pages}
+             'pageCounts': page_counts, 'warmPages': warm_pages,
+             'queue': list(state.get('queue', {})),
+             'preparing': state.get('preparing', ()),
+             'running': ([state['running'][0], state['running'][2].done()]
+                         if state.get('running') else None),
+             'raster': ([state['raster_running'][0], state['raster_running'][2].done()]
+                        if state.get('raster_running') else None)}
     encoded = json.dumps(value, separators=(',', ':'))
     st.markdown('<span id="offscreen-diagnostics" data-state=\'' + encoded + '\'></span>',
                 unsafe_allow_html=True)
