@@ -257,7 +257,7 @@ def _labeled_service_date(text):
 
 def native_action_lines(source: ReportSource, *, passage_pages=None):
     """Price-free native work lines with their actual selected page origins."""
-    from app.monthly_report_content_policy import contains_price, page_status
+    from app.monthly_report_content_policy import contains_price, source_page_status
     from app.monthly_report_vendor_passages import read_vendor_document
     if passage_pages is None:
         passage_pages = read_vendor_document(source)
@@ -266,7 +266,7 @@ def native_action_lines(source: ReportSource, *, passage_pages=None):
         if not 1 <= number <= len(source.page_texts):
             continue
         text = source.page_texts[number - 1]
-        if page_status(text, unreadable=number in source.needs_vision)[0] != "technical":
+        if source_page_status(source, number)[0] != "technical":
             continue
         if number in passage_pages:
             # Validated native PDF action spans are already complete, exact

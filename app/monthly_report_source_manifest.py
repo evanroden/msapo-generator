@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 
 from app import monthly_report_sources as sources
-from app.monthly_report_content_policy import page_fingerprint, page_status, page_allowed
+from app.monthly_report_content_policy import numeric_only_page, page_fingerprint, source_page_status, page_allowed
 from app.monthly_report_model import used_block_keys
 from app.monthly_report_source_readiness import (
     _INFORMATIONAL_NOTICES, _retained_item_notice, gating_reading_notices,
@@ -220,8 +220,7 @@ def source_manifest(draft, source, content=None):
     images = image_indexes if source.suffix == ".docx" else set()
 
     def decision(number):
-        status, reason = page_status(source.page_texts[number - 1],
-                                     unreadable=number in source.needs_vision)
+        status, reason = source_page_status(source, number)
         excluded = exclusions.get(number)
         if excluded == page_fingerprint(source, number):
             return "excluded", "Deliberately excluded from this report (current page receipt)."
@@ -229,9 +228,11 @@ def source_manifest(draft, source, content=None):
             return "blocked", "Page exclusion belongs to an older source revision."
         if status in {"pricing", "legal", "signature"}:
             return "excluded", "Client-output policy exclusion: " + reason
+        if content is None and (status == "blank" or (
+                status == "review" and number not in source.needs_vision
+                and numeric_only_page(source.page_texts[number - 1]))):
+            return "blocked", "Cannot verify this item's contents until the original extraction is available; re-open the source."
         if status == "blank" and number not in images:
-            if content is None:
-                return "blocked", "Cannot verify this item is blank until the original extraction is available; re-open the source."
             return "not_relevant", "No parser-visible report content."
         return None, ""
 

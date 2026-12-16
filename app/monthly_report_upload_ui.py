@@ -11,7 +11,7 @@ from app.monthly_report_source_choice_labels import source_choice_labels
 from app import monthly_report_sources as sources
 from app.monthly_report_cmms import CMMSMapping, map_cmms, month_window
 from app.monthly_report_model import ReportPeriod, ReportProfile
-from app.monthly_report_content_policy import page_status, page_fingerprint, page_allowed, contains_price
+from app.monthly_report_content_policy import page_status, source_page_status, page_fingerprint, page_allowed, contains_price
 from app.monthly_report_upload_guidance import evidence_upload_options
 
 
@@ -719,7 +719,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
         preview_ok = False
         if pages:
             page = st.selectbox("Preview page / item", pages, key=field(p + "_page", pages[0]),
-                                format_func=lambda n: f"Page / item {n} · " + page_status(source.page_texts[n-1], unreadable=n in source.needs_vision)[0].replace("technical", "check before including").replace("review", "needs visual review"))
+                                format_func=lambda n: f"Page / item {n} · " + source_page_status(source, n)[0].replace("technical", "check before including").replace("review", "needs visual review"))
             if scope_draft is not None:
                 from app.monthly_report_manager_page_navigation import page_markup
                 from app.monthly_report_guided import _rich_text_scope
@@ -757,17 +757,18 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
         _remember_delivered_source_edit(prefix, source, updated_source)
         source = updated_source
         if pages and page in sources.image_numbers(content):
-            kind, reason = page_status(source.page_texts[page-1], unreadable=page in source.needs_vision)
-            from app.monthly_report_content_policy import OVERRIDABLE_PAGE_KINDS, page_include_overridden
+            kind, reason = source_page_status(source, page)
+            from app.monthly_report_content_policy import page_requires_deliberate_include, page_include_overridden
             overridden = page_include_overridden(source, page)
-            blocked_content = kind in ("pricing", "legal", "blank", "signature") and not overridden
+            needs_deliberate = page_requires_deliberate_include(source, page)
+            blocked_content = (kind == "pricing" or needs_deliberate) and not overridden
             priced_caption = contains_price(caption)
             from app.monthly_report_source_scope import page_site_conflicts
             site_conflict = page_site_conflicts(source.page_texts[page-1], profile)
-            # Signature/legal/blank pages may be included deliberately
+            # Exceptional and formerly blank numeric pages may be included deliberately
             # (#1245): the operator ticks an explicit override naming the
             # detected kind; pricing and wrong-site stay hard-blocked.
-            overridable = kind in OVERRIDABLE_PAGE_KINDS and not priced_caption and not site_conflict
+            overridable = needs_deliberate and not priced_caption and not site_conflict
             override_key = p + f"_include_override_{page}"
             override_ticked = bool(st.session_state.get(override_key)) if overridable else False
             blocked = (blocked_content and not override_ticked) or priced_caption or site_conflict
@@ -782,9 +783,9 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             elif overridden:
                 st.caption("Selected by your deliberate review. Pages that print blank stay in the original only.")
             if (blocked_content or site_conflict) and page in selected_pages:
-                st.error("Leave this page out. Pages with prices cannot be included; legal-only, blank or signature-only pages need the deliberate override below."
-                         if blocked_content else
-                         "Leave this page out. It names a site outside this report's selected sites.")
+                st.error(("Pages with prices cannot be included." if kind == "pricing" else
+                          "This page needs the deliberate review below before it can be included.")
+                         if blocked_content else "Leave this page out. It names a site outside this report's selected sites.")
             fingerprint = page_fingerprint(source, page)
             reviews = dict(source.client_page_reviews)
             st.caption("Include confirms that you checked this page and caption: relevant work and no prices. Legal or signature-only pages, and pages detected as blank, need deliberate review. Pages that print blank stay in the original only. That review is kept until the page or caption changes.")
@@ -1463,8 +1464,8 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         if page in captions or caption != default_caption:
             captions[page] = caption
             source = replace(source, captions=tuple(sorted(captions.items())))
-        kind, reason = page_status(source.page_texts[page - 1], unreadable=page in source.needs_vision)
-        from app.monthly_report_content_policy import OVERRIDABLE_PAGE_KINDS, page_include_overridden
+        kind, reason = source_page_status(source, page)
+        from app.monthly_report_content_policy import page_requires_deliberate_include, page_include_overridden
         from app.monthly_report_source_scope import page_site_conflicts
         from app.monthly_report_financial_policy import is_ar_upload_destination
         # Reviewed AR statement pages print as uploaded, amounts included
@@ -1472,11 +1473,12 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         ar_upload = is_ar_upload_destination(destination)
         site_conflict = page_site_conflicts(source.page_texts[page - 1], profile)
         overridden = page_include_overridden(source, page)
-        overridable = kind in OVERRIDABLE_PAGE_KINDS and not contains_price(caption) and not site_conflict
+        needs_deliberate = page_requires_deliberate_include(source, page)
+        overridable = needs_deliberate and not contains_price(caption) and not site_conflict
         override_key = p + f"_include_override_{page}"
         override_ticked = bool(st.session_state.get(override_key)) if overridable else False
-        blocked_kinds = ("legal", "blank", "signature") if ar_upload else ("pricing", "legal", "blank", "signature")
-        blocked = ((kind in blocked_kinds and not overridden and not override_ticked)
+        blocked_content = (kind == "pricing" and not ar_upload) or needs_deliberate
+        blocked = ((blocked_content and not overridden and not override_ticked)
                    or (contains_price(caption) and not ar_upload) or site_conflict)
         if site_conflict:
             reason = "This page names a site outside this report's selected sites. Leave it out."
