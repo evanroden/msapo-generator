@@ -567,16 +567,47 @@ def test_the_readiness_banner_is_not_green_while_the_package_is_blocked():
     )
 
 
-def test_the_summary_line_still_renders_when_blocked():
-    """It is the operator's last chance to notice that extraction missed the
-    vendor, site or amount -- MORE important when blocked, not less, since a
-    missing vendor is often the very thing being reported. Only the colour
-    changes."""
-    source = Path("app/smartsheet_inline.py").read_text(encoding="utf-8")
-    # U11 renders the same summary through safe_status_detail (presentation only).
-    assert "st.markdown(safe_status_detail(summary))" in source
-    assert ('st.success("Review both files and the prefilled form before submitting. " '
-            '+ safe_status_detail(summary))') in source
+@pytest.mark.parametrize("blocked", [False, True])
+def test_the_summary_line_still_renders_when_blocked(monkeypatch, blocked):
+    """Show extraction misses even when the package cannot be submitted.
+
+    A blocker changes the presentation, not the details shown to the operator.
+    """
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app import smartsheet_inline as handoff
+
+    ui = Mock()
+    monkeypatch.setattr(handoff, "st", ui)
+    monkeypatch.setattr(handoff, "load_config", lambda: object())
+    monkeypatch.setattr(handoff, "validate_submission_fields", lambda fields: ())
+    monkeypatch.setattr(handoff, "preflight_attachments", lambda attachments: ())
+    # Stop after the summary in the ready-state control rather than building files.
+    download_names = Mock(return_value=[])
+    monkeypatch.setattr(handoff, "download_names", download_names)
+    context = SimpleNamespace(
+        fields={"request_type": "PO", "site_location": "Synthetic site"},
+        context_id="synthetic",
+        attachments=(),
+        warnings=("Vendor required",) if blocked else (),
+        attachment_base="synthetic",
+    )
+
+    handoff.render_inline_smartsheet_handoff(context)
+
+    summary = handoff.safe_status_detail(
+        "**PO** · Vendor not found · Synthetic site · Amount not found"
+    )
+    if blocked:
+        ui.markdown.assert_any_call(summary)
+        ui.success.assert_not_called()
+        ui.warning.assert_called_once()
+        download_names.assert_not_called()
+    else:
+        ui.success.assert_called_once_with(summary)
+        ui.warning.assert_not_called()
+        download_names.assert_called_once()
 
 
 # --- 11: an optional note must not vanish when you type it -----------------
