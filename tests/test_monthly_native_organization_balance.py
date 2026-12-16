@@ -94,6 +94,106 @@ def test_long_or_large_contact_tables_keep_flow_layout(tmp_path, rows, long_cell
     assert table.cell(1, 3).text == '555'
 
 
+def _narrow_fixed_contact_source(tmp_path, rows=6):
+    from docx.shared import Twips
+    source, draft = sample(tmp_path, rows=rows)
+    document = Document(source)
+    table = document.tables[0]
+    table.autofit = False
+    for column in table.columns:
+        column.width = Twips(1400)
+    for row in table.rows:
+        for cell in row.cells:
+            cell.width = Twips(1400)
+    document.save(source)
+    return source, draft
+
+
+def test_fitting_fixed_contact_grid_uses_body_width_without_floating_a_long_table(tmp_path):
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    source, draft = _narrow_fixed_contact_source(tmp_path)
+    original = source.read_bytes()
+    result = Document(BytesIO(build_native_docx(draft, source, section_key='organization', master=True)))
+    table = next(table for table in result.tables if table.cell(0, 0).text == 'Site')
+    widths = [column.width.twips for column in table.columns]
+    assert table.alignment == WD_TABLE_ALIGNMENT.CENTER
+    assert sum(widths) > 5 * 1400
+    assert table._tbl.tblPr.find(qn('w:tblpPr')) is None
+    assert len(table.rows) == 7 and table.cell(6, 3).text == '560'
+    assert source.read_bytes() == original
+
+
+@requires_libreoffice
+def test_wider_flowing_contacts_match_section_preview_and_full_pdf(tmp_path, monkeypatch):
+    import pymupdf as fitz
+    from app import monthly_report_designs as designs, pdf_converter
+    from app.monthly_report_preview import section_preview_docx
+
+    source, draft = _narrow_fixed_contact_source(tmp_path)
+    monkeypatch.setattr(designs, 'source_for', lambda profile: source)
+    monkeypatch.setattr(designs, 'is_master', lambda profile: True)
+    monkeypatch.setattr(pdf_converter, 'OUTPUT_DIR', tmp_path)
+    preview = section_preview_docx(draft, 'organization')
+    full = build_native_docx(draft, source, master=True)
+    locations = []
+    for label, raw in (('preview', preview), ('full', full)):
+        path = tmp_path / (label + '-flowing-contacts.docx')
+        path.write_bytes(raw)
+        with fitz.open(pdf_converter.convert_to_pdf(path)) as pdf:
+            matches = [page for page in pdf if page.search_for('Synthetic')]
+            assert len(matches) == 1
+            page = matches[0]
+            names = page.search_for('Synthetic') + page.search_for('Person')
+            assert len(names) == 12
+            assert all(page.search_for(str(number)) for number in range(555, 561))
+            assert all(0 < box.x0 < box.x1 < page.rect.width for box in names)
+            locations.append([(round(box.x0, 1), round(box.y0, 1),
+                               round(box.x1, 1), round(box.y1, 1)) for box in names])
+    assert locations[0] == locations[1]
+
+
+@pytest.mark.parametrize('condition', ['merged', 'spacing', 'mismatched_width', 'automatic', 'border_space'])
+def test_uncertain_fixed_contact_grid_is_not_rebalanced(condition):
+    from types import SimpleNamespace
+    from docx.oxml import OxmlElement
+    from docx.shared import Twips
+    from app.monthly_report_native_organization_balance import balance_organization
+
+    doc = Document()
+    separator = doc.add_paragraph()
+    separator.paragraph_format.page_break_before = True
+    table = doc.add_table(rows=7, cols=5)
+    table.autofit = False
+    for column in table.columns:
+        column.width = Twips(1400)
+    for row in table.rows:
+        for cell in row.cells:
+            cell.width = Twips(1400)
+            cell.text = 'Synthetic'
+    if condition == 'merged':
+        table.cell(1, 0).merge(table.cell(1, 1))
+    elif condition == 'spacing':
+        spacing = OxmlElement('w:tblCellSpacing')
+        spacing.set(qn('w:type'), 'dxa')
+        spacing.set(qn('w:w'), '100')
+        table._tbl.tblPr.append(spacing)
+    elif condition == 'mismatched_width':
+        table.cell(1, 0).width = Twips(1500)
+    elif condition == 'automatic':
+        table.autofit = True
+    else:
+        borders = OxmlElement('w:tblBorders')
+        top = OxmlElement('w:top')
+        top.set(qn('w:space'), '2')
+        borders.append(top)
+        table._tbl.tblPr.append(borders)
+    before = table._tbl.xml
+    plan = SimpleNamespace(owner={table._tbl: 0},
+                           regions=(SimpleNamespace(properties=doc.sections[0]._sectPr),))
+    balance_organization(doc, plan, (), (table._tbl,))
+    assert table._tbl.xml == before
+
+
 def test_merged_or_shared_page_table_keeps_its_original_position():
     from types import SimpleNamespace
     from app.monthly_report_native_organization_balance import balance_organization
