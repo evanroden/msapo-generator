@@ -860,7 +860,7 @@ def _render_section_followups(draft, prefix, field, category, *, initially_editi
     st.caption("Confirm the current decision, or open the proposal to update it." if proposal
                else "Open an item when its details or status changed.")
     options = {
-        source_reference(s, n): f"{s.filename} · page {n}"
+        source_reference(s, n): f"{s.filename} · {'item' if s.suffix == '.docx' else 'page'} {n}"
         for s in draft.sources
         for n in range(1, len(s.page_texts) + 1)
     }

@@ -135,7 +135,8 @@ def _read_current_evidence(profile, uploads, intake):
 
 
 @contextmanager
-def _prepared_inputs(draft, uploads, *, reference_assets=(), page_destinations=(), intake=None):
+def _prepared_inputs(draft, uploads, *, reference_assets=(), page_destinations=(), intake=None,
+                     starting_reference=None):
     """Construct one exact temporary candidate from reviewed staged inputs.
 
     The caller must supply a draft that passed its ordinary reporting scope
@@ -161,14 +162,26 @@ def _prepared_inputs(draft, uploads, *, reference_assets=(), page_destinations=(
         raise ValueError('Select a pinned company master or built-in design for this private build.')
     frozen_scope = freeze_scope(draft.profile, draft_directory_references(draft))
     page_destinations = tuple(page_destinations)
+    relative_project = None
+    if starting_reference is not None:
+        from app.monthly_report_private_starting_reference import StartingReference
+        if type(starting_reference) is not StartingReference:
+            raise ValueError('The private starting-report evidence is invalid.')
+        starting_reference.verify(draft)
+        relative_project = library._profile_path(draft.profile.contract, draft.profile.key).relative_to(library._root())
     active_slots = used_block_keys(draft)
     if any(len(destination) not in (2, 3) or destination[1] not in active_slots
            for destination in page_destinations):
         raise ValueError('Include each selected destination in the private report before output.')
+    if starting_reference is not None and any(
+            destination[0] == starting_reference.source_id for destination in page_destinations):
+        raise ValueError('The previous report is reference evidence, not a current source page.')
     def stage(root):
         frozen_scope.stage(root)
         if master:
             master.stage(root)
+        if starting_reference is not None:
+            starting_reference.stage(root, relative_project, draft)
 
     with temporary_library(prepare=stage, frozen_scope=frozen_scope):
         extracted, _, receipts = _read_current_evidence(draft.profile, uploads, intake)
@@ -176,13 +189,22 @@ def _prepared_inputs(draft, uploads, *, reference_assets=(), page_destinations=(
             raise ValueError('One or more current files could not be read. Review the private source list again.')
         originals = {c.source.id: c for c in extracted}
         reviewed = {s.id: s for s in draft.sources}
-        if (originals.keys() != reviewed.keys() or len(reviewed) != len(draft.sources)
+        current_reviewed = dict(reviewed)
+        if starting_reference is not None:
+            prior = current_reviewed.pop(starting_reference.source_id)
+            duplicate = originals.pop(starting_reference.source_id, None)
+            if duplicate is not None:
+                original, saved = _native_evidence(duplicate.source), _native_evidence(prior)
+                if original[:2] + original[3:] != saved[:2] + saved[3:]:
+                    raise ValueError('The repeated starting report differs from the reviewed original.')
+        if (originals.keys() != current_reviewed.keys() or len(reviewed) != len(draft.sources)
                 or any(_native_evidence(originals[key].source) != _native_evidence(source)
-                       for key, source in reviewed.items())):
+                       for key, source in current_reviewed.items())):
             raise ValueError('The current source files differ from the reviewed files. Review the private source list again.')
         current = draft
         if page_destinations:
-            reviewed_contents = tuple(replace(c, source=reviewed[c.source.id]) for c in extracted)
+            reviewed_contents = tuple(replace(c, source=reviewed[c.source.id]) for c in extracted
+                                      if starting_reference is None or c.source.id != starting_reference.source_id)
             blank_references = []
             inserted = prepare_pages(draft.profile, reviewed_contents, tuple(page_destinations),
                                      period=draft.period, blank_references=blank_references)
@@ -212,6 +234,8 @@ def _prepared_inputs(draft, uploads, *, reference_assets=(), page_destinations=(
     frozen_scope.verify_current()
     if master:
         master.verify_current()
+    if starting_reference is not None:
+        starting_reference.verify(draft)
 
 
 def _review_identity(draft, master, scope):
@@ -221,11 +245,13 @@ def _review_identity(draft, master, scope):
     return sha256(('private-review-v1:' + draft.fingerprint + ':' + scope.identity + ':'
                    + (master.identity if master else '')).encode()).hexdigest()
 
-def review_prepared(draft, uploads, *, reference_assets=(), page_destinations=(), intake=None):
+def review_prepared(draft, uploads, *, reference_assets=(), page_destinations=(), intake=None,
+                    starting_reference=None):
     """Expose exact output checks without keeping a writable candidate alive."""
     from app.monthly_report_checks import preflight
     with _prepared_inputs(draft, uploads, reference_assets=reference_assets,
-                          page_destinations=page_destinations, intake=intake) as (current, _, before_scope, master, scope):
+                          page_destinations=page_destinations, intake=intake,
+                          starting_reference=starting_reference) as (current, _, before_scope, master, scope):
         checks = list(preflight(before_scope))
         for check in preflight(current):
             if check not in checks:
@@ -234,12 +260,13 @@ def review_prepared(draft, uploads, *, reference_assets=(), page_destinations=()
 
 
 def generate_reviewed(draft, uploads, *, acknowledged_fingerprint='', expected_fingerprint='',
-                      reference_assets=(), page_destinations=(), intake=None):
+                      reference_assets=(), page_destinations=(), intake=None, starting_reference=None):
     """Regenerate the exact reviewed candidate; no shared or global cached output."""
     from app.monthly_report_checks import preflight
     from app.monthly_report_docx import generate_report
     with _prepared_inputs(draft, uploads, reference_assets=reference_assets,
-                          page_destinations=page_destinations, intake=intake) as (current, load, before_scope, master, scope):
+                          page_destinations=page_destinations, intake=intake,
+                          starting_reference=starting_reference) as (current, load, before_scope, master, scope):
         blockers = [check.message for check in preflight(before_scope) if check.blocking]
         if blockers:
             raise ValueError(' '.join(blockers))
@@ -290,13 +317,15 @@ def starting_design_profile(profile, selection):
 
 
 def starting_draft(path, inspection, profile, period, prepared_by, plans, *,
-                   source_period, source_view=None, cover_choice_explicit=False):
+                   source_period, source_view=None, cover_choice_explicit=False,
+                   proposal_analysis=None, source_filename='Starting report.docx'):
     """Build from the live starting-report review, never from a shared draft.
 
     Month and content plans are caller-confirmed. The normal builder verifies
     the mapping, scoped decisions and artwork review, and the period projection
     keeps previously completed dated activity out of the new month.
     """
+    from dataclasses import replace
     from hashlib import file_digest
     from app.monthly_report_designs import BUILTIN_PREFIX, is_master
     from app.monthly_report_import import MAX_DOCX_BYTES, imported_draft
@@ -315,6 +344,7 @@ def starting_draft(path, inspection, profile, period, prepared_by, plans, *,
         raise ValueError('Select a pinned company master or built-in design for this private draft.')
     frozen_scope = freeze_scope(profile)
     path = Path(path)
+    plans = tuple(plans)
     if not 0 < path.stat().st_size <= MAX_DOCX_BYTES:
         raise ValueError('The staged starting report exceeds its upload limit.')
     def stage(root):
@@ -326,11 +356,26 @@ def starting_draft(path, inspection, profile, period, prepared_by, plans, *,
         with path.open('rb') as original:
             if file_digest(original, 'sha256').hexdigest() != inspection.sha256:
                 raise ValueError('The starting report changed. Analyze the current upload again.')
-        mapped, _ = build_starting_import(path, inspection, tuple(plans), source_view=source_view,
+        mapped, _ = build_starting_import(path, inspection, plans, source_view=source_view,
                                           profile=profile, period=period)
         draft = imported_draft(profile, period, prepared_by, mapped)
         projected = merge_period_checked_import(None, draft, None, source_period=source_period,
                                                 verified=False, cover_choice_explicit=cover_choice_explicit)
+        if proposal_analysis is not None:
+            from app.monthly_report_start_proposals import carry_starting_proposals
+            selected_period = ((source_period.year, source_period.month) if source_period is not None else None)
+            if proposal_analysis.source_period != selected_period:
+                raise ValueError('The starting-report month changed. Review the original month again.')
+            # The private import starts with only mapped sections enabled.
+            # A reviewed prior proposal table adds its own section only when
+            # an eligible, still-unconfirmed candidate actually exists.
+            candidate = replace(projected, sections=tuple(
+                replace(section, included=True) if section.key == 'proposals' else section
+                for section in projected.sections))
+            candidate = carry_starting_proposals(candidate, inspection, proposal_analysis, plans,
+                                                  filename=source_filename)
+            if candidate.follow_ups:
+                projected = candidate
         with path.open('rb') as original:
             if file_digest(original, 'sha256').hexdigest() != inspection.sha256:
                 raise ValueError('The starting report changed while mapping it. Analyze the current upload again.')
