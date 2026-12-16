@@ -3,7 +3,7 @@
 from dataclasses import replace
 import hashlib
 
-from app.monthly_report_content_policy import contains_price, page_fingerprint, page_status
+from app.monthly_report_content_policy import contains_price, page_fingerprint, source_page_status
 from app.monthly_report_section_uploads import included_pages, prepare_section_pages
 from app import monthly_report_sources as sources
 
@@ -52,7 +52,7 @@ def whole_pdf_pages(content, blocks, *, destination="mbcx_report"):
     if (any(owned.values()) or source.client_page_reviews or source.client_page_exclusions):
         raise ValueError("This PDF has saved page decisions. Use Review individual pages to keep or change that selection.")
     for number, caption in _captions(source):
-        kind, reason = page_status(source.page_texts[number - 1], unreadable=number in source.needs_vision)
+        kind, reason = source_page_status(source, number)
         # A vision-required page has no verified readable technical content.
         # A whole-file click must not silently approve a scanned-only page
         # whose image could contain pricing, signatures, or an unrelated site.

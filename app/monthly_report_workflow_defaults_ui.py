@@ -70,6 +70,27 @@ def render_contract_procedure(draft, block, assets, prefix):
                     expected_legacy_fingerprint=request["legacy_fingerprint"], confirmed=True,
                     expected_legacy_receipt=request.get("legacy_receipt"))
                 st.success("Legacy procedure adopted for this contract only. Existing report pages are unchanged.")
+            elif action == "recover":
+                if draft.synthetic or request.get("draft") != draft.fingerprint:
+                    raise ValueError("This report changed. Review the earlier procedure again.")
+                from app.monthly_report_workflow_recovery import save_candidate
+                state = save_candidate(draft.profile.contract, block.key, request.get("candidate"),
+                    actor=draft.prepared_by, expected_revision=request.get("revision"))
+                try:
+                    # Use precisely the version just saved. A competing
+                    # contract update cannot silently supply other pictures.
+                    block = workflows.use_standard(draft, block, assets,
+                        expected_revision=state.revision, expected_fingerprint=request["fingerprint"])
+                except (ValueError, OSError) as exc:
+                    st.warning("The earlier procedure was saved as a contract default, but could not be added "
+                               "to this report. " + literal(exc))
+                    state = workflows.load_standards(draft.profile.contract)
+                else:
+                    explicit = True
+                    st.session_state.pop(root + "_earlier_search", None)
+                    st.session_state.pop(root + "_earlier_choice", None)
+                    st.success("Procedure added to this report and saved as a contract default. "
+                               "Notes and contacts are unchanged.")
             else:
                 raise ValueError("Review the current procedure action again.")
     except (ValueError, OSError) as exc:
@@ -107,7 +128,8 @@ def render_contract_procedure(draft, block, assets, prefix):
         st.caption(reason)
     if not draft.synthetic:
         from app.monthly_report_workflow_recovery_ui import render_recovery
-        render_recovery(draft, block, state.revision, bool(item), root)
+        render_recovery(draft, block, state.revision, bool(item), root,
+                        request_key=request_key, scope=scope)
     if not item and not draft.synthetic:
         try:
             legacy = workflows.legacy_candidate(draft.profile.contract, block.key)

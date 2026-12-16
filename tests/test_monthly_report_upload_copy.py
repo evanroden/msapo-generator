@@ -53,3 +53,53 @@ def test_empty_photo_workspace_has_one_visible_label_and_no_reassurance(monkeypa
     assert next(w for w in app.expander if w.label == "Add photos").proto.expanded is True
     assert any(w.label == "Progress photos" for w in app.get("file_uploader"))
     assert not any("Add photos when you have them" in w.value for w in app.info)
+
+
+def test_source_batch_reports_partial_email_instead_of_finished_success(monkeypatch, tmp_path):
+    from email.message import EmailMessage
+    from io import BytesIO
+    from app import monthly_report_upload_ui as ui
+
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    email = EmailMessage()
+    email['Subject'] = 'Synthetic inspection'
+    email.set_content('Synthetic source message')
+    email.add_attachment(b'unsupported attachment', maintype='application', subtype='octet-stream',
+                         filename='attachment.bin')
+    raw = email.as_bytes()
+    picked = BytesIO(raw)
+    picked.name, picked.size = 'synthetic.eml', len(raw)
+    monkeypatch.setattr(ui.st, 'file_uploader', lambda label, *args, **kwargs:
+                        [picked] if label == 'Monthly source files' else [])
+    app = AppTest.from_string(SOURCE_APP, default_timeout=30).run()
+    next(button for button in app.button if button.label == 'Read monthly files').click().run()
+    assert not app.exception
+    assert any('attachment.bin' in warning.value and 'separate file' in warning.value
+               for warning in app.warning)
+    assert any(item.label == 'Some items need attention.' for item in app.get('status'))
+    assert not any(item.label.startswith('Finished processing') for item in app.get('status'))
+
+
+def test_source_batch_marks_unread_forwarded_email_as_needing_attention(monkeypatch, tmp_path):
+    from email.message import EmailMessage
+    from io import BytesIO
+    from app import monthly_report_upload_ui as ui
+
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    inner = EmailMessage()
+    inner['Subject'] = 'Synthetic forwarded message'
+    inner.set_content('Synthetic forwarded text')
+    email = EmailMessage()
+    email['Subject'] = 'Synthetic outer message'
+    email.set_content('Synthetic outer text')
+    email.add_attachment(inner, subtype='rfc822', filename='forwarded.eml')
+    raw = email.as_bytes()
+    picked = BytesIO(raw)
+    picked.name, picked.size = 'outer.eml', len(raw)
+    monkeypatch.setattr(ui.st, 'file_uploader', lambda label, *args, **kwargs:
+                        [picked] if label == 'Monthly source files' else [])
+    app = AppTest.from_string(SOURCE_APP, default_timeout=30).run()
+    next(button for button in app.button if button.label == 'Read monthly files').click().run()
+    assert not app.exception
+    assert any('Nested email retained' in warning.value for warning in app.warning)
+    assert any(item.label == 'Some items need attention.' for item in app.get('status'))

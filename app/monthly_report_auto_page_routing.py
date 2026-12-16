@@ -12,7 +12,7 @@ import re
 
 from app.monthly_report_content_policy import (
     contains_price, is_near_blank, page_allowed, page_fingerprint,
-    page_include_overridden, page_status,
+    page_include_overridden, source_page_status,
 )
 from app.monthly_report_mbcx_financial_pages import has_financial_page_review
 from app.monthly_report_source_scope import page_site_conflicts, reviewed_scope
@@ -196,7 +196,7 @@ def route_pages(contents, profile=None, *, period=None, overrides=None, owned=No
                 continue
             # Even auto-unselected unsafe pages are named. The adjacent
             # technical page remains independently eligible for inclusion.
-            kind, _ = page_status(text, unreadable=number in source.needs_vision)
+            kind, _ = source_page_status(source, number)
             # A priced ENFRA MBCx page with its own financial-page review is
             # decided by the destination-aware policy below (MBCx only), not
             # by this generic pricing veto. Captions and other kinds still veto.

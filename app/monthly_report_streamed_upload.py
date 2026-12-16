@@ -96,20 +96,27 @@ def stage_upload(upload, limit: int, *, on_progress: Callable[[int], None] | Non
                 pass
 
 
-def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None, on_checkpoint=None):
-    """Admit one source at a time; each successful sibling is checkpointable.
+def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None, on_checkpoint=None,
+                              expected_hashes=None):
+    """Admit one source at a time; checkpoint each completed original.
 
     Return (contents, messages, file receipts). Receipts contain no file bytes.
+    An email and each admitted direct attachment can checkpoint independently.
     A broken upload is isolated from its siblings. Unexpected BaseException is
     deliberately propagated after the anonymous stage has been reclaimed.
     """
     from app import monthly_report_sources as sources
     from app.monthly_report_upload_limits import source_size_error
 
+    uploads = tuple(uploads)
+    if expected_hashes is not None:
+        expected_hashes = tuple(expected_hashes)
+        if len(expected_hashes) != len(uploads):
+            raise ValueError("Upload identities do not match the selected files.")
     contents = tuple(existing)
     messages = []
     receipts = []
-    for upload in uploads:
+    for index, upload in enumerate(uploads):
         filename = Path(str(getattr(upload, "name", "")).replace("\\", "/")).name
         suffix = Path(filename).suffix.casefold()
         if suffix not in sources.SUPPORTED:
@@ -123,10 +130,14 @@ def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None
             with stage_upload(upload, limit, on_progress=(
                     (lambda n, name=filename, declared=getattr(upload, "size", None):
                      on_progress(name, n, declared)) if on_progress else None)) as staged:
-                previous = contents
+                # The chooser is fingerprinted before routing and tombstone
+                # checks. Never publish changed bytes under that earlier choice.
+                if expected_hashes is not None and staged.sha256 != expected_hashes[index]:
+                    raise ValueError("The selected file changed while it was being read. Choose it again.")
                 before = {c.source.sha256 for c in contents}
+                checkpoint_options = {'on_checkpoint': on_checkpoint} if on_checkpoint is not None else {}
                 contents, new_messages = sources.ingest_batch(
-                    profile, ((filename, staged),), contents)
+                    profile, ((filename, staged),), contents, **checkpoint_options)
                 for message in new_messages:
                     if message not in messages:
                         messages.append(message)
@@ -137,12 +148,14 @@ def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None
                     receipts.append((filename, "rejected", rejected or f"Not read: {filename}. File was not accepted."))
                 elif staged.sha256 not in before:
                     receipts.append((filename, "accepted", f"Accepted: {filename} ({staged.size:,} bytes)."))
+                elif any(content.source.sha256 not in before for content in contents):
+                    receipts.append((filename, "accepted", f"Accepted additional attachments from: {filename}."))
                 elif any(m.startswith(f"Saved source restored: {filename}.") for m in new_messages):
                     receipts.append((filename, "restored", f"Restored: {filename}. Existing source reviews are unchanged."))
+                elif any(m.startswith("Saved source restored: ") and " (attachment " in m for m in new_messages):
+                    receipts.append((filename, "restored", f"Restored attachments from: {filename}. Existing source reviews are unchanged."))
                 else:
                     receipts.append((filename, "duplicate", f"Duplicate skipped: {filename}. Existing source reviews are unchanged."))
-                if on_checkpoint is not None and contents != previous:
-                    on_checkpoint(contents)
         except (ValueError, OSError) as exc:
             if isinstance(exc, OSError):
                 reason = "The file could not be staged. Retry this file."
@@ -205,8 +218,38 @@ def publish_staged_original(path: Path, staged: StagedUpload) -> None:
 
 
 def upload_progress_text(name, copied, declared):
-    """One plain progress line: a percent while the file arrives, then a
-    reading line while it is processed. No byte counts or limits."""
+    """Describe server staging after the native uploader has received bytes."""
     if declared and copied < declared:
-        return f"Uploading {name}: {min(99, int(copied * 100 / declared))}%"
+        return f"Preparing {name}: {min(99, int(copied * 100 / declared))}%"
     return f"Reading {name}…"
+
+
+def upload_failures(messages, receipts):
+    """Count failed attachments and originals once, including partial emails."""
+    failures = [message for _, result, message in receipts
+                if result not in ('accepted', 'restored', 'duplicate')]
+    failures.extend(message for message in messages if isinstance(message, str)
+                    and message.startswith(('Not read: ', 'Could not restore saved source:',
+                                            'Saved source unavailable:')))
+    return tuple(dict.fromkeys(failures))
+
+
+def upload_notice(message):
+    if isinstance(message, str) and message.startswith('Not read: ') and ' (attachment ' in message:
+        return message + ' To use it, save it as a separate file and add a supported, readable copy.'
+    return message
+
+
+def email_reading_notices(contents):
+    """Surface retained email items that the reader could not extract."""
+    result = []
+    for content in contents:
+        source = getattr(content, 'source', None)
+        if getattr(source, 'suffix', '') not in ('.eml', '.msg'):
+            continue
+        for notice in source.notices:
+            if isinstance(notice, str) and notice.startswith((
+                    'Nested email retained in the original;',
+                    'Email attachment ', 'MSG attachment ')):
+                result.append(f'{source.filename}: {notice}')
+    return tuple(dict.fromkeys(result))

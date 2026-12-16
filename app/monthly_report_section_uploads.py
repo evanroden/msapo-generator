@@ -104,7 +104,7 @@ def automatic_water_upload(profile, period, content, blocks):
     pages. The caller prepares only the returned source/page identities.
     """
     from app.monthly_report_content_policy import (
-        contains_price, page_fingerprint, page_status,
+        contains_price, page_fingerprint, source_page_status,
     )
     from app.monthly_report_source_details import facility_choice, source_date
     from app.monthly_report_source_scope import reviewed_scope
@@ -149,7 +149,7 @@ def automatic_water_upload(profile, period, content, blocks):
                 continue
             if dict(source.client_page_exclusions).get(number) == page_fingerprint(source, number):
                 continue
-            kind, reason = page_status(text, unreadable=number in source.needs_vision)
+            kind, reason = source_page_status(source, number)
             caption = dict(source.captions).get(
                 number, f"{source.filename} · page/item {number}")
             from app.monthly_report_content_policy import page_include_overridden

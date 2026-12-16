@@ -510,6 +510,20 @@ def price_free_table(spec: "BlockSpec", block: "ResolvedBlock") -> tuple["BlockS
     return updated_spec, updated_block, tuple(dict.fromkeys(removed))
 
 
+def numeric_only_page(text):
+    """Numbers without meaningful extracted labels need original-page review.
+
+    A recognized page-number footer is not evidence of a numeric table. Remaining
+    numbers may be a chart, technical readings, or unlabeled financial data;
+    native text alone cannot decide which.
+    """
+    without_footer = re.sub(r"\b(?:page|pg)\s*\d+(?:\s*(?:of|/)\s*\d+)?\b",
+                            " ", text, flags=re.I)
+    return bool(re.search(r"\d", without_footer)) and all(
+        word.casefold() in {"fi", "fl", "ff", "ffi", "ffl", "st"}
+        for word in re.findall(r"[A-Za-z]+", without_footer))
+
+
 def page_status(text, *, unreadable=False):
     """Proposals only; a readable page still needs a visual client-output check."""
     if contains_price(text):
@@ -531,6 +545,17 @@ def page_status(text, *, unreadable=False):
     return ("review", "Image content needs a visual check") if unreadable else ("technical", "Check relevance and confirm that no pricing is visible")
 
 
+def source_page_status(source, page):
+    """Label an uploaded source item without altering output approval policy."""
+    if type(page) is not int or not 1 <= page <= len(source.page_texts):
+        raise ValueError("Source page is unavailable.")
+    text = source.page_texts[page - 1]
+    kind, reason = page_status(text, unreadable=page in source.needs_vision)
+    if kind not in {"pricing", "legal"} and numeric_only_page(text):
+        return "review", "Only numbers were extracted — inspect the original page before including it"
+    return kind, reason
+
+
 def page_fingerprint(source, page):
     caption = dict(source.captions).get(page, "")
     text = source.page_texts[page - 1]
@@ -543,13 +568,18 @@ def page_fingerprint(source, page):
 OVERRIDABLE_PAGE_KINDS = frozenset({"legal", "blank", "signature"})
 
 
-def page_include_overridden(source, page):
-    """True only for a deliberate-include receipt on the exact page content."""
+def page_requires_deliberate_include(source, page):
+    """Check the existing explicit-include gate for an exceptional page."""
     if type(page) is not int or not 1 <= page <= len(source.page_texts):
         return False
-    kind, _ = page_status(source.page_texts[page - 1],
-                          unreadable=page in source.needs_vision)
-    if kind not in OVERRIDABLE_PAGE_KINDS:
+    text = source.page_texts[page - 1]
+    kind, _ = page_status(text, unreadable=page in source.needs_vision)
+    return kind in OVERRIDABLE_PAGE_KINDS
+
+
+def page_include_overridden(source, page):
+    """True only for a deliberate-include receipt on the exact page content."""
+    if not page_requires_deliberate_include(source, page):
         return False
     return (dict(getattr(source, "client_page_include_overrides", ())).get(page)
             == page_fingerprint(source, page))
@@ -590,5 +620,5 @@ def page_allowed(source, page, *, profile=None, destination=None, output_caption
 
 def suggested_pages(source):
     return tuple(n for n, text in enumerate(source.page_texts, 1)
-                 if page_status(text, unreadable=n in source.needs_vision)[0] == "technical"
+                 if source_page_status(source, n)[0] == "technical"
                  and not is_near_blank(text))

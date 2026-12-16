@@ -75,7 +75,7 @@ _render_ordered_preview('activity', 'heartbeat', 'Activity')
 def test_background_heartbeat_does_not_relabel_ready_current_work():
     from app.monthly_report_preview_view import JS
     assert 'data.pending || data.backgroundPending' in JS
-    assert 'if (!active || frameworkBusy()' in JS
+    assert 'frameworkBusy()' in JS and 'document.hidden' in JS
     # Visible conversion work is checked more often; idle background work
     # keeps the gentler cadence and still stops when its pane is hidden.
     assert 'data.pending ? 750 : 2000' in JS

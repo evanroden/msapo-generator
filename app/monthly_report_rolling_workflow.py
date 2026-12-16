@@ -23,6 +23,8 @@ _HEADINGS = {
     "non-pm received": "non_pm_received", "non-pm closed": "non_pm_closed",
     "non pm received": "non_pm_received", "non pm closed": "non_pm_closed",
 }
+_GENERIC_PREFIX = "generic-work-order-grid:v1:"
+_GENERIC_HEADINGS = ("PM Received", "Non-PM Received", "PM Closed", "Non-PM Closed")
 
 
 def _table(value):
@@ -65,15 +67,33 @@ def validate_receipt(receipt):
             or any(len(table.columns) == 7 and table.rows and not isinstance(table, BandedWorkOrderTable)
                    for table in published)):
         raise ValueError("Invalid saved work-order grid receipt.")
+    if "created_refs" in receipt:
+        created = receipt["created_refs"]
+        if (not isinstance(created, list) or len(created) != 4
+                or any(not isinstance(ref, str) or not ref.startswith(_GENERIC_PREFIX) for ref in created)
+                or len(set(created)) != 4 or set(created) != {t.reference for t in bases}
+                or set(created) != {_GENERIC_PREFIX + metric for metric in METRICS}
+                or any(table.rows for table in bases)
+                or not isinstance(receipt.get("generic_template"), str)):
+            raise ValueError("Invalid saved work-order grid receipt.")
     return bases, published
 
 
 def _frames(draft):
-    from app.monthly_report_master_tables import for_profile
+    from app.monthly_report_master_tables import MasterTable, for_profile
+    from app.monthly_report_designs import is_master
     frames, metrics = [], []
     available = for_profile(draft.profile)
     if not 1 <= len(draft.profile.facilities) <= 2:
         raise ValueError("This master needs an approved layout for more than two sites.")
+    if not available and not is_master(draft.profile):
+        # The built-in design has no native master tables. Its neutral frames
+        # carry no source values and are used only by explicit reviewed apply.
+        frames = tuple(MasterTable("work_orders", index, _GENERIC_PREFIX + metric,
+                      (heading, *rolling_labels(draft.period)), tuple(range(13)), 13)
+                       for index, (metric, heading) in enumerate(zip(METRICS, _GENERIC_HEADINGS)))
+        sites = tuple(site.key for site in draft.profile.facilities)
+        return frames, {frame.reference: (sites, metric) for frame, metric in zip(frames, METRICS)}
     for frame in available:
         if frame.slot != "work_orders" or len(frame.columns) != 13:
             continue
@@ -146,7 +166,8 @@ def _merge_base(base, proposed, period):
 
 
 def publish(draft, bundle, *, expected_revision, expected_block, group_index,
-            metrics, closed_statuses=("Closed", "Complete"), confirmed=False, as_of=None):
+            metrics, closed_statuses=("Closed", "Complete"), confirmed=False, as_of=None,
+            include_omitted=False):
     from app import monthly_report_work_order_review_flow as flow
     from app.monthly_report_row_review_receipts import decoded
 
@@ -176,11 +197,27 @@ def publish(draft, bundle, *, expected_revision, expected_block, group_index,
     current = next((b for b in draft.blocks if b.key == "work_orders"), ResolvedBlock("work_orders", "This month"))
     if current.fingerprint != expected_block:
         raise ValueError("The report table changed. Reopen it before applying reviewed counts.")
-    if current.source == "Omit":
+    if not any(section.included and section.key not in draft.omitted_sections
+               and section.key not in draft.profile.excluded_sections
+               and any(spec.key == "work_orders" for spec in section.blocks)
+               for section in draft.sections):
         raise ValueError("Include the Work Orders section before applying reviewed counts.")
+    if type(include_omitted) is not bool:
+        raise ValueError("Confirm whether to include work orders in this report.")
+    if current.source == "Omit" and not include_omitted:
+        raise ValueError("Include the Work Orders section before applying reviewed counts.")
+    generic = all(frame.reference.startswith(_GENERIC_PREFIX) for frame in frame_set)
+    created_refs = ()
+    if generic and not any(t.reference.startswith(_GENERIC_PREFIX) for t in current.extra_tables):
+        if current.extra_tables or current.rows:
+            raise ValueError("Existing work-order tables need review before adding the built-in grids.")
+        created_refs = tuple(frame.reference for frame in frame_set)
     existing = []
     for frame in frame_set:
         matches = [table for table in current.extra_tables if table.reference == frame.reference]
+        if not matches and frame.reference in created_refs:
+            existing.append(ReportTable(frame.columns, (), frame.reference))
+            continue
         if len(matches) != 1:
             raise ValueError("A native grid is missing or duplicated. Review the report's master tables first.")
         existing.append(matches[0])
@@ -205,6 +242,9 @@ def publish(draft, bundle, *, expected_revision, expected_block, group_index,
     prior = bundle.get("grid_receipt")
     if prior:
         base, last = validate_receipt(prior)
+        if ("created_refs" in prior and
+                (not generic or prior["generic_template"] != draft.profile.template)):
+            raise ValueError("The report design changed. Review the current grids before applying counts.")
         if tuple(existing) != last:
             raise ValueError("Published grid values changed. Your edits are retained; review the grid before applying new counts.")
     else:
@@ -240,7 +280,9 @@ def publish(draft, bundle, *, expected_revision, expected_block, group_index,
                 bind_template_grids(counts, draft.period, frame_set, bindings, draft.profile.facilities))
     published = tuple(_merge_base(old, new, draft.period) for old, new in zip(base, proposed))
     replacements = {table.reference: table for table in published}
-    updated = replace(current, extra_tables=tuple(replacements.get(t.reference, t) for t in current.extra_tables),
+    updated = replace(current, source="This month" if current.source == "Omit" else current.source,
+                      extra_tables=tuple(replacements.get(t.reference, t) for t in current.extra_tables)
+                                   + tuple(replacements[ref] for ref in created_refs),
                       references=tuple(dict.fromkeys((*current.references, review.source_reference))),
                       reviewed_fingerprint="", client_reviewed_fingerprint="")
     value = flow.decoded(flow.encoded(bundle))
@@ -248,8 +290,15 @@ def publish(draft, bundle, *, expected_revision, expected_block, group_index,
         "review_revision": review.revision, "coverage_revision": flow.revision(bundle.get("coverage", [])),
         "metrics": list(metrics), "closed_statuses": list(closed_statuses),
         "base_tables": [asdict(t) for t in base], "published_tables": [asdict(t) for t in published]}
+    if created_refs:
+        value["grid_receipt"].update(created_refs=list(created_refs), generic_template=draft.profile.template)
+    elif prior and "created_refs" in prior:
+        value["grid_receipt"].update(created_refs=prior["created_refs"], generic_template=prior["generic_template"])
     result = flow.store_bundle(draft, value, expected_revision=expected_revision)
-    return replace(result, blocks=tuple(updated if b.key == current.key else b for b in result.blocks))
+    blocks = tuple(updated if b.key == current.key else b for b in result.blocks)
+    if not any(block.key == current.key for block in result.blocks):
+        blocks += (updated,)
+    return replace(result, blocks=blocks)
 
 
 def remove(draft, bundle, *, expected_revision, expected_block, confirmed, keep_manual=False):
@@ -269,7 +318,9 @@ def remove(draft, bundle, *, expected_revision, expected_block, confirmed, keep_
                     or table not in current.extra_tables):
                 raise ValueError("The grids were edited. Keep your edits as manual values or restore the published values before removing source counts.")
         replacements = {table.reference: table for table in base}
-        current = replace(current, extra_tables=tuple(replacements.get(t.reference, t) for t in current.extra_tables),
+        created = set(bundle["grid_receipt"].get("created_refs", ()))
+        current = replace(current, extra_tables=tuple(replacements.get(t.reference, t) for t in current.extra_tables
+                                                      if t.reference not in created),
                           reviewed_fingerprint="", client_reviewed_fingerprint="")
     else:
         current = replace(current, reviewed_fingerprint="", client_reviewed_fingerprint="")
@@ -299,6 +350,10 @@ def check_binding(draft):
             value = decoded(raw)
             receipt = value["grid_receipt"]
             _, tables = validate_receipt(receipt)
+            if "created_refs" in receipt:
+                from app.monthly_report_designs import is_master
+                if is_master(draft.profile) or draft.profile.template != receipt["generic_template"]:
+                    raise ValueError("The report design changed")
             flow._validate(draft, value)
             group = value["groups"][receipt["group_index"]]
             review = flow.restored_group(value, group)

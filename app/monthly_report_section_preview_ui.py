@@ -132,7 +132,8 @@ def _bound_ordered_preview_cache(state):
 
 def _is_visible(state, section):
     # Pure queue callers predating viewport tracking do not have this mapping.
-    return state.get('visible', {}).get(section, 'visible' not in state)
+    return (state.get('visible', {}).get(section, 'visible' not in state)
+            or state.get('paged_active') == section)
 
 
 def _preparation_dpi(state, section, ticket):
@@ -166,7 +167,7 @@ def _prepare_raster_page(owner, ticket, dpi, is_current):
 
 
 def _visible_previews_ready(state):
-    visible = [key for key, shown in state.get('visible', {}).items() if shown]
+    visible = [key for key in state.get('preparation_order', ()) if _is_visible(state, key)]
     return bool(visible) and all(
         state.get('cache', {}).get(key)
         and state['cache'][key].get('fingerprint') == state.get('wanted', {}).get(key)
@@ -177,7 +178,7 @@ def _visible_previews_ready(state):
 def _raster_candidates(state):
     """Current panes first, then the single registered immediate successor."""
     order = state.get('preparation_order', ())
-    current = tuple(key for key in order if state.get('visible', {}).get(key))
+    current = tuple(key for key in order if _is_visible(state, key))
     following = tuple(key for key in order if key in state.get('preparing', ())
                       and key not in current) if _visible_previews_ready(state) else ()
     return current + following
@@ -209,10 +210,10 @@ def _advance_raster_preparation(state):
         if not entry or entry.get('error'):
             continue
         ticket = entry['ticket']
-        # A visible one-page pane decodes its page for delivery below. A future
-        # pane still needs that single page warmed before the user opens it.
-        speculative = not state.get('visible', {}).get(key)
-        if ticket.pages <= 1 and not speculative:
+        # A physically visible one-page pane decodes its page for delivery
+        # below. An active but off-screen pane still needs its page warmed.
+        speculative = not _is_visible(state, key)
+        if ticket.pages <= 1 and state.get('visible', {}).get(key):
             continue
         if ticket.key in state.get('raster_limited', ()):
             continue
@@ -232,7 +233,7 @@ def _advance_raster_preparation(state):
                            and not any(_is_visible(state, queued) for queued in state.get('queue', {}))
                            and not (state.get('running') and _is_visible(state, state['running'][0])))
             else:
-                allowed = state.get('visible', {}).get(key)
+                allowed = _is_visible(state, key)
             return (state.get('owner') == owner
                     and allowed
                     and state['wanted'].get(key) == fingerprint
@@ -256,7 +257,7 @@ def _advance_raster_preparation(state):
 
 def _background_preparation_pending(state, section):
     """Keep visible heartbeat alive through queued work and admission retries."""
-    if not state.get('visible', {}).get(section):
+    if not _is_visible(state, section):
         return False
     if state.get('raster_running'):
         return True
@@ -276,7 +277,7 @@ def _background_preparation_pending(state, section):
             continue
         dpi = _preparation_dpi(state, key, ticket)
         warm = STORE.prepared_pages(state['owner'], ticket, dpi=dpi)
-        speculative = not state.get('visible', {}).get(key)
+        speculative = not _is_visible(state, key)
         if (warm is not None and ((speculative and ticket.initial_page not in warm)
                 or (not speculative and len(warm) < ticket.pages))):
             return True
@@ -371,6 +372,26 @@ def _ordered_preview_state(prefix):
     return state
 
 
+def set_paged_preview_page(prefix, page, *, enabled):
+    """Prepare the open editor even when its preview pane is off screen."""
+    state = _ordered_preview_state(prefix)
+    active = page if enabled and page not in (None, 'sources', 'report_review') else None
+    state['paged_mode'] = bool(enabled)
+    state['paged_active'] = active
+    queued = set(state['queue'])
+    retired = set()
+    if enabled:
+        for key in tuple(state['visible']):
+            if key != active and state['visible'].get(key):
+                state['visible'][key] = False
+                state['queue'].pop(key, None)
+                retired.add(key)
+    refresh_preparation(state)
+    retired.update(key for key in queued - set(state['queue']) if not eligible(state, key))
+    for key in retired:
+        cancel_queued_preview((state['owner'], key))
+
+
 def _current_entry(state, section):
     entry = state['cache'].get(section)
     if entry and entry.get('fingerprint') == state['wanted'].get(section):
@@ -381,7 +402,7 @@ def _current_entry(state, section):
 
 
 def _enqueue_visible(state, section):
-    if not state['visible'].get(section) or _current_entry(state, section):
+    if not _is_visible(state, section) or _current_entry(state, section):
         return
     running = state.get('running')
     if (running and running[:2] == (section, state['wanted'].get(section))
@@ -394,7 +415,7 @@ def _enqueue_visible(state, section):
 
 
 def _pending(state, section):
-    return bool(state['visible'].get(section) and (section in state['queue'] or
+    return bool(_is_visible(state, section) and (section in state['queue'] or
                 state.get('running') and state['running'][0] == section))
 
 
@@ -416,6 +437,8 @@ def _viewport_changed(prefix, section, widget_key):
     state = _ordered_preview_state(prefix)
     if section not in state['wanted']:
         return  # A removed pane's late browser event must not revive it.
+    if state.get('paged_mode') and state.get('paged_active') != section:
+        return  # An unmounted page cannot reclaim the active preview queue.
     value = st.session_state.get(widget_key, {})
     raw = value.get('viewport') if isinstance(value, dict) else None
     view = viewport(raw, state['wanted'].get(section))
@@ -429,7 +452,7 @@ def _viewport_changed(prefix, section, widget_key):
     state['page_requests'][section] = {
         **view, 'generation': state['wanted'].get(section), 'ticket_key': ticket_key,
     }
-    if not view['visible']:
+    if not view['visible'] and state.get('paged_active') != section:
         state['queue'].pop(section, None)
         cancel_queued_preview((state['owner'], section))
         prior = state.setdefault('last_good', {}).pop(section, {})
@@ -582,6 +605,7 @@ def _render_ordered_preview(section_key, prefix, title):
                 acknowledged_viewport=_current_page_request(state, section_key, ticket),
                 pending=pending,
                 background_pending=_background_preparation_pending(state, section_key),
+                active_for_preparation=state.get('paged_active') == section_key,
                 on_poll=_scoped_callback(_poll_changed, prefix, section_key, widget_key),
                 on_change=_scoped_callback(_viewport_changed, prefix, section_key, widget_key))
 

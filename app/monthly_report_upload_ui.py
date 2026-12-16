@@ -11,7 +11,7 @@ from app.monthly_report_source_choice_labels import source_choice_labels
 from app import monthly_report_sources as sources
 from app.monthly_report_cmms import CMMSMapping, map_cmms, month_window
 from app.monthly_report_model import ReportPeriod, ReportProfile
-from app.monthly_report_content_policy import page_status, page_fingerprint, page_allowed, contains_price
+from app.monthly_report_content_policy import page_status, source_page_status, page_fingerprint, page_allowed, contains_price
 from app.monthly_report_upload_guidance import evidence_upload_options
 
 
@@ -37,6 +37,30 @@ AUTO_INCLUDE_PAGE_DESTINATIONS = frozenset({"water_reports", "mbcx_report", "uti
 
 def _signature(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _fingerprinted_uploads(uploads):
+    """Identify native chooser streams without copying their original bytes.
+
+    A broken chooser item must not prevent good siblings from being read. The
+    caller displays a retry instruction for each item we could not identify.
+    """
+    from pathlib import Path
+    from app.monthly_report_streamed_upload import upload_sha256
+
+    selected, unavailable = [], []
+    for upload in uploads or ():
+        name = str(getattr(upload, "name", ""))
+        try:
+            selected.append((name, upload, upload_sha256(upload)))
+        except (OSError, ValueError):
+            unavailable.append(Path(name.replace("\\", "/")).name or "unnamed file")
+    return tuple(selected), tuple(unavailable)
+
+
+def _warn_unavailable_uploads(names):
+    for name in names:
+        st.warning(f"Could not read {name}. Choose this file again; the other files remain available.")
 
 
 def _retry_section_upload(local_key, signature):
@@ -531,11 +555,15 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                 st.session_state[key] = contents
                 st.session_state[key + "_messages"] = messages
                 st.session_state[key + "_upload_receipts"] = receipts
-                failed_count = sum(result not in _READ_RESULTS for _, result, _ in receipts)
+                from app.monthly_report_streamed_upload import email_reading_notices, upload_failures
+                email_notices = email_reading_notices(
+                    content for content in contents if content.source.sha256 not in before)
+                failed_count = len(upload_failures(messages, receipts)) + len(email_notices)
                 if failed_count:
-                    status.update(label=f"{failed_count} file(s) need attention.", state="error")
+                    status.update(label="Some items need attention.", state="error")
                 else:
-                    status.update(label=f"Finished processing {len(receipts)} file(s).", state="complete")
+                    noun = "file" if len(receipts) == 1 else "files"
+                    status.update(label=f"Finished processing {len(receipts)} {noun}.", state="complete")
             # Remount the native uploader; it owns the original browser bytes
             # until its widget is retired. Only small receipts survive reruns.
             # The next user rerun remounts the uploader. Do not force a
@@ -553,7 +581,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             st.session_state[month_notice_key] = (
                 _source_month_notice(tuple(content for content in contents if content.source.sha256 not in before),
                                      period)
-                if receipts and all(result in _READ_RESULTS for _, result, _ in receipts)
+                if receipts and not failed_count
                 else ""
             )
         if upload and st.session_state.get(key + "_attempted_selection") == _selection_identity(upload):
@@ -582,9 +610,12 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     # Messages unrelated to the already displayed file receipt (for example,
     # a previously saved original that is now unavailable) still need review.
     receipt_messages = {receipt[2] for receipt in st.session_state.get(key + "_upload_receipts", ())}
+    from app.monthly_report_streamed_upload import email_reading_notices, upload_notice
     for message in st.session_state.get(key + "_messages", ()):
         if message not in receipt_messages and not message.startswith(("Duplicate skipped:", "Saved source restored:")):
-            st.warning(message)
+            st.warning(upload_notice(message))
+    for notice in email_reading_notices(contents):
+        st.warning(notice)
     if contents and st.session_state.get(month_notice_key):
         st.info(st.session_state[month_notice_key])
     if not contents:
@@ -688,7 +719,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
         preview_ok = False
         if pages:
             page = st.selectbox("Preview page / item", pages, key=field(p + "_page", pages[0]),
-                                format_func=lambda n: f"Page / item {n} · " + page_status(source.page_texts[n-1], unreadable=n in source.needs_vision)[0].replace("technical", "check before including").replace("review", "needs visual review"))
+                                format_func=lambda n: f"Page / item {n} · " + source_page_status(source, n)[0].replace("technical", "check before including").replace("review", "needs visual review"))
             if scope_draft is not None:
                 from app.monthly_report_manager_page_navigation import page_markup
                 from app.monthly_report_guided import _rich_text_scope
@@ -726,17 +757,18 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
         _remember_delivered_source_edit(prefix, source, updated_source)
         source = updated_source
         if pages and page in sources.image_numbers(content):
-            kind, reason = page_status(source.page_texts[page-1], unreadable=page in source.needs_vision)
-            from app.monthly_report_content_policy import OVERRIDABLE_PAGE_KINDS, page_include_overridden
+            kind, reason = source_page_status(source, page)
+            from app.monthly_report_content_policy import page_requires_deliberate_include, page_include_overridden
             overridden = page_include_overridden(source, page)
-            blocked_content = kind in ("pricing", "legal", "blank", "signature") and not overridden
+            needs_deliberate = page_requires_deliberate_include(source, page)
+            blocked_content = (kind == "pricing" or needs_deliberate) and not overridden
             priced_caption = contains_price(caption)
             from app.monthly_report_source_scope import page_site_conflicts
             site_conflict = page_site_conflicts(source.page_texts[page-1], profile)
-            # Signature/legal/blank pages may be included deliberately
+            # Exceptional and formerly blank numeric pages may be included deliberately
             # (#1245): the operator ticks an explicit override naming the
             # detected kind; pricing and wrong-site stay hard-blocked.
-            overridable = kind in OVERRIDABLE_PAGE_KINDS and not priced_caption and not site_conflict
+            overridable = needs_deliberate and not priced_caption and not site_conflict
             override_key = p + f"_include_override_{page}"
             override_ticked = bool(st.session_state.get(override_key)) if overridable else False
             blocked = (blocked_content and not override_ticked) or priced_caption or site_conflict
@@ -751,9 +783,9 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             elif overridden:
                 st.caption("Selected by your deliberate review. Pages that print blank stay in the original only.")
             if (blocked_content or site_conflict) and page in selected_pages:
-                st.error("Leave this page out. Pages with prices cannot be included; legal-only, blank or signature-only pages need the deliberate override below."
-                         if blocked_content else
-                         "Leave this page out. It names a site outside this report's selected sites.")
+                st.error(("Pages with prices cannot be included." if kind == "pricing" else
+                          "This page needs the deliberate review below before it can be included.")
+                         if blocked_content else "Leave this page out. It names a site outside this report's selected sites.")
             fingerprint = page_fingerprint(source, page)
             reviews = dict(source.client_page_reviews)
             st.caption("Include confirms that you checked this page and caption: relevant work and no prices. Legal or signature-only pages, and pages detected as blank, need deliberate review. Pages that print blank stay in the original only. That review is kept until the page or caption changes.")
@@ -1432,8 +1464,8 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         if page in captions or caption != default_caption:
             captions[page] = caption
             source = replace(source, captions=tuple(sorted(captions.items())))
-        kind, reason = page_status(source.page_texts[page - 1], unreadable=page in source.needs_vision)
-        from app.monthly_report_content_policy import OVERRIDABLE_PAGE_KINDS, page_include_overridden
+        kind, reason = source_page_status(source, page)
+        from app.monthly_report_content_policy import page_requires_deliberate_include, page_include_overridden
         from app.monthly_report_source_scope import page_site_conflicts
         from app.monthly_report_financial_policy import is_ar_upload_destination
         # Reviewed AR statement pages print as uploaded, amounts included
@@ -1441,11 +1473,12 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         ar_upload = is_ar_upload_destination(destination)
         site_conflict = page_site_conflicts(source.page_texts[page - 1], profile)
         overridden = page_include_overridden(source, page)
-        overridable = kind in OVERRIDABLE_PAGE_KINDS and not contains_price(caption) and not site_conflict
+        needs_deliberate = page_requires_deliberate_include(source, page)
+        overridable = needs_deliberate and not contains_price(caption) and not site_conflict
         override_key = p + f"_include_override_{page}"
         override_ticked = bool(st.session_state.get(override_key)) if overridable else False
-        blocked_kinds = ("legal", "blank", "signature") if ar_upload else ("pricing", "legal", "blank", "signature")
-        blocked = ((kind in blocked_kinds and not overridden and not override_ticked)
+        blocked_content = (kind == "pricing" and not ar_upload) or needs_deliberate
+        blocked = ((blocked_content and not overridden and not override_ticked)
                    or (contains_price(caption) and not ar_upload) or site_conflict)
         if site_conflict:
             reason = "This page names a site outside this report's selected sites. Leave it out."
@@ -1607,20 +1640,33 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
         reserve_empty_uploader(local_key + "_upload", upload_label)
         upload = st.file_uploader(upload_label, type=sorted(s.lstrip(".") for s in sources.SUPPORTED),
                                  accept_multiple_files=True, key=local_key + "_upload", **evidence_upload_options())
-        picked = tuple((u.name, u.getvalue()) for u in (upload or ()))
-        signature = _signature([(name, hashlib.sha256(raw).hexdigest()) for name, raw in picked])
+        identified, unavailable = _fingerprinted_uploads(upload)
+        _warn_unavailable_uploads(unavailable)
+        picked = tuple((name, stream) for name, stream, _ in identified)
+        signature = _signature([(name, digest) for name, _, digest in identified])
         if picked and st.session_state.get(local_key + "_read") != signature:
             before = {c.source.id for c in contents}
             owners = source_destinations(contents, bindings, blocks)
+            from app.monthly_report_streamed_upload import ingest_uploaded_selection
+
+            def checkpoint(updated):
+                for content in updated:
+                    if content.source.id not in before:
+                        bindings[content.source.id] = destination
+                st.session_state[key] = updated
+                st.session_state[key + "_section_routes"] = bindings
+
             with st.spinner("Reading files and checking duplicates…"):
-                contents, messages = sources.ingest_batch(profile, picked, contents)
+                contents, messages, _ = ingest_uploaded_selection(
+                    profile, (stream for _, stream in picked), contents,
+                    expected_hashes=(digest for _, _, digest in identified),
+                    on_checkpoint=checkpoint)
             messages = list(messages)
             fresh_ids = tuple(c.source.id for c in contents if c.source.id not in before)
             for content in contents:
                 if content.source.id not in before:
                     bindings[content.source.id] = destination
-            for _, raw in picked:
-                identity = hashlib.sha256(raw).hexdigest()
+            for _, _, identity in identified:
                 assigned = owners.get(identity, set())
                 if identity in before and not assigned:
                     bindings[identity] = destination
@@ -1636,6 +1682,8 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
         retried = render_failed_file_retries(profile, period,
             st.session_state.get(prefix + "_revision", 0), local_key, picked, contents,
             messages=st.session_state.get(local_key + "_messages", ()))
+        if unavailable:
+            st.session_state[local_key + "_failed_original"] = True
         if retried is not None:
             old_ids = {content.source.id for content in contents}
             contents, messages, _ = retried
@@ -1660,9 +1708,12 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
             if st.button("Use in " + title, key=local_key + "_use_saved"):
                 bindings[chosen] = destination
                 st.session_state[key + "_section_routes"] = bindings
+    from app.monthly_report_streamed_upload import email_reading_notices, upload_notice
     for message in st.session_state.get(local_key + "_messages", ()):
-        st.warning(message)
+        st.warning(upload_notice(message))
     scoped = section_contents(contents, destination, bindings, blocks)
+    for notice in email_reading_notices(scoped):
+        st.warning(notice)
     if not scoped:
         # Retained native wording/tables can outlive their source workspace.
         # Their explicit section choice must remain reachable without a file.
@@ -2107,17 +2158,23 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
     uploaded = st.file_uploader(intake_label, type=sorted(s.lstrip(".") for s in sources.SUPPORTED),
                                 accept_multiple_files=True, key=picker_key,
                                 **callback_options, **evidence_upload_options())
-    picked = tuple((u.name, u.getvalue()) for u in (uploaded or ()))
-    selected_ids = {hashlib.sha256(raw).hexdigest() for _, raw in picked}
+    identified, unavailable = _fingerprinted_uploads(uploaded)
+    _warn_unavailable_uploads(unavailable)
+    selected_ids = {digest for _, _, digest in identified}
     # A native uploader retains removed bytes. Other uploads must not undo
     # Remove; release each tombstone only after that exact file leaves this
     # chooser, so clearing/reselecting is a new explicit intake decision.
     removed_key = local_key + "_removed_selection_ids"
-    removed = set(st.session_state.get(removed_key, ())) & selected_ids
+    removed = set(st.session_state.get(removed_key, ()))
+    # A temporarily unreadable chooser file may be the removed original. Do
+    # not release its tombstone until the complete selection can be identified.
+    if not unavailable:
+        removed &= selected_ids
     st.session_state[removed_key] = tuple(removed)
-    picked = tuple((name, raw) for name, raw in picked if hashlib.sha256(raw).hexdigest() not in removed)
-    signature = _signature([(name, hashlib.sha256(raw).hexdigest()) for name, raw in picked])
-    picked_ids = {hashlib.sha256(raw).hexdigest() for _, raw in picked}
+    identified = tuple(item for item in identified if item[2] not in removed)
+    picked = tuple((name, stream) for name, stream, _ in identified)
+    signature = _signature([(name, digest) for name, _, digest in identified])
+    picked_ids = {digest for _, _, digest in identified}
     if st.session_state.get(local_key + "_context") != context:
         old = st.session_state.pop(local_key + "_job", None)
         if old:
@@ -2384,13 +2441,24 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
     # an old completed read must never apply in the same render that replaces
     # its source with different bytes.
     if picked and st.session_state.get(local_key + "_read") != signature:
-        contents, messages = sources.ingest_batch(profile, picked, contents)
+        from app.monthly_report_streamed_upload import ingest_uploaded_selection
+        contents, messages, receipts = ingest_uploaded_selection(
+            profile, (stream for _, stream in picked), contents,
+            expected_hashes=(digest for _, _, digest in identified),
+            on_checkpoint=lambda updated: st.session_state.__setitem__(evidence_key, updated))
+        # An old reader result cannot use the earlier digest when a chooser
+        # stream changed between identification and staging in this render.
+        picked_ids.difference_update(
+            digest for (_, _, digest), (_, status, message) in zip(identified, receipts)
+            if status == "rejected" and "selected file changed while" in message)
         st.session_state[evidence_key] = contents
         st.session_state[local_key + "_messages"] = messages
     from app.monthly_report_source_recovery_ui import render_failed_file_retries
     retried = render_failed_file_retries(profile, period,
         st.session_state.get(prefix + "_revision", 0), local_key, picked, contents,
             messages=st.session_state.get(local_key + "_messages", ()))
+    if unavailable:
+        st.session_state[local_key + "_failed_original"] = True
     if retried is not None:
         contents, messages, _ = retried
         st.session_state[evidence_key] = contents
@@ -2532,8 +2600,12 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
                 st.session_state.pop(local_key + "_error", None)
             except (ValueError, OSError, RuntimeError) as exc:
                 st.session_state[local_key + "_error"] = str(exc)
+    from app.monthly_report_streamed_upload import email_reading_notices, upload_notice
     for message in st.session_state.get(local_key + "_messages", ()):
-        st.warning(message)
+        st.warning(upload_notice(message))
+    notice_contents = contents if managed else (content for content in contents if content.source.id in picked_ids)
+    for notice in email_reading_notices(notice_contents):
+        st.warning(notice)
     # Consume submitted item-specific scope before deriving its totals/action.
     # Otherwise one successful form submit leaves the old disabled action and
     # stale source revision on screen until an unrelated second rerun.

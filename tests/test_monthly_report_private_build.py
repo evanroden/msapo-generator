@@ -394,7 +394,7 @@ def test_private_intake_verifies_current_bytes_without_reextracting(tmp_path, mo
         generate_reviewed(replace(draft, prepared_by='Another label'), (upload(),), intake=intake,
                           expected_fingerprint=fingerprint, acknowledged_fingerprint=fingerprint)
     assert _selected_pages('1, 3-5, 4', (1, 3, 4, 5)) == (1, 3, 4, 5)
-    with pytest.raises(ValueError, match='Choose only readable'):
+    with pytest.raises(ValueError, match='Choose existing pages'):
         _selected_pages('1-5', (1, 3, 4, 5))
 
 

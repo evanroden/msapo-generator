@@ -237,6 +237,26 @@ test('only visible pending preview polls at 750ms and stale invocation cannot po
     assert.equal(timers.size,0);
 });
 
+test('offscreen active editor polls only while its document is visible and mounted',()=>{
+    const {root,panel}=dom(),timers=new Map(),sent=[];let sequence=0;
+    class Observer {constructor(callback){this.callback=callback;}observe(){}disconnect(){}}
+    const document=new Element();document.createElement=tag=>new Element(tag);
+    const context={window:{devicePixelRatio:1},document,Map,JSON,Array,Number,Math,String,
+        IntersectionObserver:Observer,ResizeObserver:Observer,MutationObserver:Observer,
+        setTimeout:(callback,delay)=>{timers.set(++sequence,{callback,delay});return sequence;},clearTimeout:id=>timers.delete(id)};
+    const source=fs.readFileSync('app/monthly_report_preview_view.py','utf8').split('JS = r"""\n')[1].split('\n"""')[0];
+    const render=vm.runInNewContext('('+source.replace('export default function','function')+')',context);
+    const cleanup=render({parentElement:root,data:{generation:'active',pending:true,activeForPreparation:true,
+        viewScope:'one|activity',pages:[],sizes:[],ready:false},setStateValue:(name,value)=>sent.push({name,value})});
+    const fire=delay=>{const entry=[...timers].find(([,value])=>value.delay===delay);assert.ok(entry);timers.delete(entry[0]);entry[1].callback();};
+    fire(120);fire(750);
+    assert.equal(sent.filter(item=>item.name==='poll').length,1);
+    document.hidden=true;document.listeners.get('visibilitychange').forEach(fn=>fn());fire(120);
+    assert.equal([...timers.values()].filter(t=>t.delay===750).length,0,'hidden browser tabs do not poll');
+    cleanup();
+    assert.equal(timers.size,0,'unmounted active editor cannot keep polling');
+});
+
 test('hidden remount and cache reload preserve a page anchor until real pagination returns',()=>{
     const {root,panel}=dom(),timers=new Map(),observers=[];let sequence=0;
     class Observer {constructor(callback){this.callback=callback;observers.push(this);}observe(){}disconnect(){}}
