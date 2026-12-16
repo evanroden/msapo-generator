@@ -74,21 +74,32 @@ def open_gallery(issue, rounds=10):
         evidence_summary.evaluate("node => node.scrollIntoView({block: 'center', behavior: 'instant'})")
         evidence_summary.evaluate("""node => new Promise((resolve, reject) => {
             const deadline = performance.now() + 10000;
-            let stable = 0;
+            let stable = 0, running = 0, missed = 0, last = {};
             const frame = () => {
                 const app = node.closest('[data-testid="stApp"]');
+                const r = node.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
+                last = {connected:node.isConnected,
+                    appState:app?.getAttribute('data-test-script-state') ?? null,
+                    globalAppState:document.querySelector('[data-testid="stApp"]')
+                        ?.getAttribute('data-test-script-state') ?? null,
+                    ownsHit:hit === node || node.contains(hit), hitTag:hit?.tagName ?? null,
+                    rect:{left:r.left,top:r.top,width:r.width,height:r.height},
+                    viewport:{width:innerWidth,height:innerHeight}, runningFrames:running, missedFrames:missed};
                 if (!node.isConnected || performance.now() > deadline) {
-                    reject(new Error('Issue Evidence summary never received a stable native hit'));
+                    const reason = node.isConnected ? 'deadline' : 'detached';
+                    reject(new Error('Issue Evidence summary never received a stable native hit: '
+                        + reason + ' ' + JSON.stringify(last)));
                     return;
                 }
                 if (app?.getAttribute('data-test-script-state') !== 'notRunning') {
+                    running++;
                     stable = 0;
                 } else {
-                    const r = node.getBoundingClientRect();
-                    const hit = document.elementFromPoint(r.left + r.width/2, r.top + r.height/2);
                     if (r.width > 0 && r.height > 0 && (hit === node || node.contains(hit))) {
                         if (++stable >= 2) { resolve(); return; }
                     } else {
+                        missed++;
                         stable = 0;
                         node.scrollIntoView({block:'center', behavior:'instant'});
                     }
