@@ -324,3 +324,19 @@ def test_synthetic_diagnostic_keeps_populated_original_provenance_bound():
     assert _hash_generation_part(chosen) != _hash_generation_part(bare)
     assert _hash_generation_part(chosen) != _hash_generation_part(
         replace(chosen, cover_original=replace(original, sha256='f'*64)))
+
+
+def test_synthetic_diagnostic_preserves_legacy_empty_water_ownership():
+    from dataclasses import dataclass
+    from app.monthly_report_model import ResolvedBlock
+    from app.monthly_report_testing_ui import _hash_generation_part
+
+    @dataclass(frozen=True)
+    class BlockWithWaterOwnership(ResolvedBlock):
+        water_prose_references: tuple[str, ...] = ()
+
+    before = ResolvedBlock("water_monthly_update", "This month", text="Synthetic update")
+    empty = BlockWithWaterOwnership("water_monthly_update", "This month", text="Synthetic update")
+    populated = replace(empty, water_prose_references=("synthetic-source:1:hash",))
+    assert _hash_generation_part(empty) == _hash_generation_part(before)
+    assert _hash_generation_part(populated) != _hash_generation_part(empty)

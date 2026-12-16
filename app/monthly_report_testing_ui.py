@@ -139,6 +139,10 @@ def _hash_generation_part(value):
         # Match diagnostics recorded before durable picture deferrals existed.
         # A recorded deferral remains part of this synthetic diagnostic.
         structured.pop("client_asset_deferrals")
+    if isinstance(value, ResolvedBlock) and not getattr(value, "water_prose_references", ()):
+        # Empty ownership metadata added by newer Water reviews did not exist
+        # in the recorded synthetic result. Populated ownership stays bound.
+        structured.pop("water_prose_references", None)
 
     def text(item):
         # Likewise for follow-ups recorded before their month stamp existed.
