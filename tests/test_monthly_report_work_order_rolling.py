@@ -126,6 +126,19 @@ def test_completion_date_conflicting_with_open_status_needs_review():
     assert result.cell("n", "pm_received", "2026-12").value == "1"
     assert result.cell("n", "pm_closed", "2026-12").value is None
     assert any("completion date conflicts with status" in notice for notice in result.review_notices)
+    assert not any("invalid completion date" in notice for notice in result.review_notices)
+
+
+def test_completion_before_receipt_needs_review():
+    source = review("reversed-dates", (
+        Row("r", "n", "WO-1", "2026-12-15", "2026-12-01", "Closed", "PM"),))
+    coverage, approvals = approved_coverage(
+        ("n", "pm_received", "2026-12", source.source_reference),
+        ("n", "pm_closed", "2026-12", source.source_reference))
+    result = count((source,), coverage=coverage, coverage_approvals=approvals)
+    assert result.cell("n", "pm_received", "2026-12").value == "1"
+    assert result.cell("n", "pm_closed", "2026-12").value is None
+    assert any("completion precedes receipt" in notice for notice in result.review_notices)
 
 
 def test_rolling_window_accepts_valid_prior_month_rows_but_not_other_issues():
