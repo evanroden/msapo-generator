@@ -302,6 +302,9 @@ def _review_pdf(st, state, draft, contents, uploads):
     raw = next((data for item in uploads if item.name == source.filename
                 and (data := item.getvalue()) and sha256(data).hexdigest() == source.sha256), None)
     if raw is None:
+        state['source_changed'] = True
+        state['selections'].pop(selected, None)
+        state.pop('checked', None)
         st.warning('This PDF changed after intake. Read the current files again.')
         return
     render_reference(key='private_source_' + selected, owner_scope=prefix,
@@ -434,7 +437,7 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
         if upload_key != state.get('upload_key'):
             discard_reference_scope(prefix)
             state.update(upload_key=upload_key, selections={})
-            for key in ('intake', 'checked', 'output_key'):
+            for key in ('intake', 'checked', 'output_key', 'source_changed'):
                 state.pop(key, None)
         if uploads and state.get('intake') is None and st.button('Read the current files', key=prefix + '_read'):
             try:
@@ -455,6 +458,28 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
             st.caption(message)
         notes = st.text_area('Reviewed notes for Monthly Activity (optional)', key=prefix + '_notes')
         _review_pdf(st, state, state['draft'], evidence, uploads)
+        if state.get('source_changed'):
+            # An upload's stable widget ID/name/size is not proof of its bytes.
+            # Retire the old package before offering a fresh isolated read.
+            state.pop('checked', None)
+            state.pop('output_key', None)
+            if st.session_state.pop(prefix + '_package', None) is not None:
+                discard_current_session_pdf_preview(prefix, owner)
+            if st.button('Read the current files again', key=prefix + '_reread'):
+                try:
+                    fresh = read_reviewed_intake(state['draft'].profile, uploads)
+                except (ValueError, OSError) as exc:
+                    st.error(str(exc))
+                else:
+                    if st.session_state.get(_KEY) is not state or state['identity'] != scope:
+                        return
+                    current_ids = {content.source.id for content in fresh.contents}
+                    state['selections'] = {key: value for key, value in state['selections'].items()
+                                           if key in current_ids}
+                    state['intake'] = fresh
+                    state.pop('source_changed', None)
+                    discard_reference_scope(prefix)
+                    st.rerun()
         draft, routes = _active_draft(state['draft'], evidence, state['selections'], notes)
         if any(item.category == 'proposal' for item in draft.follow_ups):
             from app.monthly_report_followups import render_followups
@@ -471,7 +496,7 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
             if st.session_state.pop(prefix + '_package', None) is not None:
                 discard_current_session_pdf_preview(prefix, owner)
         package = st.session_state.get(prefix + '_package')
-        sources_ready = (not uploads or state.get('intake') is not None) and all(
+        sources_ready = not state.get('source_changed') and (not uploads or state.get('intake') is not None) and all(
             flag != 'rejected' for _, flag, _ in receipts)
         if state.get('checked', (None,))[0] != key and st.button(
                 'Check this private copy', key=prefix + '_check', disabled=not sources_ready):
