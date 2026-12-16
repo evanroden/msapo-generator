@@ -27,9 +27,12 @@ if st.button('Next test section'):
 page = st.session_state.test_page
 base = synthetic_draft(synthetic_profiles()[0], ReportPeriod(2026, 9))
 sections = tuple(section for section in default_sections() if section.key in ('activity', 'water'))
+water_text = ('\n'.join(f'Synthetic water reading {i:03d} with verified scope and no client data.'
+                        for i in range(125)) if st.query_params.get('multipage') == '1'
+              else 'Synthetic water preview.')
 draft = replace(base, sections=sections, blocks=(
     ResolvedBlock('activity_summary', 'This month', text='Synthetic activity preview.'),
-    ResolvedBlock('water_reports', 'This month', text='Synthetic water preview.')))
+    ResolvedBlock('water_reports', 'This month', text=water_text)))
 set_paged_preview_page('offscreen_browser', page, enabled=True)
 
 
@@ -38,15 +41,18 @@ def diagnostics():
     # Read-only observation: this fragment does not advance the preview queue.
     state = st.session_state.get('offscreen_browser_ordered_previews', {})
     owner = state.get('owner', '')
-    ready, warm = [], []
+    ready, warm, page_counts, warm_pages = [], [], {}, {}
     for key, entry in state.get('cache', {}).items():
         ticket = entry.get('ticket')
         if ticket and STORE.available(owner, ticket):
             ready.append(key)
-            if STORE.prepared_pages(owner, ticket, dpi=120):
+            page_counts[key] = ticket.pages
+            warm_pages[key] = STORE.prepared_pages(owner, ticket, dpi=120)
+            if warm_pages[key]:
                 warm.append(key)
     value = {'active': state.get('paged_active'), 'ready': sorted(ready),
-             'warm': sorted(warm), 'visible': state.get('visible', {})}
+             'warm': sorted(warm), 'visible': state.get('visible', {}),
+             'pageCounts': page_counts, 'warmPages': warm_pages}
     encoded = json.dumps(value, separators=(',', ':'))
     st.markdown('<span id="offscreen-diagnostics" data-state=\'' + encoded + '\'></span>',
                 unsafe_allow_html=True)

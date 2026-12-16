@@ -94,6 +94,30 @@ def test_scoped_store_forwards_preferred_page_and_cancellation(monkeypatch):
         cache.close()
 
 
+def test_speculative_budget_covers_all_resolutions_and_does_not_affect_active_work():
+    cache = module.PreviewStore()
+    proxy = module._ScopedPreviewStore()
+    proxy._active = lambda: cache
+    proxy._scoped_owner = lambda owner: owner
+    try:
+        ticket = proxy.put('owner', sample(3))
+        budget = module.MAX_PAGE_BYTES
+        assert proxy.prepare_next_page('owner', ticket, dpi=96,
+                                       max_prepared_bytes=budget) == 'preparing'
+        before = cache.stats()['pdf_bytes']
+        assert proxy.prepare_next_page('owner', ticket, dpi=150,
+                                       max_prepared_bytes=budget) == 'speculative_limit'
+        assert cache.stats()['pdf_bytes'] == before
+        assert proxy.prepared_pages('owner', ticket, dpi=150) == ()
+        assert proxy.prepare_next_page('foreign', ticket, dpi=150,
+                                       max_prepared_bytes=budget) == 'obsolete'
+        assert proxy.prepare_next_page('owner', ticket, dpi=150) == 'preparing'
+        with pytest.raises(ValueError, match='valid preparation budget'):
+            proxy.prepare_next_page('owner', ticket, max_prepared_bytes=-1)
+    finally:
+        cache.close()
+
+
 def test_hidden_successor_warming_is_cancellable(monkeypatch):
     from concurrent.futures import Future
     from threading import BoundedSemaphore

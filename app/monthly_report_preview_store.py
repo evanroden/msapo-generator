@@ -190,7 +190,7 @@ class PreviewStore:
                          if self._page_prepared(ticket.key, index, dpi))
 
     def prepare_next_page(self, owner, ticket, *, dpi=120, is_current=lambda: True,
-                          preferred_index=None):
+                          preferred_index=None, max_prepared_bytes=None):
         """Warm one missing page without evicting another visitor's raster.
 
         Completed pages go to the existing private temporary-file budget,
@@ -202,6 +202,8 @@ class PreviewStore:
             raise ValueError('Choose a supported preview resolution.')
         if preferred_index is not None and (type(preferred_index) is not int or preferred_index < 0):
             raise ValueError('Choose an existing preview page.')
+        if max_prepared_bytes is not None and (type(max_prepared_bytes) is not int or max_prepared_bytes < 0):
+            raise ValueError('Choose a valid preparation budget.')
         with self._lock:
             entry = self._get(owner, ticket)
             if entry is None or not is_current():
@@ -214,6 +216,13 @@ class PreviewStore:
                              if not self._page_prepared(ticket.key, index, dpi)), None))
             if missing is None:
                 return 'ready'
+            if max_prepared_bytes is not None:
+                # Include every resolution for this ticket: resizing a pane
+                # must not multiply the budget for a speculative successor.
+                used = sum(size for (key, _, _), (_, size) in self._prepared.items()
+                           if key == ticket.key)
+                if used + MAX_PAGE_BYTES > max_prepared_bytes:
+                    return 'speculative_limit'
             # Reserve the strict maximum encoded page size before decoding.
             # Do not decode a page just to discover there is nowhere to keep it.
             if self._disk_bytes + MAX_PAGE_BYTES > self.disk_limit:
@@ -397,10 +406,11 @@ class _ScopedPreviewStore:
         return self._active().prepared_pages(self._scoped_owner(owner), ticket, dpi=dpi)
 
     def prepare_next_page(self, owner, ticket, *, dpi=120, is_current=lambda: True,
-                          preferred_index=None):
+                          preferred_index=None, max_prepared_bytes=None):
         return self._active().prepare_next_page(self._scoped_owner(owner), ticket,
                                                dpi=dpi, is_current=is_current,
-                                               preferred_index=preferred_index)
+                                               preferred_index=preferred_index,
+                                               max_prepared_bytes=max_prepared_bytes)
 
     def reset_scope(self):
         from app.monthly_report_testing import scope
