@@ -507,7 +507,7 @@ def test_ui_warms_active_resolution_and_cancels_on_viewport_change(monkeypatch, 
         fn, args = jobs[0]
         assert args[2] == dpi and args[-1]()
         fn(*args)
-        assert cache.prepared_pages('owner', ticket, dpi=dpi) == (0,)
+        assert cache.prepared_pages('owner', ticket, dpi=dpi) == (0, 1)
         with patch.object(module.fitz, 'open', wraps=module.fitz.open) as opened:
             assert cache.pages('owner', ticket, (0,), dpi=dpi)
             assert opened.call_count == 0

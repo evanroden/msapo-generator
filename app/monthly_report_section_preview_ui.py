@@ -26,6 +26,7 @@ ORDERED_CACHE_BYTES = 256 * 1024
 DEBOUNCE_SECONDS = 0.75
 # Successor work yields to the current editor and is bounded per preview,
 # across resolutions, as well as by the existing process-wide store limit.
+RASTER_BATCH_PAGES = 8
 NEXT_RASTER_PAGES = 8
 NEXT_RASTER_BYTES = 8 * 1024 * 1024
 _PREVIEW_WORKER = ThreadPoolExecutor(max_workers=3, thread_name_prefix='report-preview')
@@ -228,11 +229,10 @@ def _preparation_dpi(state, section, ticket):
 def _prepare_raster_page(owner, ticket, dpi, max_prepared_bytes, is_current):
     from app.monthly_report_render_jobs import work_slot
     try:
-        # A successor can warm a small batch without waiting for a browser
-        # heartbeat between pages. Release admission and check cancellation
-        # after every page so visible work can take the next lease.
-        count = NEXT_RASTER_PAGES if max_prepared_bytes is not None else 1
-        for _ in range(count):
+        # Warm a small batch without waiting for a browser heartbeat between
+        # pages. Release admission and check cancellation after every page
+        # so visible work can take the next lease.
+        for _ in range(RASTER_BATCH_PAGES):
             if not is_current():
                 return 'obsolete'
             with work_slot(preview=True, wait_seconds=0):
@@ -241,13 +241,14 @@ def _prepare_raster_page(owner, ticket, dpi, max_prepared_bytes, is_current):
                                                  max_prepared_bytes=max_prepared_bytes)
             if result == 'limited' and max_prepared_bytes is not None:
                 return 'speculative_limit'
-            if result != 'preparing' or max_prepared_bytes is None:
+            if result != 'preparing':
                 return result
-            warm = STORE.prepared_pages(owner, ticket, dpi=dpi)
-            if warm is None:
-                return 'obsolete'
-            if ticket.initial_page in warm and len(warm) >= NEXT_RASTER_PAGES:
-                return 'preparing'
+            if max_prepared_bytes is not None:
+                warm = STORE.prepared_pages(owner, ticket, dpi=dpi)
+                if warm is None:
+                    return 'obsolete'
+                if ticket.initial_page in warm and len(warm) >= NEXT_RASTER_PAGES:
+                    return 'preparing'
         return 'preparing'
     except RenderBusy:
         return 'busy'

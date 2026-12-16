@@ -447,15 +447,51 @@ def test_offscreen_active_multi_page_prepares_all_pages_and_rejects_old_job(monk
              'cache': {'activity': {'fingerprint': 'a', 'ticket': ticket}}, 'queue': {},
              'generations': {'activity': 1}}
     try:
-        for _ in range(3):
-            ui._advance_raster_preparation(state)
-            fn, args, future = jobs.pop(0)
-            assert args[-1]()
-            future.set_result(fn(*args))
-            ui._advance_raster_preparation(state)
+        ui._advance_raster_preparation(state)
+        fn, args, future = jobs.pop(0)
+        assert args[-1]()
+        future.set_result(fn(*args))
+        ui._advance_raster_preparation(state)
         assert store.prepared_pages('synthetic', ticket) == (0, 1, 2)
         assert not ui._background_preparation_pending(state, 'activity')
         state['paged_active'] = 'water'
         assert not args[-1](), 'A page change revokes the old background task.'
+    finally:
+        store.close()
+
+
+def test_active_page_batch_stops_after_an_edit(monkeypatch):
+    from concurrent.futures import Future
+    from threading import BoundedSemaphore
+    from app.monthly_report_preview_store import PreviewStore
+    from test_monthly_report_preview_store import sample
+
+    store = PreviewStore()
+    jobs = []
+    class Worker:
+        def submit(self, fn, *args):
+            future = Future()
+            jobs.append((fn, args, future))
+            return future
+    monkeypatch.setattr(ui, 'STORE', store)
+    monkeypatch.setattr(ui, '_PREVIEW_WORKER', Worker())
+    monkeypatch.setattr(ui, '_PREVIEW_SLOT', BoundedSemaphore(1))
+    ticket = store.put('synthetic', sample(3))
+    state = {'owner': 'synthetic', 'visible': {'activity': True}, 'paged_active': 'activity',
+             'preparation_order': ('activity',), 'wanted': {'activity': 'a'},
+             'cache': {'activity': {'fingerprint': 'a', 'ticket': ticket}}, 'queue': {},
+             'generations': {'activity': 1}}
+    prepare = store.prepare_next_page
+    def interrupt(*args, **kwargs):
+        result = prepare(*args, **kwargs)
+        state['wanted']['activity'] = 'edited'
+        return result
+    monkeypatch.setattr(store, 'prepare_next_page', interrupt)
+    try:
+        ui._advance_raster_preparation(state)
+        fn, args, future = jobs.pop(0)
+        assert fn(*args) == 'obsolete'
+        future.set_result('obsolete')
+        assert store.prepared_pages('synthetic', ticket) == (0,)
     finally:
         store.close()

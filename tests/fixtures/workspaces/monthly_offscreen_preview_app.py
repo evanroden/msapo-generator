@@ -27,11 +27,14 @@ if st.button('Next test section'):
 page = st.session_state.test_page
 base = synthetic_draft(synthetic_profiles()[0], ReportPeriod(2026, 9))
 sections = tuple(section for section in default_sections() if section.key in ('activity', 'water'))
+activity_text = ('\n'.join(f'Synthetic activity note {i:03d} with verified scope and no client data.'
+                           for i in range(125)) if st.query_params.get('multipage') == 'active'
+                 else 'Synthetic activity preview.')
 water_text = ('\n'.join(f'Synthetic water reading {i:03d} with verified scope and no client data.'
                         for i in range(125)) if st.query_params.get('multipage') == '1'
               else 'Synthetic water preview.')
 draft = replace(base, sections=sections, blocks=(
-    ResolvedBlock('activity_summary', 'This month', text='Synthetic activity preview.'),
+    ResolvedBlock('activity_summary', 'This month', text=activity_text),
     ResolvedBlock('water_reports', 'This month', text=water_text)))
 set_paged_preview_page('offscreen_browser', page, enabled=True)
 

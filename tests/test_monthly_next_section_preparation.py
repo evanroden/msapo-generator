@@ -222,10 +222,9 @@ def test_successor_byte_budget_does_not_prevent_preparation_after_navigation(mon
         assert store.prepared_pages(s['owner'], following) == (0,)
         s['visible'] = {'water': True}
         s['preparing'] = ()
-        for _ in range(2):
-            ui._advance_raster_preparation(s)
-            fn, args, future = submitted.pop()
-            future.set_result(fn(*args))
+        ui._advance_raster_preparation(s)
+        fn, args, future = submitted.pop()
+        future.set_result(fn(*args))
         ui._advance_raster_preparation(s)
         assert store.prepared_pages(s['owner'], following) == (0, 1, 2)
     finally:
@@ -345,10 +344,9 @@ def test_global_limit_on_successor_can_retry_when_section_opens(monkeypatch):
         assert not submitted and following.key not in s.get('raster_limited', ())
         store.disk_limit = original_limit
         s['visible'] = {'water': True}; s['preparing'] = ()
-        for _ in range(2):
-            ui._advance_raster_preparation(s)
-            fn, args, future = submitted.pop()
-            future.set_result(fn(*args))
+        ui._advance_raster_preparation(s)
+        fn, args, future = submitted.pop()
+        future.set_result(fn(*args))
         ui._advance_raster_preparation(s)
         assert store.prepared_pages(s['owner'], following) == (0, 1)
     finally:
