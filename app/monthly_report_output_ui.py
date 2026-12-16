@@ -170,7 +170,8 @@ def _smaller_final_pdf_view(pdf: bytes, prefix: str, session_scope: str):
     return view
 
 
-def render_current_session_pdf_preview(package, draft, prefix: str, *, session_scope: str) -> None:
+def render_current_session_pdf_preview(package, draft, prefix: str, *, session_scope: str,
+                                       heading="Final PDF · current draft", description=None) -> None:
     """Inspect the exact current package, never a saved draft or another session.
 
     The common bounded source viewer rasterizes only visible pages behind a
@@ -184,9 +185,9 @@ def render_current_session_pdf_preview(package, draft, prefix: str, *, session_s
         return
     identity = final_pdf_artifact_identity(package)
     with st.container(key=prefix + "_finished_pdf_view"):
-        st.markdown("**Final PDF · current draft**")
-        st.caption("This session's generated PDF only; shared history stores the draft, not PDF bytes. "
-                   "PDF inspection does not certify native Word layout.")
+        st.markdown(f"**{heading}**")
+        st.caption(description or ("This session's generated PDF only; shared history stores the draft, not PDF bytes. "
+                                   "PDF inspection does not certify native Word layout."))
         view = package.pdf if identity is not None and package.pdf.startswith(b"%PDF-") else None
         if view is not None and len(view) > MAX_INLINE_FINAL_PDF_BYTES:
             from app.monthly_report_render_jobs import RenderBusy

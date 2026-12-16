@@ -1698,8 +1698,13 @@ def _finish_review_section(prefix):
 @recover_render_busy
 def render_guided_workflow(browser_token, browser_timezone, field, move):
     from app.monthly_rerun_timing import timed_page_run
-    with timed_page_run("total_run"):
-        return _render_guided_workflow(browser_token, browser_timezone, field, move)
+    from app import monthly_report_staged_private_ui as private_build
+    private_build.begin(st)
+    try:
+        with timed_page_run("total_run"):
+            return _render_guided_workflow(browser_token, browser_timezone, field, move)
+    finally:
+        private_build.finish(st)
 
 
 def _render_guided_workflow(browser_token, browser_timezone, field, move):
@@ -2352,6 +2357,10 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                                          working_assets=tuple(assets.items()), working_revision=st.session_state[prefix + "_revision"],
                                          entry_upload=entry_upload, entry_stage=entry_stage,
                                          entry_active=entry_active)
+                    if source_pending:
+                        from app.monthly_report_staged_private_ui import active_on_this_render
+                        if active_on_this_render(st):
+                            return  # No ordinary editor or browser autosave while building privately.
                     if not source_pending:
                         from app.monthly_report_cover_ui import render_cover_photograph
                         blocks = render_cover_photograph(
