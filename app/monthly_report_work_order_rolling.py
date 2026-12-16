@@ -15,7 +15,8 @@ from typing import Iterable
 from app.monthly_report_cross_source_conflicts import work_order_identity
 
 METRICS = ("pm_received", "non_pm_received", "pm_closed", "non_pm_closed")
-COUNT_POLICY = "site_order_v2"
+COUNT_POLICY = "site_order_v3"
+LEGACY_COUNT_POLICIES = ("site_order_v2",)
 
 
 def rolling_months(period) -> tuple[str, ...]:
@@ -69,8 +70,11 @@ def _recorded_status(review, row):
 def requires_recount(review, metrics) -> bool:
     """Detect old saved grids affected by the current identity/date rules."""
     seen = set()
-    check_closed = (any(metric.endswith("_closed") for metric in metrics)
-                    and review.mapping.completed_date is not None)
+    check_closed = any(metric.endswith("_closed") for metric in metrics)
+    # Earlier versions treated a received date as the closed date when a
+    # source lacked that column. Even a zero is unproved for such coverage.
+    if check_closed and review.mapping.completed_date is None:
+        return True
     for row in review.rows:
         if row.excluded:
             continue
@@ -81,6 +85,9 @@ def requires_recount(review, metrics) -> bool:
             seen.add(identity)
         if (check_closed and _review_closed_status(row.status) == "completed"
                 and not row.completed_date):
+            return True
+        if (check_closed and row.completed_date
+                and _review_closed_status(row.status) != "completed"):
             return True
     return False
 
@@ -132,9 +139,8 @@ def tally_reviewed_months(
 ) -> RollingCounts:
     """Derive received/closed PM/non-PM counts with explicit source semantics.
 
-    Received uses work_date. Closed uses completed_date if that source column
-    exists, even when a particular value is blank. Only when that column is
-    absent may a selected closed status use work_date as the closed event.
+    Received uses work_date. Closed uses only a completion date. A status
+    describes the present state and never proves the month of closure.
     """
     sites = tuple(f.key for f in facilities)
     if not sites or len(set(sites)) != len(sites):
@@ -145,9 +151,9 @@ def tally_reviewed_months(
     reviewed_sources = {review.source_reference for review in reviews}
     months = rolling_months(period)
     pm = {_review_category(value) for value in pm_categories if _key(value)}
+    # Keep this argument for saved review/API compatibility. A status cannot
+    # supply the missing date needed by a monthly closure metric.
     closed_statuses = tuple(closed_statuses)
-    closed = {_review_closed_status(value) for value in closed_statuses if _key(value)}
-    recorded_closed = {_key(value) for value in closed_statuses if _key(value)}
     coverage: dict[tuple[str, str, str], set[str]] = defaultdict(set)
     coverage_approvals = coverage_approvals or {}
     for item in covered_months:
@@ -164,6 +170,8 @@ def tally_reviewed_months(
             raise ValueError("Coverage needs an independently approved, current source receipt.")
         coverage[key].add(item.source_reference)
     identities = defaultdict(list)
+    undated_closed_sources = {review.source_reference for review in reviews
+                              if review.mapping.completed_date is None}
     unsafe_sites = set()
     unknown_closed = set()
     notices = []
@@ -227,11 +235,13 @@ def tally_reviewed_months(
             totals[key] += 1
             members[key].update(origins)
         has_closed_date = review.mapping.completed_date is not None
-        raw_status = _recorded_status(review, row)
-        selected_closed = (_key(raw_status) in recorded_closed if raw_status is not None
-                           else _review_closed_status(row.status) in closed)
-        completed = (_month(row.completed_date) if has_closed_date
-                     else received if selected_closed else None)
+        completed = _month(row.completed_date) if has_closed_date else None
+        if (completed and _review_closed_status(row.status) != "completed"):
+            # A dated close and an open/unknown status contradict each other;
+            # keep the received event but withhold the closure for review.
+            notices.append(f"{site}/{identity}: completion date conflicts with status")
+            unknown_closed.add((site, category))
+            completed = None
         if (has_closed_date and not row.completed_date
                 and _review_closed_status(row.status) == "completed"):
             # A completed order with no completion date can belong to any
@@ -256,7 +266,8 @@ def tally_reviewed_months(
                 covered = bool(active and coverage[key])
                 uncertain = (site in unsafe_sites
                              or (metric.endswith("_closed")
-                                 and (site, metric.removesuffix("_closed")) in unknown_closed))
+                                 and ((site, metric.removesuffix("_closed")) in unknown_closed
+                                      or bool(coverage[key] & undated_closed_sources))))
                 value = (str(totals[key]) if totals[key] else "0") if covered and not uncertain else None
                 cells.append(RollingCell(site, metric, month, value,
                     covered, tuple(sorted(members[key]))))
