@@ -267,9 +267,15 @@ def labeled_service_dates(text):
 MONTHLY_EVENT_PAGE_SLOTS = frozenset({
     "improvements", "vendor_reports", "water_reports", "mbcx_report",
 })
-_PAGE_SAMPLE_DATE_LINE = re.compile(
-    r"(?:sample date|sampled date|date sampled|date collected|collection date)"
-    r"\s*[:=]\s*(.+)", re.IGNORECASE)
+_PAGE_EVENT_DATE = re.compile(
+    r"(?:^|[;|\t]| {2,}|(?<=\d))\s*"
+    r"(?:service dates?|inspection dates?|visit dates?|work performed dates?|"
+    r"work completed dates?|sample dates?|sampled dates?|date sampled|date collected|"
+    r"collection dates?|service period|inspection period|visit period|sample period|work period)"
+    r"\s*[:=]\s*(?P<start>" + _FULL_SERVICE_DATE.pattern + r")(?![\w/]|\.\d)"
+    r"(?:\s*(?:to|through|[-–—])\s*(?P<end>" + _FULL_SERVICE_DATE.pattern + r")(?![\w/]|\.\d))?",
+    re.IGNORECASE,
+)
 
 
 def page_service_period_conflict(text, period, destination):
@@ -284,13 +290,18 @@ def page_service_period_conflict(text, period, destination):
     if len(text) > 30_000:
         return False  # This bounded check cannot certify long or unreadable pages.
     for line in text.splitlines():
-        field = _SERVICE_DATE_LINE.fullmatch(line.strip()) or _PAGE_SAMPLE_DATE_LINE.fullmatch(line.strip())
-        if field is None or not _FULL_SERVICE_DATE.fullmatch(field[1].strip()):
-            continue
-        values = body_dates(field[1].strip())
-        if len(values) == 1 and any((value.year, value.month) != (period.year, period.month)
-                                    for value in values):
-            return True
+        line = line.strip()
+        for field in _PAGE_EVENT_DATE.finditer(line):
+            prefix = line[:field.start()].rstrip(' \t;|')
+            if re.search(r"\b(?:previous|prior|historical|last|former)\s*$", prefix, re.IGNORECASE):
+                continue
+            for text_date in (field.group('start'), field.group('end')):
+                if not text_date:
+                    continue
+                values = body_dates(text_date)
+                if len(values) == 1 and any((value.year, value.month) != (period.year, period.month)
+                                            for value in values):
+                    return True
     return False
 
 

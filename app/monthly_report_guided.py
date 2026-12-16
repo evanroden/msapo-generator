@@ -2297,6 +2297,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         st.session_state[prefix + "_editor_page"] = paged_editor.COVER
     paged_editor.open_correction(draft, prefix)
     page = paged_editor.current_page(draft, prefix) if paged else None
+    from app.monthly_report_section_preview_ui import set_paged_preview_page
+    set_paged_preview_page(prefix, page, enabled=paged)
     show_review = not paged or page == paged_editor.REVIEW
     with workspace("monthly", prefix, navigation_key="monthly_report_navigation" if not paged else "",
                    landing="" if paged else landing, paged=paged):
@@ -2653,6 +2655,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 # its recovery attempt below, never before delivered edits.
                 st.session_state[prefix + "_period_editor_refresh"] = True
         st.session_state[draft_key] = draft
+        recovery_failed = False
         if (recovery_available and snapshot and _same_recoverable_draft(snapshot.draft, draft)
                 and not st.session_state.get(prefix + "_active_sequence", 0)
                 and recovery_ack_error is None):
@@ -2689,6 +2692,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                     if prepared.strip():
                         record_report_preparer(browser_token, contract, selected, prepared)
             except active_work.ActiveWorkConflict:
+                recovery_failed = True
                 save_status.failed("another copy has newer changes")
                 st.error("Another tab or a new working copy has newer changes. "
                          "These edits are still on this page but were not kept for recovery.")
@@ -2696,6 +2700,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 render_browser_conflict(draft, browser_token, prefix, assets,
                                         st.session_state[prefix + "_revision"])
             except (library.LibraryError, OSError):
+                recovery_failed = True
                 save_status.failed("recovery could not keep these edits")
                 st.error("Automatic recovery could not keep these edits. "
                                   "Your current text remains on this page, but is not saved for a refresh. "
@@ -2713,8 +2718,15 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 st.warning("Automatic recovery is unavailable in this browser. Save a report version before leaving.")
         if paged:
             # This page's edits are in the draft and the recovery save has
-            # run: open a requested page now, else warm the next page.
-            paged_editor.finish(draft, prefix)
+            # run: don't unmount a page whose edits could not be saved. A
+            # failed request is retired, so a later successful retry cannot
+            # unexpectedly navigate away while the user is still editing.
+            if recovery_failed:
+                if paged_editor.cancel_request(prefix):
+                    st.warning("Still on this page because the latest changes could not be saved. "
+                               "Resolve the save problem, then choose the next page again.")
+            else:
+                paged_editor.finish(draft, prefix)
             paged_editor.prepare_next(draft, assets, prefix, page)
         if show_review:
             # Every native editor, picture decision and recovery-save attempt has

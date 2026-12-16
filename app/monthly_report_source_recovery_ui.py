@@ -18,6 +18,13 @@ def render_failed_file_retries(profile, period, revision, local_key, picked, con
     The caller commits accepted sources through its existing source/route path.
     Never mutate a report block, source metadata, or a reader job here.
     """
+    # The retry controls are offered only for explicit ingestion failures.
+    # Avoid hashing every selected original a second time on ordinary reruns,
+    # especially while a large accepted file remains in the native chooser.
+    if not any(isinstance(message, str) and message.startswith("Not read: ")
+               for message in messages):
+        st.session_state[local_key + "_failed_original"] = False
+        return None
     # Absence from the accepted inventory is not itself a parse error. A
     # deliberate Remove leaves browser-side uploader bytes selected until the
     # chooser is cleared; never offer to resurrect those removed originals.

@@ -3725,8 +3725,12 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     mark_native_section_headings(document, original, headings, section_by_pos, navigable)
     from app.monthly_report_organization_titles import retitle_native_organization
     retitle_native_organization(document, draft, original, headings, section_by_pos, navigable)
-    from app.monthly_report_organization_titles import remove_excluded_organization_heading
-    remove_excluded_organization_heading(document, draft, original, headings, section_by_pos)
+    from app.monthly_report_organization_titles import (
+        remove_excluded_organization_heading, remove_orphaned_leading_separator,
+    )
+    removed_org_headings = remove_excluded_organization_heading(
+        document, draft, original, headings, section_by_pos)
+    remove_orphaned_leading_separator(document, page_plan, original, removed_org_headings)
     from app.monthly_report_native_organization_balance import balance_organization
     current_workflows = tuple(node for node, _ in workflow_nodes)
     current_matrices = tuple(node for node in organization_contact_diagram_roots

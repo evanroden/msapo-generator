@@ -482,10 +482,12 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
     function pollWhenPending() {
         if (pollTimer !== null) clearTimeout(pollTimer);
         pollTimer = null;
-        if (!active || frameworkBusy() || !(data.pending || data.backgroundPending) || !visibleNow()) return;
+        if (!active || document.hidden || frameworkBusy() || !(data.pending || data.backgroundPending) ||
+            !(visibleNow() || data.activeForPreparation)) return;
         pollTimer = setTimeout(() => {
             pollTimer = null;
-            if (!active || frameworkBusy() || !visibleNow()) return;
+            if (!active || document.hidden || frameworkBusy() ||
+                !(visibleNow() || data.activeForPreparation)) return;
             state.pollSequence = (state.pollSequence || 0) + 1;
             setStateValue('poll', {generation:data.generation, sequence:state.pollSequence});
             // Keep a bounded heartbeat if a busy session defers this event.
@@ -653,7 +655,7 @@ def _preview_component(_runtime):
     return st.components.v2.component('report_preview_surface', html=HTML, css=CSS, js=JS)
 
 
-def render_view(*, key, generation, title, ticket=None, images=(), links=(), status='', stale=False, on_change, view_scope=None, pending=False, on_poll=None, acknowledged_viewport=None, focus_on_open=False, background_pending=False, preload_all=True):
+def render_view(*, key, generation, title, ticket=None, images=(), links=(), status='', stale=False, on_change, view_scope=None, pending=False, on_poll=None, acknowledged_viewport=None, focus_on_open=False, background_pending=False, preload_all=True, active_for_preparation=False):
     view = _preview_component(Runtime.instance())
     applied = acknowledged_viewport or {'visible': False, 'pages': (0,), 'dpi': 96}
     # The native container arrives before the asynchronous browser component.
@@ -666,6 +668,7 @@ def render_view(*, key, generation, title, ticket=None, images=(), links=(), sta
             'preloadAll': bool(preload_all),
             'sizes': ticket.sizes if ticket else (), 'status': status, 'pending': bool(pending),
             'backgroundPending': bool(background_pending),
+            'activeForPreparation': bool(active_for_preparation),
             'initialPage': ticket.initial_page if ticket else 0,
             'ticketKey': ticket.key if ticket else None,
             'acknowledgedViewport': {'visible': bool(applied['visible']), 'pages': list(applied['pages']),

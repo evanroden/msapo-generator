@@ -110,6 +110,7 @@ def test_table_rows_are_not_erased_by_page_level_accepted_totals():
     {"suffix": ".xlsx"},
     {"page_texts": ("Different extracted text",)},
     {"pdf_text_blocks": ((1, 0, 4, "different"),)},
+    {"needs_vision": (1,)},
     {"attachment_parent_sha256": "1" * 64, "attachment_index": 1},
 ])
 def test_foreign_or_stale_cached_extraction_is_not_assigned_to_current_file(changed):
@@ -140,6 +141,9 @@ render_coverage(draft, (st.session_state["content"],), "identity", {b.key: b for
     app.session_state["content"] = stale
     app.run()
     assert not app.exception
+    caption = next(item.value for item in app.caption if item.value.startswith("All sources ·"))
+    assert "1 file tracked" in caption and "files analyzed" not in caption
+    assert "1 files limited" in caption
     next(button for button in app.button if button.label == "Review extraction coverage").click().run()
     assert not app.exception
     select = next(widget for widget in app.selectbox if widget.label == "Source item needing review")
@@ -449,7 +453,7 @@ st.session_state["test_draft"] = render_coverage(
     app.session_state["test_content"] = content
     app.run()
     assert not app.exception
-    assert any("All sources · 1 files analyzed" in x.value and
+    assert any("All sources · 1 file tracked" in x.value and
                "1 issues need review" in x.value for x in app.caption)
     next(button for button in app.button if button.label == "Review extraction coverage").click().run()
     assert not app.exception
@@ -459,3 +463,77 @@ st.session_state["test_draft"] = render_coverage(
     assert app.session_state["a11-native_evidence_selected"] == content.source.id
     assert app.session_state["a11-native_evidence_" + content.source.id + "_page"] == 1
     assert app.session_state["test_draft"].blocks == draft.blocks
+
+
+def _synthetic_scoring_ledger():
+    draft, content = fixture(pages=('Synthetic counted item.',))
+    ledger = source_coverage(draft, content.source, content)
+    applied = replace(ledger.items[0], state='applied', destination='activity_summary')
+    ledger = replace(ledger, items=(applied,))
+    expected = {'source_id': applied.source_id, 'item_id': applied.item_id,
+                'digest': applied.digest, 'destination': applied.destination}
+    return ledger, expected
+
+
+@pytest.mark.parametrize('duplicate', ('identical', 'other_digest', 'other_destination'))
+def test_exact_score_rejects_duplicate_expected_occurrence(duplicate):
+    ledger, entry = _synthetic_scoring_ledger()
+    repeated = dict(entry)
+    if duplicate == 'other_digest':
+        repeated['digest'] = '0' * 64
+    elif duplicate == 'other_destination':
+        repeated['destination'] = 'different_section'
+    with pytest.raises(ValueError, match='Duplicate expected source-item identity'):
+        exact_manifest_scores((ledger,), (entry, repeated))
+
+
+@pytest.mark.parametrize('duplicate', ('same_ledger', 'same_ledger_changed', 'other_ledger'))
+def test_exact_score_rejects_duplicate_observed_occurrence(duplicate):
+    ledger, entry = _synthetic_scoring_ledger()
+    item = ledger.items[0]
+    if duplicate == 'same_ledger':
+        ledgers = (replace(ledger, items=(item, item)),)
+    elif duplicate == 'same_ledger_changed':
+        ledgers = (replace(ledger, items=(item, replace(item, digest='0' * 64))),)
+    else:
+        ledgers = (ledger, ledger)
+    with pytest.raises(ValueError, match='Duplicate observed source-item identity'):
+        exact_manifest_scores(ledgers, (entry,))
+
+
+def test_exact_score_accepts_generators_and_counts_distinct_occurrences():
+    ledger, first = _synthetic_scoring_ledger()
+    item = ledger.items[0]
+    second_item = replace(item, item_id='page:2:text')
+    other_source = replace(item, source_id='other-source')
+    ledger = replace(ledger, items=(item, second_item))
+    second_ledger = replace(ledger, source_id='other-source', items=(other_source,))
+    second = {**first, 'item_id': second_item.item_id}
+    expected = (entry for entry in (first, second))
+    score = exact_manifest_scores((value for value in (ledger, second_ledger)), expected)
+    assert score['manifest_supported'] == 2 and score['claimed_applied'] == 3
+    assert score['exact_supported_precision'] == pytest.approx(2 / 3)
+    assert score['recall_by_destination'] == {'activity_summary': 1.0}
+
+
+def test_exact_score_requires_matching_digest_and_destination():
+    ledger, entry = _synthetic_scoring_ledger()
+    for wrong in ({**entry, 'digest': '0' * 64}, {**entry, 'destination': 'other'}):
+        score = exact_manifest_scores((ledger,), (wrong,))
+        assert score['manifest_supported'] == 0 and score['exact_supported_precision'] == 0
+        assert score['recall_by_destination'] == {wrong['destination']: 0}
+
+
+@pytest.mark.parametrize('change', ('source', 'revision', 'mixed_hashes'))
+def test_exact_score_rejects_misbound_ledger_items(change):
+    ledger, entry = _synthetic_scoring_ledger()
+    item = ledger.items[0]
+    if change == 'source':
+        ledger = replace(ledger, items=(replace(item, source_id='foreign-source'),))
+    elif change == 'revision':
+        ledger = replace(ledger, items=(replace(item, source_fingerprint='outdated-reading'),))
+    else:
+        second = replace(item, item_id='page:2:text', source_sha256='0' * 64)
+        ledger = replace(ledger, items=(item, second))
+    with pytest.raises(ValueError, match='Coverage (item|ledger)'):
+        exact_manifest_scores((ledger,), (entry,))

@@ -56,8 +56,20 @@ def _upload_identity(uploads):
     return tuple((getattr(item, 'file_id', None), item.name, item.size) for item in uploads)
 
 
+def _page_review_identity(draft, source, destination, pages, sites):
+    """Bind one private page selection to its exact reading and report scope."""
+    from dataclasses import asdict
+    from hashlib import sha256
+    import json
+    value = (asdict(draft.profile), draft.period.key,
+             source.id, source.sha256, source.fingerprint, destination, tuple(pages), tuple(sites))
+    return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
 def _active_draft(base, evidence, selections, notes):
-    from app.monthly_report_content_policy import page_fingerprint
+    from app.monthly_report_content_policy import (
+        page_fingerprint, page_requires_deliberate_include, source_page_status,
+    )
     from app.monthly_report_model import ResolvedBlock
     from app.monthly_report_setup import merge_blocks
     from app.monthly_report_source_details import KEEP_FACILITY, facility_choice
@@ -75,8 +87,29 @@ def _active_draft(base, evidence, selections, notes):
         if not choice or choice == _REFERENCE_ONLY:
             sources.append(replace(source, classification='Reference only', selected_pages=(), client_page_reviews=()))
             continue
-        slot, pages, *site_review = choice
-        confirmed = set(site_review[0]) if site_review else set()
+        if not isinstance(choice, (tuple, list)) or len(choice) not in (3, 4):
+            selections.pop(source.id, None)
+            sources.append(replace(source, classification='Reference only', selected_pages=(), client_page_reviews=()))
+            continue
+        slot, pages, site_review = choice[:3]
+        valid_pages = (isinstance(pages, (tuple, list)) and bool(pages)
+                       and all(type(page) is int and 1 <= page <= len(source.page_texts) for page in pages)
+                       and len(set(pages)) == len(pages))
+        valid_sites = isinstance(site_review, (tuple, list)) and all(isinstance(site, str) for site in site_review)
+        slots = {'improvements', 'water_reports', 'mbcx_report', 'utility_analysis'}
+        if not valid_pages or not valid_sites or slot not in slots:
+            selections.pop(source.id, None)
+            sources.append(replace(source, classification='Reference only', selected_pages=(), client_page_reviews=()))
+            continue
+        kinds = tuple(source_page_status(source, page)[0] for page in pages)
+        needs_visual = any(kind != 'technical' for kind in kinds)
+        expected = _page_review_identity(base, source, slot, pages, site_review)
+        if ('pricing' in kinds or (needs_visual and len(choice) != 4)
+                or (len(choice) == 4 and choice[3] != expected)):
+            selections.pop(source.id, None)
+            sources.append(replace(source, classification='Reference only', selected_pages=(), client_page_reviews=()))
+            continue
+        confirmed = set(site_review)
         existing = facility_choice(source, base.profile)
         if (existing == KEEP_FACILITY or confirmed - site_keys or not (existing or confirmed)
                 or (existing and confirmed and existing not in confirmed)):
@@ -88,9 +121,12 @@ def _active_draft(base, evidence, selections, notes):
                            'mbcx_report': 'MBCx', 'utility_analysis': 'Utility results'}
         reviewed = replace(source, classification=classifications[slot], selected_pages=pages)
         if confirmed:
-            reviewed = correct_scope(reviewed, base.profile, site_review[0])
+            reviewed = correct_scope(reviewed, base.profile, site_review)
         sources.append(replace(reviewed, client_page_reviews=tuple(
-            (page, page_fingerprint(reviewed, page)) for page in pages)))
+            (page, page_fingerprint(reviewed, page)) for page in pages),
+            client_page_include_overrides=tuple(
+                (page, page_fingerprint(reviewed, page)) for page in pages
+                if page_requires_deliberate_include(reviewed, page))))
         routes.extend((source.id, slot, page) for page in pages)
     slots = {slot for _, slot, _ in routes}
     blocks = {block.key: block for block in base.blocks}
@@ -239,7 +275,7 @@ def _selected_pages(value, available):
         start = int(spec[1])
         end = int(spec[2]) if spec[2] else start
         if end < start or not set(range(start, end + 1)).issubset(allowed):
-            raise ValueError('Choose only readable report pages from this PDF.')
+            raise ValueError('Choose existing pages without detected pricing from this PDF.')
         pages.update(range(start, end + 1))
     return tuple(sorted(pages))
 
@@ -248,7 +284,7 @@ def _review_pdf(st, state, draft, contents, uploads):
     from hashlib import sha256
     from app.monthly_report_sources import PAGE_DESTINATIONS
     from app.reference_preview import render_reference
-    from app.monthly_report_content_policy import page_status
+    from app.monthly_report_content_policy import source_page_status
     from app.monthly_report_source_details import KEEP_FACILITY, facility_choice
 
     prefix = state['prefix']
@@ -266,6 +302,9 @@ def _review_pdf(st, state, draft, contents, uploads):
     raw = next((data for item in uploads if item.name == source.filename
                 and (data := item.getvalue()) and sha256(data).hexdigest() == source.sha256), None)
     if raw is None:
+        state['source_changed'] = True
+        state['selections'].pop(selected, None)
+        state.pop('checked', None)
         st.warning('This PDF changed after intake. Read the current files again.')
         return
     render_reference(key='private_source_' + selected, owner_scope=prefix,
@@ -288,21 +327,36 @@ def _review_pdf(st, state, draft, contents, uploads):
         selected_sites = tuple(st.multiselect('Sites this PDF covers', tuple(facilities),
             format_func=facilities.__getitem__, key=prefix + '_sites_' + selected))
     prior = state['selections'].get(selected)
-    if not existing_site and prior and prior != _REFERENCE_ONLY and tuple(prior[2:]) != (selected_sites,):
+    if (not existing_site and prior and prior != _REFERENCE_ONLY
+            and (len(prior) < 3 or tuple(prior[2]) != selected_sites)):
         state['selections'].pop(selected, None)
         state.pop('checked', None)
     available = tuple(i for i, text in enumerate(source.page_texts, 1)
-                      if page_status(text, unreadable=i in source.needs_vision)[0] == 'technical')
+                      if source_page_status(source, i)[0] != 'pricing')
     page_text = st.text_input('Checked pages', placeholder='1, 3-5', max_chars=1000, key=prefix + '_pages_' + selected)
     try:
         pages = _selected_pages(page_text, available)
     except ValueError as exc:
         st.caption(str(exc))
         pages = ()
+    flagged = tuple(page for page in pages if source_page_status(source, page)[0] != 'technical')
+    receipt = _page_review_identity(draft, source, route, pages, selected_sites)
+    confirmed = True
+    if flagged:
+        st.caption('Some selected pages contain scans, unclear text, or material normally left out. Check each original page.')
+        confirmed = st.checkbox(
+            'I checked the flagged pages for this report’s sites and month, and confirmed they belong here and contain no pricing.',
+            key=prefix + '_page_review_' + receipt)
+    prior = state['selections'].get(selected)
+    if prior and prior != _REFERENCE_ONLY and (
+            len(prior) < 3 or tuple(prior[:3]) != (route, pages, selected_sites)
+            or (len(prior) == 4 and prior[3] != receipt) or (flagged and not confirmed)):
+        state['selections'].pop(selected, None)
+        state.pop('checked', None)
     left, right = st.columns(2)
     if left.button('Use these reviewed pages', key=prefix + '_use_' + selected,
-                   disabled=not pages or existing_site == KEEP_FACILITY or not (existing_site or selected_sites)):
-        state['selections'][selected] = (route, pages, selected_sites)
+                   disabled=not pages or not confirmed or existing_site == KEEP_FACILITY or not (existing_site or selected_sites)):
+        state['selections'][selected] = (route, pages, selected_sites, receipt)
         state.pop('checked', None)
     if right.button('Keep this file as reference only', key=prefix + '_omit_' + selected,
                     disabled=state['selections'].get(selected) in (None, _REFERENCE_ONLY)):
@@ -383,7 +437,7 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
         if upload_key != state.get('upload_key'):
             discard_reference_scope(prefix)
             state.update(upload_key=upload_key, selections={})
-            for key in ('intake', 'checked', 'output_key'):
+            for key in ('intake', 'checked', 'output_key', 'source_changed'):
                 state.pop(key, None)
         if uploads and state.get('intake') is None and st.button('Read the current files', key=prefix + '_read'):
             try:
@@ -404,6 +458,28 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
             st.caption(message)
         notes = st.text_area('Reviewed notes for Monthly Activity (optional)', key=prefix + '_notes')
         _review_pdf(st, state, state['draft'], evidence, uploads)
+        if state.get('source_changed'):
+            # An upload's stable widget ID/name/size is not proof of its bytes.
+            # Retire the old package before offering a fresh isolated read.
+            state.pop('checked', None)
+            state.pop('output_key', None)
+            if st.session_state.pop(prefix + '_package', None) is not None:
+                discard_current_session_pdf_preview(prefix, owner)
+            if st.button('Read the current files again', key=prefix + '_reread'):
+                try:
+                    fresh = read_reviewed_intake(state['draft'].profile, uploads)
+                except (ValueError, OSError) as exc:
+                    st.error(str(exc))
+                else:
+                    if st.session_state.get(_KEY) is not state or state['identity'] != scope:
+                        return
+                    current_ids = {content.source.id for content in fresh.contents}
+                    state['selections'] = {key: value for key, value in state['selections'].items()
+                                           if key in current_ids}
+                    state['intake'] = fresh
+                    state.pop('source_changed', None)
+                    discard_reference_scope(prefix)
+                    st.rerun()
         draft, routes = _active_draft(state['draft'], evidence, state['selections'], notes)
         if any(item.category == 'proposal' for item in draft.follow_ups):
             from app.monthly_report_followups import render_followups
@@ -420,7 +496,7 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
             if st.session_state.pop(prefix + '_package', None) is not None:
                 discard_current_session_pdf_preview(prefix, owner)
         package = st.session_state.get(prefix + '_package')
-        sources_ready = (not uploads or state.get('intake') is not None) and all(
+        sources_ready = not state.get('source_changed') and (not uploads or state.get('intake') is not None) and all(
             flag != 'rejected' for _, flag, _ in receipts)
         if state.get('checked', (None,))[0] != key and st.button(
                 'Check this private copy', key=prefix + '_check', disabled=not sources_ready):

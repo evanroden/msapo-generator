@@ -16,7 +16,7 @@ from app.monthly_report_auto_page_routing import route_pages
 from app.monthly_report_checks import preflight
 from app.monthly_report_content_policy import (
     is_near_blank, page_allowed, page_fingerprint, page_include_overridden,
-    page_status, suggested_pages,
+    page_status, source_page_status, suggested_pages,
 )
 from app.monthly_report_financial_policy import financial_output_gate
 from app.monthly_report_model import ReportPeriod, synthetic_profiles
@@ -34,6 +34,7 @@ LEGAL = ("Terms and conditions. This agreement is governed by applicable law. "
 SIGNATURE = "Accepted by: ______________________  Date: __________"
 PRICED = "Invoice total: $8,765.43 for services rendered."
 NEAR_BLANK = "All work complete. Thank you."
+NUMERIC = "12.5    35.2\n100.1  25.6"
 
 
 def pdf_bytes(*texts):
@@ -189,6 +190,102 @@ def test_section_review_offers_deliberate_override_for_legal_page(monkeypatch, t
     button(app, "Add reviewed pages").click().run()
     assert not app.exception
     assert len(app.session_state["test_blocks"]["vendor_reports"].asset_hashes) == 2
+
+
+def test_numeric_only_page_is_visible_in_coverage_but_needs_deliberate_review(monkeypatch, tmp_path):
+    from app.monthly_report_model import synthetic_draft
+    from app.monthly_report_source_manifest import source_manifest
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile = synthetic_profiles()[0]
+    content, _ = ingest(profile, "synthetic-numbers.pdf", pdf_bytes(NUMERIC))
+    source = replace(content.source, classification="Vendor service", facility=profile.facilities[0].key,
+                     service_date="2026-09-16")
+    content = replace(content, source=source)
+    draft = replace(synthetic_draft(profile, PERIOD), sources=(source,))
+    item = next(i for i in source_manifest(draft, source, content).items if i.key == "page:1")
+    assert item.status == "included"
+    unavailable = next(i for i in source_manifest(draft, source).items if i.key == "page:1")
+    assert unavailable.status == "blocked" and "re-open" in unavailable.reason.lower()
+    assert 1 not in suggested_pages(source)
+    source = reviewed(source, 1)
+    content = replace(content, source=source)
+    assert not page_allowed(source, 1, profile=profile, destination="improvements")
+    route, = route_pages((content,), profile, period=PERIOD)
+    assert route.action == "review"
+    with pytest.raises(ValueError, match="Check page"):
+        prepare_pages(profile, (content,), ((source.id, "improvements", 1),))
+
+    approved = overridden(source, 1)
+    assert page_include_overridden(approved, 1)
+    assert page_allowed(approved, 1, profile=profile, destination="improvements")
+    route, = route_pages((replace(content, source=approved),), profile, period=PERIOD)
+    assert route.action == "ready" and route.destination == "improvements"
+    blocks = prepare_pages(profile, (replace(content, source=approved),),
+                           ((source.id, "improvements", 1),))
+    assert len(blocks) == 1 and len(blocks[0].asset_hashes) == 1
+    stale = replace(approved, client_page_include_overrides=((1, "0" * 64),))
+    assert not page_allowed(stale, 1, profile=profile, destination="improvements")
+    priced_caption = overridden(replace(source, captions=((1, "Invoice amount $50"),)), 1)
+    assert not page_allowed(priced_caption, 1, profile=profile, destination="improvements")
+
+
+@pytest.mark.parametrize("text,vision", [
+    ("Page 2 of 4\n73 81", ()), ("fi 123 456", ()), (NUMERIC, (1,)),
+])
+def test_existing_numeric_page_reviews_remain_valid_when_prior_policy_allowed_them(monkeypatch, tmp_path, text, vision):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile = synthetic_profiles()[0]
+    content, _ = ingest(profile, "synthetic-formerly-reviewable.pdf", pdf_bytes(text))
+    source = replace(content.source, needs_vision=vision)
+    source = reviewed(source, 1)
+    assert source_page_status(source, 1)[0] == "review"
+    assert page_allowed(source, 1, profile=profile, destination="improvements")
+
+
+def test_numeric_page_with_footer_is_not_bulk_approved_or_suggested(monkeypatch, tmp_path):
+    from app.monthly_report_mbcx_pdf import whole_pdf_pages
+    from app.monthly_report_section_uploads import automatic_water_upload
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile = synthetic_profiles()[0]
+    content, _ = ingest(profile, "synthetic-numeric-footer.pdf", pdf_bytes("Page 2 of 4\n73 81"))
+    source = replace(content.source, classification="Water treatment", facility=profile.facilities[0].key,
+                     service_date="2026-09-16", selected_pages=(1,))
+    content = replace(content, source=source)
+    assert not suggested_pages(source)
+    plan = automatic_water_upload(profile, PERIOD, content, {})
+    assert not plan.pages and any("numbers" in reason.lower() for reason in plan.exceptions)
+    with pytest.raises(ValueError, match="Only numbers"):
+        whole_pdf_pages(content, {})
+
+
+def test_section_review_offers_deliberate_override_for_numeric_page(monkeypatch, tmp_path):
+    from test_monthly_report_section_uploads import button, section_app
+    app = section_app(monkeypatch, tmp_path, pdf_bytes(TECHNICAL, NUMERIC))
+    button(app, "Include page").click().run()
+    assert not app.exception
+    assert button(app, "Include page").disabled
+    override = next(w for w in app.checkbox if "include it despite" in w.label)
+    assert "numbers" in override.label.lower()
+    override.check().run()
+    button(app, "Include page").click().run()
+    assert not app.exception
+    source = app.session_state["test_sources"][0]
+    assert page_include_overridden(source, 2)
+
+
+def test_source_manager_offers_deliberate_override_for_numeric_page(monkeypatch, tmp_path):
+    from test_monthly_report_upload_ui import app_with_library, button, reviewed_source, upload
+    app, _ = app_with_library(monkeypatch, tmp_path)
+    upload(monkeypatch, "synthetic-numbers.pdf", pdf_bytes(NUMERIC))
+    app.run().run()
+    assert not app.exception
+    assert button(app, "Include page").disabled
+    override = next(w for w in app.checkbox if "include it despite" in w.label)
+    assert "numbers" in override.label.lower()
+    override.check().run()
+    button(app, "Include page").click().run()
+    assert not app.exception
+    assert page_include_overridden(reviewed_source(app), 1)
 
 
 def test_deliberately_selected_blank_sheet_stays_reference_only(content):

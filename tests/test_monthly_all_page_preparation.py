@@ -94,6 +94,30 @@ def test_scoped_store_forwards_preferred_page_and_cancellation(monkeypatch):
         cache.close()
 
 
+def test_speculative_budget_covers_all_resolutions_and_does_not_affect_active_work():
+    cache = module.PreviewStore()
+    proxy = module._ScopedPreviewStore()
+    proxy._active = lambda: cache
+    proxy._scoped_owner = lambda owner: owner
+    try:
+        ticket = proxy.put('owner', sample(3))
+        budget = module.MAX_PAGE_BYTES
+        assert proxy.prepare_next_page('owner', ticket, dpi=96,
+                                       max_prepared_bytes=budget) == 'preparing'
+        before = cache.stats()['pdf_bytes']
+        assert proxy.prepare_next_page('owner', ticket, dpi=150,
+                                       max_prepared_bytes=budget) == 'speculative_limit'
+        assert cache.stats()['pdf_bytes'] == before
+        assert proxy.prepared_pages('owner', ticket, dpi=150) == ()
+        assert proxy.prepare_next_page('foreign', ticket, dpi=150,
+                                       max_prepared_bytes=budget) == 'obsolete'
+        assert proxy.prepare_next_page('owner', ticket, dpi=150) == 'preparing'
+        with pytest.raises(ValueError, match='valid preparation budget'):
+            proxy.prepare_next_page('owner', ticket, max_prepared_bytes=-1)
+    finally:
+        cache.close()
+
+
 def test_hidden_successor_warming_is_cancellable(monkeypatch):
     from concurrent.futures import Future
     from threading import BoundedSemaphore
@@ -483,7 +507,7 @@ def test_ui_warms_active_resolution_and_cancels_on_viewport_change(monkeypatch, 
         fn, args = jobs[0]
         assert args[2] == dpi and args[-1]()
         fn(*args)
-        assert cache.prepared_pages('owner', ticket, dpi=dpi) == (0,)
+        assert cache.prepared_pages('owner', ticket, dpi=dpi) == (0, 1)
         with patch.object(module.fitz, 'open', wraps=module.fitz.open) as opened:
             assert cache.pages('owner', ticket, (0,), dpi=dpi)
             assert opened.call_count == 0
