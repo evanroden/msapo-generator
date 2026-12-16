@@ -106,3 +106,117 @@ def remove_excluded_organization_heading(document, draft, original, positions, s
         paragraph.getparent().remove(paragraph)
         removed.append(position)
     return tuple(removed)
+
+
+def remove_orphaned_leading_separator(document, pages, original, removed):
+    """Remove a renderer-created first-page break only with exact proof.
+
+    An excluded plain organization heading can be the sole output of an
+    artificial reflow region. Its generated separator then creates a blank
+    first page. Keep source section boundaries and any ambiguous chrome,
+    numbering, cover content or page geometry untouched.
+    """
+    if not removed or not pages.fresh or pages.source_header_scope is not None:
+        return False
+    if document.element.find(qn('w:background')) is not None or not _plain_default_paragraph(document):
+        return False
+    body = document.element.body
+    if len(body) < 3:
+        return False
+    separator = body[0]
+    info = pages.reflow_boundaries.get(separator)
+    if info is None or separator in pages.live or separator in pages.support or separator in pages.headings:
+        return False
+    region, origin = info
+    if (origin not in {original[position - 1] for position in removed}
+            or pages.logical_owner.get(separator) != 'organization'
+            or not pages.regions[region].split or pages.regions[region].protected):
+        return False
+
+    # Accept only the exact inert paragraph created by NativePages.finish.
+    if separator.tag != qn('w:p') or separator.attrib or len(separator) != 1:
+        return False
+    ppr = separator[0]
+    if ppr.tag != qn('w:pPr') or ppr.attrib or len(ppr) != 2:
+        return False
+    spacing, prior = ppr
+    expected_spacing = {qn('w:' + key): value for key, value in
+                        {'before': '0', 'after': '0', 'line': '20', 'lineRule': 'exact'}.items()}
+    if (spacing.tag != qn('w:spacing') or dict(spacing.attrib) != expected_spacing
+            or len(spacing) or (spacing.text or '').strip() or prior.tag != qn('w:sectPr')):
+        return False
+    following = separator.getnext()
+    next_region = pages.owner.get(following)
+    if (following is None or following.tag == qn('w:sectPr') or next_region is None
+            or pages.source_word_sections[region] != pages.source_word_sections[next_region]):
+        return False
+    from itertools import chain
+    next_properties = None
+    for node in chain((following,), following.itersiblings()):
+        boundary = (node if node.tag == qn('w:sectPr') else
+                    node.find('./' + qn('w:pPr') + '/' + qn('w:sectPr')))
+        if boundary is None and node.find('.//' + qn('w:sectPr')) is not None:
+            return False
+        if boundary is not None:
+            next_properties = boundary
+            break
+    if next_properties is None:
+        return False
+
+    # Refuse any header/footer, page numbering, first-page setting, border or
+    # unfamiliar section property. Even equal-looking settings can affect a
+    # physical first page. Equal geometry alone does not authorize removing it.
+    safe = {qn('w:' + name) for name in ('pgSz', 'pgMar', 'cols', 'docGrid')}
+    if any(child.tag not in safe for properties in (prior, next_properties) for child in properties):
+        return False
+    from lxml import etree
+    if etree.tostring(prior, method='c14n', exclusive=True) != etree.tostring(next_properties, method='c14n', exclusive=True):
+        return False
+    body.remove(separator)
+    return True
+
+
+def _plain_default_paragraph(document):
+    """Refuse possible ink or hidden layout inherited by the separator."""
+    styles = document.styles.element
+    safe = {qn('w:' + name) for name in (
+        'spacing', 'ind', 'jc', 'keepNext', 'keepLines', 'widowControl',
+        'contextualSpacing',
+    )}
+
+    def plain(properties):
+        return properties is None or (not properties.attrib
+                                      and all(child.tag in safe and not len(child)
+                                              and not (child.text or '').strip()
+                                              for child in properties))
+
+    defaults = styles.findall('./' + qn('w:docDefaults') + '/' + qn('w:pPrDefault'))
+    if (len(defaults) > 1 or (defaults and
+            (len(defaults[0]) > 1 or any(child.tag != qn('w:pPr') for child in defaults[0])
+             or not plain(defaults[0].find(qn('w:pPr')))))):
+        return False
+    definitions = styles.findall(qn('w:style'))
+    by_id = {style.get(qn('w:styleId')): style for style in definitions
+             if style.get(qn('w:styleId'))}
+    if len(by_id) != sum(bool(style.get(qn('w:styleId'))) for style in definitions):
+        return False
+    default = [style for style in definitions
+               if style.get(qn('w:type')) == 'paragraph'
+               and style.get(qn('w:default'), '').lower() in ('1', 'true', 'on')]
+    if len(default) != 1:
+        return False
+    style, seen = default[0], set()
+    while style is not None:
+        identifier = style.get(qn('w:styleId'))
+        if (not identifier or identifier in seen or style.get(qn('w:type')) != 'paragraph'
+                or len(style.findall(qn('w:pPr'))) > 1 or len(style.findall(qn('w:basedOn'))) > 1
+                or not plain(style.find(qn('w:pPr')))):
+            return False
+        seen.add(identifier)
+        parent = style.find(qn('w:basedOn'))
+        if parent is None:
+            return True
+        style = by_id.get(parent.get(qn('w:val')))
+        if style is None:
+            return False
+    return False
