@@ -18,6 +18,8 @@ URL = f'http://127.0.0.1:{PORT}'
 
 def main():
     results = []
+    target = 'activity' if os.environ.get('MSAPO_PREVIEW_MULTIPAGE') == 'active' else 'water'
+    query = 'active' if target == 'activity' else '1'
     with tempfile.TemporaryDirectory(prefix='monthly-offscreen-preview-') as directory:
         (Path(directory) / 'monthly-dom-synthetic-only.marker').write_text('synthetic-monthly-dom-v1')
         env = dict(os.environ, EPC_DATA_DIR=directory, EPC_MONTHLY_DOM_FIXTURE='1',
@@ -54,7 +56,7 @@ def main():
                         context.route('**/*', route)
                         page = context.new_page()
                         try:
-                            page.goto(URL + '?multipage=1', wait_until='domcontentloaded', timeout=60000)
+                            page.goto(URL + '?multipage=' + query, wait_until='domcontentloaded', timeout=60000)
                             page.get_by_role('button', name='Next test section').wait_for(timeout=60000)
                             pane = page.locator('.report-preview').first
                             pane.wait_for(state='attached', timeout=60000)
@@ -74,15 +76,15 @@ def main():
                                     if (state['active'] == 'activity' and 'activity' in state['ready']
                                             and 'water' in state['ready'] and 'activity' in state['warm']
                                             and not state['visible'].get('activity')
-                                            and state['pageCounts'].get('water', 0) >= 3
-                                            and len(state['warmPages']['water']) == state['pageCounts']['water']):
+                                            and state['pageCounts'].get(target, 0) >= 3
+                                            and len(state['warmPages'][target]) == state['pageCounts'][target]):
                                         break
                                 page.wait_for_timeout(500)
                             else:
                                 raise TimeoutError('Synthetic preparation did not finish: ' + json.dumps(timeline))
                             seconds = time.perf_counter() - started
                             prepared = page.locator('#offscreen-diagnostics').get_attribute('data-state')
-                            page_count = json.loads(prepared)['pageCounts']['water']
+                            page_count = json.loads(prepared)['pageCounts'][target]
                             page.get_by_role('button', name='Next test section').click()
                             page.wait_for_function('''() => {
                                 const element=document.querySelector('#offscreen-diagnostics');
@@ -93,7 +95,8 @@ def main():
                             assert not external
                             results.append({'engine': name, 'current_and_next_ready_seconds': round(seconds, 3),
                                             'next_preview_reused': True,
-                                            'next_pages_prepared': page_count,
+                                            'multipage_section': target,
+                                            'pages_prepared': page_count,
                                             'timeline': timeline})
                         finally:
                             context.close()
