@@ -18,8 +18,6 @@ def render_coverage(draft, contents, prefix, blocks):
     ledgers = []
     for source in current.sources:
         content = known.get(source.id)
-        if content is not None:
-            content = replace(content, source=source)
         try:
             size = sources._path(draft.profile, source.sha256, source.suffix).stat().st_size
         except (ValueError, OSError):
