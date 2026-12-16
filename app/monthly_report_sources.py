@@ -1151,6 +1151,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
         policies = {"client_page_policy": 1, "native_action_policy": 1, "vendor_passage_policy": 8,
             "native_header_policy": 1, "job_summary_policy": 1,
             **({"pdf_scan_policy": 1, "pdf_reader_policy": 1} if suffix == ".pdf" else {}),
+            **({"jpeg_frame_policy": 1} if suffix in (".jpg", ".jpeg") else {}),
             **({"xlsx_currency_policy": 1, "xlsx_provenance_policy": 2} if suffix == ".xlsx" else {}),
             **({"csv_unicode_policy": 1} if unicode_csv else {}),
             **({"csv_dialect_policy": 1, "csv_headerless_policy": 1} if suffix == ".csv" else {})}
@@ -1190,6 +1191,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             if (content is not None and not old_csv_one_column and not old_csv_headerless
                     and not old_xlsx_missing
                     and (not unicode_csv or data.get("csv_unicode_policy") == 1)
+                    and (suffix not in (".jpg", ".jpeg") or data.get("jpeg_frame_policy") == 1)
                     and (suffix != ".xlsx" or (type(data.get("xlsx_currency_policy")) is int
                                               and data["xlsx_currency_policy"] == 1
                                                and type(data.get("xlsx_provenance_policy")) is int
@@ -1265,6 +1267,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
         page_texts, needs_vision, tables, image_items, notices = [], [], (), [], []
         pdf_text_blocks = []
         pdf_ocr_spans = []
+        jpeg_primary_page = None
         span_budget_exceeded = False
         extraction_started = perf_counter()
         if checkpoint is not None:
@@ -1274,6 +1277,9 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             source = replace(checkpoint.source, filename=filename)
             tables, image_items = checkpoint.tables, list(checkpoint.image_items)
             pdf_ocr_spans = list(checkpoint.ocr_spans)
+            if (suffix in (".jpg", ".jpeg") and
+                    "A color primary picture was identified; its auxiliary frame remains available for review." in source.notices):
+                jpeg_primary_page = source.selected_pages[0] if len(source.selected_pages) == 1 else None
         elif suffix == ".pdf":
             with fitz.open(stream=raw, filetype="pdf") as pdf:
                 if pdf.is_encrypted and not pdf.authenticate(""):
@@ -1329,12 +1335,13 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                         else:
                             pdf_text_blocks.extend(spans)
         elif suffix in ocr.SUPPORTED_IMAGE_SUFFIXES:
-            if suffix == ".mpo":
-                from app.mpo_images import frame_count
-                count = frame_count(raw)
+            from app.mpo_images import disguised_jpeg_inventory, frame_count
+            disguised = disguised_jpeg_inventory(raw) if suffix in (".jpg", ".jpeg") else None
+            if suffix == ".mpo" or disguised is not None:
+                count, jpeg_primary_page = (frame_count(raw), None) if suffix == ".mpo" else disguised
                 for index in range(count):
                     try:
-                        normalize_report_image(raw, suffix, frame_index=index,
+                        normalize_report_image(raw, ".mpo", frame_index=index,
                                                contract=profile.contract, key=profile.key)
                     except (OSError, EOFError, SyntaxError) as exc:
                         # Pillow can report truncated MPO raster data only when a
@@ -1342,6 +1349,8 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                         raise ValueError("MPO image data is damaged or truncated. Export a fresh copy.") from exc
                 page_texts, needs_vision = [""] * count, list(range(1, count + 1))
                 notices.append("MPO pictures are separate source pages in their original order; review each picture before inclusion.")
+                if jpeg_primary_page is not None:
+                    notices.append("A color primary picture was identified; its auxiliary frame remains available for review.")
             else:
                 try:
                     normalize_report_image(raw, suffix,  # Validate before caching or paid work.
@@ -1397,7 +1406,9 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                 raise ValueError(f"Total extracted text exceeds {MAX_REPORT_TEXT:,} characters. Remove unused sources or split the report.")
             source = ReportSource(digest, filename, digest, suffix, page_texts=tuple(page_texts),
                                   pdf_text_blocks=tuple(pdf_text_blocks),
-                                  selected_pages=tuple(range(1, len(page_texts)+1)), needs_vision=tuple(needs_vision), notices=tuple(notices))
+                                  selected_pages=((jpeg_primary_page,) if jpeg_primary_page is not None else
+                                                  tuple(range(1, len(page_texts)+1))),
+                                  needs_vision=tuple(needs_vision), notices=tuple(notices))
             if suffix not in (".eml", ".msg"):
                 # The source is already stored and the expensive decode completed.
                 # An interrupted publication leaves only a disposable checkpoint.
@@ -1409,7 +1420,8 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             # A resumed checkpoint meets the same aggregate text budget.
             raise ValueError(f"Total extracted text exceeds {MAX_REPORT_TEXT:,} characters. Remove unused sources or split the report.")
         if suffix not in (".csv", ".xlsx"):
-            source = replace(source, selected_pages=suggested_pages(source))
+            source = replace(source, selected_pages=((jpeg_primary_page,) if jpeg_primary_page is not None
+                                                      else suggested_pages(source)))
         with measure_span("source_mapping"):
             source = suggest_facts(source, profile, tables=tables)
         content = SourceContent(source, tables, tuple(image_items), tuple(pdf_ocr_spans))
@@ -1711,9 +1723,13 @@ def page_image(profile: ReportProfile, content: SourceContent, number: int, *, p
                     with span("raster"):
                         result = print_page_image(page, max_pixels=ocr._MAX_PIXELS_PER_FRAME)
     elif source.suffix in ocr.SUPPORTED_IMAGE_SUFFIXES:
-        result = normalize_report_image(raw, source.suffix, dpi=96 if preview else 200,
+        # A multi-frame original can be named .jpg/.jpeg. Preserve that source
+        # suffix and hash, but address the verified MPO frame by its item index.
+        mpo = source.suffix == ".mpo" or (source.suffix in (".jpg", ".jpeg")
+                                          and len(source.page_texts) > 1)
+        result = normalize_report_image(raw, ".mpo" if mpo else source.suffix, dpi=96 if preview else 200,
                                         contract=profile.contract, key=profile.key,
-                                        **({"frame_index": number - 1} if source.suffix == ".mpo" else {}))
+                                        **({"frame_index": number - 1} if mpo else {}))
     elif source.suffix == ".docx":
         item_id = dict(content.image_items).get(number)
         if not item_id:
