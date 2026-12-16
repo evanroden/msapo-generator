@@ -228,3 +228,167 @@ def test_new_anchored_detail_is_proposed_without_erasing_supported_legacy_text()
     assert auto_water_update(draft) == draft
     assert "Inspect the synthetic strainer." not in _update(draft).text
     assert "Inspect the synthetic strainer." in propose_water_update(draft).text
+
+
+def _same_heading_originals():
+    north = "Inspection of the supply loop was recorded."
+    south = "Inspection of the return loop was recorded."
+    extra = "Inspect the synthetic strainer."
+    text = "\n".join(("Site: Synthetic North", north, south, extra))
+    first = _water_source(findings=north, page_texts=(text,), out_of_limit="", follow_ups="", actions="")
+    second = replace(first, id="b" * 64, sha256="b" * 64, findings=south)
+    return first, second, extra
+
+
+def test_same_heading_addition_uses_legacy_original_order_after_upload_reorder():
+    first, second, extra = _same_heading_originals()
+    filled = _legacy_fill(_draft(sources=(first, second)))
+    source_changes = (second, replace(first, recommendations=extra))
+    draft = replace(filled, sources=source_changes)
+    assert auto_water_update(draft) == draft
+    assert extra not in _update(draft).text
+    proposal = propose_water_update(draft)
+    assert extra in proposal.text
+    accepted = apply_water_draft(draft, proposal.text, proposal.references)
+    assert extra in _update(accepted).text
+
+
+def test_same_heading_cannot_reassign_legacy_findings_to_another_cited_original():
+    first, second, _ = _same_heading_originals()
+    filled = _legacy_fill(_draft(sources=(first, second)))
+    # The two immutable pages both contain the same two lines, but each
+    # source's extracted finding changes. A matcher that sorts by heading
+    # or bullet text would silently let the other original replace its proof.
+    updated = replace(filled, sources=(replace(first, findings=second.findings),
+                                       replace(second, findings=first.findings)))
+    assert not _update(auto_water_update(updated)).text
+    assert propose_water_update(updated).text != _update(filled).text
+
+
+def test_interleaved_legacy_original_receipts_cannot_authorize_additive_fallback():
+    first, second, extra = _same_heading_originals()
+    another = "The inspection record was signed."
+    first = replace(first, findings="\n".join((first.findings, another)),
+                    selected_pages=(1, 2), page_texts=(*first.page_texts, another))
+    filled = _legacy_fill(_draft(sources=(first, second)))
+    updated = replace(filled, sources=(replace(first, recommendations=extra), second))
+    assert auto_water_update(updated) == updated
+    block = _update(updated)
+    first_page_two = next(ref for ref in block.references if ref.startswith(_AUTO_PAGE + first.id + ":2:"))
+    # Every referenced page is still valid; only the legacy receipt ordering is corrupt.
+    ambiguous = replace(block, references=(*(ref for ref in block.references if ref != first_page_two), first_page_two))
+    assert not _update(auto_water_update(replace(updated, blocks=(ambiguous,)))).text
+
+
+def test_proposal_length_cap_does_not_withdraw_supported_cited_legacy_wording():
+    from app.monthly_report_water_update import _MAX_COMPOSED
+
+    original = "Recorded synthetic observation " + "x" * 5880
+    addition = "Inspect the synthetic strainer during the next visit " + "y" * 140
+    source = _water_source(findings=original, out_of_limit="", follow_ups="", actions="",
+                           page_texts=("\n".join(("Site: Synthetic North", original, addition)),))
+    filled = _legacy_fill(_draft(sources=(source,)))
+    before = _update(filled)
+    assert len(before.text) < _MAX_COMPOSED < len(before.text) + len(addition)
+    draft = replace(filled, sources=(replace(source, recommendations=addition),))
+    assert propose_water_update(draft) is None  # The existing display cap is unchanged.
+    assert auto_water_update(draft) == draft
+
+
+def test_redundant_proposal_citation_does_not_withdraw_eligible_original_page():
+    first = "Recorded the supply observation."
+    repeated = "Recorded the return observation."
+    source = _water_source(findings=first, out_of_limit="", follow_ups="", actions="",
+        page_texts=(f"Site: Synthetic North\n{first}\n{repeated}",
+                    f"Site: Synthetic North\nFindings: {repeated}"), selected_pages=(1, 2))
+    filled = _legacy_fill(_draft(sources=(source,)))
+    before = _update(filled)
+    assert any(ref.startswith(_AUTO_PAGE + source.id + ":2:") for ref in before.references)
+    refreshed = replace(source, findings=f"{first}\n{repeated}")
+    draft = replace(filled, sources=(refreshed,))
+    assert auto_water_update(draft) == draft
+    assert propose_water_update(draft) is None
+    # A redundant page's explicit exclusion still requires rejecting the old receipt.
+    excluded = replace(refreshed, client_page_exclusions=((2, page_fingerprint(refreshed, 2)),))
+    assert not _update(auto_water_update(replace(draft, sources=(excluded,)))).text
+
+
+def test_same_receipts_do_not_bypass_legacy_original_order_or_uniqueness():
+    first, second, _ = _same_heading_originals()
+    filled = _legacy_fill(_draft(sources=(first, second)))
+    block = _update(filled)
+    markers = tuple(ref for ref in block.references if ref.startswith(_AUTO_PAGE))
+    normal = tuple(ref for ref in block.references if not ref.startswith(_AUTO_PAGE))
+    assert auto_water_update(filled) == filled
+    for invalid in (tuple(reversed(markers)), (*markers, markers[0])):
+        corrupted = replace(filled, blocks=(replace(block, references=(*normal, *invalid)),))
+        assert not _update(auto_water_update(corrupted)).text
+
+
+@pytest.mark.parametrize(('prefix', 'field'), [
+    ('Out of range: ', 'out_of_limit'),
+    ('Follow-up: ', 'follow_ups'),
+    ('Recommendation: ', 'recommendations'),
+])
+def test_legacy_duplicate_display_bullets_require_two_distinct_supported_keys(prefix, field):
+    detail = 'Synthetic detail for the loop.'
+    printable = f'{prefix}{detail}'
+    source = _water_source(findings=printable, out_of_limit='', follow_ups='', actions='',
+                           page_texts=(f'Site: Synthetic North\n{printable}\n{detail}',))
+    source = replace(source, **{field: detail})
+    filled = _legacy_fill(_draft(sources=(source,)))
+    assert _update(filled).text.splitlines()[1:] == [f'- {printable}'] * 2
+    assert auto_water_update(filled) == filled
+    still_valid = replace(filled, sources=(replace(source, captions=((1, 'Changed synthetic caption'),)),))
+    assert auto_water_update(still_valid) == still_valid
+    # Multiple fields and repeated page labels with the same raw key do not
+    # prove a second occurrence; here the exact prefixed finding was lost.
+    withdrawn = replace(source, findings='', page_texts=(source.page_texts[0] + f'\n{printable}',))
+    assert not _update(auto_water_update(replace(filled, sources=(withdrawn,)))).text
+
+
+def test_legacy_duplicate_bullets_keep_both_cited_pages_when_proposal_is_capped():
+    detail = 'Synthetic threshold reading ' + 'x' * 2850
+    printable = 'Recommendation: ' + detail
+    extra = 'Synthetic secondary inspection ' + 'y' * 360
+    source = _water_source(findings=printable, recommendations=detail, out_of_limit='',
+        follow_ups='', actions='', selected_pages=(1, 2),
+        page_texts=(f'Site: Synthetic North\n{printable}', f'Site: Synthetic North\n{detail}\n{extra}'))
+    filled = _legacy_fill(_draft(sources=(source,)))
+    block = _update(filled)
+    assert block.text.splitlines()[1:] == [f'- {printable}'] * 2
+    assert sum(ref.startswith(_AUTO_PAGE) for ref in block.references) == 2
+    revised = replace(source, follow_ups=extra)
+    changed = replace(filled, sources=(revised,))
+    assert propose_water_update(changed) is None
+    assert auto_water_update(changed) == changed
+    excluded = replace(revised, client_page_exclusions=((2, page_fingerprint(revised, 2)),))
+    assert not _update(auto_water_update(replace(changed, sources=(excluded,)))).text
+
+
+def test_legacy_different_display_bullets_cannot_spend_the_same_raw_key_twice():
+    detail = 'Synthetic finding.'
+    nested = 'Follow-up: ' + detail
+    source = _water_source(findings=detail, follow_ups='', actions=nested,
+        out_of_limit='', page_texts=(f'Site: Synthetic North\n{detail}\n{nested}',))
+    filled = _legacy_fill(_draft(sources=(source,)))
+    assert _update(filled).text.splitlines()[1:] == [f'- {detail}', f'- {nested}']
+    # The labeled page can still display both spellings, but it no longer
+    # independently supports the literal prefixed key used in the old group.
+    revised = replace(source, actions='')
+    assert not _update(auto_water_update(replace(filled, sources=(revised,)))).text
+
+
+def test_pre_dedup_cited_writer_can_repeat_one_raw_line_from_distinct_fields():
+    detail = 'Synthetic finding.'
+    source = _water_source(findings=detail, actions=detail, follow_ups='', out_of_limit='',
+                           page_texts=(f'Site: Synthetic North\n{detail}',))
+    current_fixture = _legacy_fill(_draft(sources=(source,)))
+    block = _update(current_fixture)
+    # The first page-receipt writer appended findings and actions separately.
+    text = block.text + f'\n- {detail}'
+    old_block = replace(block, text=text, references=(
+        _MARKER + _digest(text), *(r for r in block.references if not r.startswith(_MARKER))))
+    old_draft = replace(current_fixture, blocks=(old_block,))
+    assert auto_water_update(old_draft) == old_draft
+    assert not _update(auto_water_update(replace(old_draft, sources=(replace(source, actions=''),)))).text
