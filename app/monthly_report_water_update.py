@@ -6,8 +6,8 @@ source's own extracted fields and labeled page lines — no paid reader. A
 draft is only a proposal: nothing enters the report until the operator
 reviews it and chooses to use it, after which it is ordinary editable
 monthly wording. Legacy untouched auto-fills (pre-decision saves carrying
-the water-auto marker) still refresh or withdraw with their sources, and
-are never overwritten once edited.
+the water-auto marker) are kept only while supported, never refreshed from
+new findings, and never overwritten once edited.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from hashlib import sha256
 
 from app.monthly_report_content_policy import contains_price, contains_private_contact, page_fingerprint
 from app.monthly_report_model import ReportDraft, ReportPeriod, ReportProfile, ReportSource, ResolvedBlock
+from app.monthly_report_page_reference import page_identity
 from app.monthly_report_source_details import date_in_period, explicit_service_date, facility_choice
 from app.monthly_report_source_scope import page_site_conflicts, reviewed_scope, visual_source_scope_valid
 
@@ -67,11 +68,14 @@ def _words(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
-def _evidence(sources: tuple[ReportSource, ...], period: ReportPeriod, profile: ReportProfile):
+def _evidence(sources: tuple[ReportSource, ...], period: ReportPeriod, profile: ReportProfile,
+              *, only_pages: dict[str, set[int]] | None = None):
     from app.monthly_report_sources import source_reference
 
     groups, references = [], []
     for source in sources:
+        if only_pages is not None and source.id not in only_pages:
+            continue
         if (source.classification != "Water treatment" or not _in_period(source, period)
                 or not visual_source_scope_valid(source, profile)):
             continue
@@ -83,7 +87,10 @@ def _evidence(sources: tuple[ReportSource, ...], period: ReportPeriod, profile: 
         page_profile = replace(profile, facilities=facilities)
         pages = {}
         excluded = dict(source.client_page_exclusions)
-        for number in sorted(set(source.selected_pages)):
+        selected = set(source.selected_pages)
+        if only_pages is not None:
+            selected &= only_pages[source.id]
+        for number in sorted(selected):
             if not 1 <= number <= len(source.page_texts) or number in source.needs_vision:
                 continue
             page = source.page_texts[number - 1]
@@ -219,36 +226,87 @@ def untouched_auto_fill(block: ResolvedBlock | None) -> bool:
     return bool(marker) and marker == _MARKER + _digest(block.text)
 
 
-def auto_water_update(draft: ReportDraft) -> ReportDraft:
-    """Maintain only legacy untouched auto-fills; never create one.
+def _wording_still_supported(existing: str, current: str) -> bool:
+    """Keep each old generated line when new evidence adds other lines.
 
-    Drafting is now an explicit review flow (propose_water_update). A saved
-    block still carrying an untouched water-auto marker refreshes or
-    withdraws with its sources exactly as before; operator wording, edited
-    fills, deliberate clears and blanks are left alone.
+    Group headers and complete bullet lines must match exactly. Ambiguous
+    duplicate source labels fail closed; additional observations remain only
+    in the new proposal and never become accepted report wording.
+    """
+    from collections import Counter
+
+    def groups(value):
+        result = []
+        for group in value.split("\n\n"):
+            lines = group.splitlines()
+            if (len(lines) < 2 or not lines[0].endswith(":")
+                    or any(not line.startswith("- ") for line in lines[1:])):
+                return None
+            result.append((lines[0], Counter(lines[1:])))
+        return result
+
+    old, new = groups(existing), groups(current)
+    if not old or not new:
+        return False
+    for heading, lines in old:
+        matches = [index for index, (candidate, available) in enumerate(new)
+                   if candidate == heading and all(available[line] >= count for line, count in lines.items())]
+        if len(matches) != 1:
+            return False
+        new.pop(matches[0])
+    return True
+
+
+def _existing_cited_wording(draft: ReportDraft, text: str, references: set[str]) -> bool:
+    """Whole-source review metadata can change without changing a cited original."""
+    pages: dict[str, set[int]] = {}
+    for ref in references:
+        identity = page_identity(ref)
+        if identity is None or not re.fullmatch(r"[0-9a-f]{64}:[0-9]{1,6}:[0-9a-f]{64}", ref):
+            return False
+        source_id, number = identity
+        numbers = pages.setdefault(source_id, set())
+        if number in numbers:
+            return False  # Ambiguous revisions of the same cited page.
+        numbers.add(number)
+
+    originals = [source for source in draft.sources if source.id in pages]
+    if (len(originals) != len(pages) or {s.id for s in originals} != pages.keys()
+            or any(source.sha256 != source.id for source in originals)):
+        return False  # Only original content-addressed sources are comparable.
+
+    # Independently revalidate the exact old pages and their exact wording.
+    # Newly added sources or pages may create a proposal, never validate old prose.
+    rebuilt, current = _evidence(tuple(originals), draft.period, draft.profile, only_pages=pages)
+    expected = {(source_id, number) for source_id, numbers in pages.items() for number in numbers}
+    return (_wording_still_supported(text, rebuilt)
+            and {page_identity(ref) for ref in current} == expected)
+
+
+def auto_water_update(draft: ReportDraft) -> ReportDraft:
+    """Withdraw stale legacy wording, but never publish new wording automatically.
+
+    A legacy marker identifies generated text, not approval of future evidence.
+    Keep existing wording while its original page references remain eligible.
+    An unedited fill that lost its evidence can be offered again as a proposal;
+    saved shared versions, operator edits, and deliberate clears are untouched.
     """
     if "water" in draft.omitted_sections:
         return draft
     block = next((b for b in draft.blocks if b.key == WATER_UPDATE_KEY), None)
-    if block is None:
+    if (not untouched_auto_fill(block) or block.source == "Omit"
+            or block.ai_written or block.ai_paragraphs):
         return draft
-    marker = next((r for r in block.references if r.startswith(_MARKER)), "")
-    if not marker:
-        return draft
-    current = block.text
-    if ((block.source == "Omit" and (marker or current.strip()))
-            or block.ai_written or block.ai_paragraphs
-            or marker != _MARKER + _digest(current)):
-        return draft
-    text, references = _evidence(draft.sources, draft.period, draft.profile)
+
+    text, current_references = _evidence(draft.sources, draft.period, draft.profile)
     old_generated = {r[len(_AUTO_PAGE):] for r in block.references if r.startswith(_AUTO_PAGE)}
+    if old_generated and (old_generated.issubset(current_references)
+                          or _existing_cited_wording(draft, block.text, old_generated)):
+        return draft  # Adding a source can create a proposal, not printable prose.
+    if not old_generated and block.text == text:
+        return draft  # An older marker can lack page receipts; require exact text.
     preserved = tuple(r for r in block.references if r not in old_generated
                       and not r.startswith((_MARKER, _AUTO_PAGE)))
-    generated = ((_MARKER + _digest(text), *references,
-                  *(_AUTO_PAGE + r for r in references)) if text else ())
-    desired = tuple(dict.fromkeys((*preserved, *generated)))
-    if block.text == text and block.references == desired:
-        return draft
-    updated = replace(block, source="This month", text=text, references=desired,
+    updated = replace(block, text="", references=preserved,
                       reviewed_fingerprint="", client_reviewed_fingerprint="")
     return replace(draft, blocks=tuple(updated if b.key == WATER_UPDATE_KEY else b for b in draft.blocks))
