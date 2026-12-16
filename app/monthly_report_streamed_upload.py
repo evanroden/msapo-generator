@@ -96,7 +96,8 @@ def stage_upload(upload, limit: int, *, on_progress: Callable[[int], None] | Non
                 pass
 
 
-def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None, on_checkpoint=None):
+def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None, on_checkpoint=None,
+                              expected_hashes=None):
     """Admit one source at a time; each successful sibling is checkpointable.
 
     Return (contents, messages, file receipts). Receipts contain no file bytes.
@@ -106,10 +107,15 @@ def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None
     from app import monthly_report_sources as sources
     from app.monthly_report_upload_limits import source_size_error
 
+    uploads = tuple(uploads)
+    if expected_hashes is not None:
+        expected_hashes = tuple(expected_hashes)
+        if len(expected_hashes) != len(uploads):
+            raise ValueError("Upload identities do not match the selected files.")
     contents = tuple(existing)
     messages = []
     receipts = []
-    for upload in uploads:
+    for index, upload in enumerate(uploads):
         filename = Path(str(getattr(upload, "name", "")).replace("\\", "/")).name
         suffix = Path(filename).suffix.casefold()
         if suffix not in sources.SUPPORTED:
@@ -123,6 +129,10 @@ def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None
             with stage_upload(upload, limit, on_progress=(
                     (lambda n, name=filename, declared=getattr(upload, "size", None):
                      on_progress(name, n, declared)) if on_progress else None)) as staged:
+                # The chooser is fingerprinted before routing and tombstone
+                # checks. Never publish changed bytes under that earlier choice.
+                if expected_hashes is not None and staged.sha256 != expected_hashes[index]:
+                    raise ValueError("The selected file changed while it was being read. Choose it again.")
                 previous = contents
                 before = {c.source.sha256 for c in contents}
                 contents, new_messages = sources.ingest_batch(
