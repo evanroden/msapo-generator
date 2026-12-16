@@ -156,14 +156,13 @@ def test_inline_handoff_shows_two_downloads_link_and_only_hidden_copy_fallback()
 def test_inline_handoff_contains_recent_login_retry_and_upload_reminders():
     inline = (ROOT / "app" / "smartsheet_inline.py").read_text(encoding="utf-8")
 
-    assert "within the last few hours" in inline
-    assert "same button again" in inline
-    assert "upload the original quote" in inline
-    assert "MSAPO form PDF" in inline
-    assert "does not submit it or attach the two files" in inline
-    assert "Downloads folder in" in inline
-    assert "File Explorer" in inline
-    assert "iPhone/iPad" in inline
+    assert inline.count("attach the original quote and MSAPO form PDF") == 1
+    assert "then submit in Smartsheet" in inline
+    troubleshooting = inline.split('"Troubleshooting: show manual field values"', 1)[1]
+    assert "Sign in to Smartsheet and use the link again" in troubleshooting
+    assert "File Explorer" in troubleshooting
+    assert "iPhone/iPad" in troubleshooting
+    assert "Check the downloaded filename" not in inline
 
 
 def test_legacy_destination_is_non_submitting_compatibility_notice():
