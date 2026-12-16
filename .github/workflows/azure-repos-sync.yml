@@ -1,0 +1,65 @@
+name: Azure Repos guarded sync
+
+# Disabled by default. This copies source history only; Azure deployment remains
+# manual. Configure the federated identity and its narrowly scoped Azure Repos
+# permission before setting the repository variable below to "true".
+on:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  # Different commits need separate pending slots: an older test run may
+  # finish after a newer one and must not displace that newer sync.
+  group: azure-repos-main-sync-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: >-
+      vars.AZURE_REPOS_SYNC_ENABLED == 'true' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # Azure CLI output can include tenant or subscription metadata; this
+      # repository's action logs may be public.
+      AZURE_CORE_OUTPUT: none
+    steps:
+      - name: Check out the exact tested commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Sign in with the approved federated identity
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_REPOS_SYNC_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_REPOS_SYNC_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_REPOS_SYNC_SUBSCRIPTION_ID }}
+      - name: Fast-forward the tested commit only
+        env:
+          AZURE_REPOS_SYNC_URL: ${{ secrets.AZURE_REPOS_SYNC_URL }}
+          VALIDATED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if ! token="$(az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query accessToken --output tsv 2>/dev/null)" || [ -z "$token" ]; then
+            echo '::error::Could not obtain the Azure Repos token for the configured identity.'
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          export GIT_CONFIG_COUNT=1
+          # Scope the bearer to Azure Repos; origin checks must never send it
+          # to GitHub or another host.
+          export GIT_CONFIG_KEY_0='http.https://dev.azure.com/.extraheader'
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: bearer $token"
+          unset token
+          python scripts/azure_repos_sync.py

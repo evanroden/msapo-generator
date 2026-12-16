@@ -18,11 +18,9 @@ MONTHLY_BLOCKS = frozenset({"work_orders", "activity_summary", "improvements", "
                           "vendor_reports", "water_monthly_update", "water_reports", "training_summary", "accounts_receivable", "accounts_receivable_notes"})
 PAGE_BLOCKS = frozenset({"vendor_reports", "water_reports", "mbcx_report"})
 PERIOD_REVIEW_BLOCKS = frozenset({"utility_analysis", "mbcx_status", "equipment_issues", "equipment_issues_evidence"})
-# Monthly (Type 4) content never carries into a new report — hard rule, not
-# a default: work orders, activity summaries, progress pictures, training,
-# subcontractor and chemical reports, quotes and measurement/MBCx data belong
-# to the starting report's month and start fresh, even if selected. Standing
-# (Type 2/3) blocks keep their defaults.
+# This set controls starting-report import. Its proposal handling still needs
+# an item-level, review-bound carry path; saved-report rollover handles that
+# register separately. Ordinary monthly work starts fresh.
 MONTHLY_CARRYOVER_BLOCKS = MONTHLY_BLOCKS | PERIOD_REVIEW_BLOCKS | {"proposals"}
 DECISIONS = ("Needs review", "Keep in report", "Save for reference", "Exclude from this draft")
 
@@ -311,7 +309,7 @@ def merge_blocks(existing: ResolvedBlock | None, incoming: ResolvedBlock) -> Res
 
 
 def merge_report_block(existing: ResolvedBlock | None, incoming: ResolvedBlock,
-                       old_spec: BlockSpec | None, new_spec: BlockSpec | None) -> ResolvedBlock:
+                       old_spec: BlockSpec | None, new_spec: BlockSpec | None, *, profile=None) -> ResolvedBlock:
     """Merge known CMMS rows by identity without silently duplicating corrections.
 
     Imported tables can use arbitrary schemas, so column positions are trusted
@@ -331,6 +329,10 @@ def merge_report_block(existing: ResolvedBlock | None, incoming: ResolvedBlock,
             spec.key != incoming.key or spec.type != kind or tuple(c.key for c in spec.columns) != columns
             for spec in (old_spec, new_spec))):
         return merge_blocks(existing, incoming)
+    # A mapper with no accepted service row has nothing to attach. Keeping
+    # its broad reference here would retroactively cite independent saved rows.
+    if incoming.key == "service_calls" and not incoming.rows:
+        return existing
     if any(len(row) != len(columns) for row in (*existing.rows, *incoming.rows)):
         raise ValueError("The saved or uploaded work-order table has incomplete columns. Check its rows before adding; nothing was replaced.")
     rows, identities = [], {}
@@ -355,6 +357,9 @@ def merge_report_block(existing: ResolvedBlock | None, incoming: ResolvedBlock,
                      else f"work-order totals for {saved[0]} at {saved[1]}")
             raise ValueError(f"Conflicting {label} ({fields}). Check the saved table and uploaded export before adding; nothing was replaced.")
         rows[index] = tuple(old if old.strip() else new for old, new in zip(saved, row))
+    if incoming.key == "service_calls" and profile is not None:
+        from app.monthly_report_source_scope import carry_independent_service_rows
+        incoming = carry_independent_service_rows(existing, incoming, tuple(c.title for c in new_spec.columns), profile)
     merged = merge_blocks(existing, incoming)
     if tuple(rows) == merged.rows:
         return merged
@@ -536,15 +541,17 @@ def start_report_month(draft: ReportDraft, period: ReportPeriod, *, profile=None
         draft = replace(draft, blocks=tuple(
             ResolvedBlock(block.key, "Omit" if block.source == "Omit" else "This month")
             if block.key == "utility_analysis" else block for block in draft.blocks))
-    return new_month_draft(draft, period, profile=profile, fresh_proposals=True)
+    # Pending/declined proposals are an explicitly allowed carryover register.
+    # Their existing decision confirmation gate remains period-bound.
+    return new_month_draft(draft, period, profile=profile)
 
 
 def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, fresh_proposals: bool = False) -> ReportDraft:
     """Carry a month forward only for the *same* saved contract and site set.
 
-    ``fresh_proposals`` starts Pending & Declined Proposals empty, as a new
-    month's report holds only that month's proposals. Only left-out proposals
-    stay as tombstones so a later import cannot recreate them.
+    ``fresh_proposals`` is an explicit fresh-register option. By default,
+    carried proposals remain available for a new period's decision review;
+    left-out proposals remain tombstones so imports cannot recreate them.
 
     A changed title, confirmed alias or pinned design may be carried forward;
     a reused key with changed membership may not. Validate before the same-month

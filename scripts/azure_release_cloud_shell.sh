@@ -25,8 +25,8 @@ COMMIT=${1:-}
 [[ "$SUB" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || stop 'Set the exact subscription ID.'
 [[ "$APP" =~ ^[a-z][a-z0-9-]+$ && "$JOB" =~ ^[a-z][a-z0-9-]+$ ]] || stop 'Invalid app or backup job selection.'
 [ "$(git -C "$ROOT" rev-parse HEAD)" = "$CONTROL" ] || stop 'Checkout is not the reviewed script SHA.'
-git -C "$ROOT" ls-files --error-unmatch scripts/azure_release_cloud_shell.sh scripts/azure_snapshot.py >/dev/null
-git -C "$ROOT" diff --quiet HEAD -- scripts/azure_release_cloud_shell.sh scripts/azure_snapshot.py || stop 'Release scripts have local changes.'
+git -C "$ROOT" ls-files --error-unmatch scripts/azure_release_cloud_shell.sh scripts/azure_snapshot.py scripts/azure_release_auth.py >/dev/null
+git -C "$ROOT" diff --quiet HEAD -- scripts/azure_release_cloud_shell.sh scripts/azure_snapshot.py scripts/azure_release_auth.py || stop 'Release scripts have local changes.'
 
 check_commit() {
   local sha=$1 status passed
@@ -61,14 +61,13 @@ IMGREPO=${CURRENT#*.azurecr.io/}; IMGREPO=${IMGREPO%%@*}
 
 # Read only probe and authentication flags, not secret references or values.
 security_check() {
-  local probes auth action aad status
+  local probes auth status
   probes=$(app_value 'properties.template.containers[0].probes[].type') || return 1
   grep -qx Liveness <<< "$probes" && grep -qx Readiness <<< "$probes" || return 1
-  auth=$(azure containerapp auth show -n "$APP" -g "$RG" --query 'properties.platform.enabled' -o tsv) || return 1
-  aad=$(azure containerapp auth show -n "$APP" -g "$RG" --query 'properties.identityProviders.azureActiveDirectory.enabled' -o tsv) || return 1
-  action=$(azure containerapp auth show -n "$APP" -g "$RG" --query 'properties.globalValidation.unauthenticatedClientAction' -o tsv) || return 1
-  [ "${auth,,}" = true ] && [ "${aad,,}" = true ] || return 1
-  case "$action" in Return401|Return403|RedirectToLoginPage) ;; *) return 1 ;; esac
+  # CLI auth output is top-level on current versions. Validate without
+  # printing registration or secret-reference metadata.
+  auth=$(azure containerapp auth show -n "$APP" -g "$RG" -o json) || return 1
+  printf '%s' "$auth" | python3 "$ROOT/scripts/azure_release_auth.py" || return 1
   status=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 "https://$FQDN/") || return 1
   case "$status" in 302|303|401|403) return 0 ;; *) return 1 ;; esac
 }

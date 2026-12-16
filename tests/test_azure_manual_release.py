@@ -57,7 +57,19 @@ if a[:3] == ["containerapp", "job", "show"]:
     values = {"properties.environmentId || properties.managedEnvironmentId": s["env_id"] if mode != "wrong-job" else "wrong", "properties.configuration.triggerType": "Schedule", "length(properties.template.containers)": "1", "properties.template.containers[0].image": s["job_image"]}
     finish(values[q])
 if a[:3] == ["containerapp", "auth", "show"]:
-    finish("Return401" if "unauthenticatedClientAction" in q else "true")
+    auth = {"platform": {"enabled": mode != "auth-off"},
+            "globalValidation": {"unauthenticatedClientAction": "RedirectToLoginPage",
+                                 "redirectToProvider": "azureactivedirectory"},
+            "identityProviders": {"azureActiveDirectory": {
+                "registration": {"clientId": "12345678-1234-1234-1234-123456789abc",
+                                 "openIdIssuer": "https://login.example.test/tenant/v2.0"}}}}
+    if mode == "provider-off":
+        auth["identityProviders"]["azureActiveDirectory"]["enabled"] = False
+    if mode == "missing-registration":
+        auth["identityProviders"]["azureActiveDirectory"].pop("registration")
+    if mode == "allow-anonymous":
+        auth["globalValidation"]["unauthenticatedClientAction"] = "AllowAnonymous"
+    finish({"properties": auth} if mode == "wrapped-auth" else auth)
 if a[:3] == ["containerapp", "revision", "list"]:
     finish([{"name": s["ready"], "active": True, "template": s["template"]}])
 if a[:4] == ["containerapp", "env", "storage", "list"]:
@@ -148,7 +160,7 @@ def test_manual_success_protects_every_share_then_builds_and_updates(runner):
     assert "Release accepted" in result.stdout
 
 
-@pytest.mark.parametrize("mode,step", [("untested", "approved-commits"), ("wrong-job", "app-and-backup-selection"), ("denied", "mount-plan"), ("second-snapshot", "snapshot"), ("interrupt", "snapshot"), ("backup-fail", "pre-release-backup")])
+@pytest.mark.parametrize("mode,step", [("untested", "approved-commits"), ("wrong-job", "app-and-backup-selection"), ("auth-off", "pre-release-security"), ("provider-off", "pre-release-security"), ("missing-registration", "pre-release-security"), ("allow-anonymous", "pre-release-security"), ("denied", "mount-plan"), ("second-snapshot", "snapshot"), ("interrupt", "snapshot"), ("backup-fail", "pre-release-backup")])
 def test_manual_negative_gate_blocks_build_and_update(runner, mode, step):
     result, state = runner(mode)
     assert result.returncode != 0 and f"Release blocked at {step}" in result.stderr
@@ -191,3 +203,9 @@ def test_failed_post_release_backup_is_not_accepted(runner):
     assert result.returncode != 0 and "Release blocked at post-release-backup" in result.stderr
     assert state["app_image"] == state["job_image"] == NEW and state["backups"] == 2
     assert "Release accepted" not in result.stdout
+
+
+def test_wrapped_auth_response_also_passes(runner):
+    result, state = runner("wrapped-auth")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert state["app_image"] == state["job_image"] == NEW

@@ -351,7 +351,7 @@ def _apply_prepared(draft, blocks, additions, incoming_specs, prefix):
             incoming = incoming_specs.get(key, specs.get(key))
             if block.rows and blocks.get(key) and blocks[key].rows and specs.get(key) != incoming:
                 raise ValueError("The existing table has different columns. Match the uploaded table headings to the current section and try again; nothing was replaced.")
-            proposed[key] = merge_report_block(blocks.get(key), block, specs.get(key), incoming)
+            proposed[key] = merge_report_block(blocks.get(key), block, specs.get(key), incoming, profile=draft.profile)
     except ValueError as exc:
         st.error(str(exc))
         st.caption("Nothing was added. Your current draft is retained; correct the source and try again.")
@@ -1138,7 +1138,8 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
                 if photo and st.button("Add this photo", key=key + "_add_photo_save"):
                     from pathlib import Path
                     try:
-                        normalized = normalize_report_image(photo.getvalue(), Path(photo.name).suffix)
+                        normalized = normalize_report_image(photo.getvalue(), Path(photo.name).suffix,
+                                                            contract=state.profile.contract, key=state.profile.key)
                         reference = library.asset_reference(normalized.data, normalized.extension)
                         assets[reference] = normalized.data
                         from app.monthly_report_asset_instances import append_human_asset
@@ -1166,6 +1167,7 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
         if upload and st.button("Add page to this report" if adding_page else "Use this replacement in this report", key=key + "_replace"):
             from pathlib import Path
             image = normalize_report_image(upload.getvalue(), Path(upload.name).suffix,
+                                           contract=state.profile.contract, key=state.profile.key,
                                            line_art=spec.key in ("org_chart", "contact_matrix", "business_hours_workflow", "after_hours_workflow"),
                                            preserve_transparency=spec.key in ("brand_logo", "client_logo"))
             reference = library.asset_reference(image.data, image.extension)
@@ -1696,8 +1698,13 @@ def _finish_review_section(prefix):
 @recover_render_busy
 def render_guided_workflow(browser_token, browser_timezone, field, move):
     from app.monthly_rerun_timing import timed_page_run
-    with timed_page_run("total_run"):
-        return _render_guided_workflow(browser_token, browser_timezone, field, move)
+    from app import monthly_report_staged_private_ui as private_build
+    private_build.begin(st)
+    try:
+        with timed_page_run("total_run"):
+            return _render_guided_workflow(browser_token, browser_timezone, field, move)
+    finally:
+        private_build.finish(st)
 
 
 def _render_guided_workflow(browser_token, browser_timezone, field, move):
@@ -1813,9 +1820,11 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         previous_profile=library.latest_saved_profile(contract),
         entry_sites=suggested_sites, stored_sites=stored_sites,
         selected_sites=selected_sites)
+    # On new reports, show suggested sites without requiring a disclosure click.
+    # A suggestion is still editable; display does not confirm source identity.
     initial_sites_open = st.session_state.setdefault(
         "report_sites_initially_open_" + _signature(contract),
-        not returning and not bool(suggested_sites))
+        not returning)
     # Always use the same container/label. Remembering this report after its
     # first acknowledged edit must not move existing native editors.
     with identity_surface if returning_identity else nullcontext():
@@ -2348,6 +2357,10 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                                          working_assets=tuple(assets.items()), working_revision=st.session_state[prefix + "_revision"],
                                          entry_upload=entry_upload, entry_stage=entry_stage,
                                          entry_active=entry_active)
+                    if source_pending:
+                        from app.monthly_report_staged_private_ui import active_on_this_render
+                        if active_on_this_render(st):
+                            return  # No ordinary editor or browser autosave while building privately.
                     if not source_pending:
                         from app.monthly_report_cover_ui import render_cover_photograph
                         blocks = render_cover_photograph(

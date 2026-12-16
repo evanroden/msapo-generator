@@ -357,6 +357,23 @@ def source_manifest(draft, source, content=None):
                 state = "included"
             add(f"table:{number}", "table", number, "", state,
                 f"Parsed table ({len(table.rows)} physical data rows); see its row occurrences.")
+        if source.suffix == ".docx" and content.source.page_texts == source.page_texts:
+            for table in content.docx_tables:
+                forced, decision_reason = decision(table.item_number)
+                for index, role in enumerate(table.row_roles, 1):
+                    if forced == "excluded":
+                        state, reason = "excluded", decision_reason
+                    elif role == "repeated_header":
+                        state, reason = "not_relevant", "Proved repeated Word header; its original row is retained."
+                    else:
+                        state, reason = "included", "Original Word row retained; no exact accepted row destination is proved."
+                    add(f"word:{table.item_id}:row:{index}", "row", table.item_number,
+                        "", state, reason)
+                table_state = "excluded" if forced == "excluded" else "included" if table.row_roles else "blocked"
+                table_reason = (decision_reason if forced == "excluded" else
+                    f"Original Word table contains {len(table.row_roles)} physical rows; inspect each occurrence."
+                    if table.row_roles else "Original Word table has no readable rows.")
+                add(f"word:{table.item_id}", "table", table.item_number, "", table_state, table_reason)
     elif source.suffix in {".csv", ".xlsx", ".docx"}:
         add("tables:unknown", "table", None, "", "blocked",
             "Cannot verify table count until the original extraction is available.")

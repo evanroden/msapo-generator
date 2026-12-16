@@ -167,13 +167,13 @@ def prune_orphaned_profiles(output_dir, *, old_seconds=600):
     """
     import json
     import shutil
-    from app.monthly_report_library import _root
+    from app.monthly_report_library import _coordination_root
     from app.office_process import _boot_id, _group_running
 
     folder = Path(output_dir)
     # The janitor's lease lives with the other conversion leases, not among
     # the published outputs it sweeps.
-    active_dir = _root() / 'render-jobs'
+    active_dir = _coordination_root() / 'render-jobs'
     active_dir.mkdir(parents=True, exist_ok=True)
     with (active_dir / '.office-janitor.lock').open('a+b') as lock:
         if not _try_lock(lock):

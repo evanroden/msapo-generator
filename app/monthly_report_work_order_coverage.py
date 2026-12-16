@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass
 from datetime import date
 import re
 
+from app.monthly_report_cross_source_conflicts import work_order_identity
+
 _MONTH = re.compile(r"^\d{4}-(?:0[1-9]|1[0-2])$")
 
 
@@ -109,8 +111,8 @@ def summarize_coverage(review, decisions: tuple[CoverageDecision, ...], *,
     # Confirmed month coverage cannot authorize double counting those rows.
     identities = {}
     for row in review.rows:
-        if row.site and row.work_date and row.work_order.strip():
-            key = (row.site, row.work_date, row.work_order.casefold())
+        if row.site and row.work_order.strip():
+            key = work_order_identity(row.site, row.work_order)
             identities[key] = identities.get(key, 0) + 1
     results = []
     for month in months:
@@ -139,8 +141,8 @@ def summarize_coverage(review, decisions: tuple[CoverageDecision, ...], *,
             if row.excluded or issues:
                 unresolved.append(f"Source row {row.origin.row_number}: excluded or unresolved")
                 continue
-            if identities.get((row.site, row.work_date, row.work_order.casefold()), 0) > 1:
-                unresolved.append(f"Source row {row.origin.row_number}: duplicate site/date/work-order identity")
+            if identities.get(work_order_identity(row.site, row.work_order), 0) > 1:
+                unresolved.append(f"Source row {row.origin.row_number}: duplicate site/work-order identity")
                 continue
             try:
                 when = date.fromisoformat(row.work_date)

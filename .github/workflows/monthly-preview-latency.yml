@@ -16,6 +16,7 @@ on:
       - 'tests/test_monthly_report_review_ticket_first_pages.py'
       - 'tests/test_monthly_report_section_assembly_cache.py'
       - 'scripts/qa_monthly_preview_browser_latency.py'
+      - 'scripts/qa_issue_page_gallery.py'
       # Helpers the browser journey imports.
       - 'scripts/image_decode.py'
       - 'scripts/click_retry.py'
@@ -44,6 +45,7 @@ on:
       - 'scripts/qa_monthly_host_deterministic.py'
       - 'scripts/qa_monthly_host_comparison.py'
       - 'scripts/qa_monthly_preview_browser_latency.py'
+      - 'scripts/qa_issue_page_gallery.py'
       - 'scripts/image_decode.py'
       - 'scripts/click_retry.py'
       - '.github/workflows/monthly-preview-latency.yml'
@@ -198,6 +200,8 @@ jobs:
       - name: Measure real browser against production image at 512MiB and 0.5 CPU
         timeout-minutes: 12
         env:
+          MSAPO_CI_STAGE_RECEIPTS: '1'
+          QA491_STAGE_LANE: capped
           MSAPO_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           qa_root="$(mktemp -d -t qa491-capped-XXXXXXXX)"
@@ -240,6 +244,8 @@ jobs:
       - name: Measure same image native browser with 1024MiB and 1 CPU
         timeout-minutes: 12
         env:
+          MSAPO_CI_STAGE_RECEIPTS: '1'
+          QA491_STAGE_LANE: larger
           MSAPO_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           qa_root="$(mktemp -d -t qa491-larger-XXXXXXXX)"

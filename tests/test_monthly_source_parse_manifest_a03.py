@@ -106,7 +106,7 @@ def test_interrupted_after_parse_stage_resumes_without_second_archive_read(profi
 
     with monkeypatch.context() as patch:
         patch.setattr(sources, "_spreadsheet", counted)
-        patch.setattr(sources, "suggest_facts", lambda *_: (_ for _ in ()).throw(RuntimeError("synthetic interruption")))
+        patch.setattr(sources, "suggest_facts", lambda *_, tables=(): (_ for _ in ()).throw(RuntimeError("synthetic interruption")))
         with pytest.raises(RuntimeError, match="synthetic interruption"):
             sources.ingest(profile, "interrupted.csv", CSV)
     assert calls == [".csv"]
@@ -326,7 +326,7 @@ def test_warm_prepared_page_refuses_original_replacement_before_publication(prof
 def test_interrupted_stage_is_invalidated_on_parser_policy_upgrade(profile, monkeypatch):
     from app import monthly_source_parse_manifest as parse
     with monkeypatch.context() as patch:
-        patch.setattr(sources, "suggest_facts", lambda *_: (_ for _ in ()).throw(RuntimeError("interrupted")))
+        patch.setattr(sources, "suggest_facts", lambda *_, tables=(): (_ for _ in ()).throw(RuntimeError("interrupted")))
         with pytest.raises(RuntimeError, match="interrupted"):
             sources.ingest(profile, "stage.csv", CSV)
     count = []
@@ -379,10 +379,10 @@ def test_rejected_batch_upload_does_not_leave_unapproved_parse_text(profile, mon
     accepted, _ = sources.ingest(profile, "kept.csv", CSV)
     original_facts = sources.suggest_facts
 
-    def reject(record, current_profile):
+    def reject(record, current_profile, *, tables=()):
         if record.sha256 == digest:
             raise ValueError("synthetic policy refusal after parse")
-        return original_facts(record, current_profile)
+        return original_facts(record, current_profile, tables=tables)
 
     monkeypatch.setattr(sources, "suggest_facts", reject)
     records, notes = sources.ingest_batch(profile, (("rejected.csv", raw),),
@@ -401,14 +401,14 @@ def test_resumed_checkpoint_uses_this_uploads_filename(profile, monkeypatch):
     original_facts = sources.suggest_facts
     with monkeypatch.context() as patch:
         patch.setattr(sources, "suggest_facts",
-                      lambda *_: (_ for _ in ()).throw(RuntimeError("synthetic interruption")))
+                      lambda *_, tables=(): (_ for _ in ()).throw(RuntimeError("synthetic interruption")))
         with pytest.raises(RuntimeError, match="synthetic interruption"):
             sources.ingest(profile, "first-name.csv", CSV)
     seen = []
 
-    def facts(record, current_profile):
+    def facts(record, current_profile, *, tables=()):
         seen.append(record.filename)
-        return original_facts(record, current_profile)
+        return original_facts(record, current_profile, tables=tables)
 
     with monkeypatch.context() as patch:
         patch.setattr(sources, "_spreadsheet", lambda *_: pytest.fail("completed stage parsed again"))
@@ -424,7 +424,7 @@ def test_interrupted_stage_is_invalidated_when_an_extraction_policy_changes(prof
     from app import monthly_source_parse_manifest as parse
     with monkeypatch.context() as patch:
         patch.setattr(sources, "suggest_facts",
-                      lambda *_: (_ for _ in ()).throw(RuntimeError("interrupted")))
+                      lambda *_, tables=(): (_ for _ in ()).throw(RuntimeError("interrupted")))
         with pytest.raises(RuntimeError, match="interrupted"):
             sources.ingest(profile, "stage.csv", CSV)
     digest = sha256(CSV).hexdigest()
@@ -459,7 +459,7 @@ def test_streamed_non_csv_upload_stays_warm_with_a_parse_manifest(profile, monke
     assert "parse_manifest" in library._read(cache_for(profile, first))
     calls = []
     original = sources.suggest_facts
-    monkeypatch.setattr(sources, "suggest_facts", lambda *args: (calls.append(True), original(*args))[1])
+    monkeypatch.setattr(sources, "suggest_facts", lambda *args, **kwargs: (calls.append(True), original(*args, **kwargs))[1])
     again, _ = sources.ingest(profile, "streamed.txt", _staged(tmp_path, "two.txt", raw))
     assert calls == []  # A cache hit, not a rebuild.
     assert again.source.page_texts == first.source.page_texts
@@ -469,7 +469,7 @@ def test_streamed_upload_resumes_checkpoint_and_publishes_its_original(profile, 
     digest = sha256(CSV).hexdigest()
     with monkeypatch.context() as patch:
         patch.setattr(sources, "suggest_facts",
-                      lambda *_: (_ for _ in ()).throw(RuntimeError("synthetic interruption")))
+                      lambda *_, tables=(): (_ for _ in ()).throw(RuntimeError("synthetic interruption")))
         with pytest.raises(RuntimeError, match="synthetic interruption"):
             sources.ingest(profile, "first.csv", _staged(tmp_path, "first.csv", CSV))
     original_path = sources._path(profile, digest, ".csv")
@@ -485,7 +485,7 @@ def test_streamed_upload_resumes_checkpoint_and_publishes_its_original(profile, 
 def test_resumed_checkpoint_meets_the_streamed_text_budget(profile, monkeypatch, tmp_path):
     with monkeypatch.context() as patch:
         patch.setattr(sources, "suggest_facts",
-                      lambda *_: (_ for _ in ()).throw(RuntimeError("synthetic interruption")))
+                      lambda *_, tables=(): (_ for _ in ()).throw(RuntimeError("synthetic interruption")))
         with pytest.raises(RuntimeError, match="synthetic interruption"):
             sources.ingest(profile, "budget.csv", _staged(tmp_path, "budget.csv", CSV))
     with monkeypatch.context() as patch:
@@ -583,7 +583,7 @@ def test_resumed_pdf_checkpoint_keeps_local_ocr_spans(profile, monkeypatch):
     original_facts = sources.suggest_facts
     with monkeypatch.context() as patch:
         patch.setattr(sources, "suggest_facts",
-                      lambda *_: (_ for _ in ()).throw(RuntimeError("synthetic interruption")))
+                      lambda *_, tables=(): (_ for _ in ()).throw(RuntimeError("synthetic interruption")))
         with pytest.raises(RuntimeError, match="synthetic interruption"):
             sources.ingest(profile, "scan.pdf", raw)
     with monkeypatch.context() as patch:

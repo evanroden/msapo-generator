@@ -131,7 +131,7 @@ def _use_new_cover_photo(key, digest):
     st.session_state[key] = digest
 
 
-def _replacement_pictures(section, p, plan):
+def _replacement_pictures(section, p, plan, *, profile=None):
     """Keep each replacement tied to a named report part across reruns."""
     if section.key == "cover":
         labels = {"cover_photo": "New cover photograph"}
@@ -168,6 +168,9 @@ def _replacement_pictures(section, p, plan):
                     # compressed silently and used; the original is kept
                     # internally. No notice and no Use-original prompt.
                     outcome = read_photo_upload_detailed(upload)
+                    from app.monthly_report_image_upload import bind_photo_original
+                    bind_photo_original(outcome, contract=profile.contract if profile else None,
+                                        key=profile.key if profile else None)
                     line_art = section.key == "organization" or slot.endswith("logo")
                     replacements[slot] = normalize_report_image(outcome.data, Path(upload.name).suffix, line_art=line_art)
             except (ValueError, OSError) as exc:
@@ -379,7 +382,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 plan["auto_native_diagrams"] = False
                 plan["captured_word_sections"] = ()
                 if action == actions[1]:
-                    _replacement_pictures(section, p, plan)
+                    _replacement_pictures(section, p, plan, profile=profile)
                 elif plan["new_assets"]:
                     from app.monthly_report_sections import readable_label
                     for slot, image in plan["new_assets"]:
@@ -496,7 +499,10 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                     if item.id not in plan.setdefault("monthly_not_carried", []):
                         plan["monthly_not_carried"].append(item.id)
                 if monthly_table and table:
-                    st.caption("This is monthly work from the starting report. Monthly work starts fresh, so this table is not carried into the new report.")
+                    if table_slot == "proposals":
+                        st.caption("Same-site proposals from an earlier report are offered for a fresh decision review. Pricing columns are left in the original.")
+                    else:
+                        st.caption("This is monthly work from the starting report. Monthly work starts fresh, so this table is not carried into the new report.")
                 if removed:
                     st.caption("Pricing columns were removed from this client-facing table. The original table is retained in the uploaded report.")
                 if table:
@@ -609,7 +615,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                             " These images will not be silently dropped or assigned a guessed role."
                         )
             if action == actions[1] and section.key != "other":
-                _replacement_pictures(section, p, plan)
+                _replacement_pictures(section, p, plan, profile=profile)
             elif plan["new_assets"]:
                 from app.monthly_report_sections import readable_label
                 for slot, image in plan["new_assets"]:
@@ -2002,6 +2008,49 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             st.info(message)
     if not todo:
         st.success("Your sites and sections are ready. Continue to add this month’s files and finish the report.")
+    # Both private designs supply their own furniture. Review the same
+    # content, but do not inherit artwork from the uploaded report's design.
+    if not missing and staged[0] is not None and actor.strip():
+        from app.monthly_report_private_build import builtin_plans, private_chart_candidate, starting_design_options
+        private_plans = builtin_plans(sections, plans, inspection, analysis.site_relation, source_view=source_view)
+        if private_plans is None:
+            from app.monthly_report_staged_private_ui import retire_if_active
+            retire_if_active(st)
+        from app.monthly_report_testing import scope as testing_scope
+        if private_plans is not None and testing_scope() is None:
+            from app.monthly_report_staged_private_ui import active_on_this_render, render as render_private_copy
+            chart_item = private_chart_candidate(sections, private_plans, inspection)
+            def chart_preview():
+                from app.monthly_report_import import read_import_image
+                return read_import_image(path, chart_item, preview=True, source_view=source_view)
+
+            def private_seed(chart_choice=None, design_choice='generic'):
+                from app.monthly_report_branding import apply_defaults
+                from app.monthly_report_private_build import (private_chart_assignment, starting_design_profile,
+                                                              starting_draft)
+                from app.monthly_report_private_starting_reference import starting_reference
+                from app.monthly_report_render_jobs import work_slot
+                source_period = ReportPeriod(*analysis.source_period) if analysis.source_period else None
+                cover = next((plan for plan in private_plans if plan.get("key") == "cover"), {})
+                reviewed = (private_chart_assignment(sections, private_plans, inspection, chart_choice)
+                            if chart_choice else private_plans)
+                with work_slot(preview=True):
+                    draft, assets = starting_draft(path, inspection,
+                        starting_design_profile(candidate, design_choice),
+                        period, actor, reviewed, source_period=source_period, source_view=source_view,
+                        proposal_analysis=analysis,
+                        source_filename=st.session_state.get(prefix + "_uploaded_filename", Path(path).name),
+                        cover_choice_explicit=bool(cover.get("cover_choice_explicit") or cover.get("cover_photo_omitted")))
+                reviewed_assets = dict(assets)
+                draft = apply_defaults(draft, reviewed_assets)
+                return draft, tuple(reviewed_assets.items()), starting_reference(path, draft, inspection.sha256)
+            render_private_copy(st, _signature((p, review_scope, incarnation,
+                                tuple(plan_signature(plan) for plan in private_plans))), private_seed,
+                                container_key=p + '_private_stage_expander',
+                                design_options=starting_design_options(candidate),
+                                chart_review=((inspection.sha256, chart_item.id), chart_preview) if chart_item else None)
+            if active_on_this_render(st):
+                return True  # Do not offer a shared save alongside the active private copy.
     st.caption("Saving remembers this design and its site information for next month. Saved content is shared in this public internal-testing app. Your entered name records the change; it is not a login.")
     if st.button("Continue to this month’s updates", key=p + "_save", type="primary", disabled=bool(todo) or not candidate):
         try:
@@ -2038,6 +2087,10 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                     cover_choice_explicit=cover_explicit, previous_source_period=previous_source_period,
                     cover_periods=(tuple(ReportPeriod(*p) for p in cover_report_periods(inspection))
                                    if selected_source_period is not None else ()))
+                from app.monthly_report_start_proposals import carry_starting_proposals
+                draft = carry_starting_proposals(
+                    draft, inspection, analysis, tuple(plans.values()),
+                    filename=st.session_state.get(prefix + "_uploaded_filename", Path(path).name))
                 acknowledged = record_cover_period(
                     source_draft, inspection.sha256, source_period if selected_source_period is not None else None)
                 # Existing reviewed logos belong to the selected sites/contract.

@@ -73,16 +73,14 @@ def test_twelve_months_cross_year_and_received_closed_event_dates_are_independen
     assert result.cell("n", "pm_closed", "2026-12").value == "0"
     assert result.cell("n", "pm_closed", "2026-11").value is None
     assert result.cell("s", "non_pm_received", "2026-12").value == "1"
-    assert result.cell("s", "non_pm_closed", "2026-12").value == "1"
+    assert result.cell("s", "non_pm_closed", "2026-12").value is None
     assert result.cell("n", "non_pm_received", "2027-01").source_rows == (
         "csv:dates#r2",)
     assert result.cell("s", "non_pm_received", "2026-12").source_rows == (
         "pdf:no-date#r3",)
 
 
-def test_selected_closure_and_pm_aliases_use_reviewed_normalized_values():
-    # Normalized rows express these as Completed and PM; dropdown values may
-    # still carry the source's human status/category variant labels.
+def test_pm_aliases_do_not_turn_a_status_into_a_closure_date():
     source = review("aliases", (Row("r", "n", "WO-9", "2026-12-15", "",
                                   "Completed", "PM"),), completion_column=False)
     coverage, approvals = approved_coverage(
@@ -91,10 +89,10 @@ def test_selected_closure_and_pm_aliases_use_reviewed_normalized_values():
     counts = count((source,), pm=("Preventive Maintenance",), closed=("Finished",),
                    coverage=coverage, coverage_approvals=approvals)
     assert counts.cell("n", "pm_received", "2026-12").value == "1"
-    assert counts.cell("n", "pm_closed", "2026-12").value == "1"
+    assert counts.cell("n", "pm_closed", "2026-12").value is None
 
 
-def test_closed_status_defaults_apply_when_source_has_no_completion_column():
+def test_closed_statuses_do_not_assign_an_unproved_closure_month():
     source = review("default-status", (
         Row("r1", "n", "WO-1", "2026-12-15", "", "Closed", "PM"),
         Row("r2", "n", "WO-2", "2026-12-16", "", "Complete", "PM")),
@@ -103,9 +101,44 @@ def test_closed_status_defaults_apply_when_source_has_no_completion_column():
     kwargs = dict(approved_revisions={source.source_reference: source.revision},
                   pm_categories=("PM",), covered_months=coverage, coverage_approvals=approvals)
     assert tally_reviewed_months((source,), JANUARY, (NORTH,), **kwargs).cell(
-        "n", "pm_closed", "2026-12").value == "2"
+        "n", "pm_closed", "2026-12").value is None
     assert tally_reviewed_months((source,), JANUARY, (NORTH,), closed_statuses=(), **kwargs).cell(
-        "n", "pm_closed", "2026-12").value == "0"
+        "n", "pm_closed", "2026-12").value is None
+
+
+def test_empty_source_without_completion_column_cannot_prove_zero_closures():
+    source = review("empty-no-closure-date", (), completion_column=False)
+    coverage, approvals = approved_coverage(
+        ("n", "pm_received", "2026-12", source.source_reference),
+        ("n", "pm_closed", "2026-12", source.source_reference))
+    result = count((source,), coverage=coverage, coverage_approvals=approvals)
+    assert result.cell("n", "pm_received", "2026-12").value == "0"
+    assert result.cell("n", "pm_closed", "2026-12").value is None
+
+
+def test_completion_date_conflicting_with_open_status_needs_review():
+    source = review("conflicting-close", (
+        Row("r", "n", "WO-1", "2026-12-01", "2026-12-15", "Open", "PM"),))
+    coverage, approvals = approved_coverage(
+        ("n", "pm_received", "2026-12", source.source_reference),
+        ("n", "pm_closed", "2026-12", source.source_reference))
+    result = count((source,), coverage=coverage, coverage_approvals=approvals)
+    assert result.cell("n", "pm_received", "2026-12").value == "1"
+    assert result.cell("n", "pm_closed", "2026-12").value is None
+    assert any("completion date conflicts with status" in notice for notice in result.review_notices)
+    assert not any("invalid completion date" in notice for notice in result.review_notices)
+
+
+def test_completion_before_receipt_needs_review():
+    source = review("reversed-dates", (
+        Row("r", "n", "WO-1", "2026-12-15", "2026-12-01", "Closed", "PM"),))
+    coverage, approvals = approved_coverage(
+        ("n", "pm_received", "2026-12", source.source_reference),
+        ("n", "pm_closed", "2026-12", source.source_reference))
+    result = count((source,), coverage=coverage, coverage_approvals=approvals)
+    assert result.cell("n", "pm_received", "2026-12").value == "1"
+    assert result.cell("n", "pm_closed", "2026-12").value is None
+    assert any("completion precedes receipt" in notice for notice in result.review_notices)
 
 
 def test_rolling_window_accepts_valid_prior_month_rows_but_not_other_issues():
@@ -146,8 +179,10 @@ def test_present_but_blank_completion_date_never_falls_back_to_closed_status():
     complete, approvals = approved_coverage(
         ("n", "pm_received", "2026-12", "has-date"),
         ("n", "pm_closed", "2026-12", "has-date"))
-    assert count((source,), coverage=complete, coverage_approvals=approvals).cell(
-        "n", "pm_closed", "2026-12").value == "0"
+    result = count((source,), coverage=complete, coverage_approvals=approvals)
+    assert result.cell("n", "pm_closed", "2026-12").value is None
+    assert result.cell("n", "pm_received", "2026-12").value == "1"
+    assert not result.review_notices
 
 
 def test_missing_pm_selection_leaves_pm_unknown_including_explicit_coverage():
@@ -218,6 +253,23 @@ def test_overlapping_identical_rows_count_once_but_retain_both_sources():
     cell = result.cell("n", "non_pm_received", "2026-12")
     assert cell.value == "1"
     assert cell.source_rows == ("one#r1", "two#r2")
+
+
+def test_same_site_id_with_different_dates_is_unknown_not_two_orders_or_zero():
+    first = review("one", (Row("a", "n", "WO-1", "2026-12-09", "", "Open", "Non-PM"),))
+    second = review("two", (
+        Row("b", "n", "wo-1", "2027-01-02", "", "Open", "Non-PM"),
+        Row("c", "s", "WO-1", "2026-12-09", "", "Open", "Non-PM"),
+    ))
+    coverage, approvals = approved_coverage(
+        ("n", "non_pm_received", "2026-12", "one"),
+        ("n", "non_pm_received", "2027-01", "one"),
+        ("s", "non_pm_received", "2026-12", "two"))
+    result = count((first, second), coverage=coverage, coverage_approvals=approvals)
+    assert result.cell("n", "non_pm_received", "2026-12").value is None
+    assert result.cell("n", "non_pm_received", "2027-01").value is None
+    assert result.cell("s", "non_pm_received", "2026-12").value == "1"
+    assert any("conflicting updates" in notice for notice in result.review_notices)
 
 
 def test_conflicting_sources_exclude_ambiguous_identity_and_keep_other_site():

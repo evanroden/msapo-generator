@@ -6,7 +6,7 @@ from contextlib import contextmanager
 
 from app import pdf_converter
 from app.monthly_latency_spans import measure_span, record_span
-from app.monthly_report_library import _root
+from app.monthly_report_library import _coordination_root
 from app.monthly_report_latency_trace import span
 
 _SLOT = threading.Lock()
@@ -32,7 +32,7 @@ def conversion_slot(*, wait_seconds=10):
             with span("job_queue"):
                 lane, parallel = stack.enter_context(conversion_lane(
                     wait_seconds=wait_seconds, serial_lock=_SLOT,
-                    folder=_root() / 'render-jobs', memory_headroom=memory_headroom))
+                    folder=_coordination_root() / 'render-jobs', memory_headroom=memory_headroom))
             office_process._OFFICE_MARKER_LOCAL.slot = lane
             office_process._OFFICE_MARKER_LOCAL.serial = not parallel
             try:

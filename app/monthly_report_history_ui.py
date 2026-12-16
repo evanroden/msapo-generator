@@ -20,8 +20,12 @@ def _saved_at(value):
 
 
 def render_snapshot_history(draft, prefix, assets, snapshot):
-    """Inspect actual immutable drafts without restoring, saving or assembling files."""
+    """Inspect and optionally export versions without restoring or saving them."""
+    from app.monthly_report_private_export import (
+        prepare_private_export, render_private_export, retire_inactive_export,
+    )
     if not draft.prepared_by.strip():
+        retire_inactive_export(st)
         st.caption("[Enter Prepared by](#report-prepared-by) to view shared report history.")
         return
     contract, selected, period = draft.profile.contract, draft.profile.key, draft.period
@@ -30,6 +34,7 @@ def render_snapshot_history(draft, prefix, assets, snapshot):
     cursor_key = prefix + "_history_before"
     cache_key = prefix + "_history_index"
     if st.session_state.get(context_key) != context:
+        retire_inactive_export(st)
         st.session_state.pop(cursor_key, None)
         st.session_state.pop(cache_key, None)
         st.session_state[context_key] = context
@@ -42,6 +47,7 @@ def render_snapshot_history(draft, prefix, assets, snapshot):
             st.session_state[cache_key] = cached
         versions, older = cached[1]
         if not versions:
+            retire_inactive_export(st)
             st.caption("No shared versions saved for " + period.label + ".")
         else:
             st.caption(period.label + " · newest first. Inspecting a version keeps your current draft.")
@@ -74,7 +80,9 @@ def render_snapshot_history(draft, prefix, assets, snapshot):
                     + (by_revision[value].entered_editor or "Saved by not recorded")),
                 key=prefix + "_history_inspect_" + selection_identity,
             )
-            if revision is not None:
+            if revision is None:
+                retire_inactive_export(st)
+            else:
                 saved = library.load_snapshot_version(contract, selected, period, revision)
                 from app.monthly_report_compare_ui import render_conflict_comparison
                 render_conflict_comparison(
@@ -83,6 +91,11 @@ def render_snapshot_history(draft, prefix, assets, snapshot):
                     working_asset_loader=lambda ref: assets.get(ref) or library.read_asset(contract, selected, ref),
                     saved_asset_loader=lambda ref: library.read_asset(contract, selected, ref),
                 )
+                # A private export reruns only these controls. It cannot enter
+                # the surrounding editor's draft-journal/save actions.
+                active = prepare_private_export(st, draft, saved, prefix)
+                if active is not None:
+                    st.fragment(render_private_export)(st, draft, saved, active)
         if older and st.button("Older versions", key=prefix + "_history_older"):
             st.session_state[cursor_key] = versions[-1].revision
             st.rerun()
@@ -93,5 +106,6 @@ def render_snapshot_history(draft, prefix, assets, snapshot):
             st.session_state.pop(cache_key, None)
             st.rerun()
     except (library.LibraryError, OSError) as exc:
+        retire_inactive_export(st)
         st.error("Shared report history could not be read: " + str(exc))
         st.caption("Your current draft and existing saved versions have not been changed.")

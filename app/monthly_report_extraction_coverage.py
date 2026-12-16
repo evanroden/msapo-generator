@@ -12,7 +12,7 @@ import json
 
 
 STATES = frozenset({"applied", "review", "excluded", "blocked"})
-RECEIPT_VERSION = 1
+RECEIPT_VERSION = 2
 MAX_RECEIPTS = 2500
 
 
@@ -44,12 +44,14 @@ class CoverageLedger:
     sections: int | None
     tables: int | None
     images: int
-    rows: int
+    rows: int | None
     facts: int
     ai_attempts: int | None
     ai_pages_covered: int | None
     items: tuple[CoverageItem, ...]
     compressed_images: int = 0
+    deferred_review: int = 0
+    deferred_excluded: int = 0
 
     @property
     def limited(self):
@@ -63,7 +65,7 @@ class CoverageLedger:
 
     @property
     def needs_review(self):
-        return sum(item.state in ("review", "blocked") for item in self.items)
+        return self.deferred_review + sum(item.state in ("review", "blocked") for item in self.items)
 
     @property
     def applied(self):
@@ -71,7 +73,7 @@ class CoverageLedger:
 
     @property
     def excluded(self):
-        return sum(item.state == "excluded" for item in self.items)
+        return self.deferred_excluded + sum(item.state == "excluded" for item in self.items)
 
 
 def _digest(value):
@@ -81,6 +83,8 @@ def _digest(value):
 
 def _receipt(item, draft, reason):
     return json.dumps({"version": RECEIPT_VERSION, "contract": draft.profile.contract,
+                       "profile": draft.profile.key,
+                       "sites": sorted(site.key for site in draft.profile.facilities),
                        "period": draft.period.key, "source": item.source_id,
                        "sha256": item.source_sha256, "revision": item.source_fingerprint,
                        "item": item.item_id, "digest": item.digest, "reason": reason},
@@ -88,11 +92,14 @@ def _receipt(item, draft, reason):
 
 
 def _exclusion_reason(draft, item):
+    site_keys = sorted(site.key for site in draft.profile.facilities)
     for raw in getattr(draft, "source_coverage_receipts", ()):
         try:
             receipt = json.loads(raw)
             if (isinstance(receipt, dict) and receipt.get("version") == RECEIPT_VERSION
                     and receipt.get("contract") == draft.profile.contract
+                    and receipt.get("profile") == draft.profile.key
+                    and receipt.get("sites") == site_keys
                     and receipt.get("period") == draft.period.key
                     and receipt.get("source") == item.source_id
                     and receipt.get("sha256") == item.source_sha256
@@ -128,12 +135,16 @@ def exclude_from_coverage(draft, item, reason, *, content=None):
         raise ValueError("The coverage item changed. Review it again.")
     record = _receipt(item, draft, reason)
     kept = []
+    site_keys = sorted(site.key for site in draft.profile.facilities)
     for value in getattr(draft, "source_coverage_receipts", ()):
         try:
             prior = json.loads(value)
-            if (prior.get("source"), prior.get("item"), prior.get("contract"),
-                prior.get("period")) == (item.source_id, item.item_id,
-                                          draft.profile.contract, draft.period.key):
+            if ((prior.get("source"), prior.get("item"), prior.get("contract"),
+                 prior.get("period")) == (item.source_id, item.item_id,
+                                           draft.profile.contract, draft.period.key)
+                    and (prior.get("version") == 1
+                         or (prior.get("profile") == draft.profile.key
+                             and prior.get("sites") == site_keys))):
                 continue
         except (AttributeError, ValueError, TypeError):
             pass
@@ -143,7 +154,7 @@ def exclude_from_coverage(draft, item, reason, *, content=None):
     return replace(draft, source_coverage_receipts=(*kept, record))
 
 
-def source_coverage(draft, source, content=None, *, byte_count=None):
+def source_coverage(draft, source, content=None, *, byte_count=None, include_word_rows=True):
     """Inventory every parser-visible page, table row, image and reading notice.
 
     SourceContent is optional after a cold reload. Without it, workbook row
@@ -154,24 +165,39 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
     from app.monthly_report_content_policy import page_fingerprint
     # Hash the large extracted source once, never once per ledger element.
     source_revision = source.fingerprint
+    stale_content = content is not None and any(
+        getattr(content.source, field) != getattr(source, field)
+        for field in ("id", "sha256", "suffix", "page_texts", "pdf_text_blocks",
+                      "attachment_parent_sha256", "attachment_index")
+    )
+    if stale_content:
+        # Editable classifications and decisions may legitimately differ, but
+        # a cached table or picture must belong to this exact native reading.
+        # Do not relabel a foreign or stale extraction as the current source.
+        content = None
     uses = tuple(source_uses(draft, source.id))
     accepted = tuple(use for use in uses
                      if use[0] in {"text", "rows", "follow_up", "organization"}
                      and _covered_use(use, source, draft.profile, draft.period, sources=draft.sources))
     rows = tuple(getattr(content, "tables", ()) or ())
+    word_tables = tuple(getattr(content, "docx_tables", ()) or ()) if source.suffix == ".docx" else ()
     pictures = tuple(getattr(content, "image_items", ()) or ())
     candidate_images = {int(n) for n in source.needs_vision if type(n) is int}
     candidate_images.update(n for n, _ in pictures if type(n) is int)
     candidate_images.update(source.selected_pages if source.suffix in (".png", ".jpg", ".jpeg",
                            ".webp", ".tif", ".tiff", ".heic", ".heif", ".hif", ".bmp", ".mpo") else ())
+    from app.monthly_report_model import used_block_keys
+    included_blocks = used_block_keys(draft)
     # Parse a report's persisted exclusions once, not once for every table
     # row. An otherwise valid 2,500-receipt workbook must remain bounded.
     exclusions = {}
+    legacy_exclusions = set()
+    site_keys = sorted(site.key for site in draft.profile.facilities)
     for raw in getattr(draft, "source_coverage_receipts", ()):
         try:
             receipt = json.loads(raw)
             if (isinstance(receipt, dict)
-                    and receipt.get("version") == RECEIPT_VERSION
+                    and receipt.get("version") in (1, RECEIPT_VERSION)
                     and receipt.get("contract") == draft.profile.contract
                     and receipt.get("period") == draft.period.key
                     and receipt.get("source") == source.id
@@ -181,7 +207,12 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
                     and isinstance(receipt.get("digest"), str)
                     and isinstance(receipt.get("reason"), str)
                     and 8 <= len(receipt["reason"].strip()) <= 300):
-                exclusions[(receipt["item"], receipt["digest"])] = receipt["reason"]
+                identity = (receipt["item"], receipt["digest"])
+                if receipt["version"] == 1:
+                    legacy_exclusions.add(identity)
+                elif (receipt.get("profile") == draft.profile.key
+                      and receipt.get("sites") == site_keys):
+                    exclusions[identity] = receipt["reason"]
         except (TypeError, ValueError):
             continue
     items = []
@@ -199,7 +230,13 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
             exclusion = exclusions.get((item.item_id, item.digest))
             if exclusion:
                 item = replace(item, state="excluded", reason=exclusion)
+            elif (item.item_id, item.digest) in legacy_exclusions:
+                item = replace(item, reason="Previous exclusion was recorded without report-site scope; confirm it for this report.")
         items.append(item)
+
+    if stale_content:
+        add("source:stale-extraction", "parser", 0, source.sha256, state="blocked",
+            reason="Cached extraction does not match this original or its current reading; reopen the source.")
 
     page_count = len(source.page_texts)
     for number, text in enumerate(source.page_texts, 1):
@@ -224,13 +261,14 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
         if number in candidate_images:
             # A scan-only page must not be mistaken for empty. A page-review
             # receipt alone does not prove a rendered image was attached.
-            proof = False
-            destination = ""
+            occurrences = []
             if number in source.selected_pages and dict(source.client_page_reviews).get(number) == page_fingerprint(source, number):
                 from app.monthly_report_asset_review import asset_context, pending_asset_indexes
+                from app.monthly_report_content_policy import page_allowed
                 from app.monthly_report_section_uploads import page_identity
                 for block in draft.blocks:
-                    if block.source == "Omit" or not block.asset_hashes:
+                    if (block.key not in included_blocks or block.source == "Omit" or not block.asset_hashes
+                            or not page_allowed(source, number, profile=draft.profile, destination=block.key)):
                         continue
                     pending = set(pending_asset_indexes(block, draft.sources))
                     for index in range(len(block.asset_hashes)):
@@ -239,10 +277,9 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
                         matches = {identity for ref in asset_context(block, index)
                                    if (identity := page_identity(ref)) is not None}
                         if matches == {(source.id, number)}:
-                            proof, destination = True, block.key
-                            break
-                    if proof:
-                        break
+                            occurrences.append(block.key)
+            proof = len(occurrences) == 1
+            destination = occurrences[0] if proof else ""
             add(f"page:{number}:visual", "visual", number,
                 (number, tuple(identity for n, identity in pictures if n == number)),
                 state="applied" if proof else "blocked",
@@ -276,11 +313,45 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
                 reason=("Exact accepted row in destination." if result else
                         "Source row has no exact accepted destination."),
                 destination=result)
+    deferred_review = deferred_excluded = 0
+    excluded_ids = {identity for identity, _ in exclusions} | {identity for identity, _ in legacy_exclusions}
+    for table in word_tables:
+        if not table.row_digests:
+            add(f"word:{table.item_id}:empty", "table", table.item_number,
+                (table.part, table.position), state="blocked",
+                reason="This original Word table has no readable rows; inspect the original item.")
+        row_prefix = f"word:{table.item_id}:row:"
+        if not include_word_rows:
+            page_excluded = (dict(source.client_page_exclusions).get(table.item_number)
+                             == page_fingerprint(source, table.item_number))
+            matching_ids = {identity for identity in excluded_ids if identity.startswith(row_prefix)}
+            if page_excluded:
+                deferred_excluded += len(table.row_digests)
+            elif not matching_ids:
+                repeated = table.row_roles.count("repeated_header")
+                deferred_excluded += repeated
+                deferred_review += len(table.row_digests) - repeated
+            else:
+                for index, (digest, role) in enumerate(zip(table.row_digests, table.row_roles), 1):
+                    identity = row_prefix + str(index)
+                    value = (table.part, table.position, table.word_section, index, digest, role)
+                    if role == "repeated_header" or (identity in matching_ids and (identity, _digest(value)) in exclusions):
+                        deferred_excluded += 1
+                    else:
+                        deferred_review += 1
+            continue
+        for index, (digest, role) in enumerate(zip(table.row_digests, table.row_roles), 1):
+            repeated = role == "repeated_header"
+            add(row_prefix + str(index), "row", table.item_number,
+                (table.part, table.position, table.word_section, index, digest, role),
+                state="excluded" if repeated else "review",
+                reason=("Proved repeated Word header; its original row is retained." if repeated else
+                        "Original Word row retained; no exact accepted row destination is proved."))
     if len(rows) > page_count:
         add("tables:page-mismatch", "parser", 0, (len(rows), page_count),
             state="blocked",
             reason="Parsed table indexes exceed the retained source items; re-read the original.")
-    if content is None and source.suffix in (".csv", ".xlsx"):
+    if content is None and source.suffix in (".csv", ".xlsx", ".docx"):
         add("tables:unavailable", "parser", 0, source.sha256, state="blocked",
             reason="Table-row inventory unavailable after reload; inspect saved extraction.")
 
@@ -316,11 +387,14 @@ def source_coverage(draft, source, content=None, *, byte_count=None):
 
     # The current reader has no persisted, per-page paid-AI attempt receipt;
     # null is deliberate, rather than interpreting accepted facts as 100% AI coverage.
+    row_count = (None if content is None and source.suffix in (".csv", ".xlsx", ".docx") else
+                 sum(len(t.rows) for t in rows) + sum(len(t.row_digests) for t in word_tables))
     return CoverageLedger(source.id, source_revision, source.filename, page_count,
                           byte_count, None,
-                          len(rows) if content is not None else None, len(candidate_images), sum(len(t.rows) for t in rows),
+                          len(rows) + len(word_tables) if content is not None else None, len(candidate_images), row_count,
                           len(source.facts), None, None, tuple(items),
-                          compressed_images=_compressed_for_source(source))
+                          compressed_images=_compressed_for_source(source),
+                          deferred_review=deferred_review, deferred_excluded=deferred_excluded)
 
 
 def _compressed_for_source(source) -> int:

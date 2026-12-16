@@ -596,7 +596,7 @@ def seed_followups(draft):
     result = [
         replace(
             normalize_proposal(item),
-            carried_from=(item.carried_from or draft.period.key) if item.category == "issue" else draft.period.key,
+            carried_from=item.carried_from or draft.period.key,
             # Rollover never re-includes a deliberate omission. An unsupported
             # resolution must remain visible, with its evidence gate intact.
             included=(item.included if item.category != "issue" or item.status != "resolved" else True),
@@ -763,7 +763,10 @@ def needs_issue_period_confirmation(item, period):
 
 
 def _carried_update_period(item, period):
-    """The month whose review last stated this issue's update or status."""
+    """Keep the last known month; never manufacture a new proposal date."""
+    if item.category == "proposal":
+        return (period.key if item.reviewed_fingerprint == confirmation(item, period)
+                else item.update_period)
     if item.category != "issue" or not (item.status == "updated" or item.update.strip()):
         return ""
     if item.update_period == period.key or item.reviewed_fingerprint == confirmation(item, period):
@@ -857,7 +860,7 @@ def _render_section_followups(draft, prefix, field, category, *, initially_editi
     st.caption("Confirm the current decision, or open the proposal to update it." if proposal
                else "Open an item when its details or status changed.")
     options = {
-        source_reference(s, n): f"{s.filename} · page {n}"
+        source_reference(s, n): f"{s.filename} · {'item' if s.suffix == '.docx' else 'page'} {n}"
         for s in draft.sources
         for n in range(1, len(s.page_texts) + 1)
     }

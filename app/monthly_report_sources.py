@@ -19,6 +19,7 @@ from itertools import groupby
 import codecs
 import csv
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -42,7 +43,7 @@ from app.monthly_latency_spans import measure_span, record_span
 from app.monthly_report_docx import ReportImage, normalize_report_image
 from app.monthly_report_print_pages import PRINT_CACHE_PURPOSE, PRINT_PAGE_DPI, print_page_image
 from app.monthly_report_import import inspect_docx, read_import_image
-from app.monthly_report_model import ReportProfile, ReportSource, ResolvedBlock
+from app.monthly_report_model import ReportPeriod, ReportProfile, ReportSource, ResolvedBlock
 from app.monthly_report_size_limits import limit_bytes
 from app.monthly_report_upload_limits import byte_limit_label, source_size_error
 from app.monthly_report_streamed_upload import StagedUpload
@@ -85,6 +86,18 @@ class SourceTable:
 
 
 @dataclass(frozen=True)
+class DocxTableInventory:
+    """Original Word table and row coordinates, without duplicating cell text."""
+    item_number: int
+    item_id: str
+    part: str
+    position: int
+    word_section: int
+    row_digests: tuple[str, ...]
+    row_roles: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class SourceContent:
     source: ReportSource
     tables: tuple[SourceTable, ...] = ()
@@ -93,6 +106,8 @@ class SourceContent:
     # Disposable OCR evidence: (page, start, end, confidence, unrotated-page bbox).
     # This is retained in the source extraction cache, not human report edits.
     ocr_spans: tuple[tuple[int, int, int, float, tuple[float, float, float, float]], ...] = ()
+    # Word item numbers are extraction coordinates, not physical page numbers.
+    docx_tables: tuple[DocxTableInventory, ...] = ()
 
 
 def _path(profile: ReportProfile, digest: str, suffix: str) -> Path:
@@ -294,27 +309,90 @@ def action_evidence(source: ReportSource):
     return tuple(accepted), tuple(needs_review)
 
 
-def _labeled_facility(text, profile):
-    """None means no label; an empty value keeps conflicting labels unresolved."""
-    values = [value.strip() for value in re.findall(
-        r"(?im)^[ \t]*(?:facility|site|building)[ \t]*[:=][ \t]*([^\r\n]{1,160})", text)
-        if value.strip()]
-    if not values:
-        return None
-    normalize = lambda value: " ".join(value.casefold().split())
+def _native_site_evidence(source, profile, *, tables=()):
+    """Return primary identity, empty for conflict, None for no evidence.
+
+    A site's name in comparison prose or in a filename never sets scope.
+    Native labels and a bounded, standalone document masthead can. Do not
+    choose a site if those sources conflict, even on a one-site report.
+    """
+    from itertools import islice
+    from app.monthly_report_vendor_passages import passage_notice
+
+    def norm(value):
+        return " ".join(value.casefold().replace("’", "'").split())
+
     names = {}
+    titles = {}
     for site in profile.facilities:
         for name in (site.key, site.title, *site.aliases):
-            names.setdefault(normalize(name), set()).add(site.key)
-    identities = set()
-    for value in values:
-        label = normalize(value)
-        matches = names.get(label, ())
-        identities.add(("site", next(iter(matches))) if len(matches) == 1 else ("label", label))
-    return values[0] if len(identities) == 1 else ""
+            names.setdefault(norm(name), set()).add(site.key)
+        titles[norm(site.title)] = site.title
+    contract = norm(profile.contract)
+    evidence = {}
+
+    def record(value, *, canonical=False):
+        key = norm(value)
+        matches = names.get(key, ())
+        if len(matches) == 1:
+            identity = ("site", next(iter(matches)))
+        elif not matches:
+            identity = ("external", key)
+        else:
+            identity = ("ambiguous", key)
+        if canonical and len(matches) == 1:
+            value = next(site.title for site in profile.facilities if site.key == identity[1])
+        evidence.setdefault(identity, value.strip())
+
+    if source.suffix in (".csv", ".xlsx"):
+        if not tables:
+            return None
+        for table in tables:
+            indexes = [i for i, title in enumerate(table.columns) if norm(title) in
+                       {"facility", "site", "building", "campus", "service site", "service location"}]
+            if len(indexes) != 1 or table.hidden:
+                return None
+            col, = indexes
+            for row in table.rows:
+                if col >= len(row) or not row[col].strip():
+                    return ""
+                record(row[col])
+
+    for number, text in enumerate(source.page_texts, 1):
+        if source.suffix in (".csv", ".xlsx"):
+            break
+        if source.suffix == ".pdf" and (number in source.needs_vision
+                or passage_notice(number, reason="geometry") in source.notices):
+            continue
+        for match in re.finditer(
+            r"(?im)^[ \t]*(?:facility|site|building|service (?:site|location))"
+            r"[ \t]*[:=][ \t]*([^\r\n]{1,160})", text
+        ):
+            if match[1].strip():
+                record(match[1].strip())
+        # Physical mastheads occupy their own line, not prose around a name.
+        # A contract-qualified heading also identifies an out-of-scope site
+        # even when the active profile lacks that site's aliases entirely.
+        lines = (line.strip() for line in text.splitlines() if line.strip())
+        for line in islice(lines, 6):
+            if len(line) > 160:
+                continue
+            header = norm(line)
+            if header in titles:
+                record(titles[header])
+            elif header in names and (" " in header or line.isupper() and len(line) >= 3):
+                record(line, canonical=True)
+            qualified = re.fullmatch(r"([^/|]+?)\s*[/|]\s*([^/|]+)", line)
+            if qualified and norm(qualified[1]) == contract:
+                record(qualified[2], canonical=True)
+    if not evidence:
+        return None
+    if len(evidence) != 1 or next(iter(evidence))[0] == "ambiguous":
+        return ""
+    return next(iter(evidence.values()))
 
 
-def suggest_facts(source: ReportSource, profile: ReportProfile) -> ReportSource:
+def suggest_facts(source: ReportSource, profile: ReportProfile, *, tables=()) -> ReportSource:
     text = "\n".join(source.page_texts)
     from app.monthly_report_vendor_passages import passage_notice
     # Never infer date/site/vendor from page furniture next to unrelated
@@ -367,14 +445,7 @@ def suggest_facts(source: ReportSource, profile: ReportProfile) -> ReportSource:
         match = re.search(r"(?im)^[ \t]*(?:" + label + r")[ \t]*[:=][ \t]*([^\r\n]{1,160})", metadata_text)
         return match[1].strip() if match else ""
     service_date = _labeled_service_date(metadata_text)
-    facility = _labeled_facility(metadata_text, profile)
-    if facility is None:
-        # Filenames can suggest a document type, but cannot establish which
-        # site's facts its contents describe. Scope needs native source text
-        # or the user's explicit item-specific correction.
-        scope_text = metadata_text[:30_000].casefold()
-        matches = [f.title for f in profile.facilities if any(re.search(r"(?<!\w)" + re.escape(n.casefold()) + r"(?!\w)", scope_text) for n in (f.title, *f.aliases))]
-        facility = matches[0] if len(matches) == 1 else ""
+    facility = _native_site_evidence(source, profile, tables=tables) or ""
     source = replace(source, classification=classification)
     from app.monthly_report_vendor_passages import read_vendor_document
     limit_pages = set()
@@ -944,8 +1015,28 @@ def _cached_extraction(data, digest, suffix):
                 or not 0 <= entry[4][1] < entry[4][3]):
             raise ValueError("Invalid PDF OCR extraction cache span.")
         validated_spans.append((entry[0], entry[1], entry[2], float(entry[3]), tuple(entry[4])))
+    docx_tables = []
+    seen_items = set()
+    for table in sequence(data.get("docx_tables", [])):
+        if not isinstance(table, dict):
+            raise ValueError("Invalid Word table inventory.")
+        number, identity = table.get("item_number"), table.get("item_id")
+        part, position, word_section = table.get("part"), table.get("position"), table.get("word_section")
+        digests, roles = sequence(table.get("row_digests")), sequence(table.get("row_roles"))
+        if (suffix != ".docx" or type(number) is not int or not 1 <= number <= len(source.page_texts)
+                or number in seen_items or not isinstance(identity, str) or not identity
+                or not isinstance(part, str) or not part.startswith("word/")
+                or type(position) is not int or position < 0
+                or type(word_section) is not int or word_section < 0
+                or len(digests) != len(roles) or len(digests) > MAX_TABLE_CELLS
+                or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in digests)
+                or any(not isinstance(value, str) or len(value) > 100 for value in roles)):
+            raise ValueError("Invalid Word table inventory.")
+        seen_items.add(number)
+        docx_tables.append(DocxTableInventory(number, identity, part, position, word_section,
+                                              tuple(digests), tuple(roles)))
     return SourceContent(source, tuple(tables), tuple(tuple(pair) for pair in images),
-                         tuple(validated_spans))
+                         tuple(validated_spans), tuple(docx_tables))
 
 
 def _same_source_bytes(path, raw):
@@ -1094,7 +1185,9 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
         # policies. Raising any of them invalidates both, never an original.
         policies = {"client_page_policy": 1, "native_action_policy": 1, "vendor_passage_policy": 8,
             "native_header_policy": 1, "job_summary_policy": 1,
+            **({"docx_inventory_policy": 1} if suffix == ".docx" else {}),
             **({"pdf_scan_policy": 1, "pdf_reader_policy": 1} if suffix == ".pdf" else {}),
+            **({"jpeg_frame_policy": 1} if suffix in (".jpg", ".jpeg") else {}),
             **({"xlsx_currency_policy": 1, "xlsx_provenance_policy": 2} if suffix == ".xlsx" else {}),
             **({"csv_unicode_policy": 1} if unicode_csv else {}),
             **({"csv_dialect_policy": 1, "csv_headerless_policy": 1} if suffix == ".csv" else {})}
@@ -1134,6 +1227,8 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             if (content is not None and not old_csv_one_column and not old_csv_headerless
                     and not old_xlsx_missing
                     and (not unicode_csv or data.get("csv_unicode_policy") == 1)
+                    and (suffix not in (".jpg", ".jpeg") or data.get("jpeg_frame_policy") == 1)
+                    and (suffix != ".docx" or data.get("docx_inventory_policy") == 1)
                     and (suffix != ".xlsx" or (type(data.get("xlsx_currency_policy")) is int
                                               and data["xlsx_currency_policy"] == 1
                                                and type(data.get("xlsx_provenance_policy")) is int
@@ -1147,10 +1242,9 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                 if data.get("native_action_policy", 0) < 1:
                     # This is the original extraction cache, never a reviewed draft.
                     source = replace(source, actions="\n".join(line for line, _ in native_action_lines(source))[:6000])
-                if _labeled_facility("\n".join(source.page_texts), profile) == "":
-                    # Correct only the disposable extraction view. Saved/manual
-                    # sources are overlaid by restore_sources and remain unchanged.
-                    source = replace(source, facility="")
+                # This is only disposable extraction, not any reviewed draft.
+                # Refresh a warm cache without re-reading the original bytes.
+                source = replace(source, facility=_native_site_evidence(source, profile, tables=content.tables) or "")
                 if suffix == ".pdf" and data.get("native_header_policy") != 1:
                     # Refresh old disposable suggestions without decoding the
                     # original again. Saved report reviews are overlaid by the
@@ -1207,9 +1301,10 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                 raw = stream.read(limit + 1)
             if len(raw) != size:
                 raise ValueError("The staged source changed while it was being read.")
-        page_texts, needs_vision, tables, image_items, notices = [], [], (), [], []
+        page_texts, needs_vision, tables, image_items, notices, docx_tables = [], [], (), [], [], []
         pdf_text_blocks = []
         pdf_ocr_spans = []
+        jpeg_primary_page = None
         span_budget_exceeded = False
         extraction_started = perf_counter()
         if checkpoint is not None:
@@ -1219,6 +1314,10 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             source = replace(checkpoint.source, filename=filename)
             tables, image_items = checkpoint.tables, list(checkpoint.image_items)
             pdf_ocr_spans = list(checkpoint.ocr_spans)
+            docx_tables = list(checkpoint.docx_tables)
+            if (suffix in (".jpg", ".jpeg") and
+                    "A color primary picture was identified; its auxiliary frame remains available for review." in source.notices):
+                jpeg_primary_page = source.selected_pages[0] if len(source.selected_pages) == 1 else None
         elif suffix == ".pdf":
             with fitz.open(stream=raw, filetype="pdf") as pdf:
                 if pdf.is_encrypted and not pdf.authenticate(""):
@@ -1274,21 +1373,26 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                         else:
                             pdf_text_blocks.extend(spans)
         elif suffix in ocr.SUPPORTED_IMAGE_SUFFIXES:
-            if suffix == ".mpo":
-                from app.mpo_images import frame_count
-                count = frame_count(raw)
+            from app.mpo_images import disguised_jpeg_inventory, frame_count
+            disguised = disguised_jpeg_inventory(raw) if suffix in (".jpg", ".jpeg") else None
+            if suffix == ".mpo" or disguised is not None:
+                count, jpeg_primary_page = (frame_count(raw), None) if suffix == ".mpo" else disguised
                 for index in range(count):
                     try:
-                        normalize_report_image(raw, suffix, frame_index=index)
+                        normalize_report_image(raw, ".mpo", frame_index=index,
+                                               contract=profile.contract, key=profile.key)
                     except (OSError, EOFError, SyntaxError) as exc:
                         # Pillow can report truncated MPO raster data only when a
                         # selected frame is decoded, after its header inventory.
                         raise ValueError("MPO image data is damaged or truncated. Export a fresh copy.") from exc
                 page_texts, needs_vision = [""] * count, list(range(1, count + 1))
                 notices.append("MPO pictures are separate source pages in their original order; review each picture before inclusion.")
+                if jpeg_primary_page is not None:
+                    notices.append("A color primary picture was identified; its auxiliary frame remains available for review.")
             else:
                 try:
-                    normalize_report_image(raw, suffix)  # Validate before caching or paid work.
+                    normalize_report_image(raw, suffix,  # Validate before caching or paid work.
+                                           contract=profile.contract, key=profile.key)
                 except (OSError, EOFError, SyntaxError) as exc:
                     # These exceptions originate inside the bounded image decoder,
                     # not the surrounding original/cache storage operations. Do not
@@ -1323,6 +1427,17 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                 if item.kind == "image":
                     image_items.append((number, item.id))
                     needs_vision.append(number)
+                if item.kind == "table":
+                    # Preserve each original row occurrence, including headers
+                    # and repeats. The digest binds the exact cells without a
+                    # second copy of potentially large or private source text.
+                    row_digests = tuple(hashlib.sha256(json.dumps(
+                        (index, row), ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+                        for index, row in enumerate(item.rows))
+                    roles = tuple(item.table_row_roles[index] if index < len(item.table_row_roles) else ""
+                                  for index in range(len(item.rows)))
+                    docx_tables.append(DocxTableInventory(number, item.id, item.part, item.position,
+                                                          item.word_section, row_digests, roles))
             notices.extend(inspected.notices)
             # Only this new inspection route has retained every unsupported-item
             # notice. Old cached records keep their broader artwork-review notice.
@@ -1340,11 +1455,13 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                 raise ValueError(f"Total extracted text exceeds {MAX_REPORT_TEXT:,} characters. Remove unused sources or split the report.")
             source = ReportSource(digest, filename, digest, suffix, page_texts=tuple(page_texts),
                                   pdf_text_blocks=tuple(pdf_text_blocks),
-                                  selected_pages=tuple(range(1, len(page_texts)+1)), needs_vision=tuple(needs_vision), notices=tuple(notices))
+                                  selected_pages=((jpeg_primary_page,) if jpeg_primary_page is not None else
+                                                  tuple(range(1, len(page_texts)+1))),
+                                  needs_vision=tuple(needs_vision), notices=tuple(notices))
             if suffix not in (".eml", ".msg"):
                 # The source is already stored and the expensive decode completed.
                 # An interrupted publication leaves only a disposable checkpoint.
-                parsed = SourceContent(source, tables, tuple(image_items), tuple(pdf_ocr_spans))
+                parsed = SourceContent(source, tables, tuple(image_items), tuple(pdf_ocr_spans), tuple(docx_tables))
                 library._atomic_write(stage, library._store_json_bytes(
                     parse_manifest.stage_record(parsed, policies=policies)))
             parse_manifest.qa_stage("parse", extraction_started, "complete")
@@ -1352,10 +1469,11 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             # A resumed checkpoint meets the same aggregate text budget.
             raise ValueError(f"Total extracted text exceeds {MAX_REPORT_TEXT:,} characters. Remove unused sources or split the report.")
         if suffix not in (".csv", ".xlsx"):
-            source = replace(source, selected_pages=suggested_pages(source))
+            source = replace(source, selected_pages=((jpeg_primary_page,) if jpeg_primary_page is not None
+                                                      else suggested_pages(source)))
         with measure_span("source_mapping"):
-            source = suggest_facts(source, profile)
-        content = SourceContent(source, tables, tuple(image_items), tuple(pdf_ocr_spans))
+            source = suggest_facts(source, profile, tables=tables)
+        content = SourceContent(source, tables, tuple(image_items), tuple(pdf_ocr_spans), tuple(docx_tables))
         if staged is not None:
             # Publish only after extraction and aggregate-text validation.
             from app.monthly_report_streamed_upload import publish_staged_original
@@ -1654,8 +1772,13 @@ def page_image(profile: ReportProfile, content: SourceContent, number: int, *, p
                     with span("raster"):
                         result = print_page_image(page, max_pixels=ocr._MAX_PIXELS_PER_FRAME)
     elif source.suffix in ocr.SUPPORTED_IMAGE_SUFFIXES:
-        result = normalize_report_image(raw, source.suffix, dpi=96 if preview else 200,
-                                        **({"frame_index": number - 1} if source.suffix == ".mpo" else {}))
+        # A multi-frame original can be named .jpg/.jpeg. Preserve that source
+        # suffix and hash, but address the verified MPO frame by its item index.
+        mpo = source.suffix == ".mpo" or (source.suffix in (".jpg", ".jpeg")
+                                          and len(source.page_texts) > 1)
+        result = normalize_report_image(raw, ".mpo" if mpo else source.suffix, dpi=96 if preview else 200,
+                                        contract=profile.contract, key=profile.key,
+                                        **({"frame_index": number - 1} if mpo else {}))
     elif source.suffix == ".docx":
         item_id = dict(content.image_items).get(number)
         if not item_id:
@@ -1739,17 +1862,41 @@ def _prepared_page_images(profile, planned):
             yield record_content, slot, number, page_image(profile, record_content, number)
 
 
+def _visually_blank_pdf_raster(normalized):
+    """Ignore invisible PDF text: a nearly white raster cannot be report evidence."""
+    from app.image_open import open_image
+    with open_image(BytesIO(normalized.data), formats=("JPEG", "PNG")) as image:
+        # This is the actual print raster, not OCR, text counts, or file size.
+        # Use a conservative threshold: even one genuinely dark pixel keeps
+        # a sparse marked page eligible. Fully transparent pixels show white.
+        if "A" in image.getbands():
+            from PIL import Image
+            opaque = Image.new("RGBA", image.size, "white")
+            opaque.alpha_composite(image.convert("RGBA"))
+            extrema = opaque.convert("RGB").getextrema()
+        elif image.mode == "L":
+            return image.getextrema()[0] >= 248
+        else:
+            extrema = (image if image.mode == "RGB" else image.convert("RGB")).getextrema()
+        return all(darkest >= 248 for darkest, _ in extrema)
+
+
 def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
                   destinations: tuple[tuple[str, str], ...], *,
                   only_pages: frozenset[tuple[str, int]] | None = None,
-                  remaining_image_bytes: int | None = None) -> tuple[ResolvedBlock, ...]:
+                  remaining_image_bytes: int | None = None,
+                  blank_references: list[tuple[str, int]] | None = None,
+                  period: ReportPeriod | None = None) -> tuple[ResolvedBlock, ...]:
     """Prepare into content-addressed storage, with an aggregate limit.
 
     An optional subset restricts which pages are actually inserted without
     changing the canonical source fingerprint used in provenance references.
     No shared profile defaults, manifest, or snapshot is changed here.
+    A deliberately reviewed source page that proves blank in print remains
+    available in the original and never produces a caption-only occurrence.
+    The optional collector receives those exact source/page IDs on success.
     """
-    from app.monthly_report_content_policy import page_allowed
+    from app.monthly_report_content_policy import page_allowed, page_include_overridden
     sources = {c.source.id: c for c in contents}
     # Legacy (source, section) routes still embed all selected pages. The
     # per-page route adds an explicit page number, so mixed original PDFs can
@@ -1793,6 +1940,9 @@ def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
     if len(planned) > MAX_EMBED_PAGES:
         raise ValueError("Embedding limit is 150 selected image/PDF pages per report. Reduce the selection before preparing.")
     for content, slot, number in planned:
+        from app.monthly_report_source_details import page_service_period_conflict
+        if page_service_period_conflict(content.source.page_texts[number - 1], period, slot):
+            raise ValueError(f"Page {number} of {content.source.filename} contains a service date outside the reporting month. Leave the page out or use a separately reviewed in-month item.")
         if not page_allowed(content.source, number, profile=profile, destination=slot):
             raise ValueError(f"Check page {number} of {content.source.filename} before including it. Prices, legal-only, blank/signature-only and wrong-site pages cannot be included.")
     budget = MAX_PREPARED_IMAGES_BYTES if remaining_image_bytes is None else min(
@@ -1806,7 +1956,7 @@ def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
     if planned and not budget:
         first, _, number = planned[0]
         raise over_budget(first.source, number)
-    grouped, total, staged = {}, 0, {}
+    grouped, total, staged, retained_only = {}, 0, {}, []
     # Publish only after the complete batch fits and the read scope has
     # reverified its inputs. Stage on disk rather than retaining the whole
     # image allowance in memory. Disposable derivative caches are unchanged.
@@ -1815,6 +1965,11 @@ def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
         # The read scope closes last: each used original is reverified on exit.
         with _page_read_scope(), closing(_prepared_page_images(profile, planned)) as prepared:
             for content, slot, number, normalized in prepared:
+                if content.source.suffix == ".pdf" and _visually_blank_pdf_raster(normalized):
+                    if page_include_overridden(content.source, number):
+                        retained_only.append((content.source.id, number))
+                        continue
+                    raise ValueError(f"Page {number} of {content.source.filename} is visually blank and was not added. Exclude that page or upload the complete source.")
                 if total + len(normalized.data) > budget:
                     from app.monthly_report_image_shrink import shrink_image_bytes
                     smaller = shrink_image_bytes(normalized.data, budget - total)
@@ -1843,4 +1998,7 @@ def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
                                ), tuple(new_asset_instance(v[0], (v[2],), source_caption=v[1]) for v in values))
                  for slot, values in grouped.items())
     from app.monthly_report_asset_review import approve_all_assets, refresh_asset_source_context
-    return tuple(approve_all_assets(refresh_asset_source_context(b, tuple(c.source for c in contents))) for b in blocks)
+    reviewed = tuple(approve_all_assets(refresh_asset_source_context(b, tuple(c.source for c in contents))) for b in blocks)
+    if blank_references is not None:
+        blank_references.extend(retained_only)
+    return reviewed

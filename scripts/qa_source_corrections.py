@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+# One shared actionability budget, consistent with the journey page timeout.
+SOURCE_ACTION_READINESS_MS = 20000
+
 
 def fingerprint(page):
     from playwright.sync_api import expect
@@ -354,15 +357,32 @@ def browser_task(browser_type, name):
         link_y = pointer["rect"]["y"]
         assert 0 <= link_y < 900, "The native pointer must reach the visible warning."
         form = source_form(page)
-        try:
-            expect(form).to_have_count(1)
-        except AssertionError:
-            _capture_source_form_visibility(page, source_id, record)
-            raise
         date_input = form.get_by_test_id("stDateInput").locator("input")
         site_input = form.get_by_test_id("stMultiSelect").filter(
             has_text="Source sites").get_by_role("combobox")
-        expect(site_input).to_be_focused()
+        # This is a bounded readiness check, not a speed result. Keep the
+        # first trusted gesture and measure both observed milestones against
+        # that browser clock, including full reruns and browser processing.
+        # The product's focus observer keeps its own shorter lifetime.
+        click_at = clicks[0]["time"]
+        elapsed = lambda: max(0, page.evaluate("() => performance.now()") - click_at)
+        def remaining():
+            left = int(SOURCE_ACTION_READINESS_MS - elapsed())
+            assert left > 0, "The first native correction did not become ready in time."
+            return left
+        timings = record["first_ready_site_timing"] = {
+            "readiness_budget_ms": SOURCE_ACTION_READINESS_MS,
+            "visible_form_observed_ms": None, "exact_focus_observed_ms": None,
+            "earlier_form_wait_ms": 5000,
+        }
+        try:
+            expect(form).to_have_count(1, timeout=remaining())
+            timings["visible_form_observed_ms"] = round(elapsed(), 1)
+            expect(site_input).to_be_focused(timeout=remaining())
+            timings["exact_focus_observed_ms"] = round(elapsed(), 1)
+        except AssertionError:
+            _capture_source_form_visibility(page, source_id, record)
+            raise
         assert not site_input.evaluate("node => Boolean(node.closest('[inert]'))")
         assert date_input.input_value() == "", "Opening a correction must not invent a source date."
         qa.capture(page, name, "source-site-link")

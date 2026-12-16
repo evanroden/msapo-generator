@@ -636,3 +636,31 @@ def test_move_preserves_block_only_handwritten_caption(monkeypatch, tmp_path):
                {**blocks, "water_reports": priced_block},
                _move(block_only, priced_block, 1, "mbcx_report"), profile)
     assert _owners({**blocks, "water_reports": priced_block})[(content.source.id, 1)] == {"water_reports"}
+
+
+def test_legacy_blank_page_move_refuses_without_mutating_report(monkeypatch, tmp_path):
+    import pymupdf
+
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    profile = synthetic_profiles()[0]
+    with pymupdf.open() as doc:
+        doc.new_page()
+        raw = doc.tobytes()
+    content, _ = sources.ingest(profile, 'synthetic-blank.pdf', raw)
+    source = _reviewed(replace(content.source, facility=profile.facilities[0].title,
+                              service_date='2026-09-03'), {1: 'Original blank sheet'})
+    source = replace(source, client_page_include_overrides=((1, page_fingerprint(source, 1)),))
+    content = replace(content, source=source)
+    # Build the state saved by the older deliberate-include behavior.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(sources, '_visually_blank_pdf_raster', lambda image: False)
+        water, = sources.prepare_pages(profile, (content,), ((source.id, 'water_reports', 1),))
+    target = ResolvedBlock('mbcx_report', 'This month', text='Keep this operator note.')
+    blocks = {water.key: water, target.key: target}
+    request = _move(content, water, 1, target.key)
+    with pytest.raises(ValueError, match=r'prints blank.*original and review are retained.*No pages were changed'):
+        _apply((content,), blocks, request, profile)
+    assert blocks == {water.key: water, target.key: target}
+    assert _owners(blocks) == {(source.id, 1): {'water_reports'}}
+    assert content.source.client_page_include_overrides == ((1, page_fingerprint(source, 1)),)
+    assert sources.source_bytes(profile, content.source) == raw
