@@ -493,9 +493,17 @@ def exercise(page, name, qa):
         state = wait_pages(page, [2, 1], pending=[])
         unchanged(state)
         record("narrow-exact-warning-return", state)
-        draft_offer = water.get_by_text("Draft Water update from PDF (optional)", exact=True)
-        draft_offer.click()
-        water.get_by_role("button", name="Draft update from PDF", exact=True).click()
+        # Current evidence offers a private draft automatically. A previous
+        # proposal may need refreshing after the source-page decisions above.
+        draft_offer = water.get_by_text("Review drafted Water update", exact=True)
+        expect(draft_offer).to_be_visible(timeout=12000)
+        details = draft_offer.locator("xpath=ancestor::details[1]")
+        if details.get_attribute("open") is None:
+            draft_offer.click()
+        refresh = water.get_by_role("button", name="Show draft from current sources", exact=True)
+        if refresh.count():
+            expect(refresh).to_be_enabled(timeout=12000)
+            refresh.click()
         review = water.get_by_role("textbox", name="Review and edit draft", exact=True)
         expect(review).to_have_value(re.compile(r"Conductivity inspected on synthetic page 1\."))
         assert wait_pages(page, [2, 1], pending=[])["working"]["water_update"] == baseline_update

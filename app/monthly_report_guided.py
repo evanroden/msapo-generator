@@ -40,7 +40,8 @@ def _retain_reviewed_workflows(draft, assets):
 def _same_recoverable_draft(left, right):
     """Output equality alone does not mean a private upload intent was saved."""
     return (left.fingerprint == right.fingerprint
-            and left.cover_recovery_request == right.cover_recovery_request)
+            and left.cover_recovery_request == right.cover_recovery_request
+            and left.water_draft_review == right.water_draft_review)
 
 
 def _monthly_specs(section):
@@ -2532,6 +2533,16 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         ancestor = snapshot or latest_prior
         return (ancestor.open_issues if ancestor else (),
                 ancestor.pending_proposals if ancestor else ())
+    def retain_work_after_shared_save(saved):
+        continued = replace(saved.draft, water_draft_review=draft.water_draft_review)
+        st.session_state[draft_key] = continued
+        if recovery_available and continued.water_draft_review is not None:
+            try:
+                recovery_save.rebase_water_review(st.session_state, prefix, recovery_scope, browser_token,
+                                                  saved.draft, continued.water_draft_review, assets)
+            except (library.LibraryError, OSError):
+                st.warning("The shared version was saved. The private Water draft is still on this page but its browser copy could not be updated.")
+
     if conflict:
         from app.monthly_report_shared_conflict_ui import combines_automatically, render_shared_merge_choice
         if combines_automatically(draft, snapshot, prefix, profile):
@@ -2548,6 +2559,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 saved_asset_loader=lambda ref: library.read_asset(contract, selected, ref))
         from app.monthly_report_shared_conflict_ui import render_shared_merge_choice
         render_shared_merge_choice(draft, snapshot, prefix, assets, profile)
+    from app.monthly_report_water_update import invalidate_water_approval
+    draft = invalidate_water_approval(draft, "guided-monthly")
     merge_notice = st.session_state.pop(prefix + "_shared_merge_notice", None)
     if merge_notice:
         st.info(merge_notice)
@@ -2570,9 +2583,9 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 st.caption("Your draft remains on this page. Check its recovery status before leaving, then retry saving.")
             else:
                 st.session_state[prefix + "_revision"] = saved.revision
-                st.session_state[draft_key] = saved.draft
+                retain_work_after_shared_save(saved)
                 _retain_reviewed_workflows(saved.draft, assets)
-                if recovery_available:
+                if recovery_available and draft.water_draft_review is None:
                     try:
                         st.session_state[prefix + "_active_generation"] = active_work.discard(
                             browser_token, contract, selected, period,
@@ -2934,9 +2947,9 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                                                   open_issues=open_issues,
                                                   pending_proposals=pending_proposals)
                     st.session_state[prefix + "_revision"] = saved.revision
-                    st.session_state[draft_key] = saved.draft
+                    retain_work_after_shared_save(saved)
                     _retain_reviewed_workflows(saved.draft, assets)
-                    if recovery_available:
+                    if recovery_available and draft.water_draft_review is None:
                         try:
                             st.session_state[prefix + "_active_generation"] = active_work.discard(
                                 browser_token, contract, selected, period,
@@ -2977,7 +2990,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                                 open_issues=open_issues,
                                 pending_proposals=pending_proposals)
                             st.session_state[prefix + "_revision"] = saved.revision
-                            st.session_state[draft_key] = saved.draft
+                            retain_work_after_shared_save(saved)
                             _retain_reviewed_workflows(saved.draft, assets)
                             record_shared_save(prefix, package, saved=saved)
                         except (ValueError, OSError) as exc:

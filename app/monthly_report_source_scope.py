@@ -203,6 +203,14 @@ def source_uses(draft, source_id, *, primary_rows_only=False):
     return tuple(uses)
 
 
+def contribution_reference_uses(block):
+    """Exact source references with an independent acceptance receipt."""
+    return frozenset(record["reference"] for ref in block.references
+                     if ref.startswith(USE_PREFIX)
+                     for record in (_decode(ref[len(USE_PREFIX):]),)
+                     if isinstance(record.get("reference"), str))
+
+
 def text_edit_references(block, text):
     """Retire an exactly deleted accepted paragraph, never an edited claim.
 

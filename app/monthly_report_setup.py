@@ -621,6 +621,7 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
     target_profile = profile if profile is not None else draft.profile
     result = replace(draft, profile=target_profile, period=period, sources=sources,
                      follow_ups=follow_ups, blocks=blocks, cover_recovery_request=None,
+                     water_draft_review=None,
                      source_row_reviews=())
     prior = next((block for block in draft.blocks if block.key == "work_orders"), None)
     from app.monthly_report_master_tables import is_work_order_history_grid

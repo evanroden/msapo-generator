@@ -79,12 +79,20 @@ def test_ordinary_earlier_unsaved_month_has_empty_omitted_water_without_hydrated
     update = next(b for b in current.blocks if b.key == "water_monthly_update")
     expected = compose_water_update(current.sources, current.period, current.profile)
     assert expected and not update.text
-    next(b for b in app.button if b.label == "Draft update from PDF").click().run()
+    # Current sources offer a private review automatically. If the page
+    # change invalidated an earlier candidate, refresh before accepting it.
+    refresh = next((b for b in app.button if b.label == "Show draft from current sources"), None)
+    if refresh is not None:
+        assert not refresh.disabled
+        refresh.click().run()
     assert not app.exception
-    assert any("Review the drafted Water update" in m.value for m in app.markdown)
+    assert next(w for w in app.text_area if w.label == "Review and edit draft").value == expected
+    assert next(b for b in app.button if b.label == "Use / replace update").disabled
     next(w for w in app.checkbox
          if w.label == "I checked this draft against the water report").check().run()
-    next(b for b in app.button if b.label == "Use / replace update").click().run()
+    use = next(b for b in app.button if b.label == "Use / replace update")
+    assert not use.disabled
+    use.click().run()
     assert not app.exception
     current = next(v for k, v in app.session_state.filtered_state.items()
                    if k.startswith("report_guided_") and k.endswith("_draft")

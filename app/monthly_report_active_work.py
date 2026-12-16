@@ -222,6 +222,8 @@ def save(token: str, draft: ReportDraft, *, expected_revision: int,
                     and previous.get("fingerprint") == draft.fingerprint
                     and previous.get("draft", {}).get("cover_recovery_request") == (
                         json.loads(json.dumps(asdict(draft.cover_recovery_request))) if draft.cover_recovery_request else None)
+                    and previous.get("draft", {}).get("water_draft_review") == (
+                        asdict(draft.water_draft_review) if draft.water_draft_review else None)
                     and previous.get("base_snapshot_revision") == base_snapshot_revision
                     and _editor_epoch(previous.get("editor_epoch")) == editor_epoch
                     and tuple(previous.get("assets", ())) == asset_names)

@@ -21,4 +21,3 @@ def _navigation_diagnostic(records):
     return {"target_seconds": _NAVIGATION_DIAGNOSTIC_SECONDS,
             "qualification": "diagnostic only; a small synthetic sample does not establish hosted performance",
             "methods": result}
-
