@@ -151,13 +151,69 @@ _ISSUES_PAGE = "Equipment Performance Issues"
 
 
 def _page_nav(page):
-    return page.locator(".st-key-monthly_page_navigation_top")
+    return page.locator(".st-key-epc_workspace_monthly:not([data-epc-retired-monthly]) "
+                        ".st-key-monthly_page_navigation_top")
 
 
 def _report_page_label(title):
     if title in ("Sources", "Review and download"):
         return re.compile(r"^" + re.escape(title) + r"$")
     return re.compile(r"^\d+ of \d+ · " + re.escape(title) + r"$")
+
+
+_PAGE_SURFACES = {
+    "Cover": "cover", "Sources": "sources", "Review and download": "report_review",
+    "Organizational Chart": "organization", _ACTIVITY_PAGE: "activity",
+    _ISSUES_PAGE: "issues", "Proposals": "proposals",
+}
+
+_VISIBLE_PAGER_OPTION = r"""pattern => {
+  const lists = [...document.querySelectorAll('[role=listbox]')].filter(n => n.getClientRects().length);
+  if (lists.length !== 1) return null;
+  const list = lists[0], bounds = list.getBoundingClientRect(), match = new RegExp(pattern);
+  const items = [...list.querySelectorAll('[role=option]')].filter(n => match.test(n.textContent.trim()));
+  if (items.length !== 1) return null;
+  const item = items[0], r = item.getBoundingClientRect();
+  const x = r.left + r.width / 2, y = r.top + r.height / 2;
+  return x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom &&
+    x >= 0 && x < innerWidth && y >= 0 && y < innerHeight &&
+    item.contains(document.elementFromPoint(x, y))
+      ? {x, y, id: item.id, text: item.textContent.trim()} : null;
+}"""
+
+_STABLE_PAGER_OPTION = r"""pattern => {
+  const point = (""" + _VISIBLE_PAGER_OPTION + r""")(pattern);
+  if (!point) { delete window.qaMonthlyPagerPoint; return null; }
+  const hit = document.elementFromPoint(point.x, point.y).closest('[role=option]');
+  const now = performance.now(), previous = window.qaMonthlyPagerPoint;
+  if (!previous || previous.hit !== hit || previous.x !== point.x || previous.y !== point.y) {
+    window.qaMonthlyPagerPoint = {...point, hit, since: now};
+    return null;
+  }
+  return now - previous.since >= 150 ? point : null;
+}"""
+
+
+def _visible_report_option(page, options, label):
+    """Find an actual stable hit target in Streamlit's virtualized listbox."""
+    pattern = label.pattern
+    if page.evaluate(_VISIBLE_PAGER_OPTION, pattern) is None:
+        box = options.bounding_box()
+        assert box, "The opened report page list has no bounds"
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.mouse.wheel(0, -1000)
+        try:
+            page.wait_for_function(_VISIBLE_PAGER_OPTION, arg=pattern, timeout=1200)
+        except BrowserTimeout:
+            # Some engines apply a smaller wheel delta or restore the selected
+            # row after it. Position the list before choosing a native target.
+            options.evaluate("node => { node.scrollTop = 0; }")
+            try:
+                page.wait_for_function(_VISIBLE_PAGER_OPTION, arg=pattern, timeout=1200)
+            except BrowserTimeout:
+                options.evaluate("node => { node.scrollTop = node.scrollHeight; }")
+    page.evaluate("delete window.qaMonthlyPagerPoint")
+    return page.wait_for_function(_STABLE_PAGER_OPTION, arg=pattern, timeout=5000).json_value()
 
 
 def _open_report_page(page, title, *, events=None):
@@ -179,18 +235,30 @@ def _open_report_page(page, title, *, events=None):
                     event["picker_clicks"] += 1
                     options = page.get_by_role("listbox")
                     expect(options).to_be_visible(timeout=5000)
-                    option = options.get_by_role("option", name=_report_page_label(title))
-                    if option.count() == 0:
-                        options.evaluate("list => { list.scrollTop = 0; }")
-                    if option.count() == 0:
-                        options.evaluate("list => { list.scrollTop = list.scrollHeight; }")
+                    point = _visible_report_option(page, options, _report_page_label(title))
+                    event["matched_option"] = point["text"]
+                    event["matched_id"] = point["id"]
+                    event["matched_point"] = {"x": point["x"], "y": point["y"]}
+                    page.mouse.move(point["x"], point["y"])
+                    page.evaluate("""() => {
+                      window.qaMonthlyPagerInput = [];
+                      for (const name of ['pointerdown', 'click']) document.addEventListener(name, e => {
+                        const option = e.target.closest('[role=option]');
+                        window.qaMonthlyPagerInput.push([name, e.isTrusted, option?.textContent.trim() ?? null]);
+                      }, {capture: true, once: true});
+                    }""")
+                    assert page.evaluate(_VISIBLE_PAGER_OPTION, _report_page_label(title).pattern) == point, \
+                        "Report page option moved before the click"
                     event["option_click_attempts"] += 1
-                    event["matched_option"] = option.inner_text(timeout=5000)
-                    event["matched_id"] = option.get_attribute("id", timeout=5000)
-                    event["matched_box"] = option.bounding_box(timeout=5000)
-                    option.click(timeout=5000)
+                    page.mouse.click(point["x"], point["y"])
                     event["option_clicks"] += 1
+                    event["delivered"] = page.evaluate("window.qaMonthlyPagerInput")
+                    assert ([row[:2] for row in event["delivered"]] == [["pointerdown", True], ["click", True]]
+                            and all(row[2] and _report_page_label(title).fullmatch(row[2])
+                                    for row in event["delivered"])), "Picker input hit a different option"
                 except (BrowserTimeout, AssertionError):
+                    if event["option_clicks"]:
+                        raise  # A delivered selection must never be retried.
                     if _report_page_label(title).fullmatch(picker.input_value()):
                         event["observed_after_error"] = True
                         break
@@ -201,7 +269,16 @@ def _open_report_page(page, title, *, events=None):
                 # product failure, not a reason to hide another click here.
                 expect(picker).to_have_value(_report_page_label(title), timeout=90000)
                 break
+        # A picker updates optimistically before the outgoing edit is saved and
+        # its target editor mounts. Never start the next action on that old page.
+        page.wait_for_function("""target => {
+          const surfaces = [...document.querySelectorAll('[data-epc-monthly-surface]')]
+            .filter(node => !node.closest('[data-epc-retired-monthly], [data-stale=true], [inert]'));
+          return surfaces.length === 1 && surfaces[0].dataset.epcMonthlySurface === target &&
+            document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning';
+        }""", arg=_PAGE_SURFACES[title], timeout=90000)
         _idle(page)
+        expect(picker).to_have_value(_report_page_label(title), timeout=90000)
     finally:
         if events is not None:
             events.append(event)
@@ -620,7 +697,8 @@ def _exercise(browser_type, engine):
                 print("Synthetic pager diagnostics: " + json.dumps({
                     "requests": diagnostics["pager_requests"],
                     "surfaces": surfaces.evaluate_all(
-                        "nodes => nodes.map(n => n.getAttribute('data-epc-monthly-surface'))"),
+                        "nodes => nodes.map(n => ({page:n.getAttribute('data-epc-monthly-surface'), "
+                        "retired: Boolean(n.closest('[data-epc-retired-monthly]'))}))"),
                 }, sort_keys=True), flush=True)
                 raise
             finally:
