@@ -1742,17 +1742,40 @@ def _prepared_page_images(profile, planned):
             yield record_content, slot, number, page_image(profile, record_content, number)
 
 
+def _visually_blank_pdf_raster(normalized):
+    """Ignore invisible PDF text: a nearly white raster cannot be report evidence."""
+    from app.image_open import open_image
+    with open_image(BytesIO(normalized.data), formats=("JPEG", "PNG")) as image:
+        # This is the actual print raster, not OCR, text counts, or file size.
+        # Use a conservative threshold: even one genuinely dark pixel keeps
+        # a sparse marked page eligible. Fully transparent pixels show white.
+        if "A" in image.getbands():
+            from PIL import Image
+            opaque = Image.new("RGBA", image.size, "white")
+            opaque.alpha_composite(image.convert("RGBA"))
+            extrema = opaque.convert("RGB").getextrema()
+        elif image.mode == "L":
+            return image.getextrema()[0] >= 248
+        else:
+            extrema = (image if image.mode == "RGB" else image.convert("RGB")).getextrema()
+        return all(darkest >= 248 for darkest, _ in extrema)
+
+
 def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
                   destinations: tuple[tuple[str, str], ...], *,
                   only_pages: frozenset[tuple[str, int]] | None = None,
-                  remaining_image_bytes: int | None = None) -> tuple[ResolvedBlock, ...]:
+                  remaining_image_bytes: int | None = None,
+                  blank_references: list[tuple[str, int]] | None = None) -> tuple[ResolvedBlock, ...]:
     """Prepare into content-addressed storage, with an aggregate limit.
 
     An optional subset restricts which pages are actually inserted without
     changing the canonical source fingerprint used in provenance references.
     No shared profile defaults, manifest, or snapshot is changed here.
+    A deliberately reviewed source page that proves blank in print remains
+    available in the original and never produces a caption-only occurrence.
+    The optional collector receives those exact source/page IDs on success.
     """
-    from app.monthly_report_content_policy import page_allowed
+    from app.monthly_report_content_policy import page_allowed, page_include_overridden
     sources = {c.source.id: c for c in contents}
     # Legacy (source, section) routes still embed all selected pages. The
     # per-page route adds an explicit page number, so mixed original PDFs can
@@ -1809,7 +1832,7 @@ def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
     if planned and not budget:
         first, _, number = planned[0]
         raise over_budget(first.source, number)
-    grouped, total, staged = {}, 0, {}
+    grouped, total, staged, retained_only = {}, 0, {}, []
     # Publish only after the complete batch fits and the read scope has
     # reverified its inputs. Stage on disk rather than retaining the whole
     # image allowance in memory. Disposable derivative caches are unchanged.
@@ -1818,6 +1841,11 @@ def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
         # The read scope closes last: each used original is reverified on exit.
         with _page_read_scope(), closing(_prepared_page_images(profile, planned)) as prepared:
             for content, slot, number, normalized in prepared:
+                if content.source.suffix == ".pdf" and _visually_blank_pdf_raster(normalized):
+                    if page_include_overridden(content.source, number):
+                        retained_only.append((content.source.id, number))
+                        continue
+                    raise ValueError(f"Page {number} of {content.source.filename} is visually blank and was not added. Exclude that page or upload the complete source.")
                 if total + len(normalized.data) > budget:
                     from app.monthly_report_image_shrink import shrink_image_bytes
                     smaller = shrink_image_bytes(normalized.data, budget - total)
@@ -1846,4 +1874,7 @@ def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
                                ), tuple(new_asset_instance(v[0], (v[2],), source_caption=v[1]) for v in values))
                  for slot, values in grouped.items())
     from app.monthly_report_asset_review import approve_all_assets, refresh_asset_source_context
-    return tuple(approve_all_assets(refresh_asset_source_context(b, tuple(c.source for c in contents))) for b in blocks)
+    reviewed = tuple(approve_all_assets(refresh_asset_source_context(b, tuple(c.source for c in contents))) for b in blocks)
+    if blank_references is not None:
+        blank_references.extend(retained_only)
+    return reviewed
