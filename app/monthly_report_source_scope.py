@@ -289,6 +289,41 @@ def contribution_receipt(reference, profile, period, key, *, text="", columns=()
     return USE_PREFIX + _encode(record)
 
 
+def carry_independent_service_rows(existing, incoming, columns, profile):
+    """Preserve only exact uncited rows that predate this mapped source.
+
+    Mapped rows retain their own receipt. Never treat a matching work order
+    as independent: it can merge fields and needs normal coverage instead.
+    """
+    if existing.references or not existing.rows or incoming.key != "service_calls":
+        return incoming
+    # Work-order display rows use canonical site titles. Accept only a
+    # unique selected title; an unresolved label can never be exempted.
+    titles = Counter(" ".join(facility.title.casefold().split()) for facility in profile.facilities)
+
+    def identity(row):
+        return tuple(" ".join(cell.casefold().split()) for cell in row[:2])
+
+    imported = {identity(row) for row in incoming.rows}
+    prior = tuple(row for row in existing.rows if len(row) == len(columns) and all(identity(row))
+                  and titles[identity(row)[0]] == 1 and identity(row) not in imported)
+    if not prior:
+        return incoming
+    refs = []
+    for ref in incoming.references:
+        record = _decode(ref[len(USE_PREFIX):]) if ref.startswith(USE_PREFIX) else {}
+        if (record.get("kind") == "rows" and record.get("key") == incoming.key
+                and record.get("source_revision") and record.get("reference") in incoming.references
+                and record.get("contract") == profile.contract
+                and record.get("facilities") == sorted(site.key for site in profile.facilities)
+                and record.get("columns") == list(columns)
+                and record.get("table") == _table_digest(columns, incoming.rows)):
+            record["independent_rows"] = [list(row) for row in prior]
+            ref = USE_PREFIX + _encode(record)
+        refs.append(ref)
+    return replace(incoming, references=tuple(refs))
+
+
 def _table_digest(columns, rows):
     return sha256(json.dumps([columns, rows], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
@@ -460,7 +495,25 @@ def _covered_use(use, source, profile, period, *, sources=()):
                     and record.get("table") == _table_digest(columns, rows)):
                 return True
     if kind == "rows" and own_records:
-        return _accepted_rows_cover(key, *value, records)
+        columns, rows = value
+        if key == "service_calls":
+            # Only unchanged, explicitly independent prior rows are omitted
+            # from this source check. Imported facts still need current proof.
+            independent_rows = Counter()
+            for record in records:
+                prior = record.get("independent_rows", ())
+                if record.get("columns") == list(columns) and isinstance(prior, list):
+                    independent_rows |= Counter(tuple(row) for row in prior
+                        if isinstance(row, list) and len(row) == len(columns)
+                        and all(isinstance(cell, str) for cell in row))
+            remaining = []
+            for row in rows:
+                if independent_rows[row]:
+                    independent_rows[row] -= 1
+                else:
+                    remaining.append(row)
+            rows = tuple(remaining)
+        return _accepted_rows_cover(key, columns, rows, records)
     if kind == "text" and accepted_text:
         if set(filter(None, value.split("\n\n"))) <= accepted_text:
             return True

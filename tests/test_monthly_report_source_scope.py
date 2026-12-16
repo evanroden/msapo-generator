@@ -449,3 +449,32 @@ def test_isolated_replay_scope_correction_has_exact_durable_report_ack(monkeypat
         assert output.startswith(b"PK")
     assert any(item.value == "QA durable report SHA256: " + active.draft.fingerprint for item in app.caption)
     assert any(item.value == "QA working report SHA256: " + active.draft.fingerprint for item in app.caption)
+
+
+def test_mapped_scope_preserves_only_exact_prior_uncited_service_rows(sample):
+    from app.monthly_report_setup import merge_report_block
+
+    draft, _ = sample
+    content, _ = ingest(draft.profile, "mapped.csv",
+        b"ID,Finished,Facility,Task\nAUTO-1,2026-09-02,Demo North,Synthetic inspection\n")
+    source = replace(content.source, facility="")
+    mapped = map_cmms(content.tables[0], CMMSMapping("Finished", "ID", facility="Facility",
+        description="Task", finish_date_means_completed=True), draft.profile, PERIOD,
+        source_reference(source, 1), scope_source=source)
+    imported, grid = mapped.blocks
+    spec = mapped.specs[0]
+    prior = replace(imported, references=(), rows=((imported.rows[0][0], "MANUAL-1", "2026-09-03",
+                    "Entered area", "Independent note", "DEMO-1"),))
+    merged = merge_report_block(prior, imported, spec, spec, profile=draft.profile)
+    assert merged.rows == prior.rows + imported.rows
+    combined = replace(draft, sources=(source,), blocks=(merged, grid),
+        sections=(SectionSpec("maintenance", "5", "Onsite service calls", mapped.specs),))
+    assert not site_blockers(combined)
+    for index in (0, 1):
+        rows = list(merged.rows)
+        rows[index] = ("Outside the report", *rows[index][1:])
+        edited = replace(merged, rows=tuple(rows))
+        assert site_blockers(replace(combined, blocks=(edited, grid)))
+    assert site_blockers(replace(combined, sources=(replace(source, sha256="f" * 64),)))
+    empty = replace(imported, rows=())
+    assert merge_report_block(prior, empty, spec, spec, profile=draft.profile) == prior

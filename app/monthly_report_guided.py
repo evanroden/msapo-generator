@@ -351,7 +351,7 @@ def _apply_prepared(draft, blocks, additions, incoming_specs, prefix):
             incoming = incoming_specs.get(key, specs.get(key))
             if block.rows and blocks.get(key) and blocks[key].rows and specs.get(key) != incoming:
                 raise ValueError("The existing table has different columns. Match the uploaded table headings to the current section and try again; nothing was replaced.")
-            proposed[key] = merge_report_block(blocks.get(key), block, specs.get(key), incoming)
+            proposed[key] = merge_report_block(blocks.get(key), block, specs.get(key), incoming, profile=draft.profile)
     except ValueError as exc:
         st.error(str(exc))
         st.caption("Nothing was added. Your current draft is retained; correct the source and try again.")

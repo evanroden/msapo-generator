@@ -346,7 +346,8 @@ def _native_site_evidence(source, profile, *, tables=()):
     for number, text in enumerate(source.page_texts, 1):
         if source.suffix in (".csv", ".xlsx"):
             break
-        if source.suffix == ".pdf" and passage_notice(number, reason="geometry") in source.notices:
+        if source.suffix == ".pdf" and (number in source.needs_vision
+                or passage_notice(number, reason="geometry") in source.notices):
             continue
         for match in re.finditer(
             r"(?im)^[ \t]*(?:facility|site|building|service (?:site|location))"
