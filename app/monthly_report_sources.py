@@ -1707,7 +1707,7 @@ MAX_PAGE_READ_CACHE_BYTES = 64 * 1024 * 1024
 @contextmanager
 def _page_read_scope():
     scope = {"raw": OrderedDict(), "bytes": 0,
-             "verified": {}, "docx": None}
+             "verified": {}, "docx": None, "large_pdf": {}}
     token = _PAGE_READS.set(scope)
     try:
         yield
@@ -1717,6 +1717,8 @@ def _page_read_scope():
         # it streams, so a large DOCX is not held in memory just to be hashed.
         for profile, source in scope["verified"].values():
             _stream_verified_original(profile, source)
+        for profile, source, path, state in scope["large_pdf"].values():
+            _check_pdf_file_binding(profile, source, path, state)
     finally:
         _PAGE_READS.reset(token)
 
@@ -1738,6 +1740,46 @@ def _page_verified_bytes(profile, source):
         scope["raw"][key] = raw
         scope["bytes"] += len(raw)
     return raw
+
+
+def _pdf_file_state(path):
+    stat = path.stat()
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _check_pdf_file_binding(profile, source, path, state):
+    if (_existing_original_path(profile, source.sha256, source.suffix) != path
+            or _pdf_file_state(path) != state):
+        raise ValueError("A source file failed its integrity check.")
+
+
+@contextmanager
+def _open_large_pdf(profile, source):
+    """Read a large owned original from disk, with bounded integrity checks.
+
+    A page batch hashes its original once before use and again on scope exit;
+    each page also checks file identity before and after rasterization. A
+    standalone preview performs both hashes before returning its image.
+    """
+    scope = _PAGE_READS.get()
+    key = (profile.contract, profile.key, source.sha256, source.suffix)
+    binding = scope["large_pdf"].get(key) if scope is not None else None
+    if binding is None:
+        path = _existing_original_path(profile, source.sha256, source.suffix)
+        state = _pdf_file_state(path)
+        _stream_verified_original(profile, source)
+        _check_pdf_file_binding(profile, source, path, state)
+        binding = (profile, source, path, state)
+        if scope is not None:
+            scope["large_pdf"][key] = binding
+    _, _, path, state = binding
+    _check_pdf_file_binding(profile, source, path, state)
+    with fitz.open(str(path), filetype="pdf") as pdf:
+        yield pdf
+    _check_pdf_file_binding(profile, source, path, state)
+    if scope is None:
+        _stream_verified_original(profile, source)
+        _check_pdf_file_binding(profile, source, path, state)
 
 
 @traced("optional_visual_read")
@@ -1778,19 +1820,30 @@ def page_image(profile: ReportProfile, content: SourceContent, number: int, *, p
             if (len(data) > MAX_CACHED_PAGE_IMAGE_BYTES
                     or library.asset_reference(data, extension) != ref):
                 raise ValueError("A prepared source image failed its integrity check.")
-            return ReportImage(data, extension, saved["width"], saved["height"])
         except (OSError, ValueError, KeyError, TypeError):
             # Do not delete a bad cache or touch a report. The authenticated
             # source is decoded and an atomic fresh derivative is published
             # only after it has been prepared successfully.
             pass
-    raw = _page_verified_bytes(profile, source) if source.suffix != ".docx" and _pdf_image is None else b""
+        else:
+            # A standalone cached PDF preview has no page-batch exit check.
+            # The derivative is not authority for a missing or changed source.
+            if source.suffix == ".pdf" and active is None:
+                _stream_verified_original(profile, source)
+            return ReportImage(data, extension, saved["width"], saved["height"])
+    large_pdf = (source.suffix == ".pdf" and _pdf_image is None
+                 and _existing_original_path(profile, source.sha256, source.suffix).stat().st_size
+                 > MAX_PAGE_READ_CACHE_BYTES)
+    raw = (_page_verified_bytes(profile, source)
+           if source.suffix != ".docx" and _pdf_image is None and not large_pdf else b"")
     if source.suffix == ".pdf":
         if _pdf_image is not None:
             # Only the internal verified process-worker path supplies this.
             result = _pdf_image
         else:
-            with fitz.open(stream=raw, filetype="pdf") as pdf:
+            pdf_input = (_open_large_pdf(profile, source) if large_pdf
+                         else fitz.open(stream=raw, filetype="pdf"))
+            with pdf_input as pdf:
                 page = pdf[number-1]
                 if preview:
                     dpi = 96
@@ -1866,8 +1919,8 @@ def _prepared_page_images(profile, planned):
         content = items[0][0]
         source = content.source
         if source.suffix == ".pdf":
-            path = _path(profile, source.sha256, source.suffix)
-            prepared = path.parent / "prepared" / source.sha256
+            path = _existing_original_path(profile, source.sha256, source.suffix)
+            prepared = _path(profile, source.sha256, source.suffix).parent / "prepared" / source.sha256
             cold = sum(not (prepared / f"{number}-{PRINT_CACHE_PURPOSE}.json").is_file()
                        for _, _, number in items)
             if (path.stat().st_size >= MIN_PDF_BYTES and eligible(cold)
@@ -1875,7 +1928,7 @@ def _prepared_page_images(profile, planned):
                 try:
                     # Authenticate the exact original before dispatch; each
                     # process revalidates it before opening its own PDF.
-                    source_bytes(profile, source)
+                    _stream_verified_original(profile, source)
                     rasters = parallel_pages(
                         path, source.sha256, (number for _, _, number in items),
                         dpi=PRINT_PAGE_DPI, max_pixels=ocr._MAX_PIXELS_PER_FRAME,
