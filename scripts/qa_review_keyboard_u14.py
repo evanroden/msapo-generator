@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 import pymupdf as fitz
 from dotenv import dotenv_values
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,17 +129,55 @@ def purchase_keyboard(browser, url):
         page.close()
 
 
+def record_expense_receipt_state(page, phase):
+    """Read only synthetic UI state, without waiting for or changing a rerun."""
+    try:
+        snapshot = page.evaluate("""() => {
+            const radios = [...document.querySelectorAll(
+                'button[role="radio"][data-variant="segmented_control"]'
+            )].flatMap(node => {
+                const option = node.textContent.trim();
+                if (option !== 'Miscellaneous' && option !== 'Entertainment') return [];
+                const checked = node.getAttribute('aria-checked');
+                return [{option, selected: checked === null ? null : checked === 'true'}];
+            });
+            const paragraphs = [...document.querySelectorAll('p')].map(node => node.textContent.trim());
+            const warning = paragraphs.find(text => text.startsWith('Complete these details before generating'));
+            const run = paragraphs.map(text => /^Synthetic full app runs: (\\d+)$/.exec(text)).find(Boolean);
+            const generate = [...document.querySelectorAll('button')].find(node =>
+                node.textContent.trim() === 'Generate expense report and email draft'
+            );
+            return {
+                radios,
+                fixture_run: run ? Number(run[1]) : null,
+                generate_disabled: generate ? generate.disabled : null,
+                validation_warning_visible: warning !== undefined,
+                receipt_section_missing: warning ? [1, 2].map(index =>
+                    warning.includes(`Receipt ${index}: choose Miscellaneous or Entertainment`)
+                ) : null,
+            };
+        }""")
+    except PlaywrightError:
+        # A document in transition must not create a new assertion or hide the
+        # original keyboard failure. Do not log browser exception text.
+        snapshot = {"observation_unavailable": True}
+    RESULTS.setdefault("expense_receipt_diagnostics", []).append({"phase": phase, **snapshot})
+
+
 def expense_keyboard(browser, url):
     page, errors, external = new_page(browser, 8529)
     try:
         page.goto(url, wait_until="domcontentloaded")
         receipt_amount = page.get_by_role("textbox", name="Reimbursable amount *", exact=True).first
         tab_to(page, receipt_amount)
+        record_expense_receipt_state(page, "initial_before_amount_edit")
         page.keyboard.press("ControlOrMeta+A")
         page.keyboard.type("24.50")
         page.keyboard.press("Tab")
         confirmation = page.get_by_role("checkbox", name=re.compile(r"^I confirm this generated signature represents me"))
+        record_expense_receipt_state(page, "amount_edit_tab_sent")
         tab_to(page, confirmation)
+        record_expense_receipt_state(page, "before_signature_at_existing_focus_boundary")
         page.keyboard.press("Space")
         expect(confirmation).to_be_checked(timeout=60000)
         generate = page.get_by_role("button", name="Generate expense report and email draft", exact=True)
@@ -153,6 +192,8 @@ def expense_keyboard(browser, url):
             raise AssertionError(
                 f"Generate stayed disabled; signature checked={confirmation.is_checked()}; "
                 f"app problems: {detail}")
+        finally:
+            record_expense_receipt_state(page, "after_signature_validation")
         tab_to(page, generate)
         page.keyboard.press("Enter")
         expect(page.get_by_text("Synthetic expense generation count: 1", exact=True)).to_be_visible(timeout=150000)
