@@ -176,3 +176,35 @@ def test_existing_equal_file_does_not_approve_nested_occurrence(profile):
     second, messages, _ = ingest_uploaded_selection(profile, (MemoryUpload('outer.eml', outer.as_bytes()),), first)
     assert second == first
     assert any('deep.txt' in message and 'Not read:' in message for message in messages)
+
+
+def test_interrupted_attachment_keeps_prior_sources_and_retry_recovers_remaining(profile, monkeypatch):
+    message = EmailMessage()
+    message.set_content('Synthetic parent message.')
+    message.add_attachment(b'First synthetic attachment.', maintype='text', subtype='plain', filename='first.txt')
+    message.add_attachment(b'Second synthetic attachment.', maintype='text', subtype='plain', filename='second.txt')
+    raw = message.as_bytes()
+    real_ingest = sources.ingest
+    class InterruptedRead(BaseException):
+        pass
+    interrupt = {'active': True}
+    def ingest(profile, filename, data, **kwargs):
+        if filename == 'second.txt' and interrupt['active']:
+            raise InterruptedRead('Synthetic interrupted child read')
+        return real_ingest(profile, filename, data, **kwargs)
+    monkeypatch.setattr(sources, 'ingest', ingest)
+    checkpoints = []
+    with pytest.raises(InterruptedRead):
+        ingest_uploaded_selection(profile, (MemoryUpload('message.eml', raw),),
+                                  on_checkpoint=lambda accepted: checkpoints.append(accepted))
+    assert checkpoints
+    saved = checkpoints[-1]
+    assert [item.source.filename for item in saved] == ['message.eml', 'first.txt']
+    assert sources.source_bytes(profile, saved[0].source) == raw
+    assert sources.source_bytes(profile, saved[1].source) == b'First synthetic attachment.'
+    interrupt['active'] = False
+    result, messages, receipts = ingest_uploaded_selection(
+        profile, (MemoryUpload('message.eml', raw),), saved)
+    assert [item.source.filename for item in result] == ['message.eml', 'first.txt', 'second.txt']
+    assert result[:2] == saved and receipts[0][1] == 'accepted'
+    assert not upload_failures(messages, receipts)
