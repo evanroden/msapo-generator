@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -19,7 +20,7 @@ import time
 import urllib.request
 from urllib.parse import urlparse
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import TimeoutError as BrowserTimeout, expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -147,6 +148,25 @@ def _change_counts(before, after):
 
 _ACTIVITY_PAGE = "Monthly Activity Summary"
 _ISSUES_PAGE = "Equipment Performance Issues"
+_NAVIGATION_DIAGNOSTIC_SECONDS = 0.1
+
+
+def _navigation_diagnostic(records):
+    """Small-sample nearest-rank p95, a diagnostic rather than a release gate."""
+    result = {}
+    for method in ("pointer", "keyboard"):
+        values = sorted(action["click_to_usable_editor_seconds"]
+                        for record in records
+                        for action in record["interactions"]["navigation_pairs"][method])
+        if not values:
+            result[method] = {"samples": 0, "p95_seconds": None, "within_target": None}
+            continue
+        percentile = values[math.ceil(.95 * len(values)) - 1]
+        result[method] = {"samples": len(values), "p95_seconds": percentile,
+                          "within_target": percentile <= _NAVIGATION_DIAGNOSTIC_SECONDS}
+    return {"target_seconds": _NAVIGATION_DIAGNOSTIC_SECONDS,
+            "qualification": "diagnostic only; a small synthetic sample does not establish hosted performance",
+            "methods": result}
 
 
 def _page_nav(page):
@@ -154,25 +174,62 @@ def _page_nav(page):
 
 
 def _report_page_label(title):
+    if title in ("Sources", "Review and download"):
+        return re.compile(r"^" + re.escape(title) + r"$")
     return re.compile(r"^\d+ of \d+ · " + re.escape(title) + r"$")
 
 
-def _open_report_page(page, title):
-    """Use the real page picker. No legacy full-scroll fixture fallback."""
+def _open_report_page(page, title, *, events=None):
+    """Use the real page picker and record any lost-open retries."""
     picker = _page_nav(page).get_by_role("combobox", name="Report page")
     expect(picker).to_be_visible(timeout=90000)
-    if not _report_page_label(title).fullmatch(picker.input_value()):
+    event = {"target": title, "picker_clicks": 0, "option_click_attempts": 0,
+             "option_clicks": 0, "dismissals": 0, "observed_after_error": False}
+    try:
+        if not _report_page_label(title).fullmatch(picker.input_value()):
+            for attempt in range(3):
+                _idle(page)
+                if picker.get_attribute("aria-expanded") == "true":
+                    page.keyboard.press("Escape")
+                    event["dismissals"] += 1
+                try:
+                    picker.click(timeout=10000)
+                    event["picker_clicks"] += 1
+                    options = page.get_by_role("listbox")
+                    expect(options).to_be_visible(timeout=5000)
+                    option = options.get_by_role("option", name=_report_page_label(title))
+                    if option.count() == 0:
+                        options.evaluate("list => { list.scrollTop = 0; }")
+                    if option.count() == 0:
+                        options.evaluate("list => { list.scrollTop = list.scrollHeight; }")
+                    event["option_click_attempts"] += 1
+                    option.click(timeout=5000)
+                    event["option_clicks"] += 1
+                except (BrowserTimeout, AssertionError):
+                    if _report_page_label(title).fullmatch(picker.input_value()):
+                        event["observed_after_error"] = True
+                        break
+                    if attempt == 2:
+                        raise
+                    continue
+                # Never retry a delivered selection: losing a page change is a
+                # product failure, not a reason to hide another click here.
+                expect(picker).to_have_value(_report_page_label(title), timeout=90000)
+                break
         _idle(page)
-        picker.click()
-        page.get_by_role("option", name=_report_page_label(title)).click()
-        expect(picker).to_have_value(_report_page_label(title), timeout=90000)
-    _idle(page)
+    finally:
+        if events is not None:
+            events.append(event)
 
 
-def _section_action(page, field, traffic, *, keyboard):
+def _section_action(page, field, traffic, *, keyboard, expected_value, pager_events=None,
+                    navigation_events=None):
     """Time the production pager's single Next to a focused Activity editor."""
-    original = field.input_value()
-    _open_report_page(page, "Organizational Chart")
+    # The preceding page change can briefly mount an older widget value before
+    # Streamlit restores the accepted edit. Compare with the known edit, never
+    # treat that transient value as the baseline for preservation.
+    expect(field).to_have_value(expected_value, timeout=90000)
+    _open_report_page(page, "Organizational Chart", events=pager_events)
     # Positive readiness for the page just opened, then require the departed
     # page's editor to unmount: a page swap that never completes still
     # fails, a slow prune on a loaded runner does not.
@@ -187,38 +244,81 @@ def _section_action(page, field, traffic, *, keyboard):
         control.focus()
         expect(control).to_be_focused()
     before = _snapshot(page, traffic)
+    attempt = {"input": "keyboard" if keyboard else "pointer", "phase": "before activation",
+               "before": before}
+    if navigation_events is not None:
+        navigation_events.append(attempt)
     started = time.perf_counter()
-    if keyboard:
-        control.press("Enter")
-    else:
-        control.click()
-    expect(_page_nav(page).get_by_role("combobox", name="Report page")).to_have_value(
-        _report_page_label(_ACTIVITY_PAGE), timeout=90000)
+    try:
+        if keyboard:
+            control.press("Enter")
+        else:
+            control.click()
+        attempt["phase"] = "activation delivered to browser"
+        expect(_page_nav(page).get_by_role("combobox", name="Report page")).to_have_value(
+            _report_page_label(_ACTIVITY_PAGE), timeout=90000)
+        attempt["phase"] = "page selected"
+    finally:
+        try:
+            attempt["after"] = _snapshot(page, traffic)
+            attempt["page"] = _page_nav(page).get_by_role("combobox", name="Report page").input_value(timeout=5000)
+        except Exception as error:
+            attempt["inspection_error"] = type(error).__name__
+    immediate_value_current = field.input_value() == expected_value
+    expect(field).to_have_value(expected_value, timeout=90000)
+    saved_value_seconds = time.perf_counter() - started
     field.click()
     expect(field).to_be_focused()
     usable = time.perf_counter() - started
-    assert field.input_value() == original
+    assert field.input_value() == expected_value
     _idle(page)
     after = _snapshot(page, traffic)
     return {"input": "keyboard" if keyboard else "pointer",
             "click_to_usable_editor_seconds": round(usable, 4),
+            "click_to_saved_value_seconds": round(saved_value_seconds, 4),
+            "initial_value_current": immediate_value_current,
             "click_to_idle_seconds": round(time.perf_counter() - started, 4),
             "counts": _change_counts(before, after), "focus_before": before["focus"],
             "focus_after": after["focus"], "value_retained": True}
 
 
-def _choose_option(page, combobox, value):
+def _open_gallery_listbox(page, combobox, events):
+    """Record lost opens; never repeat a delivered option selection."""
+    event = {"picker_clicks": 0, "dismissals": 0}
+    try:
+        for attempt in range(3):
+            _idle(page)
+            if combobox.get_attribute("aria-expanded") == "true":
+                page.keyboard.press("Escape")
+                event["dismissals"] += 1
+            try:
+                combobox.click(timeout=10000)
+                event["picker_clicks"] += 1
+                expect(page.get_by_role("listbox")).to_be_visible(timeout=5000)
+                return
+            except (BrowserTimeout, AssertionError):
+                if attempt == 2:
+                    raise
+    finally:
+        events.append(event)
+
+
+def _choose_option(page, combobox, value, events):
     """Preserve the original A88 gallery journey."""
-    _idle(page)
-    combobox.click()
-    page.get_by_role("option", name=value, exact=True).click()
+    if combobox.input_value() == value:
+        return
+    _open_gallery_listbox(page, combobox, events)
+    option = page.get_by_role("option", name=value, exact=True)
+    if not option.count():
+        page.get_by_role("listbox").evaluate("node => { node.scrollTop = node.scrollHeight; }")
+    option.click()
+    expect(combobox).to_have_value(value, timeout=90000)
     _idle(page)
 
 
-def _choose_option_action(page, combobox, value, next_control, traffic):
+def _choose_option_action(page, combobox, value, next_control, traffic, events):
     """Time real option selection until the next requested control is actionable."""
-    _idle(page)
-    combobox.click()
+    _open_gallery_listbox(page, combobox, events)
     option = page.get_by_role("option", name=value, exact=True)
     expect(option).to_be_visible()
     before = _snapshot(page, traffic)
@@ -244,7 +344,8 @@ def _exercise(browser_type, engine):
             external = []
             errors = []
             diagnostics = {"aborted_requests": external, "page_errors": errors, "failed_requests": [],
-                           "console_errors": [], "blank_starts": []}
+                           "console_errors": [], "blank_starts": [], "pager_requests": [],
+                           "gallery_picker_requests": [], "navigation_attempts": []}
             context.route("**/*", lambda route: route.continue_()
                           if urlparse(route.request.url).scheme in {"data", "blob"}
                           or (urlparse(route.request.url).hostname == "127.0.0.1"
@@ -283,7 +384,7 @@ def _exercise(browser_type, engine):
                 expect(page.get_by_text(re.compile(r"^QA fixture state: known-value prefill"))).to_be_visible(timeout=90000)
                 expect(_page_nav(page).get_by_role("combobox", name="Report page")).to_have_value(
                     _report_page_label("Cover"), timeout=90000)
-                _open_report_page(page, _ACTIVITY_PAGE)
+                _open_report_page(page, _ACTIVITY_PAGE, events=diagnostics["pager_requests"])
                 field = page.locator(qa.ACTIVITY).get_by_role("textbox", name="Activity summary", exact=True)
                 expect(field).to_be_visible(timeout=90000)
                 qa.scroll_pair(page, qa.ACTIVITY)
@@ -293,7 +394,7 @@ def _exercise(browser_type, engine):
                 first_decoded_ns = time.monotonic_ns()
                 preview_panel = page.locator(qa.ACTIVITY).locator(".report-preview").first
                 before_layout = preview_panel.evaluate("(node) => JSON.parse(node._previewState.layout)")
-                assert before_layout[2] is True and before_layout[3] is False
+                assert before_layout[3] is True and before_layout[4] is False
                 before_generation = before_layout[0]
                 first_seconds = time.perf_counter() - start
 
@@ -314,10 +415,11 @@ def _exercise(browser_type, engine):
                 beta = gallery.source_pdf(f"control-{sequence}-{engine}", 2)
                 large = _large_source_pdf(f"large-{sequence}-{engine}")
                 activity = page.locator(qa.ACTIVITY)
-                manager = activity.get_by_role("button", name="Manage source files", exact=True)
+                _open_report_page(page, "Sources", events=diagnostics["pager_requests"])
+                manager = page.get_by_role("button", name="Manage source files", exact=True)
                 if manager.count():
                     manager.click()
-                uploader = activity.get_by_test_id("stFileUploader").filter(has_text="Add source files")
+                uploader = page.get_by_test_id("stFileUploader").filter(has_text="Add source files")
                 before_upload = _snapshot(page, traffic)
                 upload_started = time.perf_counter()
                 upload_started_ns = time.monotonic_ns()
@@ -325,15 +427,14 @@ def _exercise(browser_type, engine):
                     {"name": "synthetic-preview-latency.pdf", "mimeType": "application/pdf", "buffer": alpha},
                     {"name": "synthetic-preview-control.pdf", "mimeType": "application/pdf", "buffer": beta},
                     {"name": "synthetic-preview-large.pdf", "mimeType": "application/pdf", "buffer": large}])
-                expect(activity.get_by_role("combobox", name="File to review", exact=True)).to_be_visible(timeout=90000)
+                expect(page.get_by_role("combobox", name="File to review", exact=True)).to_be_visible(timeout=90000)
                 review_selector_seconds = time.perf_counter() - upload_started
                 upload_counts = _change_counts(before_upload, _snapshot(page, traffic))
                 _idle(page)
-                done = activity.locator('[class*="_source_manager_True"]').get_by_role(
-                    "button", name="Done with source files", exact=True)
+                done = page.get_by_role("button", name="Done with source files", exact=True)
                 expect(done).to_have_count(1, timeout=90000)
                 done.click()
-                _open_report_page(page, _ISSUES_PAGE)
+                _open_report_page(page, _ISSUES_PAGE, events=diagnostics["pager_requests"])
                 issue = page.locator(gallery.ISSUES)
                 qa.scroll_pair(page, gallery.ISSUES)
                 gallery.open_gallery(issue)
@@ -343,7 +444,7 @@ def _exercise(browser_type, engine):
                 thumbnail_decoded_ns = time.monotonic_ns()
                 thumbnail_seconds = time.perf_counter() - upload_started
 
-                _open_report_page(page, _ACTIVITY_PAGE)
+                _open_report_page(page, _ACTIVITY_PAGE, events=diagnostics["pager_requests"])
                 # Newest rendered revision must win after a real edit. This
                 # distinguishes a decoded old raster from a current result.
                 qa.scroll_pair(page, qa.ACTIVITY)
@@ -357,7 +458,8 @@ def _exercise(browser_type, engine):
                 # Timed input latency (#491): from the edit commit through
                 # the durable save to the current decoded preview, with the
                 # large file already ingested in the session (see above).
-                # Reported as measurements only — no latency target.
+                # The later aggregate compares navigation to the proposed
+                # diagnostic target; it does not make this edit a new SLA.
                 before_edit = _snapshot(page, traffic)
                 edit_started = time.perf_counter()
                 field.fill(revised)
@@ -375,7 +477,7 @@ def _exercise(browser_type, engine):
                     const pair = document.querySelector('.st-key-epc_pair_monthly_activity');
                     const panel = pair && deep(pair, '.report-preview')[0];
                     if (!panel?._previewState?.layout) return false;
-                    const [generation, sizes, ready, stale] = JSON.parse(panel._previewState.layout);
+                    const [generation, ticket, sizes, ready, stale] = JSON.parse(panel._previewState.layout);
                     return generation !== old && ready === true && stale === false &&
                       /^Current · [1-9]/.test(panel.querySelector('.report-preview-status')?.textContent || '') &&
                       [...panel.querySelectorAll('img')].some(img => img.complete && img.naturalWidth > 0);
@@ -384,7 +486,7 @@ def _exercise(browser_type, engine):
                 latest_image = page.locator(qa.ACTIVITY).locator(".report-preview img").first
                 latest = _decoded(latest_image)
                 after_layout = preview_panel.evaluate("(node) => JSON.parse(node._previewState.layout)")
-                assert after_layout[0] != before_generation and after_layout[2] is True and after_layout[3] is False
+                assert after_layout[0] != before_generation and after_layout[3] is True and after_layout[4] is False
                 assert field.input_value() == revised, "Manual edit was lost."
                 edit_current_seconds = time.perf_counter() - edit_started
                 # Capture the commit-to-current time here, next to the
@@ -394,7 +496,7 @@ def _exercise(browser_type, engine):
                 edit_commit_seconds = time.perf_counter() - update_started
                 edit_counts = _change_counts(before_edit, _snapshot(page, traffic))
 
-                _open_report_page(page, _ISSUES_PAGE)
+                _open_report_page(page, _ISSUES_PAGE, events=diagnostics["pager_requests"])
                 # Larger-file evidence latency: first page and a late page
                 # of the 48-page photographic PDF, decoded in the gallery.
                 # The gallery inspects one source file at a time and pages
@@ -405,7 +507,7 @@ def _exercise(browser_type, engine):
                 _choose_option(
                     page,
                     issue.get_by_role("combobox", name="Source file to inspect", exact=True),
-                    "synthetic-preview-large.pdf")
+                    "synthetic-preview-large.pdf", diagnostics["gallery_picker_requests"])
                 large_first_clicks, large_first_reopens = _open_preview(
                     page, issue, "synthetic-preview-large.pdf · page 1")
                 large_first = _decoded(issue.get_by_test_id("stImage").filter(
@@ -413,7 +515,7 @@ def _exercise(browser_type, engine):
                              "use fullscreen to examine small details.").locator("img"))
                 large_first_seconds = time.perf_counter() - upload_started
                 ranges = issue.get_by_role("combobox", name="Pages to review", exact=True)
-                ranges.click()
+                _open_gallery_listbox(page, ranges, diagnostics["gallery_picker_requests"])
                 expect(page.get_by_role("option").first).to_be_visible(timeout=30000)
                 # The listbox renders progressively (and virtualizes long
                 # lists): keep reading, scrolling it down, until the range
@@ -436,7 +538,7 @@ def _exercise(browser_type, engine):
                     page.wait_for_timeout(300)
                 page.keyboard.press("Escape")
                 assert target_range, f"No page range covers page 40: {range_labels!r}"
-                _choose_option(page, ranges, target_range)
+                _choose_option(page, ranges, target_range, diagnostics["gallery_picker_requests"])
                 large_late_clicks, large_late_reopens = _open_preview(
                     page, issue, "synthetic-preview-large.pdf · page 40")
                 large_late = _decoded(issue.get_by_test_id("stImage").filter(
@@ -453,13 +555,16 @@ def _exercise(browser_type, engine):
                     issue.get_by_role("combobox", name="Source file to inspect", exact=True),
                     "synthetic-preview-latency.pdf",
                     issue.get_by_role("button", name="Preview synthetic-preview-latency.pdf · page 1", exact=True),
-                    traffic)
-                _open_report_page(page, _ACTIVITY_PAGE)
+                    traffic, diagnostics["gallery_picker_requests"])
+                _open_report_page(page, _ACTIVITY_PAGE, events=diagnostics["pager_requests"])
                 navigation_pairs = {}
                 for keyboard in (False, True):
                     method = "keyboard" if keyboard else "pointer"
                     navigation_pairs[method] = [
-                        _section_action(page, field, traffic, keyboard=keyboard)
+                        _section_action(page, field, traffic, keyboard=keyboard,
+                                        expected_value=revised,
+                                        pager_events=diagnostics["pager_requests"],
+                                        navigation_events=diagnostics["navigation_attempts"])
                         for _ in range(2)]
                 assert field.input_value() == revised, "Manual edit was lost after navigation."
                 assert not external and not errors, {"external": external, "pageerrors": errors}
@@ -467,6 +572,8 @@ def _exercise(browser_type, engine):
                                  "navigation_to_first_interactive_seconds": round(first_interactive_seconds, 4),
                                  "blank_start_reloads": blank_start_reloads,
                                  "blank_starts": diagnostics["blank_starts"],
+                                 "pager_requests": diagnostics["pager_requests"],
+                                 "gallery_picker_requests": diagnostics["gallery_picker_requests"],
                                  "source_kind": "pdf",
                                  "browser_version": browser.version,
                                  "interactions": {"state": "after A88 gallery journey; held large source",
@@ -511,6 +618,9 @@ def _exercise(browser_type, engine):
                                 "preview_generation_changed": before_generation != after_layout[0],
                                 "manual_edit_retained": True, "upload_sha256": sha256(alpha).hexdigest(),
                                 "second_upload_sha256": sha256(beta).hexdigest()})
+                (OUT / f"{engine}-partial.json").write_text(
+                    json.dumps({"partial_run": True, "engine": engine, "samples": records},
+                               indent=2, sort_keys=True) + "\n")
             except Exception as exc:
                 OUT.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(OUT / f"{engine}-{sequence + 1}-failure.png"))
@@ -529,12 +639,18 @@ def _exercise(browser_type, engine):
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
+    # A failed second engine must never leave a previous complete run looking
+    # current. Completed per-engine samples are explicitly partial evidence.
+    for filename in ("browser.json", "chromium-completed.json", "webkit-completed.json",
+                     "chromium-partial.json", "webkit-partial.json"):
+        (OUT / filename).unlink(missing_ok=True)
     evidence = {"fixture": "real isolated Monthly QA native app", "upload_bytes_transport": "localhost Playwright",
                 "backend_resources": "CI-host runner; not the 512MiB/0.5CPU Docker resource job",
                 "upload_metric_boundary": "file-picker selection through gallery navigation and first decoded thumbnail; does NOT isolate transfer bytes",
                 "large_file_boundary": "48-page photographic PDF in the same upload batch; page-1 and page-40 decoded thumbnails timed from batch selection; edit input latency timed with the large file already ingested in the session (ingestion is synchronous, so no large-file page work runs concurrently with the edit)",
                 "interaction_metric_boundary": "single native Next to focused Activity editor; option selection to actionable next preview button; upload to review selector is not a separate durable receipt; HTTP/WS frame counts and synthetic fixture run deltas are separate",
-                "latency_target": "none — measurements only (owner decision 2026-11-28: benchmark-only, no invented SLA)",
+                "latency_target": "navigation p95 <= 0.1 seconds is a proposed diagnostic; no visible wait is the separate acceptance requirement",
+                "navigation_diagnostics": {},
                 "browser_route": "paged-monthly-v1",
                 "section_metric_boundary": "Load known-value report click through first decoded Activity image, including Cover-to-Activity page selection and Streamlit reruns",
                 "browser_device": "headless desktop engine; not actual mobile Safari or Render",
@@ -552,6 +668,10 @@ def main():
             for browser_type, name in ((playwright.chromium, "chromium"),
                                        (playwright.webkit, "webkit")):
                 evidence["engines"][name] = _exercise(browser_type, name)
+                evidence["navigation_diagnostics"][name] = _navigation_diagnostic(evidence["engines"][name])
+                (OUT / f"{name}-completed.json").write_text(
+                    json.dumps({"partial_run": True, "engine": name,
+                                "samples": evidence["engines"][name]}, indent=2, sort_keys=True) + "\n")
         (OUT / "browser.json").write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
         print(json.dumps(evidence, indent=2, sort_keys=True), flush=True)
         return
@@ -585,6 +705,10 @@ def main():
                     for browser_type, name in ((playwright.chromium, "chromium"),
                                                (playwright.webkit, "webkit")):
                         evidence["engines"][name] = _exercise(browser_type, name)
+                        evidence["navigation_diagnostics"][name] = _navigation_diagnostic(evidence["engines"][name])
+                        (OUT / f"{name}-completed.json").write_text(
+                            json.dumps({"partial_run": True, "engine": name,
+                                        "samples": evidence["engines"][name]}, indent=2, sort_keys=True) + "\n")
             finally:
                 server.terminate()
                 try:
