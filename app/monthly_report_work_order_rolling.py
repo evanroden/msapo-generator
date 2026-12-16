@@ -89,6 +89,9 @@ def requires_recount(review, metrics) -> bool:
         if (check_closed and row.completed_date
                 and _review_closed_status(row.status) != "completed"):
             return True
+        if (check_closed and _month(row.completed_date) and _month(row.work_date)
+                and row.completed_date < row.work_date):
+            return True
     return False
 
 
@@ -242,12 +245,16 @@ def tally_reviewed_months(
             notices.append(f"{site}/{identity}: completion date conflicts with status")
             unknown_closed.add((site, category))
             completed = None
+        elif completed and row.completed_date < row.work_date:
+            notices.append(f"{site}/{identity}: completion precedes receipt")
+            unknown_closed.add((site, category))
+            completed = None
         if (has_closed_date and not row.completed_date
                 and _review_closed_status(row.status) == "completed"):
             # A completed order with no completion date can belong to any
             # month; complete source coverage cannot turn that into a zero.
             unknown_closed.add((site, category))
-        if has_closed_date and row.completed_date and completed is None:
+        if has_closed_date and row.completed_date and _month(row.completed_date) is None:
             notices.append(f"{site}/{identity}: invalid completion date requires review")
         if completed in months:
             key = (site, f"{category}_closed", completed)
