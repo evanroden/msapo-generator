@@ -864,6 +864,8 @@ def drafting_request(block_key, sources, period, vendors=(), tags=(), instructio
         supported generated family. Legacy, malformed or unverifiable
         identifiers keep the full price/contact filter.
         """
+        if not isinstance(f.source_id, str):
+            return False
         source = by_source.get(f.source_id)
         if source is None:
             return False
@@ -885,10 +887,15 @@ def drafting_request(block_key, sources, period, vendors=(), tags=(), instructio
         if not generated_identity(f) and (not isinstance(f.id, str)
                 or contains_price(f.id) or contains_private_contact(f.id)):
             return False
-        # The source reference is exempt only as the owning source's proven
-        # content identity (intake binds source.id to the source sha256).
-        source = by_source.get(f.source_id)
-        if source is not None and source.id and source.id == source.sha256:
+        # The source reference is exempt only as a canonical traced identity:
+        # a full content-digest shape AND equality with both stored source
+        # fields (intake binds source.id to the source sha256). Equal but
+        # non-digest stored strings, foreign references and nonstrings all
+        # keep the full filter.
+        source = by_source.get(f.source_id) if isinstance(f.source_id, str) else None
+        if (isinstance(f.source_id, str) and re.fullmatch(r"[0-9a-f]{64}", f.source_id)
+                and source is not None and source.id == f.source_id
+                and source.sha256 == f.source_id):
             return True
         return (isinstance(f.source_id, str)
                 and not contains_price(f.source_id)

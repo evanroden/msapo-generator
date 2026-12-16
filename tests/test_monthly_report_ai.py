@@ -303,6 +303,31 @@ def test_unbound_digest_shaped_source_id_keeps_the_full_filter():
         ai.drafting_request("activity_summary", (source,), PERIOD)
 
 
+def test_equal_non_digest_source_strings_keep_the_full_filter():
+    source, _ = prepared()
+    bad = "Contact field ops@example.invalid"
+    fact = replace(source.facts[0], source_id=bad, source_sha256=bad)
+    source = replace(source, id=bad, sha256=bad, facts=(fact,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
+def test_nonstring_source_id_is_refused_not_raised():
+    source, _ = prepared()
+    fact = replace(source.facts[0], source_id=["not", "a", "string"])
+    source = replace(source, facts=(fact,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
+def test_derived_identity_with_nonstring_source_id_falls_back_to_filter():
+    source, _ = prepared()
+    fact = replace(source.facts[0], source_id=("tuple",), id="fact-abcdefabcdefabcd9cad")
+    source = replace(source, facts=(fact,))
+    with pytest.raises(ValueError, match="pricing"):
+        ai.drafting_request("activity_summary", (source,), PERIOD)
+
+
 def test_legacy_hex_id_without_price_tokens_is_unchanged():
     source, _ = prepared()
     fact = replace(source.facts[0], id="fact-" + "1" * 20)
