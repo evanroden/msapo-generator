@@ -148,8 +148,14 @@ def test_wide_chart_and_one_contact_use_separate_pages(tmp_path, monkeypatch):
         assert len(chart_page.get_image_info()) == 1
         assert not contact_page.get_image_info()
         box = pymupdf.Rect(chart_page.get_image_info()[0]['bbox'])
-        assert box.width == pytest.approx(9*72, abs=.5)
+        # The isolated landscape chart is intentionally enlarged and centered;
+        # the authored 9-inch width is the input, not the expected output.
+        assert box.width == pytest.approx(700, abs=.5)
         assert box.width / box.height == pytest.approx(1536/862, abs=.001)
+        page = chart_page.rect
+        assert page.contains(box)
+        assert (box.x0 + box.x1) / 2 == pytest.approx((page.x0 + page.x1) / 2, abs=3)
+        assert (box.y0 + box.y1) / 2 == pytest.approx((page.y0 + page.y1) / 2, abs=3)
 
 
 def test_empty_contacts_do_not_add_header_or_claims(tmp_path):
