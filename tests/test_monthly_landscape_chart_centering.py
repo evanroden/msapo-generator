@@ -12,6 +12,8 @@ from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt
+from docx.enum.style import WD_STYLE_TYPE
+from docx.text.paragraph import Paragraph
 from lxml import etree
 from PIL import Image
 
@@ -47,7 +49,7 @@ class LandscapeChartTests(unittest.TestCase):
         balance_organization(document, plan, (root,), (), landscape_charts=(root,))
         extent = frame.find(qn('wp:extent'))
         self.assertGreater(int(extent.get('cx')), before)
-        self.assertAlmostEqual(int(extent.get('cx')) / 12700, 720, places=1)
+        self.assertAlmostEqual(int(extent.get('cx')) / 12700, 700, places=1)
         self.assertAlmostEqual(int(extent.get('cx')) / int(extent.get('cy')), 1280 / 720, places=3)
         self.assertEqual(root.getprevious().tag, qn('w:p'))
         spacing = root.getprevious().find(qn('w:pPr')).find(qn('w:spacing'))
@@ -70,7 +72,7 @@ class LandscapeChartTests(unittest.TestCase):
         text = OxmlElement('w:t'); text.text = 'Next page procedure'
         run.append(text); following.append(run)
         balance_organization(document, plan, (root,), (), landscape_charts=(root,))
-        self.assertAlmostEqual(int(next(root.iter(qn('wp:extent'))).get('cx')) / 12700, 720, places=1)
+        self.assertAlmostEqual(int(next(root.iter(qn('wp:extent'))).get('cx')) / 12700, 700, places=1)
         self.assertEqual(text.text, 'Next page procedure')
 
     def test_inherited_header_keeps_its_extra_vertical_allowance(self):
@@ -82,6 +84,31 @@ class LandscapeChartTests(unittest.TestCase):
         def spacer(node):
             return int(node.getprevious().find(qn('w:pPr')).find(qn('w:spacing')).get(qn('w:line')))
         self.assertGreater(spacer(bare_root), spacer(root))
+
+    def test_unequal_margins_leave_equal_physical_page_edges(self):
+        document, root, _, plan, _ = example()
+        document.sections[-1].left_margin, document.sections[-1].right_margin = Pt(144), Pt(36)
+        balance_organization(document, plan, (root,), (), landscape_charts=(root,))
+        paragraph = Paragraph(root, document._body)
+        self.assertAlmostEqual(paragraph.paragraph_format.left_indent.pt + 144, 36)
+        self.assertAlmostEqual(paragraph.paragraph_format.right_indent.pt + 36, 36)
+
+    def test_authored_or_inherited_page_break_is_not_separated_from_chart(self):
+        for inherited in (False, True):
+            with self.subTest(inherited=inherited):
+                document, root, _, plan, _ = example()
+                paragraph = Paragraph(root, document._body)
+                if inherited:
+                    style = document.styles.add_style('Break chart', WD_STYLE_TYPE.PARAGRAPH)
+                    style.paragraph_format.page_break_before = True
+                    paragraph.style = style
+                else:
+                    paragraph.paragraph_format.page_break_before = True
+                before = etree.tostring(root)
+                previous = root.getprevious()
+                balance_organization(document, plan, (root,), (), landscape_charts=(root,))
+                self.assertEqual(etree.tostring(root), before)
+                self.assertIs(root.getprevious(), previous)
 
     @unittest.skipUnless(shutil.which('libreoffice') and importlib.util.find_spec('fitz'),
                          'PDF renderer is unavailable')
@@ -105,8 +132,33 @@ class LandscapeChartTests(unittest.TestCase):
                 self.assertEqual(len(pictures), 1)
                 left, top, right, bottom = pictures[0]['bbox']
                 self.assertGreater(right - left, page.rect.width * .85)
-                self.assertLess(abs(left - (page.rect.width - right)), 25)
+                self.assertLess(abs(left - (page.rect.width - right)), 3)
                 self.assertLess(abs(top - (page.rect.height - bottom)), 25)
+
+    @unittest.skipUnless(shutil.which('libreoffice') and importlib.util.find_spec('fitz'),
+                         'PDF renderer is unavailable')
+    def test_real_pdf_keeps_wide_chart_inside_page_with_unequal_margins(self):
+        import fitz
+        document, root, _, plan, _ = example()
+        document.sections[-1].left_margin, document.sections[-1].right_margin = Pt(144), Pt(36)
+        balance_organization(document, plan, (root,), (), landscape_charts=(root,))
+        with tempfile.TemporaryDirectory(prefix='unequal-chart-') as directory:
+            folder = Path(directory)
+            path = folder / 'chart.docx'
+            document.save(path)
+            completed = subprocess.run(
+                ['libreoffice', '-env:UserInstallation=' + (folder / 'office').as_uri(),
+                 '--headless', '--convert-to', 'pdf', '--outdir', str(folder), str(path)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+            self.assertEqual(completed.returncode, 0)
+            with fitz.open(folder / 'chart.pdf') as pdf:
+                page = pdf[1]
+                pictures = [item for item in page.get_text('dict')['blocks'] if item['type'] == 1]
+                self.assertEqual(len(pictures), 1)
+                left, _, right, _ = pictures[0]['bbox']
+                self.assertGreater(left, 20)
+                self.assertLess(right, page.rect.width - 20)
+                self.assertLess(abs(left - (page.rect.width - right)), 3)
 
     def test_continuous_section_is_not_moved(self):
         document, root, _, plan, _ = example()

@@ -32,6 +32,23 @@ def _active_page_break(node):
     return flag is not None and flag.get(qn('w:val'), '1').casefold() not in {'0', 'off', 'false'}
 
 
+def _effective_page_break_before(document, root):
+    """Respect a chart's own break, including one inherited from its style."""
+    paragraph = Paragraph(root, document._body)
+    value = paragraph.paragraph_format.page_break_before
+    style, seen = paragraph.style, set()
+    while value is None and style is not None and style.style_id not in seen:
+        seen.add(style.style_id)
+        value = style.paragraph_format.page_break_before
+        style = style.base_style
+    if value is None:
+        flag = document.styles.element.find(
+            './' + qn('w:docDefaults') + '/' + qn('w:pPrDefault') + '/'
+            + qn('w:pPr') + '/' + qn('w:pageBreakBefore'))
+        value = flag is not None and flag.get(qn('w:val'), '1').casefold() not in {'0', 'off', 'false'}
+    return bool(value)
+
+
 def _empty_paragraph(node):
     return (node.tag == qn('w:p')
             and not any(item.tag in _NONEMPTY for item in node.iter())
@@ -368,6 +385,10 @@ def _center_isolated_landscape_chart(document, plan, root):
     """
     if root.tag != qn('w:p') or root.getparent() is not document.element.body:
         return False
+    # A spacer before a chart that starts a new page would be stranded on the
+    # preceding page. Preserve the authored break instead of inserting one.
+    if _effective_page_break_before(document, root):
+        return False
     previous, following = root.getprevious(), root.getnext()
     if (previous is None or previous.tag != qn('w:p')
             or previous.find('./' + qn('w:pPr') + '/' + qn('w:sectPr')) is None
@@ -412,7 +433,9 @@ def _center_isolated_landscape_chart(document, plan, root):
         return False
     safe_top, safe_bottom = max(1440, top, header + 280), max(1440, bottom, footer + 200)
     usable_height = height - safe_top - safe_bottom
-    target_width = min(width - 1440, usable_height * picture_width // picture_height)
+    # Leave room for the renderer's inline paragraph mark. A picture exactly
+    # as wide as its paragraph can be displaced even with centered indents.
+    target_width = min(width - 1840, usable_height * picture_width // picture_height)
     if usable_height <= 0 or target_width < picture_width:
         return False
     target_height = round(picture_height * target_width / picture_width)
@@ -439,9 +462,8 @@ def _center_isolated_landscape_chart(document, plan, root):
     paragraph = Paragraph(root, document._body)
     paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
     # Center on the physical page while retaining equal half-inch edge gaps.
-    difference = (left - right) // 2
-    paragraph.paragraph_format.left_indent = Twips(720 - left - difference)
-    paragraph.paragraph_format.right_indent = Twips(720 - right + difference)
+    paragraph.paragraph_format.left_indent = Twips(720 - left)
+    paragraph.paragraph_format.right_indent = Twips(720 - right)
     paragraph.paragraph_format.first_line_indent = Twips(0)
     paragraph.paragraph_format.space_before = Twips(0)
     spacer = OxmlElement('w:p')
@@ -793,6 +815,8 @@ def balance_organization(document, plan, diagrams, tables, *, fit=(), landscape_
     fit_nodes, landscape_nodes = set(fit), set(landscape_charts)
     for root in dict.fromkeys(diagrams):
         if root.getparent() is body:
+            if root in landscape_nodes and root.tag == qn('w:p') and _effective_page_break_before(document, root):
+                continue
             if root in landscape_nodes and _center_isolated_landscape_chart(document, plan, root):
                 continue
             _center_chart(document, plan, root, enlarge=root in fit_nodes)
