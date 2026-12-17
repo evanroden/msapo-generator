@@ -13,6 +13,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt
 from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.text.paragraph import Paragraph
 from lxml import etree
 from PIL import Image
@@ -109,6 +110,22 @@ class LandscapeChartTests(unittest.TestCase):
                 balance_organization(document, plan, (root,), (), landscape_charts=(root,))
                 self.assertEqual(etree.tostring(root), before)
                 self.assertIs(root.getprevious(), previous)
+
+    def test_portrait_chart_with_break_keeps_existing_centering(self):
+        document, root, _, plan, _ = example()
+        section = document.sections[-1]
+        section.page_width, section.page_height = Inches(8.5), Inches(11)
+        paragraph = Paragraph(root, document._body)
+        paragraph.paragraph_format.page_break_before = True
+        frame = next(root.iter(qn('wp:inline')))
+        extent = frame.find(qn('wp:extent'))
+        inner = frame.find('.//' + qn('pic:spPr') + '/' + qn('a:xfrm') + '/' + qn('a:ext'))
+        for item in (extent, inner):
+            item.set('cx', str(400 * 12700))
+            item.set('cy', str(225 * 12700))
+        balance_organization(document, plan, (root,), (), landscape_charts=(root,))
+        self.assertEqual(paragraph.alignment, WD_ALIGN_PARAGRAPH.CENTER)
+        self.assertGreater(paragraph.paragraph_format.space_before.pt, 0)
 
     @unittest.skipUnless(shutil.which('libreoffice') and importlib.util.find_spec('fitz'),
                          'PDF renderer is unavailable')

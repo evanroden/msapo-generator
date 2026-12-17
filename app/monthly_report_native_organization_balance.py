@@ -816,7 +816,9 @@ def balance_organization(document, plan, diagrams, tables, *, fit=(), landscape_
     for root in dict.fromkeys(diagrams):
         if root.getparent() is body:
             if root in landscape_nodes and root.tag == qn('w:p') and _effective_page_break_before(document, root):
-                continue
+                geometry = _geometry(plan, root)
+                if geometry is not None and geometry[0] > geometry[1]:
+                    continue
             if root in landscape_nodes and _center_isolated_landscape_chart(document, plan, root):
                 continue
             _center_chart(document, plan, root, enlarge=root in fit_nodes)
