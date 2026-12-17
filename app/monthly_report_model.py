@@ -282,6 +282,10 @@ class ResolvedBlock:
     # Picture review is independent of surrounding prose and table edits. The
     # provenance map is keyed by content-addressed asset reference, not position.
     client_asset_reviews: tuple[str, ...] = ()
+    # An imported workflow can be usable under the contract's standing
+    # decision without being a new manual decision on every later report save.
+    # Keep its exact asset and source identity through saved drafts.
+    automatic_workflow_reviews: tuple[tuple[str, str], ...] = ()
     # Pictures the operator explicitly left for correction, by the same
     # content-bound fingerprint, in deferral order. Durable review metadata
     # like the approvals above: a reload must restore the choice exactly.
@@ -302,6 +306,7 @@ class ResolvedBlock:
         # be migrated safely. Neither review metadata nor its derived provenance
         # map changes the content represented by the original fields.
         value.pop("client_asset_reviews")
+        value.pop("automatic_workflow_reviews")
         value.pop("client_asset_deferrals")
         value.pop("asset_provenance")
         value.pop("water_prose_references")
@@ -539,6 +544,8 @@ def _digest(value: object) -> str:
         if not record.get("source_coverage_receipts"):
             record.pop("source_coverage_receipts", None)
         for block in record["blocks"]:
+            if not block.get("automatic_workflow_reviews"):
+                block.pop("automatic_workflow_reviews", None)
             if not block.get("water_prose_references"):
                 block.pop("water_prose_references", None)
             if block.get("cover_original") is None:

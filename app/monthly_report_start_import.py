@@ -1178,6 +1178,10 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
             block = replace(block, client_reviewed_fingerprint="",
                             client_asset_reviews=tuple(v for v in block.client_asset_reviews if v not in unreviewed))
         if approved:
-            block = replace(block, client_asset_reviews=tuple(dict.fromkeys((*block.client_asset_reviews, *approved))))
+            automatic_assets = tuple((ref, inspection.sha256) for index, ref in enumerate(block.asset_hashes)
+                                     if asset_fingerprint(block, index) in approved)
+            block = replace(block, client_asset_reviews=tuple(dict.fromkeys((*block.client_asset_reviews, *approved))),
+                            automatic_workflow_reviews=tuple(dict.fromkeys(
+                                (*block.automatic_workflow_reviews, *automatic_assets))))
         blocks.append(block)
     return replace(mapped, blocks=tuple(blocks)), mappings

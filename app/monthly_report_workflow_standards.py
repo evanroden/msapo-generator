@@ -279,6 +279,17 @@ def _publish_reviewed_workflows(draft, assets, *, source_sha, source_period="", 
         block = next((b for b in draft.blocks if b.key == key), None)
         if block is None or block.source == "Omit" or not block.asset_hashes:
             continue
+        if source_sha is None:
+            # Automatic import approvals belong to the original import. A
+            # later ordinary report save is not a fresh manual decision and
+            # must not resurrect an older standard or bypass a paused policy.
+            if any(ref in block.asset_hashes for ref, _ in block.automatic_workflow_reviews):
+                continue
+            # Likewise, merely using a contract default in a report does not
+            # re-publish that historical copy over a newer contract default.
+            if any(ref.startswith("contract-workflow-standard:v1:")
+                   for index in range(len(block.asset_hashes)) for ref in asset_context(block, index)):
+                continue
         if not any(
             section.included
             and section.key not in draft.omitted_sections

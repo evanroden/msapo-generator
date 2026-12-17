@@ -334,6 +334,14 @@ def block_from_dict(value: dict) -> ResolvedBlock:
         if (not isinstance(deferral_values, (tuple, list)) or len(deferral_values) > 1000
                 or any(not isinstance(item, str) or len(item) > 128 for item in deferral_values)):
             raise ValueError("Invalid saved picture deferral.")
+        automatic_values = value.get("automatic_workflow_reviews", ())
+        if (not isinstance(automatic_values, (list, tuple)) or len(automatic_values) > 1000
+                or (automatic_values and value.get("key") not in ("business_hours_workflow", "after_hours_workflow"))
+                or any(not isinstance(item, (list, tuple)) or len(item) != 2
+                       or not isinstance(item[0], str) or not _ASSET.fullmatch(item[0])
+                       or not isinstance(item[1], str) or not re.fullmatch(r"[0-9a-f]{64}", item[1])
+                       for item in automatic_values)):
+            raise ValueError("Invalid automatic workflow review.")
         water_refs = value.get("water_prose_references", ())
         if (not isinstance(water_refs, (list, tuple)) or len(water_refs) > 5000
                 or any(not isinstance(ref, str) or len(ref) > 300 for ref in water_refs)
@@ -355,6 +363,7 @@ def block_from_dict(value: dict) -> ResolvedBlock:
             org_nodes=tuple(OrgChartNode(**node) for node in value.get("org_nodes", ())),
             photos_per_page=int(value.get("photos_per_page", 1)),
             client_asset_reviews=tuple(value.get("client_asset_reviews", ())),
+            automatic_workflow_reviews=tuple(dict.fromkeys(tuple(item) for item in automatic_values)),
             client_asset_deferrals=tuple(dict.fromkeys(deferral_values)),
             asset_provenance=tuple((reference, tuple(context)) for reference, context in value.get("asset_provenance", ())),
             asset_instances=tuple(AssetInstance(

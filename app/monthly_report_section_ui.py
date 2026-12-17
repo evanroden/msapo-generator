@@ -312,6 +312,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 "table_role_reviews": dict(old.get("table_role_reviews", {})),
                 "automatic_logo_skips": {role:list(ids) for role,ids in old.get("automatic_logo_skips", {}).items()},
                 "automatic_divider_skips": {role:list(ids) for role,ids in old.get("automatic_divider_skips", {}).items()},
+                "automatic_workflow_pictures": dict(old.get("automatic_workflow_pictures", {})),
                 "cover_photo_omitted": old.get("cover_photo_omitted", False),
                 "cover_photo_source_ids": tuple(old.get("cover_photo_source_ids", ())),
                 # A separate price/text question cannot erase an already

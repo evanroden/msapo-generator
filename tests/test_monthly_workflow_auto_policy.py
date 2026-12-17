@@ -1,19 +1,21 @@
 """Opt-in workflow updates stay bound to one contract and exact report."""
 from hashlib import sha256
 from io import BytesIO
+from dataclasses import asdict, replace
 
 from docx import Document
 from docx.shared import Inches
 from PIL import Image
 import pytest
 
-from app.monthly_report_asset_review import pending_asset_indexes
+from app.monthly_report_asset_review import approve_asset, pending_asset_indexes
 from app.monthly_report_import import inspect_docx, imported_draft
 from app.monthly_report_model import Facility, ReportPeriod, ReportProfile, ReportDraft, ResolvedBlock, default_sections
 from app.monthly_report_start_import import (analyze_starting_report, automatic_section_plans,
                                              automatic_workflow_selection, build_starting_import)
 from app.monthly_report_workflow_auto_policy import load, set_enabled
-from app.monthly_report_workflow_standards import apply_defaults, load_standards, persist_reference_workflows
+from app.monthly_report_workflow_standards import (apply_defaults, load_standards, persist_reference_workflows,
+                                                   publish_reviewed_workflows)
 
 
 PERIOD = ReportPeriod(2026, 9)
@@ -58,9 +60,37 @@ def test_opted_in_same_site_import_publishes_only_recognized_pictures(monkeypatc
     set_enabled(profile.contract, True, actor='Synthetic Operator', expected_revision=0, confirmed=True,
                 baseline_period='2026-08')
     plans = automatic_section_plans(inspection, analysis, source_path=path, profile=profile, source_view=source_view)
+    # Opening a review card for an unrelated issue must not erase recognition.
+    from app.monthly_report_sections import section_reviews
+    from streamlit.testing.v1 import AppTest
+    organization = next(section for section in section_reviews(inspection) if section.key == 'organization')
+    original_recognition = dict(plans['organization']['automatic_workflow_pictures'])
+    card = AppTest.from_string('''
+import streamlit as st
+from app.monthly_report_section_ui import _section_card
+from app.monthly_report_ui import _field
+from app.monthly_report_model import ReportPeriod
+_section_card(st.session_state['section'], st.session_state['path'], st.session_state['inspection'],
+              ReportPeriod(2026,9), 'workflow_review', _field, st.session_state['plans'], True)
+''', default_timeout=30)
+    for key, value in {'plans': plans, 'section': organization, 'path': path, 'inspection': inspection}.items():
+        card.session_state[key] = value
+    card.run()
+    assert not card.exception
+    plans = card.session_state['plans']
+    assert plans['organization']['automatic_workflow_pictures'] == original_recognition
+    assert automatic_workflow_selection(path, inspection, plans.values(), profile, PERIOD, source_view, verify=True)[0] == {
+        'business_hours_workflow', 'after_hours_workflow'}
     mapped, _ = build_starting_import(path, inspection, plans.values(), profile=profile, period=PERIOD, source_view=source_view)
     draft = imported_draft(profile, PERIOD, 'Synthetic Operator', mapped)
     blocks = {block.key: block for block in draft.blocks}
+    from app.monthly_report_library import block_from_dict
+    for key in ('business_hours_workflow', 'after_hours_workflow'):
+        assert blocks[key].automatic_workflow_reviews
+        assert block_from_dict(asdict(blocks[key])).automatic_workflow_reviews == blocks[key].automatic_workflow_reviews
+        from app.monthly_report_setup import merge_blocks
+        merged = merge_blocks(ResolvedBlock(key, 'This month'), blocks[key])
+        assert merged.automatic_workflow_reviews == blocks[key].automatic_workflow_reviews
     assert not pending_asset_indexes(blocks['business_hours_workflow'])
     assert not pending_asset_indexes(blocks['after_hours_workflow'])
     slots, source_period = automatic_workflow_selection(path, inspection, plans.values(), profile, PERIOD, source_view, verify=True)
@@ -75,6 +105,15 @@ def test_opted_in_same_site_import_publishes_only_recognized_pictures(monkeypatc
     # defaults, even if another browser saved those defaults after mapping.
     assert persist_reference_workflows(draft, dict(mapped.assets), source_sha=inspection.sha256,
                                        source_period=source_period, automatic_slots=slots) == ()
+    assert load_standards(profile.contract) == standards
+    # A different import may publish newer defaults while this draft remains
+    # open. A later ordinary save cannot turn its automatic approval into a
+    # manual decision, even after serialization.
+    assert set(persist_reference_workflows(draft, dict(mapped.assets), source_sha=inspection.sha256,
+                                           source_period='2026-10', automatic_slots=slots)) == slots
+    standards = load_standards(profile.contract)
+    reloaded = replace(draft, blocks=tuple(block_from_dict(asdict(block)) for block in draft.blocks))
+    assert publish_reviewed_workflows(reloaded, dict(mapped.assets)) == ()
     assert load_standards(profile.contract) == standards
     assert persist_reference_workflows(draft, dict(mapped.assets), source_sha=inspection.sha256,
                                        source_period='2026-08', automatic_slots=slots) == ()
@@ -98,13 +137,20 @@ def test_opted_in_same_site_import_publishes_only_recognized_pictures(monkeypatc
     assert revoked_slots == slots and revoked_period == source_period
     assert persist_reference_workflows(draft, dict(mapped.assets), source_sha=inspection.sha256,
                                        source_period=source_period, automatic_slots=revoked_slots) == ()
+    assert publish_reviewed_workflows(reloaded, dict(mapped.assets)) == ()
     assert load_standards(profile.contract) == standards
+    # A fresh explicit picture approval may intentionally replace a default.
+    manual = replace(reloaded, blocks=tuple(
+        approve_asset(block, 0) if block.key in slots else block for block in reloaded.blocks))
+    assert set(publish_reviewed_workflows(manual, dict(mapped.assets))) == slots
     other = ReportProfile(profile.contract, 'south', 'South', (Facility('south', 'South'),))
     fresh = ReportDraft(other, PERIOD, 'Synthetic Operator', default_sections(),
                         (ResolvedBlock('business_hours_workflow', 'This month'),
                          ResolvedBlock('after_hours_workflow', 'This month')))
-    filled = apply_defaults(fresh, {})
+    copied_assets = {}
+    filled = apply_defaults(fresh, copied_assets)
     assert all(block.asset_hashes for block in filled.blocks)
+    assert publish_reviewed_workflows(filled, copied_assets) == ()
     assert not load_standards('Another contract').workflows
     # The approved source cannot be swapped after inspection.
     with path.open('ab') as changed:
