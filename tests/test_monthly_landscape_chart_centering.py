@@ -63,6 +63,26 @@ class LandscapeChartTests(unittest.TestCase):
         balance_organization(document, plan, (root,), ())
         self.assertEqual(etree.tostring(root), before)
 
+    def test_next_page_can_contain_a_procedure(self):
+        document, root, following, plan, _ = example()
+        following.addnext(OxmlElement('w:p'))
+        run = OxmlElement('w:r')
+        text = OxmlElement('w:t'); text.text = 'Next page procedure'
+        run.append(text); following.append(run)
+        balance_organization(document, plan, (root,), (), landscape_charts=(root,))
+        self.assertAlmostEqual(int(next(root.iter(qn('wp:extent'))).get('cx')) / 12700, 720, places=1)
+        self.assertEqual(text.text, 'Next page procedure')
+
+    def test_inherited_header_keeps_its_extra_vertical_allowance(self):
+        bare, bare_root, _, bare_plan, _ = example()
+        with_header, root, _, plan, _ = example()
+        with_header.sections[-1].header.paragraphs[0].text = 'Synthetic header'
+        balance_organization(bare, bare_plan, (bare_root,), (), landscape_charts=(bare_root,))
+        balance_organization(with_header, plan, (root,), (), landscape_charts=(root,))
+        def spacer(node):
+            return int(node.getprevious().find(qn('w:pPr')).find(qn('w:spacing')).get(qn('w:line')))
+        self.assertGreater(spacer(bare_root), spacer(root))
+
     @unittest.skipUnless(shutil.which('libreoffice') and importlib.util.find_spec('fitz'),
                          'PDF renderer is unavailable')
     def test_real_pdf_centers_the_picture_on_its_page(self):

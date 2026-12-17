@@ -371,8 +371,7 @@ def _center_isolated_landscape_chart(document, plan, root):
     previous, following = root.getprevious(), root.getnext()
     if (previous is None or previous.tag != qn('w:p')
             or previous.find('./' + qn('w:pPr') + '/' + qn('w:sectPr')) is None
-            or following is None or not _empty_paragraph(following)
-            or not _active_page_break(following)
+            or following is None or not _active_page_break(following)
             or following.find('.//' + qn('w:sectPr')) is not None
             or root.find('.//' + qn('w:sectPr')) is not None):
         return False
@@ -420,8 +419,18 @@ def _center_isolated_landscape_chart(document, plan, root):
     occupied = _picture_paragraph_budget(document, root, target_height)
     if occupied is None:
         return False
-    # A small allowance accounts for inline-picture baseline rounding.
-    padding = (height - target_height) // 2 - top - (occupied - target_height) - 40
+    # A section may inherit the previous section's header. The renderer can
+    # reserve a line for that header; without a header, subtracting that line
+    # unnecessarily moves the picture upward. Keep a small baseline allowance
+    # in either case, and still use the full paragraph budget for fit checks.
+    sections = [item._sectPr for item in document.sections]
+    try:
+        index = sections.index(section)
+    except ValueError:
+        return False
+    has_header = any(item.find(qn('w:headerReference')) is not None for item in sections[:index + 1])
+    header_allowance = occupied - target_height if has_header else 0
+    padding = (height - target_height) // 2 - top - header_allowance - 40
     if padding < 20 or padding + occupied > height - top - bottom:
         return False
     for item in (extent, inner):
