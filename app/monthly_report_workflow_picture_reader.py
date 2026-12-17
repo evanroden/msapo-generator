@@ -14,6 +14,7 @@ import subprocess
 from zipfile import BadZipFile, ZipFile
 
 from PIL import Image, UnidentifiedImageError
+from app.image_open import open_image
 
 
 def slot_from_heading(text):
@@ -47,7 +48,7 @@ def _heading(raw):
     if not shutil.which('tesseract'):
         return ''
     try:
-        with Image.open(BytesIO(raw)) as picture:
+        with open_image(BytesIO(raw), formats=("JPEG", "PNG", "GIF", "WEBP", "BMP", "TIFF", "HEIF")) as picture:
             if (picture.width < 320 or picture.height < 120
                     or picture.width * picture.height > 8_000_000):
                 return ''

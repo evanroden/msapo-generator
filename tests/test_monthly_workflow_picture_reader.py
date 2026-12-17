@@ -21,6 +21,17 @@ def item(identity, part):
 
 
 class WorkflowPictureReaderTests(unittest.TestCase):
+    def test_workflow_ocr_rejects_unapproved_image_decoders(self):
+        raw = BytesIO()
+        Image.new('RGB', (400, 200), 'white').save(raw, format='EPS')
+        Image.init()
+        _, accept = Image.OPEN['EPS']
+        def forbidden(*args, **kwargs):
+            raise AssertionError('The EPS decoder must not be selected')
+        with patch('app.monthly_report_workflow_picture_reader.shutil.which', return_value='tesseract'):
+            with patch.dict(Image.OPEN, {'EPS': (forbidden, accept)}):
+                self.assertEqual(_heading(raw.getvalue()), '')
+
     def test_explicit_day_and_non_business_headings_do_not_collide(self):
         self.assertEqual(slot_from_heading('WORKFLOW 1 | Repairs + Outages During Business Hours'),
                          'business_hours_workflow')
