@@ -127,10 +127,10 @@ class LandscapeChartTests(unittest.TestCase):
         self.assertEqual(paragraph.alignment, WD_ALIGN_PARAGRAPH.CENTER)
         self.assertGreater(paragraph.paragraph_format.space_before.pt, 0)
 
-    @unittest.skipUnless(shutil.which('libreoffice') and importlib.util.find_spec('fitz'),
+    @unittest.skipUnless(shutil.which('libreoffice') and importlib.util.find_spec('pymupdf'),
                          'PDF renderer is unavailable')
     def test_real_pdf_centers_the_picture_on_its_page(self):
-        import fitz
+        import pymupdf as fitz
         document, root, _, plan, _ = example()
         document.add_paragraph('Following page')
         balance_organization(document, plan, (root,), (), landscape_charts=(root,))
@@ -152,10 +152,10 @@ class LandscapeChartTests(unittest.TestCase):
                 self.assertLess(abs(left - (page.rect.width - right)), 3)
                 self.assertLess(abs(top - (page.rect.height - bottom)), 25)
 
-    @unittest.skipUnless(shutil.which('libreoffice') and importlib.util.find_spec('fitz'),
+    @unittest.skipUnless(shutil.which('libreoffice') and importlib.util.find_spec('pymupdf'),
                          'PDF renderer is unavailable')
     def test_real_pdf_keeps_wide_chart_inside_page_with_unequal_margins(self):
-        import fitz
+        import pymupdf as fitz
         document, root, _, plan, _ = example()
         document.sections[-1].left_margin, document.sections[-1].right_margin = Pt(144), Pt(36)
         balance_organization(document, plan, (root,), (), landscape_charts=(root,))

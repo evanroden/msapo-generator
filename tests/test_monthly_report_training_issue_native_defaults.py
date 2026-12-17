@@ -340,3 +340,11 @@ def test_synthetic_diagnostic_preserves_legacy_empty_water_ownership():
     populated = replace(empty, water_prose_references=("synthetic-source:1:hash",))
     assert _hash_generation_part(empty) == _hash_generation_part(before)
     assert _hash_generation_part(populated) != _hash_generation_part(empty)
+
+
+def test_synthetic_diagnostic_records_an_automatic_workflow_decision():
+    from app.monthly_report_model import ResolvedBlock
+    from app.monthly_report_testing_ui import _hash_generation_part
+    block = ResolvedBlock('business_hours_workflow', 'This month')
+    approved = replace(block, automatic_workflow_reviews=(('a' * 64 + '.png', 'b' * 64),))
+    assert _hash_generation_part(approved) != _hash_generation_part(block)
