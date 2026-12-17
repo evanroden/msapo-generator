@@ -3117,8 +3117,8 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
         unsafe_allow_html=True,
     )
     st.caption(
-        "Generate both files and the Smartsheet link with one button; the original "
-        "quote stays unchanged and the MSAPO form PDF is created."
+        "The original quote stays unchanged. Review both files and the prefilled "
+        "Smartsheet link before submitting."
     )
     # ONE action produces everything: the PDF, the retained quote, and the
     # prefilled link. There is no separate submit, no email route, and no
@@ -3126,13 +3126,27 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
     # keep those from creeping back, because each previously existed and each
     # gave the operator a way to reach Smartsheet with only half a package.
     generated_key = f"generated_context_{token}"
-    if st.button(
+    generation_error_key = f"package_generation_error_{token}"
+    generate_clicked = st.button(
         "Generate both files and Smartsheet link",
         type="primary",
         width="stretch",
         key=f"generate_package_{token}",
         disabled=bool(draft_problems),
-    ):
+    )
+    # The page change is still pending here; finish() applies it only after this
+    # run and its saved-work request. Prepare the same package while page 3 is
+    # leaving so page 4 opens with the current files and link already present.
+    auto_prepare = (pages.on and pages.page == "details" and pages.requesting("generate")
+                    and not draft_problems)
+    if auto_prepare:
+        current = build_po_context(st.session_state)
+        auto_prepare = not (current is not None
+                            and st.session_state.get(generated_key) == current.context_id
+                            and st.session_state.get("scope_pdf_bytes")
+                            and st.session_state.get("scope_pdf_signature") == current_pdf_signature)
+    if generate_clicked or auto_prepare:
+        st.session_state.pop(generation_error_key, None)
         try:
             # Contract administration requires the full MSAPO agreement form,
             # not the simplified Scope/Inclusions/Exclusions sheet. Only the
@@ -3163,11 +3177,9 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
                         ).strip(),
                     )
         except Exception as exc:
-            st.error(
-                "Use the Generate button again to create the MSAPO form PDF. "
-                "The package could not be created, and nothing was submitted. "
-                + safe_status_detail(exc)
-            )
+            # A navigation rerun hides this page until finish() opens it. Keep
+            # the failure so the user sees it on page 4 and can retry there.
+            st.session_state[generation_error_key] = safe_status_detail(exc)
         else:
             st.session_state["scope_pdf_bytes"] = scope_pdf
             st.session_state["scope_pdf_signature"] = current_pdf_signature
@@ -3214,6 +3226,13 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
                                         if context.attachments else ""),
                     )
 
+    if generation_error_key in st.session_state:
+        st.error(
+            "Use the Generate button again to create the MSAPO form PDF. "
+            "The package could not be created, and nothing was submitted. "
+            + st.session_state[generation_error_key]
+        )
+
     # Rebuilt unconditionally, outside the click branch, and compared by context
     # ID. This is the staleness gate for the handoff: the ID is a hash of every
     # field plus the hash of every attachment, so ANY change after generation --
@@ -3259,7 +3278,9 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
             # competing Compare/fit/page controls or a second source viewer.
             from app.reference_preview import render_reference
             render_reference(key="purchase_msapo", owner_scope=identity,
-                             title="Generated MSAPO", raw=current_pdf, filename="MSAPO.pdf")
+                             title="Generated MSAPO", raw=current_pdf, filename="MSAPO.pdf",
+                             prepare_first_page=(pages.on and
+                                                 (pages.page == "generate" or pages.requesting("generate"))))
         else:
             st.caption("Create the package to see the generated MSAPO preview.")
     presentation.close()

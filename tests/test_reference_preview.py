@@ -42,6 +42,26 @@ render_reference(key='synthetic_receipt',owner_scope='draft-a',title='Original r
     store.close()
 
 
+def test_requested_first_page_is_prepared_before_the_view_is_visible(monkeypatch):
+    store = PreviewStore()
+    monkeypatch.setattr(reference_preview, 'STORE', store)
+    app = AppTest.from_string('''
+import streamlit as st
+from app.reference_preview import render_reference
+from tests.test_reference_preview import pdf_bytes
+raw=st.session_state.setdefault('raw',pdf_bytes(4))
+render_reference(key='generated',owner_scope='draft-a',title='Generated MSAPO',
+                 raw=raw,filename='generated.pdf',prepare_first_page=True)
+''').run()
+    assert not app.exception
+    assert store.stats()['pdf_entries'] == 1
+    assert store.stats()['raster_entries'] == 1
+    entry = next(iter(app.session_state['_workspace_reference_owners'].values()))['entries']['generated']
+    assert entry['ticket'].pages == 4
+    assert entry.get('view', {}).get('visible', False) is False
+    store.close()
+
+
 def test_two_reference_owners_cannot_read_each_others_tickets(monkeypatch):
     store=PreviewStore()
     monkeypatch.setattr(reference_preview,'STORE',store)

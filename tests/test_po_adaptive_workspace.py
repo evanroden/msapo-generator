@@ -166,3 +166,83 @@ def test_paste_reference_is_selected_snapshot_and_workflow_return_keeps_correcti
     assert next(w for w in app.text_area if w.label == "Scope of Work").value == "Retain this manual scope."
     assert shown[-1]["text"] == quote.strip()
     assert app.session_state["po_workspace_identity"] == identity
+
+
+def _page_button(app, name, where='top'):
+    return next(button for button in app.button
+                if button.key == f'form_page_{name}_purchase_{where}')
+
+
+def _purchase_details_page(monkeypatch):
+    monkeypatch.setenv('EPC_FORM_PAGES', '1')
+    app = sample_app()
+    _page_button(app, 'next').click().run()
+    _page_button(app, 'next').click().run()
+    assert app.session_state['form_page_purchase'] == 'details'
+    return app
+
+
+def test_next_prepares_both_files_and_the_current_link_once(isolated_purchase, monkeypatch):
+    _, generated = isolated_purchase
+    app = _purchase_details_page(monkeypatch)
+    next(w for w in app.text_input if w.label == 'Your name (Requester / Asset Manager) *').set_value(
+        'Synthetic Isolated Reviewer').run()
+    quote = app.session_state['uploaded_file_bytes']
+    _page_button(app, 'next').click().run()
+    assert not app.exception
+    assert app.session_state['form_page_purchase'] == 'generate'
+    assert len(generated) == 1
+    context = build_po_context(app.session_state.filtered_state)
+    assert context.ready and context.attachments[0][1] == quote
+    assert context.attachments[1][1] == app.session_state['scope_pdf_bytes']
+    assert len(app.get('download_button')) == 2
+    assert len(app.get('link_button')) == 1
+    app.run()
+    _page_button(app, 'back').click().run()
+    _page_button(app, 'next').click().run()
+    assert len(generated) == 1  # Reruns and an unchanged return reuse the package.
+
+    _page_button(app, 'back').click().run()
+    next(w for w in app.text_input if w.label == 'Vendor name *').set_value('Updated Synthetic Vendor').run()
+    _page_button(app, 'next').click().run()
+    assert not app.exception
+    assert len(generated) == 2
+    assert generated[-1]['vendor_display'] == 'Updated Synthetic Vendor'
+    assert build_po_context(app.session_state.filtered_state).fields['vendor'] == 'Updated Synthetic Vendor'
+    assert len(app.get('download_button')) == 2
+    assert len(app.get('link_button')) == 1
+
+
+def test_next_does_not_generate_an_incomplete_purchase(isolated_purchase, monkeypatch):
+    _, generated = isolated_purchase
+    app = _purchase_details_page(monkeypatch)
+    _page_button(app, 'next').click().run()
+    assert not app.exception
+    assert app.session_state['form_page_purchase'] == 'generate'
+    assert generated == []
+    assert not app.get('link_button') and not app.get('download_button')
+    assert any('enter your name' in warning.value for warning in app.warning)
+
+
+def test_failed_preparation_is_visible_and_can_be_retried(isolated_purchase, monkeypatch):
+    _, generated = isolated_purchase
+    real_build = web_ui.build_msapo_pdf
+    attempts = []
+    def fail_once(**kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise ValueError('Synthetic rendering failure')
+        return real_build(**kwargs)
+    monkeypatch.setattr(web_ui, 'build_msapo_pdf', fail_once)
+    app = _purchase_details_page(monkeypatch)
+    next(w for w in app.text_input if w.label == 'Your name (Requester / Asset Manager) *').set_value(
+        'Synthetic Isolated Reviewer').run()
+    _page_button(app, 'next').click().run()
+    assert not app.exception
+    assert app.session_state['form_page_purchase'] == 'generate'
+    assert any('The package could not be created' in error.value for error in app.error)
+    assert not app.get('link_button') and not app.get('download_button')
+    next(button for button in app.button if button.label == 'Generate both files and Smartsheet link').click().run()
+    assert not app.exception and len(generated) == 1
+    assert len(app.get('download_button')) == 2 and len(app.get('link_button')) == 1
+    assert not any('The package could not be created' in error.value for error in app.error)
