@@ -110,6 +110,11 @@ class Pages:
     def close(self) -> None:
         self.stack.close()
 
+    def requesting(self, target: str) -> bool:
+        """Read a pending page change before finish() applies it."""
+        return bool(self.on and target in keys(self.workflow) and target != self.page
+                    and st.session_state.get(_request_key(self.workflow)) == target)
+
     def fill_missing(self, message: str) -> None:
         """Give pages the run never reached one line, so Next never shows a blank page."""
         if not self.on:
