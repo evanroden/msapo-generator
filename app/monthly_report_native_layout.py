@@ -3779,6 +3779,29 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                         if section == "cover" and position <= (first_word_end or len(original))
                         and original[position - 1].getparent() is body)
     avoid_cover_logo_collision(cover_roots, current_client_logo_nodes, draft.profile.title)
+    from app.monthly_report_cover_title_logo import reserve_title_for_client_logo
+    from app.monthly_report_text_measure import wrapped_line_count
+    styles, theme_fonts = document.styles.element, _theme_latin_fonts(document)
+
+    def title_fits(paragraph, title, available):
+        groups = _branch_groups(paragraph)
+        if len(groups) != 1 or '\n' in title or '\t' in title:
+            return False
+        nodes = next(iter(groups.values()))
+        runs = {next((a for a in node.iterancestors() if a.tag == qn('w:r')), None)
+                for node in nodes}
+        if len(runs) != 1 or None in runs:
+            return False
+        metrics = _run_metrics(paragraph, next(iter(runs)), styles, theme_fonts)
+        measured = _char_widths(title, metrics, 11) if metrics else None
+        margin = max(.5, available * .01)
+        return (measured is not None and available > margin
+                and wrapped_line_count(title, measured, available - margin, available - margin) == 1)
+
+    reserve_title_for_client_logo(
+        cover_roots, current_client_logo_nodes, draft.profile.title,
+        widths=_available_widths, can_fit=title_fits,
+        fit=lambda paragraph, title: _fit_cover_title(paragraph, 1, title, styles, theme_fonts))
     result = BytesIO()
     document.save(result)
     # Prune image relationships which became unused after old payload removal.
