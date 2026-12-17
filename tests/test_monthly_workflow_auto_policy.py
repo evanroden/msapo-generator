@@ -106,6 +106,12 @@ _section_card(st.session_state['section'], st.session_state['path'], st.session_
     assert persist_reference_workflows(draft, dict(mapped.assets), source_sha=inspection.sha256,
                                        source_period=source_period, automatic_slots=slots) == ()
     assert load_standards(profile.contract) == standards
+    other = ReportProfile(profile.contract, 'south', 'South', (Facility('south', 'South'),))
+    older_report = ReportDraft(other, PERIOD, 'Synthetic Operator', default_sections(),
+                               (ResolvedBlock('business_hours_workflow', 'This month'),
+                                ResolvedBlock('after_hours_workflow', 'This month')))
+    older_assets = {}
+    older_report = apply_defaults(older_report, older_assets)
     # A different import may publish newer defaults while this draft remains
     # open. A later ordinary save cannot turn its automatic approval into a
     # manual decision, even after serialization.
@@ -114,6 +120,7 @@ _section_card(st.session_state['section'], st.session_state['path'], st.session_
     standards = load_standards(profile.contract)
     reloaded = replace(draft, blocks=tuple(block_from_dict(asdict(block)) for block in draft.blocks))
     assert publish_reviewed_workflows(reloaded, dict(mapped.assets)) == ()
+    assert publish_reviewed_workflows(older_report, older_assets) == ()
     assert load_standards(profile.contract) == standards
     assert persist_reference_workflows(draft, dict(mapped.assets), source_sha=inspection.sha256,
                                        source_period='2026-08', automatic_slots=slots) == ()
@@ -143,7 +150,6 @@ _section_card(st.session_state['section'], st.session_state['path'], st.session_
     manual = replace(reloaded, blocks=tuple(
         approve_asset(block, 0) if block.key in slots else block for block in reloaded.blocks))
     assert set(publish_reviewed_workflows(manual, dict(mapped.assets))) == slots
-    other = ReportProfile(profile.contract, 'south', 'South', (Facility('south', 'South'),))
     fresh = ReportDraft(other, PERIOD, 'Synthetic Operator', default_sections(),
                         (ResolvedBlock('business_hours_workflow', 'This month'),
                          ResolvedBlock('after_hours_workflow', 'This month')))

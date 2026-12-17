@@ -183,10 +183,9 @@ def test_actual_monthly_report_remains_editable_with_damaged_shared_metadata(
 
     # Repair of the temporary fixture restores the ordinary explicit action.
     # Applying it updates this report only. Saving afterwards retains this
-    # report's reviewed diagrams as the contract's standards (#1255), so the
-    # standards store moves forward instead of staying byte-identical: the
-    # adopted diagram stays the standard for its slot and the report's own
-    # reviewed diagram becomes the standard for the other slot. Repair
+    # report's own reviewed diagram as the other slot's contract standard.
+    # Merely using an existing contract default does not republish the copied
+    # version, which could otherwise restore it after a newer update. Repair
     # itself rewrote nothing, and no other contract's standards move.
     path.write_bytes(original)
     app.run()
@@ -201,11 +200,13 @@ def test_actual_monthly_report_remains_editable_with_damaged_shared_metadata(
         "Synthetic edit while shared procedures are unavailable.")
     assert library.load_snapshot_version(profile.contract, profile.key, draft.period, updated.revision) == updated
     retained = workflows.load_standards(RRH_CONTRACT)
-    assert retained.revision == healthy_standards.revision + 2
+    assert retained.revision == healthy_standards.revision + 1
     by_key = {item.key: item for item in retained.workflows}
+    old_by_key = {item.key: item for item in healthy_standards.workflows}
     assert by_key[key].block.asset_hashes == expected.asset_hashes
+    assert by_key[key] == old_by_key[key]
     assert by_key[other_key].block.asset_hashes == adjacent.asset_hashes
-    assert {item.origin_profile for item in retained.workflows} == {"synthetic-procedure"}
+    assert by_key[other_key].origin_profile == "synthetic-procedure"
     root = workflows._path()
     contract_root = workflows._path(RRH_CONTRACT)
     final = files(root)
