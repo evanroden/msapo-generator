@@ -307,7 +307,7 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
         state.restore = true;
     }
     const layout = JSON.stringify([data.generation, data.ticketKey, sizes, data.ready, data.stale]);
-    // Deliver pages in bounded batches while the editor is in view. Keep
+    // Deliver pages in bounded batches while the editor is active. Keep
     // compressed JPEGs only up to a per-pane limit; a large report then
     // falls back to visible-page requests instead of growing without bound.
     const eager = Boolean(data.preloadAll !== false && data.ready && !data.stale &&
@@ -516,7 +516,8 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
         const pixels = Math.max(1, scroll.clientWidth) * Math.min(window.devicePixelRatio || 1, 2);
         const dpi = pixels > 1100 ? 150 : pixels > 850 ? 120 : 96;
         materializePages();
-        const shown = previewBatch(visible, figures, eager && visibleNow(), eager ? pageCache : null, dpi);
+        const prepare = eager && !document.hidden && (visibleNow() || data.activeForPreparation);
+        const shown = previewBatch(visible, figures, prepare, eager ? pageCache : null, dpi);
         // A clamped final page can leave a sliver of the preceding caption visible
         // when scrolling clamps at the end. Keep the dominant page selected.
         if (pagesKnown && !state.restore && scroll.clientWidth && scroll.clientHeight && visible.length)

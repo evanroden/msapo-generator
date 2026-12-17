@@ -4,6 +4,55 @@ from test_monthly_report_section_preview import fake_converter
 from report_preview_test_support import immediate_worker, enable_view
 
 
+def test_active_paged_preview_supplies_its_page_before_scrolling_into_view():
+    from report_preview_test_support import completed_entry, payload
+
+    app = AppTest.from_string('''
+from app.monthly_report_section_preview_ui import _ordered_preview_state, _render_ordered_preview
+_ordered_preview_state('offscreen_active')
+_render_ordered_preview('cover', 'offscreen_active', 'Cover')
+''', default_timeout=20).run()
+    state = app.session_state['offscreen_active_ordered_previews']
+    state['wanted']['cover'] = 'cover-v1'
+    state['visible']['cover'] = False
+    state['paged_active'] = 'cover'
+    state['cache']['cover'] = {'fingerprint': 'cover-v1', **completed_entry(state)}
+    app.run()
+    assert not app.exception
+    assert payload(app)['ready'] is True
+    assert len(payload(app)['pages']) == 1, 'active page must arrive without scrolling'
+
+    state['paged_active'] = None
+    app.run()
+    assert not app.exception
+    assert payload(app)['pages'] == [], 'inactive offscreen pages stay bounded'
+
+
+def test_active_offscreen_pane_serves_requested_later_pages():
+    from app.monthly_report_section_preview_ui import STORE
+    from report_preview_test_support import payload
+    from test_monthly_report_preview_store import sample
+    app = AppTest.from_string('''
+from app.monthly_report_section_preview_ui import _ordered_preview_state, _render_ordered_preview
+_ordered_preview_state('offscreen_later')
+_render_ordered_preview('organization', 'offscreen_later', 'Organization')
+''', default_timeout=20).run()
+    state = app.session_state['offscreen_later_ordered_previews']
+    ticket = STORE.put(state['owner'], sample(5))
+    state['wanted']['organization'] = 'current'
+    state['visible']['organization'] = False
+    state['paged_active'] = 'organization'
+    state['cache']['organization'] = {'fingerprint': 'current', 'ticket': ticket}
+    state['page_requests']['organization'] = {'visible': False, 'pages': (3, 4), 'dpi': 96,
+                                              'generation': 'current', 'ticket_key': ticket.key}
+    app.run()
+    assert not app.exception
+    assert [page['index'] for page in payload(app)['pages']] == [3, 4]
+    state['paged_active'] = None
+    app.run()
+    assert payload(app)['pages'] == []
+
+
 def test_two_mounted_sections_prepare_next_pdf_after_current_ready(monkeypatch, tmp_path):
     immediate_worker(monkeypatch)
     calls = fake_converter(monkeypatch, tmp_path)

@@ -647,7 +647,11 @@ def _render_ordered_preview(section_key, prefix, title):
         elif older:
             _discard(state, state['last_good'].pop(section_key))
 
-    if ticket and state['visible'].get(section_key):
+    # The selected paged editor is active even when its preview lies below
+    # the viewport. Deliver its first page ahead of the user's scroll; other
+    # offscreen sections remain on the bounded background-preparation path.
+    if ticket and (state['visible'].get(section_key)
+                   or state.get('paged_active') == section_key):
         # A new ticket starts at its content page, not an unrelated divider.
         # Ignore old revision viewports until the browser requests this one.
         view = _current_page_request(state, section_key, ticket) or {
