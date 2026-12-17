@@ -136,6 +136,7 @@ def test_absent_scope_record_preserves_legacy_source_and_report_fingerprints(sam
         block.pop("asset_instances")
         block.pop("cover_original")
         block.pop("client_asset_deferrals")
+        assert block.pop("automatic_workflow_reviews") == ()  # Absent historically.
         assert block.pop("water_prose_references") == ()
     for source in draft_record["sources"]:
         source.pop("scope_review")
