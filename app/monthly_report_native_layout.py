@@ -3737,7 +3737,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                              if node.getparent() is body)
     balance_organization(document, page_plan,
                          (*chart_nodes, *current_matrices, *current_workflows), contact_nodes,
-                         fit=(*current_matrices, *current_workflows))
+                         fit=(*current_matrices, *current_workflows), landscape_charts=chart_nodes)
     if source_region_observer is not None:
         source_region_observer(body, page_plan)
     # Issue page links belong to the issue, not the independent Report pages
