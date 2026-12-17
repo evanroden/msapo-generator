@@ -136,7 +136,11 @@ def test_header_never_stranded_and_repeats_above_current_rows(tmp_path, monkeypa
 
 @requires_libreoffice
 def test_wide_chart_and_one_contact_use_separate_pages(tmp_path, monkeypatch):
-    _, pdf = render(tmp_path, monkeypatch, 1, (1536, 862))
+    raw, pdf = render(tmp_path, monkeypatch, 1, (1536, 862))
+    output = Document(BytesIO(raw))
+    assert tuple(tuple(cell.text for cell in row.cells) for row in output.tables[0].rows) == (
+        COLUMNS, ('Synthetic Person 00', 'Facilities duty 00'),
+    )
     with pymupdf.open(stream=pdf, filetype='pdf') as document:
         assert len(document) == 3
         divider, chart_page, contact_page = document[0], document[1], document[2]
@@ -145,10 +149,17 @@ def test_wide_chart_and_one_contact_use_separate_pages(tmp_path, monkeypatch):
         assert 'Synthetic Person 00' not in chart_page.get_text()
         assert 'Contact name' in contact_page.get_text()
         assert 'Synthetic Person 00' in contact_page.get_text()
+        assert 'Facilities duty 00' in contact_page.get_text()
         assert len(chart_page.get_image_info()) == 1
         assert not contact_page.get_image_info()
         box = pymupdf.Rect(chart_page.get_image_info()[0]['bbox'])
-        assert box.width == pytest.approx(9*72, abs=.5)
+        page = chart_page.rect
+        # The isolated landscape chart can fill its page beyond the source's
+        # nine-inch frame, but must retain the safe page edges and stay centered.
+        assert page.width > page.height
+        assert box.width == pytest.approx(page.width - 92, abs=.5)
+        assert (box.x0 + box.x1) / 2 == pytest.approx(page.width / 2, abs=1)
+        assert page.contains(box)
         assert box.width / box.height == pytest.approx(1536/862, abs=.001)
 
 
