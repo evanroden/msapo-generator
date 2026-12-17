@@ -257,6 +257,38 @@ test('offscreen active editor polls only while its document is visible and mount
     assert.equal(timers.size,0,'unmounted active editor cannot keep polling');
 });
 
+test('offscreen active paged preview requests remaining pages before scrolling',()=>{
+    const {root,panel}=dom(), timers=new Map(), sent=[];let sequence=0;
+    const workspace=new Element(); workspace.dataset.epcMode='compact';
+    workspace.querySelector=selector=>selector==='.st-key-monthly_page_navigation_top'?{}:null;
+    root.closest=selector=>selector.includes('st-key-epc_workspace_')?workspace:null;
+    class Observer {constructor(callback){this.callback=callback;}observe(){}disconnect(){}}
+    const document=new Element();document.createElement=tag=>new Element(tag);
+    const context={window:{devicePixelRatio:1},document,Map,JSON,Array,Number,Math,String,Boolean,
+        IntersectionObserver:Observer,ResizeObserver:Observer,MutationObserver:Observer,
+        setTimeout:(callback,delay)=>{timers.set(++sequence,{callback,delay});return sequence;},clearTimeout:id=>timers.delete(id)};
+    const source=fs.readFileSync('app/monthly_report_preview_view.py','utf8').split('JS = r"""\n')[1].split('\n"""')[0];
+    const render=vm.runInNewContext('('+source.replace('export default function','function')+')',context);
+    const initial={visible:false,pages:[0],dpi:96,generation:'current',ticketKey:'a'.repeat(32)};
+    const invoke=(pages,ack,active=true)=>render({parentElement:root,data:{generation:'current',viewScope:'draft|section',
+        pages,sizes:Array.from({length:5},()=>[612,792]),ready:true,preloadAll:true,
+        activeForPreparation:active,ticketKey:'a'.repeat(32),acknowledgedViewport:ack},
+        setStateValue:(name,value)=>sent.push({name,value})});
+    const fire=()=>{const entry=[...timers].find(([,value])=>value.delay===120);assert.ok(entry);timers.delete(entry[0]);entry[1].callback();};
+    let cleanup=invoke([{index:0,image:'first'}],initial);
+    fire();
+    let request=sent.filter(value=>value.name==='viewport').at(-1).value;
+    assert.equal(request.visible,false);
+    assert.deepEqual(Array.from(request.pages),[1,2]);
+    cleanup=invoke([{index:1,image:'second'},{index:2,image:'third'}],request);
+    fire();
+    request=sent.filter(value=>value.name==='viewport').at(-1).value;
+    assert.deepEqual(Array.from(request.pages),[3,4]);
+    assert.equal(panel._previewState.pageCache.pages.size,3);
+    cleanup();
+    assert.equal(timers.size,0);
+});
+
 test('background preview resumes polling after a busy framework without sending during edits',()=>{
     const {root,panel}=dom(),timers=new Map(),sent=[];let sequence=0;
     const app=new Element();app['data-test-script-state']='running';

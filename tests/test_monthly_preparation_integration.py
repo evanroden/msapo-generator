@@ -28,6 +28,31 @@ _render_ordered_preview('cover', 'offscreen_active', 'Cover')
     assert payload(app)['pages'] == [], 'inactive offscreen pages stay bounded'
 
 
+def test_active_offscreen_pane_serves_requested_later_pages():
+    from app.monthly_report_section_preview_ui import STORE
+    from report_preview_test_support import payload
+    from test_monthly_report_preview_store import sample
+    app = AppTest.from_string('''
+from app.monthly_report_section_preview_ui import _ordered_preview_state, _render_ordered_preview
+_ordered_preview_state('offscreen_later')
+_render_ordered_preview('organization', 'offscreen_later', 'Organization')
+''', default_timeout=20).run()
+    state = app.session_state['offscreen_later_ordered_previews']
+    ticket = STORE.put(state['owner'], sample(5))
+    state['wanted']['organization'] = 'current'
+    state['visible']['organization'] = False
+    state['paged_active'] = 'organization'
+    state['cache']['organization'] = {'fingerprint': 'current', 'ticket': ticket}
+    state['page_requests']['organization'] = {'visible': False, 'pages': (3, 4), 'dpi': 96,
+                                              'generation': 'current', 'ticket_key': ticket.key}
+    app.run()
+    assert not app.exception
+    assert [page['index'] for page in payload(app)['pages']] == [3, 4]
+    state['paged_active'] = None
+    app.run()
+    assert payload(app)['pages'] == []
+
+
 def test_two_mounted_sections_prepare_next_pdf_after_current_ready(monkeypatch, tmp_path):
     immediate_worker(monkeypatch)
     calls = fake_converter(monkeypatch, tmp_path)
