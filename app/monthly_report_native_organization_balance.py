@@ -32,6 +32,23 @@ def _active_page_break(node):
     return flag is not None and flag.get(qn('w:val'), '1').casefold() not in {'0', 'off', 'false'}
 
 
+def _effective_page_break_before(document, root):
+    """Respect a chart's own break, including one inherited from its style."""
+    paragraph = Paragraph(root, document._body)
+    value = paragraph.paragraph_format.page_break_before
+    style, seen = paragraph.style, set()
+    while value is None and style is not None and style.style_id not in seen:
+        seen.add(style.style_id)
+        value = style.paragraph_format.page_break_before
+        style = style.base_style
+    if value is None:
+        flag = document.styles.element.find(
+            './' + qn('w:docDefaults') + '/' + qn('w:pPrDefault') + '/'
+            + qn('w:pPr') + '/' + qn('w:pageBreakBefore'))
+        value = flag is not None and flag.get(qn('w:val'), '1').casefold() not in {'0', 'off', 'false'}
+    return bool(value)
+
+
 def _empty_paragraph(node):
     return (node.tag == qn('w:p')
             and not any(item.tag in _NONEMPTY for item in node.iter())
@@ -357,6 +374,108 @@ def _unbounded_picture_effects(frame):
         if (effects is not None and len(effects)) or properties.find(qn('a:effectDag')) is not None:
             return True
     return False
+
+
+def _center_isolated_landscape_chart(document, plan, root):
+    """Fit one current chart on its own landscape page after a section break.
+
+    A section-start paragraph can ignore space-before, so a measured empty
+    line is used for vertical positioning. Other content, uncertain section
+    starts and complicated picture geometry retain their existing layout.
+    """
+    if root.tag != qn('w:p') or root.getparent() is not document.element.body:
+        return False
+    # A spacer before a chart that starts a new page would be stranded on the
+    # preceding page. Preserve the authored break instead of inserting one.
+    if _effective_page_break_before(document, root):
+        return False
+    previous, following = root.getprevious(), root.getnext()
+    if (previous is None or previous.tag != qn('w:p')
+            or previous.find('./' + qn('w:pPr') + '/' + qn('w:sectPr')) is None
+            or following is None or not _active_page_break(following)
+            or following.find('.//' + qn('w:sectPr')) is not None
+            or root.find('.//' + qn('w:sectPr')) is not None):
+        return False
+    section = _emitted_section_properties(root)
+    kind = section.find(qn('w:type')) if section is not None else None
+    if section is None or (kind is not None and kind.get(qn('w:val')) != 'nextPage'):
+        return False
+    geometry = _geometry(plan, root)
+    if geometry is None or geometry[0] <= geometry[1]:
+        return False
+    if (any((item.text or '').strip() for item in root.iter(qn('w:t')))
+            or any(item.tag in _NONEMPTY - {qn('w:drawing')} or item.tag == qn('w:br')
+                   for item in root.iter())
+            or root.pPr is not None and root.pPr.find(qn('w:ind')) is not None):
+        return False
+    frames = list(root.iter(qn('wp:inline')))
+    if (len(frames) != 1 or next(root.iter(qn('wp:anchor')), None) is not None
+            or len(list(root.iter(qn('a:blip')))) != 1
+            or _unbounded_picture_effects(frames[0])
+            or next(frames[0].iter(qn('a:srcRect')), None) is not None):
+        return False
+    extent = frames[0].find(qn('wp:extent'))
+    transform = frames[0].find('.//' + qn('pic:spPr') + '/' + qn('a:xfrm'))
+    inner = transform.find(qn('a:ext')) if transform is not None else None
+    if (extent is None or inner is None
+            or any(transform.get(name) not in (None, '0', 'false') for name in ('rot', 'flipH', 'flipV'))
+            or inner.get('cx') != extent.get('cx') or inner.get('cy') != extent.get('cy')):
+        return False
+    try:
+        picture_width, picture_height = int(extent.get('cx')) // 635, int(extent.get('cy')) // 635
+        margin = section.find(qn('w:pgMar'))
+        header = int(margin.get(qn('w:header'), '0'))
+        footer = int(margin.get(qn('w:footer'), '0'))
+    except (TypeError, ValueError, AttributeError):
+        return False
+    width, height, left, right, top, bottom = geometry
+    if min(picture_width, picture_height) <= 0 or picture_width < 1.3 * picture_height:
+        return False
+    safe_top, safe_bottom = max(1440, top, header + 280), max(1440, bottom, footer + 200)
+    usable_height = height - safe_top - safe_bottom
+    # Leave room for the renderer's inline paragraph mark. A picture exactly
+    # as wide as its paragraph can be displaced even with centered indents.
+    target_width = min(width - 1840, usable_height * picture_width // picture_height)
+    if usable_height <= 0 or target_width < picture_width:
+        return False
+    target_height = round(picture_height * target_width / picture_width)
+    occupied = _picture_paragraph_budget(document, root, target_height)
+    if occupied is None:
+        return False
+    # A section may inherit the previous section's header. The renderer can
+    # reserve a line for that header; without a header, subtracting that line
+    # unnecessarily moves the picture upward. Keep a small baseline allowance
+    # in either case, and still use the full paragraph budget for fit checks.
+    sections = [item._sectPr for item in document.sections]
+    try:
+        index = sections.index(section)
+    except ValueError:
+        return False
+    has_header = any(item.find(qn('w:headerReference')) is not None for item in sections[:index + 1])
+    header_allowance = occupied - target_height if has_header else 0
+    padding = (height - target_height) // 2 - top - header_allowance - 40
+    if padding < 20 or padding + occupied > height - top - bottom:
+        return False
+    for item in (extent, inner):
+        item.set('cx', str(target_width * 635))
+        item.set('cy', str(target_height * 635))
+    paragraph = Paragraph(root, document._body)
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    # Center on the physical page while retaining equal half-inch edge gaps.
+    paragraph.paragraph_format.left_indent = Twips(720 - left)
+    paragraph.paragraph_format.right_indent = Twips(720 - right)
+    paragraph.paragraph_format.first_line_indent = Twips(0)
+    paragraph.paragraph_format.space_before = Twips(0)
+    spacer = OxmlElement('w:p')
+    properties, spacing = OxmlElement('w:pPr'), OxmlElement('w:spacing')
+    for name, value in {'before': '0', 'after': '0', 'line': str(padding), 'lineRule': 'exact'}.items():
+        spacing.set(qn('w:' + name), value)
+    properties.append(spacing)
+    spacer.append(properties)
+    root.addprevious(spacer)
+    if callable(getattr(plan, 'assigned', None)):
+        plan.assigned(spacer, root)
+    return True
 
 
 def _center_chart(document, plan, root, *, enlarge=False):
@@ -690,12 +809,18 @@ def _center_contact_table(document, plan, table):
     props.insert(props.index(style) + 1 if style is not None else 0, placement)
 
 
-def balance_organization(document, plan, diagrams, tables, *, fit=()):
+def balance_organization(document, plan, diagrams, tables, *, fit=(), landscape_charts=()):
     """Apply only to exact current nodes that survived report assembly."""
     body = document.element.body
-    fit_nodes = set(fit)
+    fit_nodes, landscape_nodes = set(fit), set(landscape_charts)
     for root in dict.fromkeys(diagrams):
         if root.getparent() is body:
+            if root in landscape_nodes and root.tag == qn('w:p') and _effective_page_break_before(document, root):
+                geometry = _geometry(plan, root)
+                if geometry is not None and geometry[0] > geometry[1]:
+                    continue
+            if root in landscape_nodes and _center_isolated_landscape_chart(document, plan, root):
+                continue
             _center_chart(document, plan, root, enlarge=root in fit_nodes)
     for table in dict.fromkeys(tables):
         if table.getparent() is body:
