@@ -2248,7 +2248,11 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                             + str(exc) + " Reopen the saved original and retry after reviewing the current contract version.")
                     try:
                         from app.monthly_report_workflow_standards import persist_reference_workflows
-                        persist_reference_workflows(source_draft, assets, source_sha=inspection.sha256)
+                        from app.monthly_report_start_import import automatic_workflow_selection
+                        automatic_slots, workflow_period = automatic_workflow_selection(
+                            path, inspection, tuple(plans.values()), profile, period, source_view, verify=True)
+                        persist_reference_workflows(source_draft, assets, source_sha=inspection.sha256,
+                                                    source_period=workflow_period, automatic_slots=automatic_slots)
                     except (ValueError, OSError, library.RevisionConflict) as exc:
                         prior_notice = st.session_state.get(prefix + "_reference_defaults_notice", "")
                         st.session_state[prefix + "_reference_defaults_notice"] = (prior_notice + " " if prior_notice else "") + (

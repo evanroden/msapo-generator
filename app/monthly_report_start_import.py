@@ -610,6 +610,79 @@ def _heading_roles(columns):
             for column in columns}
 
 
+def _authorized_workflow_pictures(path, inspection, profile, source_view=None, *, verify=False, require_policy=True):
+    """Recognize pictures only under a contract's explicit automatic-update policy."""
+    if path is None or profile is None:
+        return {}
+    try:
+        if source_view is not None:
+            if source_view.original_inspection != inspection:
+                return {}
+            if verify:
+                from app.monthly_report_operational_source import verify_inspection
+                verify_inspection(path, inspection, source_view)
+        from app.monthly_report_workflow_auto_policy import load
+        if require_policy and not load(profile.contract).enabled:
+            return {}
+        # The source's actual cover must identify exactly the selected sites.
+        expected = {facility.key for facility in profile.facilities}
+        found = {facility.key for facility in source_sites(inspection, profile.facilities)}
+        if not expected or found != expected:
+            return {}
+        from app.monthly_report_workflow_picture_reader import recognize
+        return recognize(path, inspection, verify=verify)
+    except (ValueError, OSError):
+        return {}  # An unavailable policy or OCR never replaces a default.
+
+
+def automatic_workflow_selection(path, inspection, plans, profile, period, source_view=None, *, verify=False):
+    """Return source-bound selected slots and their unambiguous report month.
+
+    Selection is independent of freshness so a policy change or concurrent
+    update between the import and publish steps cannot turn an automatic
+    decision into an unrestricted manual save.
+    """
+    claimed = {identity: slot for plan in plans
+               if plan.get("automatic") and not plan.get("omit")
+               and plan.get("source_sha256") == inspection.sha256
+               and plan.get("source_site_relation") == "same"
+               for identity, slot in plan.get("automatic_workflow_pictures", {}).items()
+               if identity in plan.get("selected", ()) and plan.get("destinations", {}).get(identity) == slot}
+    selected = set(claimed.values())
+    if not claimed:
+        return set(), ""
+    recognized = _authorized_workflow_pictures(path, inspection, profile, source_view,
+                                               verify=verify, require_policy=False)
+    if any(recognized.get(identity) != slot for identity, slot in claimed.items()):
+        # Keep the automatic marker when source verification fails. Otherwise
+        # a replaced source could turn an old automatic approval into a manual
+        # publication during the final save.
+        return selected, ""
+    periods = cover_report_periods(inspection)
+    if period is None or len(periods) != 1 or periods[0] > (period.year, period.month):
+        return selected, ""
+    year, month = periods[0]
+    return selected, f"{year:04d}-{month:02d}"
+
+
+def _fresh_automatic_workflow_pictures(path, inspection, plans, profile, period, source_view=None):
+    """Only recognize a uniquely dated report newer than each saved default."""
+    selected, source_period = automatic_workflow_selection(
+        path, inspection, plans, profile, period, source_view, verify=True)
+    if not selected or not source_period:
+        return {}
+    from app.monthly_report_workflow_auto_policy import load
+    from app.monthly_report_workflow_standards import load_standards
+    policy = load(profile.contract)
+    if not policy.enabled:
+        return {}
+    saved = {entry.key: entry for entry in load_standards(profile.contract).workflows}
+    return {identity: slot for identity, slot in
+            _authorized_workflow_pictures(path, inspection, profile, source_view).items()
+            if slot in selected and source_period > max(policy.baseline_period,
+                saved[slot].source_period if slot in saved else "")}
+
+
 def end_of_life_table(table) -> bool:
     """A covered-asset table: facility + asset + replacement timing, no recommendation."""
     roles = _heading_roles(table.columns)
@@ -658,6 +731,12 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
     # workflow slot. Section reviews drop heading/caption texts, so pair
     # captions from the full inspection sequence.
     workflow_captions = workflow_picture_captions(inspection.items)
+    automatic_workflows = {}
+    if analysis.site_relation == "same":
+        automatic_workflows = _authorized_workflow_pictures(source_path, inspection, profile, source_view)
+        for identity, slot in automatic_workflows.items():
+            # An explicit Word caption always outranks a visual suggestion.
+            workflow_captions.setdefault(identity, (slot, ""))
 
     def picture_slot(section, item):
         if item.id in workflow_captions:
@@ -971,6 +1050,10 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
         # starts fresh — keeps its review card reachable after approval, so
         # choices can always be revisited.
         plan["review_required"] = bool(questions) or bool(auto_notes) or bool(plan.get("monthly_not_carried"))
+        auto_pictures = {identity: slot for identity, slot in automatic_workflows.items()
+                         if identity in plan["selected"] and plan["destinations"].get(identity) == slot}
+        if auto_pictures:
+            plan["automatic_workflow_pictures"] = auto_pictures
         result[section.key] = plan
     return result
 
@@ -1064,6 +1147,14 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
         for plan in active if plan.get("auto_native_diagrams")
         for record in plan.get("word_page_records", ())
     )
+    recognized = _fresh_automatic_workflow_pictures(path, inspection, active, profile, period, source_view)
+    automatic_workflows = {
+        (identity, slot) for plan in active
+        if plan.get("automatic") and plan.get("source_sha256") == inspection.sha256
+        and plan.get("source_site_relation") == "same"
+        for identity, slot in recognized.items()
+        if identity in plan.get("selected", ()) and plan.get("destinations", {}).get(identity) == slot
+    }
     from app.monthly_report_asset_review import (
         asset_fingerprint,
         normalize_asset_reviews,
@@ -1077,8 +1168,16 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
         contexts = dict(block.asset_provenance)
         unreviewed = {asset_fingerprint(block, index) for index, ref in enumerate(block.asset_hashes)
                       if automatic_refs.intersection(contexts.get(ref, ()))}
+        # A contract's opt-in is a standing decision for this narrowly proved
+        # source and title. It never approves another picture in the report.
+        approved = {asset_fingerprint(block, index) for index, ref in enumerate(block.asset_hashes)
+                    if any(slot == block.key and f"docx:{inspection.sha256}:{identity}" in contexts.get(ref, ())
+                           for identity, slot in automatic_workflows)}
+        unreviewed.difference_update(approved)
         if unreviewed:
             block = replace(block, client_reviewed_fingerprint="",
                             client_asset_reviews=tuple(v for v in block.client_asset_reviews if v not in unreviewed))
+        if approved:
+            block = replace(block, client_asset_reviews=tuple(dict.fromkeys((*block.client_asset_reviews, *approved))))
         blocks.append(block)
     return replace(mapped, blocks=tuple(blocks)), mappings

@@ -30,6 +30,7 @@ class WorkflowStandard:
     origin_profile: str
     origin_fingerprint: str
     saved_at: str
+    source_period: str = ""
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,7 @@ def load_standards(contract=None):
             key=item["key"], block=library.block_from_dict(item["block"]),
             origin_contract=item["origin_contract"], origin_profile=item["origin_profile"],
             origin_fingerprint=item["origin_fingerprint"], saved_at=item["saved_at"],
+            source_period=item.get("source_period", ""),
         ) for item in value["workflows"])
         if (type(value["revision"]) is not int or value["revision"] < 1
                 or len(workflows) > 2 or len({item.key for item in workflows}) != len(workflows)
@@ -78,6 +80,8 @@ def load_standards(contract=None):
                        or not _eligible(item.block)
                        or any(not isinstance(text, str) or not text for text in (
                            item.origin_contract, item.origin_profile, item.origin_fingerprint, item.saved_at))
+                       or not isinstance(item.source_period, str)
+                       or item.source_period and not re.fullmatch(r"20\d{2}-(?:0[1-9]|1[0-2])", item.source_period)
                        or (contract is not None and _contract(item.origin_contract) != _contract(contract))
                        for item in workflows)):
             raise ValueError("Invalid procedure manifest")
@@ -144,10 +148,12 @@ def _pinned(block, contract):
 
 
 def _publish(contract, block, assets, *, origin_profile, origin_fingerprint,
-             expected_revision, actor, confirmed):
+             expected_revision, actor, confirmed, source_period="", automatic=False):
     actor = library._confirmation(actor, confirmed)
     if type(expected_revision) is not int or expected_revision < 0:
         raise library.LibraryError("Review the current contract procedure version before saving.")
+    if not isinstance(source_period, str) or source_period and not re.fullmatch(r"20\d{2}-(?:0[1-9]|1[0-2])", source_period):
+        raise library.LibraryError("The workflow report month is invalid.")
     if not _eligible(block):
         raise library.LibraryError("Include and review every procedure picture before saving a contract default.")
     prepared = {ref: _verify_asset(ref, assets[ref]) for ref in block.asset_hashes}
@@ -158,14 +164,23 @@ def _publish(contract, block, assets, *, origin_profile, origin_fingerprint,
         if current.revision != expected_revision:
             raise library.RevisionConflict("Contract procedures changed. Review the current version before saving again.")
         previous = next((item for item in current.workflows if item.key == block.key), None)
+        if automatic:
+            from app.monthly_report_workflow_auto_policy import load as load_auto_policy
+            policy = load_auto_policy(contract)
+            if not policy.enabled or not source_period:
+                return current
+            latest = max(policy.baseline_period, previous.source_period if previous else "")
+            if source_period <= latest:
+                return current  # Older and same-month reports cannot replace a newer decision.
         if (previous and previous.block == pinned and previous.origin_profile == origin_profile
-                and previous.origin_fingerprint == origin_fingerprint):
+                and previous.origin_fingerprint == origin_fingerprint
+                and previous.source_period == source_period):
             # An unchanged manifest can still have missing or damaged picture links.
             for ref, raw in prepared.items():
                 library._atomic_write(path / "assets" / ref, raw)
             return current
         item = WorkflowStandard(block.key, pinned, _contract(contract), origin_profile,
-                                origin_fingerprint, library._now())
+                                origin_fingerprint, library._now(), source_period)
         entries = {entry.key: entry for entry in current.workflows}
         entries[block.key] = item
         state = WorkflowStandards(current.revision + 1,
@@ -221,10 +236,11 @@ def save_standard(draft, block, assets, *, expected_revision, expected_fingerpri
         draft.profile.contract, draft.profile.key, ref)) for ref in checked.asset_hashes}
     return _publish(draft.profile.contract, checked, prepared,
                     origin_profile=draft.profile.key, origin_fingerprint=checked.fingerprint,
-                    expected_revision=expected_revision, actor=draft.prepared_by, confirmed=confirmed)
+                    expected_revision=expected_revision, actor=draft.prepared_by, confirmed=confirmed,
+                    source_period=draft.period.key)
 
 
-def persist_reference_workflows(draft, assets, *, source_sha):
+def persist_reference_workflows(draft, assets, *, source_sha, source_period="", automatic_slots=()):
     """Publish an accepted reference report's reviewed workflow diagrams.
 
     Call only at the accepted reference-import boundary, on the original
@@ -233,7 +249,8 @@ def persist_reference_workflows(draft, assets, *, source_sha):
     their review state and are skipped, never published unreviewed.
     Returns the workflow keys published.
     """
-    return _publish_reviewed_workflows(draft, assets, source_sha=source_sha)
+    return _publish_reviewed_workflows(draft, assets, source_sha=source_sha,
+                                       source_period=source_period, automatic_slots=automatic_slots)
 
 
 def publish_reviewed_workflows(draft, assets):
@@ -248,12 +265,14 @@ def publish_reviewed_workflows(draft, assets):
     return _publish_reviewed_workflows(draft, assets, source_sha=None)
 
 
-def _publish_reviewed_workflows(draft, assets, *, source_sha):
+def _publish_reviewed_workflows(draft, assets, *, source_sha, source_period="", automatic_slots=()):
     if draft.synthetic:
         return ()
     if source_sha is not None and (not isinstance(source_sha, str)
                                    or not re.fullmatch(r"[0-9a-f]{64}", source_sha)):
         raise ValueError("Workflow diagrams must belong to the accepted reference source.")
+    if any(key not in WORKFLOW_KEYS for key in automatic_slots):
+        raise ValueError("Unknown automatic workflow destination.")
     published = []
     failure = None
     for key in WORKFLOW_KEYS:
@@ -284,10 +303,13 @@ def _publish_reviewed_workflows(draft, assets, *, source_sha):
         prepared = {ref: (assets[ref] if ref in assets else library.read_asset(
             draft.profile.contract, draft.profile.key, ref)) for ref in checked.asset_hashes}
         current = load_standards(draft.profile.contract)
-        _publish(draft.profile.contract, checked, prepared,
-                 origin_profile=draft.profile.key, origin_fingerprint=checked.fingerprint,
-                 expected_revision=current.revision, actor=draft.prepared_by, confirmed=True)
-        published.append(key)
+        result = _publish(draft.profile.contract, checked, prepared,
+                          origin_profile=draft.profile.key, origin_fingerprint=checked.fingerprint,
+                          expected_revision=current.revision, actor=draft.prepared_by, confirmed=True,
+                          source_period=(source_period if key in automatic_slots else source_period or draft.period.key),
+                          automatic=key in automatic_slots)
+        if result.revision != current.revision:
+            published.append(key)
     if failure is not None:
         raise failure
     return tuple(published)
