@@ -316,6 +316,12 @@ def preserve_asset_reviews(original, updated):
     falling back to the full block context when the caller cannot distinguish it.
     """
     original = normalize_asset_reviews(original)
+    # A report merge must not turn an automatic contract decision into a
+    # fresh manual publication merely by reconstructing the block.
+    automatic = tuple(dict.fromkeys(
+        item for item in (*original.automatic_workflow_reviews, *updated.automatic_workflow_reviews)
+        if item[0] in updated.asset_hashes))
+    updated = replace(updated, automatic_workflow_reviews=automatic)
     if original.asset_instances or updated.asset_instances:
         from app.monthly_report_asset_instances import reconcile_asset_instances
         updated = reconcile_asset_instances(original, updated)
@@ -355,6 +361,8 @@ def approve_asset(block, index):
     block = normalize_asset_reviews(block)
     fingerprint = asset_fingerprint(block, index)
     return replace(block, client_asset_reviews=tuple(dict.fromkeys((*block.client_asset_reviews, fingerprint))),
+                   automatic_workflow_reviews=tuple(item for item in block.automatic_workflow_reviews
+                                                    if item[0] != block.asset_hashes[index]),
                    client_asset_deferrals=tuple(value for value in block.client_asset_deferrals
                                                  if value != fingerprint))
 

@@ -41,6 +41,7 @@ def test_historical_fingerprint_and_snapshot_are_preserved_during_migration():
     original = pictures()
     value = asdict(original)
     value.pop("client_asset_reviews")
+    value.pop("automatic_workflow_reviews")
     value.pop("asset_provenance")
     value.pop("asset_instances")
     value.pop("cover_original")  # Absent from the historical serialized schema.

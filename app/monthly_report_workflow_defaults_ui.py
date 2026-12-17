@@ -91,6 +91,12 @@ def render_contract_procedure(draft, block, assets, prefix):
                     st.session_state.pop(root + "_earlier_choice", None)
                     st.success("Procedure added to this report and saved as a contract default. "
                                "Notes and contacts are unchanged.")
+            elif action == "automatic":
+                from app.monthly_report_workflow_auto_policy import set_enabled
+                policy = set_enabled(draft.profile.contract, request.get("enabled"),
+                                     actor=draft.prepared_by, expected_revision=request.get("policy_revision"),
+                                     confirmed=True, baseline_period=draft.period.key)
+                st.success("Automatic updates " + ("enabled" if policy.enabled else "paused") + " for this contract.")
             else:
                 raise ValueError("Review the current procedure action again.")
     except (ValueError, OSError) as exc:
@@ -114,6 +120,18 @@ def render_contract_procedure(draft, block, assets, prefix):
     receipt = {"scope": scope, "key": block.key, "fingerprint": block.fingerprint,
                "revision": state.revision}
     identity = _signature(receipt)
+    if block.key == "business_hours_workflow" and not draft.synthetic:
+        try:
+            from app.monthly_report_workflow_auto_policy import load as load_auto_policy
+            policy = load_auto_policy(draft.profile.contract)
+            st.caption("Automatic updates from matching starting reports: " + ("On" if policy.enabled else "Off"))
+            st.button("Pause automatic workflow updates" if policy.enabled else "Enable automatic workflow updates",
+                      key=root + "_automatic_" + str(policy.revision),
+                      help="Recognize explicitly titled daytime and after-hours diagrams in a matching starting report and save updates for this contract.",
+                      on_click=_queue, args=(request_key, dict(receipt, action="automatic",
+                          enabled=not policy.enabled, policy_revision=policy.revision)))
+        except (ValueError, OSError) as exc:
+            st.warning("Automatic workflow settings are unavailable: " + literal(exc))
     if item:
         st.button("Use contract default in this report", key=root + "_use_" + identity,
                   help="Replace only this procedure's pictures. Keep report notes, contacts and other sections.",

@@ -312,6 +312,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 "table_role_reviews": dict(old.get("table_role_reviews", {})),
                 "automatic_logo_skips": {role:list(ids) for role,ids in old.get("automatic_logo_skips", {}).items()},
                 "automatic_divider_skips": {role:list(ids) for role,ids in old.get("automatic_divider_skips", {}).items()},
+                "automatic_workflow_pictures": dict(old.get("automatic_workflow_pictures", {})),
                 "cover_photo_omitted": old.get("cover_photo_omitted", False),
                 "cover_photo_source_ids": tuple(old.get("cover_photo_source_ids", ())),
                 # A separate price/text question cannot erase an already
@@ -2248,7 +2249,11 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
                             + str(exc) + " Reopen the saved original and retry after reviewing the current contract version.")
                     try:
                         from app.monthly_report_workflow_standards import persist_reference_workflows
-                        persist_reference_workflows(source_draft, assets, source_sha=inspection.sha256)
+                        from app.monthly_report_start_import import automatic_workflow_selection
+                        automatic_slots, workflow_period = automatic_workflow_selection(
+                            path, inspection, tuple(plans.values()), profile, period, source_view, verify=True)
+                        persist_reference_workflows(source_draft, assets, source_sha=inspection.sha256,
+                                                    source_period=workflow_period, automatic_slots=automatic_slots)
                     except (ValueError, OSError, library.RevisionConflict) as exc:
                         prior_notice = st.session_state.get(prefix + "_reference_defaults_notice", "")
                         st.session_state[prefix + "_reference_defaults_notice"] = (prior_notice + " " if prior_notice else "") + (
