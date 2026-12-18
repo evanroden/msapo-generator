@@ -261,7 +261,7 @@ def _new_extra_tables(existing, incoming):
 
 
 def merge_blocks(existing: ResolvedBlock | None, incoming: ResolvedBlock) -> ResolvedBlock:
-    """Append evidence to a partial draft. Never substitute it for another editor's work."""
+    """Merge evidence into a partial draft without replacing another editor's work."""
     if existing is None or existing.source == "Omit":
         return incoming
     if (incoming.fingerprint == existing.fingerprint
@@ -275,7 +275,8 @@ def merge_blocks(existing: ResolvedBlock | None, incoming: ResolvedBlock) -> Res
     if not _contains_narrative_fragment(text, incoming.text):
         text = "\n\n".join(t for t in (text, incoming.text) if t)
     from app.monthly_report_asset_instances import merge_picture_occurrences, with_asset_instances
-    images, captions, instances = merge_picture_occurrences(existing, incoming)
+    images, captions, instances = merge_picture_occurrences(
+        existing, incoming, preserve_source_page_order=existing.key == incoming.key == "water_reports")
     merged = replace(existing, source="This month", text=text,
                    rows=existing.rows + tuple(r for r in incoming.rows if r not in existing.rows),
                    asset_hashes=images, asset_captions=captions,
