@@ -211,11 +211,16 @@ def test_step6_selected_pages_all_reach_output(tmp_path, monkeypatch):
         owners = source_destinations(contents, {}, blocks0)
         water_present = any(s.key == "water" and s.included for s in draft.sections)
         spo = tuple(i for i, o in owners.items() if water_present and o == {"water_reports"})
-        assert len(spo) == 1
-        choices = route_pages(contents, profile, period=period, overrides={},
-                              owned=included_pages(blocks0))
+        water = next(c for c in contents
+                     if c.source.filename == "QA_Water_Treatment_MixedPages.pdf")
         scan = next(c for c in contents
                     if c.source.filename == "QA_Water_Treatment_ImageOnlyScan.pdf")
+        # A proposed Water section is not a selection or approval of the
+        # image-only scan, whether its classification is known or unresolved.
+        assert water.source.id in spo
+        assert set(spo) <= {water.source.id, scan.source.id}
+        choices = route_pages(contents, profile, period=period, overrides={},
+                              owned=included_pages(blocks0))
         assert all(ch.destination is None
                    for ch in choices if ch.source_id == scan.source.id)
         dests = batch_destinations(

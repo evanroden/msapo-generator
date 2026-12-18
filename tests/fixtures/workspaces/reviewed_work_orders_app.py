@@ -41,6 +41,8 @@ from app.monthly_report_ui import _field
 from scripts.qa_reviewed_work_orders import CSV, state, PREFIX, RECEIPT
 
 st.set_page_config(page_title="Synthetic reviewed work-order QA", layout="wide")
+st.session_state["synthetic_render_count"] = st.session_state.get("synthetic_render_count", 0) + 1
+st.html('<span hidden data-synthetic-render-count="' + str(st.session_state["synthetic_render_count"]) + '"></span>')
 if library._root().resolve() != (base / "monthly_reports").resolve():
     raise ValueError("The fixture cannot access a non-disposable report library.")
 st.warning("ISOLATED SYNTHETIC TEST — invented source rows only.")
@@ -81,9 +83,11 @@ if st.button("Generate synthetic Word and PDF"):
     st.session_state.package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
 package = st.session_state.get("package")
 if package and package.fingerprint == draft.fingerprint:
-    st.download_button("Download synthetic Word", package.docx, "synthetic-reviewed.docx")
+    # Match the real Monthly output controls: downloading must not rerun and
+    # replace the neighboring button while the user is downloading both files.
+    st.download_button("Download synthetic Word", package.docx, "synthetic-reviewed.docx", on_click="ignore")
     if package.pdf:
-        st.download_button("Download synthetic PDF", package.pdf, "synthetic-reviewed.pdf")
+        st.download_button("Download synthetic PDF", package.pdf, "synthetic-reviewed.pdf", on_click="ignore")
     elif package.pdf_error:
         st.error(package.pdf_error)
 _refresh_period_editors_after_commit(PREFIX)

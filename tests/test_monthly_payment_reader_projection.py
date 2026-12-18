@@ -17,6 +17,7 @@ PAYMENT_BLOCKS = (
     'Payment instructions:\nAccount #: ' + SECRET,
     'Bank\naccount: ' + SECRET,
     'Wire instructions:\nAccount number\n' + SECRET,
+    'Payment details:\nAccount number: ' + SECRET,
 )
 
 
@@ -109,12 +110,13 @@ def test_native_activity_holds_a_bank_column_from_table_metadata():
     assert not updated.text and not updated.references
 
 
-def test_section_reader_holds_mixed_page_but_keeps_a_clean_neighbor():
+@pytest.mark.parametrize('payment', ['Bank account: ', 'Payment details:\nAccount number: '])
+def test_section_reader_holds_mixed_page_but_keeps_a_clean_neighbor(payment):
     from app.monthly_report_pre_model_routing import choose_reader_pages
     from app.monthly_report_sources import SourceContent
     from app.monthly_report_structured_uploads import reader_notices, reader_request, reader_update
     clean = 'Inspected pump P-TEST-42 at 128 psi.'
-    original = replace(source(TECH), page_texts=(TECH + '\nBank account: ' + SECRET, clean))
+    original = replace(source(TECH), page_texts=(TECH + '\n' + payment + SECRET, clean))
     content = SourceContent(original, ())
     assert choose_reader_pages(None, (content,), 'activity_summary') == ((original.id, 2),)
     assert any('not sent' in notice for notice in reader_notices((content,), 'activity_summary'))
