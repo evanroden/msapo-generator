@@ -610,6 +610,56 @@ def _heading_roles(columns):
             for column in columns}
 
 
+def _workflow_cover_sites(profile):
+    """Recognize covers against the contract catalog, not only the target."""
+    from app.monthly_report_private_build import private_contract_facilities
+
+    known = {site.key: site for site in profile.facilities}
+    if not known or len(known) != len(profile.facilities):
+        raise ValueError("Workflow recognition requires unambiguous selected sites.")
+    frozen = private_contract_facilities(profile)
+    if frozen is None:
+        from app.monthly_report_site_catalog import site_options
+        from app import monthly_report_library as library
+        candidates = (*site_options(profile.contract),
+                      *(site for saved in library.list_profiles(profile.contract) for site in saved.facilities))
+    else:
+        # Private jobs must use the catalog frozen with the job, not refresh
+        # the shared directory or a different user's current report state.
+        candidates = frozen
+    for site in candidates:
+        names = {_words(name) for name in (site.title, *site.aliases) if _words(name)}
+        overlaps = [prior for prior in known.values()
+                    if names.intersection(_words(name) for name in (prior.title, *prior.aliases))]
+        if len(overlaps) > 1:
+            raise ValueError("Workflow recognition has ambiguous facility ownership.")
+        if overlaps:
+            prior = overlaps[0]
+            if site.key in known and known[site.key] != prior:
+                raise ValueError("Workflow recognition has conflicting facility identities.")
+            prior_names = {_words(name) for name in (prior.title, *prior.aliases)}
+            if (site.key != prior.key and _words(site.title) not in prior_names
+                    and _words(prior.title) not in names):
+                # Two distinct titles sharing only a third alias are not
+                # proof that they represent the same facility.
+                raise ValueError("Workflow recognition has ambiguous facility ownership.")
+            known[prior.key] = replace(prior, aliases=tuple(dict.fromkeys(
+                (*prior.aliases, *(name for name in (site.title, *site.aliases) if name != prior.title)))))
+        elif site.key in known and known[site.key] != site:
+            raise ValueError("Workflow recognition has conflicting facility identities.")
+        else:
+            known[site.key] = site
+    owners = {}
+    for site in known.values():
+        for name in (site.title, *site.aliases):
+            term = _words(name)
+            if term and term in owners and owners[term] != site.key:
+                raise ValueError("Workflow recognition has ambiguous facility ownership.")
+            if term:
+                owners[term] = site.key
+    return tuple(known.values())
+
+
 def _authorized_workflow_pictures(path, inspection, profile, source_view=None, *, verify=False, require_policy=True):
     """Recognize pictures only under a contract's explicit automatic-update policy."""
     if path is None or profile is None:
@@ -626,7 +676,7 @@ def _authorized_workflow_pictures(path, inspection, profile, source_view=None, *
             return {}
         # The source's actual cover must identify exactly the selected sites.
         expected = {facility.key for facility in profile.facilities}
-        found = {facility.key for facility in source_sites(inspection, profile.facilities)}
+        found = {facility.key for facility in source_sites(inspection, _workflow_cover_sites(profile))}
         if not expected or found != expected:
             return {}
         from app.monthly_report_workflow_picture_reader import recognize

@@ -21,6 +21,140 @@ from app.monthly_report_workflow_standards import (apply_defaults, load_standard
 PERIOD = ReportPeriod(2026, 9)
 
 
+def test_automatic_workflow_recognition_cannot_hide_another_known_cover_site(monkeypatch, tmp_path):
+    """A narrowed target or stale plan cannot make a mixed cover same-site."""
+    from types import SimpleNamespace
+    from app.monthly_report_start_import import _authorized_workflow_pictures
+
+    north = Facility('north', 'North Synthetic Hospital')
+    south = Facility('south', 'South Synthetic Hospital')
+    profile = ReportProfile('Contract A', 'north', north.title, (north,))
+    monkeypatch.setattr('app.monthly_report_site_catalog.site_options', lambda contract: (north, south))
+    monkeypatch.setattr('app.monthly_report_library.list_profiles', lambda contract: ())
+    monkeypatch.setattr('app.monthly_report_private_build.private_contract_facilities', lambda profile: None)
+    monkeypatch.setattr('app.monthly_report_workflow_auto_policy.load', lambda contract: SimpleNamespace(enabled=True))
+    calls = []
+    monkeypatch.setattr('app.monthly_report_workflow_picture_reader.recognize',
+                        lambda *args, **kwargs: calls.append(True) or {'picture-1': 'business_hours_workflow'})
+    single = SimpleNamespace(cover_title_candidates=(north.title, 'Monthly Report September 2026'),
+                             sha256='a' * 64)
+    mixed = SimpleNamespace(cover_title_candidates=(north.title, south.title, 'Monthly Report September 2026'),
+                            sha256='b' * 64)
+    assert _authorized_workflow_pictures(tmp_path, single, profile) == {'picture-1': 'business_hours_workflow'}
+    calls.clear()
+    assert _authorized_workflow_pictures(tmp_path, mixed, profile) == {}
+    assert calls == []  # No OCR can promote a cover that has another known site.
+    plan = {'automatic': True, 'omit': False, 'source_sha256': mixed.sha256,
+            'source_site_relation': 'same', 'automatic_workflow_pictures': {'picture-1': 'business_hours_workflow'},
+            'selected': ('picture-1',), 'destinations': {'picture-1': 'business_hours_workflow'}}
+    slots, source_period = automatic_workflow_selection(tmp_path, mixed, (plan,), profile, PERIOD)
+    assert slots == {'business_hours_workflow'} and source_period == ''
+
+
+def test_workflow_cover_scope_uses_saved_sites_and_frozen_private_catalog(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from app.monthly_report_start_import import _authorized_workflow_pictures
+
+    north = Facility('north', 'North Synthetic Hospital')
+    south = Facility('south', 'South Synthetic Hospital')
+    profile = ReportProfile('Contract A', 'north', north.title, (north,))
+    mixed = SimpleNamespace(cover_title_candidates=(north.title, south.title))
+    single = SimpleNamespace(cover_title_candidates=(north.title,))
+    monkeypatch.setattr('app.monthly_report_site_catalog.site_options', lambda contract: (north,))
+    monkeypatch.setattr('app.monthly_report_library.list_profiles',
+                        lambda contract: (SimpleNamespace(facilities=(south,)),))
+    monkeypatch.setattr('app.monthly_report_private_build.private_contract_facilities', lambda profile: None)
+    monkeypatch.setattr('app.monthly_report_workflow_auto_policy.load', lambda contract: SimpleNamespace(enabled=True))
+    monkeypatch.setattr('app.monthly_report_workflow_picture_reader.recognize',
+                        lambda *args, **kwargs: {'picture-1': 'business_hours_workflow'})
+    assert _authorized_workflow_pictures(tmp_path, mixed, profile) == {}
+    assert _authorized_workflow_pictures(tmp_path, single, profile)
+
+    def no_shared_read(*args, **kwargs):
+        raise AssertionError('A private job must not refresh the shared site catalog')
+
+    monkeypatch.setattr('app.monthly_report_private_build.private_contract_facilities',
+                        lambda profile: (north, south))
+    monkeypatch.setattr('app.monthly_report_site_catalog.site_options', no_shared_read)
+    monkeypatch.setattr('app.monthly_report_library.list_profiles', no_shared_read)
+    assert _authorized_workflow_pictures(tmp_path, mixed, profile) == {}
+    assert _authorized_workflow_pictures(tmp_path, single, profile)
+
+
+def test_workflow_cover_scope_accepts_all_selected_sites(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from app.monthly_report_start_import import _authorized_workflow_pictures
+
+    sites = (Facility('north', 'North Synthetic Hospital'), Facility('south', 'South Synthetic Hospital'))
+    profile = ReportProfile('Contract A', 'combined', 'Combined', sites, scope_type='multi_site')
+    inspection = SimpleNamespace(cover_title_candidates=tuple(site.title for site in sites))
+    monkeypatch.setattr('app.monthly_report_private_build.private_contract_facilities', lambda profile: sites)
+    monkeypatch.setattr('app.monthly_report_workflow_auto_policy.load', lambda contract: SimpleNamespace(enabled=True))
+    monkeypatch.setattr('app.monthly_report_workflow_picture_reader.recognize',
+                        lambda *args, **kwargs: {'picture-1': 'business_hours_workflow'})
+    assert _authorized_workflow_pictures(tmp_path, inspection, profile) == {'picture-1': 'business_hours_workflow'}
+
+
+def test_mixed_site_starting_report_does_not_auto_approve_workflow_picture(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from app.monthly_report_start_import import source_sites
+
+    north = Facility('north', 'North Synthetic Hospital')
+    south = Facility('south', 'South Synthetic Hospital')
+    profile = ReportProfile('Contract A', 'north', north.title, (north,))
+    document = Document()
+    document.add_heading(north.title, 0)
+    document.add_paragraph(south.title)
+    document.add_paragraph('Monthly Report September 2026')
+    document.add_heading('1 Organizational Chart', 1)
+    picture = BytesIO()
+    Image.new('RGB', (1280, 720), 'red').save(picture, 'PNG')
+    document.add_picture(BytesIO(picture.getvalue()), width=Inches(6))
+    path = tmp_path / 'synthetic-mixed-cover.docx'
+    document.save(path)
+    inspection = inspect_docx(path)
+    assert {site.key for site in source_sites(inspection, (north, south))} == {'north', 'south'}
+    # A saved or manually narrowed selection must not overrule the cover.
+    analysis = analyze_starting_report(inspection, profile, PERIOD, (north, south), confirmed_sites=(north,))
+    assert analysis.site_relation == 'same'
+    monkeypatch.setattr('app.monthly_report_private_build.private_contract_facilities', lambda profile: (north, south))
+    monkeypatch.setattr('app.monthly_report_workflow_auto_policy.load', lambda contract: SimpleNamespace(enabled=True))
+    monkeypatch.setattr('app.monthly_report_workflow_picture_reader.recognize',
+                        lambda *args, **kwargs: pytest.fail('Mixed cover must not reach automatic OCR'))
+    plans = automatic_section_plans(inspection, analysis, source_path=path, profile=profile, period=PERIOD)
+    assert not plans['organization'].get('automatic_workflow_pictures')
+
+
+def test_workflow_cover_scope_refuses_ambiguous_site_aliases(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from app.monthly_report_start_import import _authorized_workflow_pictures
+
+    north = Facility('north', 'North Synthetic Hospital', ('Shared Alias',))
+    south = Facility('south', 'South Synthetic Hospital', ('Shared Alias',))
+    profile = ReportProfile('Contract A', 'north', north.title, (north,))
+    inspection = SimpleNamespace(cover_title_candidates=(north.title, south.title))
+    monkeypatch.setattr('app.monthly_report_private_build.private_contract_facilities', lambda profile: (south,))
+    monkeypatch.setattr('app.monthly_report_workflow_auto_policy.load', lambda contract: SimpleNamespace(enabled=True))
+    monkeypatch.setattr('app.monthly_report_workflow_picture_reader.recognize',
+                        lambda *args, **kwargs: pytest.fail('Ambiguous source must not reach OCR'))
+    assert _authorized_workflow_pictures(tmp_path, inspection, profile) == {}
+
+
+def test_workflow_cover_scope_accepts_a_confirmed_name_as_an_alias(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from app.monthly_report_start_import import _authorized_workflow_pictures
+
+    target = Facility('west', 'West Synthetic Hospital')
+    same_site = Facility('west-other-key', 'West Specialty Hospital', (target.title,))
+    profile = ReportProfile('Contract A', 'west', target.title, (target,))
+    inspection = SimpleNamespace(cover_title_candidates=(same_site.title,))
+    monkeypatch.setattr('app.monthly_report_private_build.private_contract_facilities', lambda profile: (same_site,))
+    monkeypatch.setattr('app.monthly_report_workflow_auto_policy.load', lambda contract: SimpleNamespace(enabled=True))
+    monkeypatch.setattr('app.monthly_report_workflow_picture_reader.recognize',
+                        lambda *args, **kwargs: {'picture-1': 'business_hours_workflow'})
+    assert _authorized_workflow_pictures(tmp_path, inspection, profile)
+
+
 def test_policy_is_contract_scoped_and_rejects_stale_changes(monkeypatch, tmp_path):
     monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path / 'data'))
     first = set_enabled('Contract A', True, actor='Synthetic Operator', expected_revision=0, confirmed=True,
