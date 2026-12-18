@@ -24,6 +24,7 @@ def assert_isolated_route(page):
 SECTIONS = (("organization", "Organizational Chart"),
             ("subcontractors", "Sub-Contractor Status"),
             ("training", "Training Summary"))
+CURRENT_WORKSPACE = '.epc-workspace:not([data-epc-retired-monthly]):not([data-stale="true"] *)'
 
 
 def prepared_links(page):
@@ -50,14 +51,29 @@ def exercise(browser, method):
         state = live.load_fixture(page, "prefill", previous_generation=empty["generation"])
         field = page.get_by_role("textbox", name="Prepared by", exact=True)
         activity = live.open_activity_editor(page)
-        page.wait_for_function("""() => Boolean(document.querySelector('.epc-workspace')?.dataset.epcFullRender) &&
-            document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state')==='notRunning'""",
-            timeout=20000)
+        page.wait_for_function("""selector => {
+            const workspaces=document.querySelectorAll(selector);
+            return workspaces.length===1 && Boolean(workspaces[0].dataset.epcFullRender) &&
+                document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state')==='notRunning';
+        }""", arg=CURRENT_WORKSPACE, timeout=20000)
         expect(field).not_to_have_value("")
         original = activity.input_value()
         assert original
+        # The warning links belong to the delivered empty value, not the
+        # keystroke alone. An idle script can still be the render *before*
+        # the blur reaches the server. Require the next full render before
+        # exercising those links, as the local preparer-navigation gate does.
+        before = page.locator(CURRENT_WORKSPACE).get_attribute('data-epc-full-render')
+        assert before
         field.fill("")
         field.press("Tab")
+        page.wait_for_function("""({before,selector}) => {
+            const workspaces=document.querySelectorAll(selector);
+            const stamp=workspaces.length===1 && workspaces[0].dataset.epcFullRender;
+            return stamp && stamp!==before && document.querySelector('[data-testid="stApp"]')
+                ?.getAttribute('data-test-script-state')==='notRunning';
+        }""", arg={"before": before, "selector": CURRENT_WORKSPACE}, timeout=45000)
+        expect(field).to_have_value("")
         links = prepared_links(page)
         paged = page.locator('.st-key-monthly_page_navigation_top').get_by_role(
             "combobox", name="Report page", exact=True).count() == 1
