@@ -287,14 +287,14 @@ def source_manifest(draft, source, content=None):
                 "Original image item has no current page identity.")
             continue
         forced, reason = decision(number)
-        if forced == "excluded":
+        if forced in {"excluded", "blocked"}:
+            # A Word image and its text can share this exact item identity.
+            # Neither view can credit an attachment after a source-level hold.
             add(f"photo:{number}", "photo", number, "", forced, reason)
         elif number in approved_images:
             section = approved_images[number]
             add(f"photo:{number}", "photo", number, sections.get(section, section),
                 "extracted", "Reviewed original image is attached once.")
-        elif forced == "blocked":
-            add(f"photo:{number}", "photo", number, "", forced, reason)
         elif number in source.needs_vision:
             add(f"photo:{number}", "photo", number, "", "unreadable",
                 "Scanned or image-only content has not been reviewed and attached.")
