@@ -6,8 +6,8 @@ from openpyxl import Workbook
 import pytest
 
 from app import monthly_report_sources as sources
-from app.monthly_report_inspection_measurements import extract, reconcile
-from app.monthly_report_model import ReportPeriod, synthetic_profiles
+from app.monthly_report_inspection_measurements import extract, prepare, reconcile
+from app.monthly_report_model import ReportPeriod, synthetic_draft, synthetic_profiles
 
 
 HEADERS = ("Site", "Equipment ID", "Inspection date", "Reading", "Unit", "Note")
@@ -73,6 +73,23 @@ def test_same_equipment_conflicting_values_require_a_choice(case):
     pdf, _ = sources.ingest(profile, "synthetic.pdf", pdf_table((changed,)))
     group, = reconcile((*extract(profile, period, xlsx).rows, *extract(profile, period, pdf).rows))
     assert group.conflict and len(group.options) == 2
+
+
+def test_proposal_is_report_scoped_and_rejects_stale_or_duplicate_sources(case):
+    profile, period = case
+    row = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
+    xlsx, _ = sources.ingest(profile, "synthetic.xlsx", workbook((row,)))
+    draft = replace(synthetic_draft(profile, period), sources=(xlsx.source,))
+    first = prepare(draft, (xlsx,))
+    assert len(first.groups) == 1 and not first.needs_review
+    assert first.fingerprint == prepare(draft, (xlsx,)).fingerprint
+    with pytest.raises(ValueError, match="more than once"):
+        prepare(draft, (xlsx, xlsx))
+    changed = replace(draft, sources=(replace(xlsx.source, facility="Other site"),))
+    with pytest.raises(ValueError, match="changed or was removed"):
+        prepare(changed, (xlsx,))
+    later = replace(draft, period=ReportPeriod(2026, 12))
+    assert prepare(later, (xlsx,)).fingerprint != first.fingerprint
 
 
 @pytest.mark.parametrize("units", [("µS/cm", "S/cm"), ("mW", "MW")])

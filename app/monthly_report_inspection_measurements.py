@@ -1,5 +1,5 @@
 """Source-bound inspection-row candidates; extraction never approves output."""
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
@@ -66,6 +66,42 @@ class InspectionGroup:
     @property
     def conflict(self):
         return len(self.options) > 1
+
+
+@dataclass(frozen=True)
+class InspectionProposal:
+    scope: str
+    groups: tuple[InspectionGroup, ...]
+    needs_review: tuple[InspectionCandidate, ...]
+    notices: tuple[str, ...]
+
+    @property
+    def fingerprint(self):
+        return sha256(json.dumps(asdict(self), sort_keys=True, ensure_ascii=False,
+                                 separators=(",", ":")).encode()).hexdigest()
+
+
+def prepare(draft, contents):
+    """Read a current report's originals without accepting any measurements."""
+    from app.monthly_report_work_order_review_flow import scope
+    current = {source.id: source for source in draft.sources}
+    rows, notices, seen = [], [], set()
+    for content in sorted(contents, key=lambda item: item.source.id):
+        source = content.source
+        if source.suffix not in (".xlsx", ".pdf"):
+            continue
+        if source.id in seen:
+            raise ValueError("A source occurs more than once in this inspection review.")
+        seen.add(source.id)
+        if source.id not in current or current[source.id].fingerprint != source.fingerprint:
+            raise ValueError("An inspection source changed or was removed. Reopen its current file.")
+        found = extract(draft.profile, draft.period, content)
+        rows.extend(found.rows)
+        notices.extend(found.notices)
+        if len(rows) > MAX_ROWS:
+            raise ValueError("Inspection sources exceed the row review budget.")
+    return InspectionProposal(scope(draft), reconcile(rows),
+                              tuple(row for row in rows if row.issues), tuple(notices))
 
 
 def reconcile(rows):
