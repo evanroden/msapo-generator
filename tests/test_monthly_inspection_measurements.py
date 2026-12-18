@@ -65,6 +65,34 @@ def test_exact_workbook_and_pdf_rows_keep_separate_original_locations(case):
     assert len(groups[0].options[0]) == 2
 
 
+def test_inspection_table_fragments_do_not_become_automatic_activity_prose(case):
+    from app import monthly_report_structured_uploads as structured
+    from app.monthly_report_inspection_measurements import inspection_table_page
+    from app.monthly_report_model import ResolvedBlock
+    profile, _ = case
+    row = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
+    document = pymupdf.open(stream=pdf_table((row,)), filetype="pdf")
+    page = document.new_page()
+    page.insert_text((30, 50), "Completed a synthetic pump maintenance inspection.")
+    raw = document.tobytes()
+    document.close()
+    content, _ = sources.ingest(profile, "synthetic.pdf", raw)
+    assert inspection_table_page(content.source.page_texts[0])
+    assert not inspection_table_page(content.source.page_texts[1])
+    original = ResolvedBlock("activity_summary", "This month", text="Keep this synthetic note.")
+    result = structured.native_update((content,), "activity_summary", original)
+    assert result.text.startswith(original.text)
+    assert "Inspection readings" not in result.text and "Inspection date" not in result.text
+    assert "synthetic pump maintenance inspection" in result.text
+    assert content.source.page_texts[0].endswith("Inspected")  # Original remains available.
+
+
+def test_inspection_heading_without_required_columns_is_not_held_as_a_table():
+    from app.monthly_report_inspection_measurements import inspection_table_page
+    assert not inspection_table_page("Inspection readings\nThe technician inspected a pump and recorded a note.")
+    assert not inspection_table_page("Maintenance report\nSite\nEquipment ID\nInspection date\nReading\nUnit")
+
+
 def test_same_equipment_conflicting_values_require_a_choice(case):
     profile, period = case
     row = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")

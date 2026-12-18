@@ -58,7 +58,7 @@ def test_matching_sources_require_one_explicit_review_then_include(monkeypatch, 
     button(app, "Review current inspection files").click().run()
     assert not app.exception
     assert not review.saved(app.session_state["test_draft"])["decisions"]
-    button(app, "Accept these 1 matching readings").click().run()
+    button(app, "Accept these 1 readings").click().run()
     assert not app.exception
     assert len(review.saved(app.session_state["test_draft"])["decisions"]) == 1
     assert not app.session_state["test_draft"].blocks[0].extra_tables
@@ -78,7 +78,7 @@ def test_reviewed_source_manager_values_reach_actual_outputs(monkeypatch, tmp_pa
     row = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
     app = app_for(monkeypatch, tmp_path, (row,), (row,))
     button(app, "Review current inspection files").click().run()
-    button(app, "Accept these 1 matching readings").click().run()
+    button(app, "Accept these 1 readings").click().run()
     button(app, "Add reviewed inspection tables to Activity").click().run()
     assert not app.exception
     draft = app.session_state["test_draft"]
@@ -115,7 +115,7 @@ def test_removed_original_offers_safe_table_removal(monkeypatch, tmp_path):
     row = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
     app = app_for(monkeypatch, tmp_path, (row,))
     button(app, "Review current inspection files").click().run()
-    button(app, "Accept these 1 matching readings").click().run()
+    button(app, "Accept these 1 readings").click().run()
     button(app, "Add reviewed inspection tables to Activity").click().run()
     app.session_state["test_draft"] = replace(app.session_state["test_draft"], sources=())
     app.session_state["test_contents"] = ()
@@ -181,7 +181,7 @@ def test_review_is_reachable_from_the_real_source_manager(monkeypatch, tmp_path)
     assert any(item.label == "Inspection measurements" for item in app.expander)
     assert not review.saved(current_draft(app))
     button(app, "Review current inspection files").click().run()
-    button(app, "Accept these 1 matching readings").click().run()
+    button(app, "Accept these 1 readings").click().run()
     button(app, "Add reviewed inspection tables to Activity").click().run()
     assert not app.exception
     app.run()

@@ -32,6 +32,8 @@ def render(draft, blocks, prefix, contents, selected):
     key = prefix + "_inspection_review"
     with st.expander("Inspection measurements", expanded=bool(bundle), key=key + "_panel"):
         st.caption("Compare readings from the original files. Nothing is added until you review and include it.")
+        if any(content.source.suffix == ".pdf" for content in contents):
+            st.caption("Inspection-table pages remain in the original; review any separate page narrative there.")
         if bundle and bundle["published"]:
             if st.button("Remove included inspection tables", key=key + "_remove_" + review.revision(bundle)[:16]):
                 try:
@@ -93,14 +95,14 @@ def render(draft, blocks, prefix, contents, selected):
         ready = [group for group in proposal.groups
                  if not group.conflict and review.group_key(group) not in decisions][:50]
         if ready:
-            st.caption("These matching readings can be accepted together after you check them.")
+            st.caption("These readings have no detected conflicts. Check them before accepting them together.")
             st.dataframe([{"Site": sites.get(group.identity[0], group.identity[0]), "Equipment": group.identity[1],
                            "Date": group.identity[2], "Reading": group.options[0][0].reading,
                            "Unit": group.options[0][0].unit, "Note": group.options[0][0].note,
                            "Sources": "; ".join(names.get(row.source_id, "Source") + " · " + row.location
                                                 for row in group.options[0])}
                           for group in ready], hide_index=True, width="stretch")
-            if st.button(f"Accept these {len(ready)} matching readings", key=key + "_accept_" + review.revision(bundle)[:16]):
+            if st.button(f"Accept these {len(ready)} readings", key=key + "_accept_" + review.revision(bundle)[:16]):
                 try:
                     updated = review.accept_matching(draft, contents, bundle,
                         groups=tuple(review.group_key(group) for group in ready), confirmed=True)

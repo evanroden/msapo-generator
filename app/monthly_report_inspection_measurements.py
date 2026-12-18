@@ -98,6 +98,15 @@ def offers_review(content):
     return False
 
 
+def inspection_table_page(text):
+    """A narrow native-text hint that a PDF page needs row review.
+
+    This holds the page from automatic prose extraction; it does not prove a
+    table was extracted or approve any row. The original remains reviewable.
+    """
+    return bool(_PDF_INSPECTION_HEADING.search(text[:500]) and _columns(text.splitlines()) is not None)
+
+
 def prepare(draft, contents):
     """Read a current report's originals without accepting any measurements."""
     from app.monthly_report_work_order_review_flow import scope
@@ -266,6 +275,7 @@ def extract(profile, period, content):
                     tables = page.find_tables(strategy="text").tables
                 if len(tables) > 16:
                     raise ValueError("Inspection PDF page exceeds the table review budget.")
+                matched_page = False
                 for index, table in enumerate(sorted(tables, key=lambda item: (item.bbox[1], item.bbox[0])), 1):
                     values = table.extract()
                     if not values:
@@ -276,12 +286,15 @@ def extract(profile, period, content):
                         lambda row, page=number, table=index: f"Page {page}, table {table}, row {row + 2}",
                         columns, rows)
                     if matched:
+                        matched_page = True
                         if financial_page:
                             from dataclasses import replace
                             found = tuple(replace(item, issues=(*item.issues,
                                 "The original page needs financial review before these rows can be included."))
                                 for item in found)
                         candidates.extend(found)
+                if inspection_table_page(page_text) and not matched_page:
+                    notices.append(f"Page {number} has inspection headings but its table could not be read; review the original page.")
     else:
         raise ValueError("Inspection measurements require a PDF or XLSX original.")
     if len(candidates) > MAX_ROWS:

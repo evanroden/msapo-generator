@@ -1,0 +1,214 @@
+"""Native synthetic inspection upload, conflict review, reopen and output."""
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from urllib.parse import urlparse
+from urllib.request import urlopen
+
+import pymupdf
+from docx import Document
+from openpyxl import Workbook
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "test-artifacts" / "inspection-review-browser"
+HEADERS = ("Site", "Equipment ID", "Inspection date", "Reading", "Unit", "Note")
+
+
+def inputs():
+    first = ("Demo North", "DRIVE-1", "2026-09-12", "24", "Hz", "Inspected")
+    second = ("Demo North", "DRIVE-2", "2026-09-13", "7", "Hz", "Checked")
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Synthetic inspections"
+    sheet.append(HEADERS)
+    sheet.append(first)
+    sheet.append(second)
+    workbook = BytesIO()
+    book.save(workbook)
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((30, 30), "Inspection readings", fontsize=10)
+    xs = (30, 100, 185, 270, 335, 380, 555)
+    for number, row in enumerate((HEADERS, (*first[:3], "25", *first[4:]))):
+        top = 55 + number * 25
+        for column, value in enumerate(row):
+            page.draw_rect(pymupdf.Rect(xs[column], top, xs[column + 1], top + 25))
+            page.insert_text((xs[column] + 3, top + 15), str(value), fontsize=7)
+    pdf = document.tobytes()
+    document.close()
+    return workbook.getvalue(), pdf
+
+
+def free_port():
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        return server.getsockname()[1]
+
+
+def settled(page, predicate):
+    page.wait_for_function("predicate => {const e=document.querySelector('[data-inspection-receipt]'); "
+        "return e && document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state')==='notRunning' "
+        "&& Function('v','return ('+predicate+')(v)')(JSON.parse(e.getAttribute('data-inspection-receipt')));}",
+        arg=predicate, timeout=45000)
+    assert page.get_by_test_id("stException").count() == 0
+    return json.loads(page.locator("[data-inspection-receipt]").get_attribute("data-inspection-receipt"))
+
+
+def select(page, label, text):
+    control = page.get_by_role("combobox", name=label, exact=True)
+    control.scroll_into_view_if_needed()
+    control.press("ArrowDown")
+    page.get_by_role("option").filter(has_text=text).click()
+
+
+def validate(word, pdf):
+    doc = Document(BytesIO(word))
+    cells = [cell.text for table in doc.tables for row in table.rows for cell in row.cells]
+    assert cells.count("DRIVE-1") == cells.count("DRIVE-2") == 1
+    assert "25" in cells and "7" in cells and "24" not in cells
+    with pymupdf.open(stream=pdf, filetype="pdf") as document:
+        text = "\n".join(page.get_text() for page in document)
+    assert text.count("DRIVE-1") == text.count("DRIVE-2") == 1
+    assert "25" in text and "7" in text and "24" not in text
+    return {"word_sha256": sha256(word).hexdigest(), "pdf_sha256": sha256(pdf).hexdigest()}
+
+
+def exercise(browser, name, url, originals):
+    out = OUT / name
+    out.mkdir(parents=True, exist_ok=True)
+    context = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
+    context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": url}])
+    record = {"browser": name, "synthetic": True, "passed": False, "errors": [], "external": []}
+    def route(request):
+        parsed = urlparse(request.request.url)
+        if parsed.scheme in ("data", "blob") or parsed.hostname in {"127.0.0.1", "localhost"}:
+            request.continue_()
+        else:
+            record["external"].append(parsed.hostname or parsed.scheme)
+            request.abort()
+    context.route("**/*", route)
+    context.tracing.start(screenshots=True, snapshots=True)
+    page = context.new_page()
+    page.set_default_timeout(30000)
+    page.on("pageerror", lambda error: record["errors"].append(str(error)))
+    try:
+        page.goto(url, wait_until="domcontentloaded")
+        settled(page, "v=>v.sources===0 && v.decisions===0")
+        page.locator('input[type="file"]').set_input_files([
+            {"name": "synthetic.xlsx", "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "buffer": originals[0]},
+            {"name": "synthetic.pdf", "mimeType": "application/pdf", "buffer": originals[1]},
+        ])
+        settled(page, "v=>v.sources===2 && v.originals_valid && v.decisions===0")
+        panel = page.get_by_test_id("stExpander").filter(has=page.get_by_text("Inspection measurements", exact=True))
+        expect(panel).to_have_count(1)
+        if not panel.evaluate("n=>(n.matches('details')?n:n.querySelector('details')).open"):
+            panel.locator("summary").click()
+        page.get_by_role("button", name="Review current inspection files", exact=True).click()
+        settled(page, "v=>v.decisions===0")
+        page.get_by_role("button", name="Accept these 1 readings", exact=True).click()
+        settled(page, "v=>v.decisions===1")
+        select(page, "Reading to review", "DRIVE-1")
+        settled(page, "v=>v.decisions===1")
+        select(page, "Original reading", "synthetic.pdf")
+        expect(page.get_by_role("textbox", name="Reading", exact=True)).to_have_value("25")
+        page.get_by_role("button", name="Mark reading ready", exact=True).click()
+        settled(page, "v=>v.decisions===2")
+        page.get_by_role("button", name="Add reviewed inspection tables to Activity", exact=True).click()
+        included = settled(page, "v=>v.tables.length===2 && v.valid")
+        rows = [row for table in included["tables"] for row in table["rows"]]
+        assert sorted((row[1], row[3]) for row in rows) == [("DRIVE-1", "25"), ("DRIVE-2", "7")]
+        assert included["text"] == "Keep this synthetic note."
+        page.get_by_role("button", name="Save synthetic report", exact=True).click()
+        baseline = settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint")
+        page.set_viewport_size({"width": 545, "height": 757})
+        page.reload(wait_until="domcontentloaded")
+        assert settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint") == baseline
+        page.get_by_role("button", name="Generate synthetic Word and PDF", exact=True).click()
+        output = {}
+        for kind in ("Word", "PDF"):
+            button = page.get_by_role("button", name="Download synthetic " + kind, exact=True)
+            expect(button).to_be_visible(timeout=120000)
+            with page.expect_download(timeout=120000) as event:
+                button.click()
+            path = out / ("inspection.docx" if kind == "Word" else "inspection.pdf")
+            event.value.save_as(path)
+            output[kind] = path.read_bytes()
+        record["outputs"] = validate(output["Word"], output["PDF"])
+        assert not record["errors"] and not record["external"]
+        record["passed"] = True
+        page.screenshot(path=str(out / "reopened.png"), full_page=True)
+    except Exception as error:
+        record["first_failure"] = str(error)
+        record["traceback"] = traceback.format_exc()
+        page.screenshot(path=str(out / "first-failure.png"), full_page=True)
+        (out / "first-failure.html").write_text(page.content())
+        raise
+    finally:
+        (out / "result.json").write_text(json.dumps(record, indent=2))
+        context.tracing.stop(path=str(out / "trace.zip"))
+        context.close()
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    port = free_port()
+    url = f"http://127.0.0.1:{port}"
+    originals = inputs()
+    with tempfile.TemporaryDirectory(prefix="inspection-review-synthetic-") as directory:
+        base = Path(directory)
+        (base / "monthly-dom-synthetic-only.marker").write_text("synthetic-monthly-dom-v1")
+        env = dict(os.environ, EPC_DATA_DIR=str(base), EPC_MONTHLY_DOM_FIXTURE="1",
+                   EPC_INSPECTION_REVIEW_FIXTURE="1", ANTHROPIC_API_KEY="", SMARTSHEET_API_MODE="disabled")
+        with (OUT / "streamlit.log").open("w") as log:
+            process = subprocess.Popen([sys.executable, "-m", "streamlit", "run",
+                "tests/fixtures/workspaces/inspection_review_app.py", "--server.address", "127.0.0.1",
+                "--server.port", str(port), "--server.headless", "true", "--browser.gatherUsageStats", "false"],
+                cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    if process.poll() is not None:
+                        raise RuntimeError("Synthetic server stopped")
+                    try:
+                        with urlopen(url + "/_stcore/health", timeout=1) as response:
+                            if response.status == 200:
+                                break
+                    except OSError:
+                        time.sleep(.1)
+                else:
+                    raise RuntimeError("Synthetic server did not become healthy")
+                failures = []
+                with sync_playwright() as playwright:
+                    for name in ("chromium", "webkit"):
+                        browser = getattr(playwright, name).launch(headless=True)
+                        try:
+                            exercise(browser, name, url, originals)
+                            print(f"PASS {name} inspection review", flush=True)
+                        except Exception as error:
+                            failures.append(f"{name}: {error}")
+                        finally:
+                            browser.close()
+                if failures:
+                    raise AssertionError("; ".join(failures))
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+    print("PASS synthetic inspection review, saved reopen and actual Word/PDF")
+
+
+if __name__ == "__main__":
+    main()
