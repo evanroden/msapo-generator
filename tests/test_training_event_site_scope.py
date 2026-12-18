@@ -20,7 +20,7 @@ from app.monthly_report_source_scope import correct_scope
 from app.monthly_report_training_import import (
     TrainingTableSource, accepted_training_block, correct_training_row,
     exclude_training_row, reimport_training_review, restore_training_review,
-    review_training_table, training_review_record,
+    review_training_event_source, review_training_table, training_review_record,
 )
 from app.monthly_report_training_review_ui import apply_request
 
@@ -76,6 +76,39 @@ def test_no_site_unknown_notes_and_selected_multiple_sites_remain_supported():
     requirements = review_training_table(source_table(("Team member", "Site", "Safety"),
         (("North Staff", "North", "Completed"),)), PROFILE, PERIOD, source_year=2026)
     assert requirements.kind == "requirements" and requirements.ready_for_import
+
+
+def test_identical_attendance_at_different_sites_is_not_silently_collapsed():
+    both = replace(PROFILE, scope_type="multi_site", facilities=(
+        *PROFILE.facilities, Facility("south", "Site South", ("South",))))
+    current = review(rows=((*EVENT, "North"), (*EVENT, "South")), profile=both)
+    assert not current.ready_for_import
+    assert all("Duplicate Training source row" in " ".join(row.issues) for row in current.rows)
+    assert [row.origin.cells[-1] for row in current.rows] == ["North", "South"]
+    block = ResolvedBlock("training_summary", "This month")
+    with pytest.raises(ValueError, match="Review"):
+        accepted_training_block(current, block, expected_block_fingerprint=block.fingerprint)
+
+    # Old valid receipts did not include this check; reopening and publishing
+    # must recheck the original cells rather than silently trust the old result.
+    old = replace(current, rows=tuple(replace(row, issues=()) for row in current.rows))
+    assert old.ready_for_import
+    checked = review_training_event_source(old, both)
+    assert not checked.ready_for_import
+    assert all("Duplicate Training source row" in " ".join(row.issues) for row in checked.rows)
+    selected = exclude_training_row(checked, checked.rows[1].key,
+                                    expected_revision=checked.revision, profile=both)
+    assert selected.ready_for_import
+    assert selected.rows[1].excluded
+    assert selected.rows[1].origin.cells[-1] == "South"
+
+
+def test_exact_duplicate_attendance_with_aliases_for_one_site_still_deduplicates():
+    current = review(rows=((*EVENT, "North"), (*EVENT, "Site North")))
+    assert current.ready_for_import
+    block = ResolvedBlock("training_summary", "This month")
+    accepted = accepted_training_block(current, block, expected_block_fingerprint=block.fingerprint)
+    assert accepted.extra_tables[0].rows == (EVENT[:5],)
 
 
 @pytest.mark.parametrize("columns, values", [
@@ -182,6 +215,26 @@ def prepare(draft):
 def publish(draft, value, request):
     return apply_request(draft, {**request, "action": "publish", "expected": flow.revision(value),
         "block": draft.blocks[0].fingerprint, "values": {}})
+
+
+def test_saved_old_cross_site_duplicate_receipt_is_rechecked_before_publication(tmp_path, monkeypatch):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    both = replace(PROFILE, scope_type="multi_site", facilities=(
+        *PROFILE.facilities, Facility("south", "Site South", ("South",))))
+    raw = (",".join((*COLUMNS, "Site")) + "\n" +
+           ",".join((*EVENT, "North")) + "\n" +
+           ",".join((*EVENT, "South")) + "\n").encode()
+    content, _ = sources.ingest(both, "training.csv", raw)
+    content = replace(content, source=correct_scope(content.source, both, ("north", "south")))
+    draft, value, request = prepare(replace(draft_for(content), profile=both))
+    review = restore_training_review(value["record"])
+    old = replace(review, rows=tuple(replace(row, issues=()) for row in review.rows))
+    old_value = {**value, "record": training_review_record(old)}
+    retained = flow.store_review(draft, old_value, flow.revision(value))
+    with pytest.raises(ValueError, match="Review"):
+        publish(retained, old_value, request)
+    assert retained.blocks == draft.blocks
+    assert sources.source_bytes(both, content.source) == raw
 
 
 @pytest.mark.parametrize("historical", [False, True])
