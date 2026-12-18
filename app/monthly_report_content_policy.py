@@ -134,6 +134,9 @@ def technical_source_text(text: str, *, allow_contact: bool = False) -> str:
     """
     if not isinstance(text, str):
         raise TypeError("Source text must be a string.")
+    # A readable bank field is not necessarily a monetary amount. Remove its
+    # entire source line (or contextual block) before preparing model input.
+    text = _without_payment_instructions(text)
     safe = []
     table = None  # (physical width, excluded columns, original headings)
     financial_label = False
@@ -553,6 +556,35 @@ _SPLIT_PAYMENT_LABEL = re.compile(
     r"(?=(?:account|acct|routing|rtn|instructions|details|information|payments?|transfer)\b)",
     re.I,
 )
+_PAYMENT_TABLE_HEADING = re.compile(
+    r"^(?:(?:bank\s+(?:account|acct\.?)|(?:ABA|ACH|wire|bank)\s+(?:routing|RTN)|"
+    r"routing\s+(?:number|no\.?|#)|ABA\s+(?:number|no\.?|#))"
+    r"(?:\s+(?:number|no\.?))?)\s*[:#]?\s*$", re.I)
+_PAYMENT_TABLE_VALUE = re.compile(r"^[ \t]*\d(?:[ -]?\d){5,}[ \t]*$")
+
+
+def _payment_table_has_value(text):
+    """Bind an explicit bank column to its own cells, not unrelated rows."""
+    if "\t" not in text:
+        return False
+    columns = ()
+    width = 0
+    for line in text.splitlines():
+        cells = line.split("\t")
+        if len(cells) < 2:
+            columns, width = (), 0
+            continue
+        headings = tuple(index for index, cell in enumerate(cells)
+                         if _PAYMENT_TABLE_HEADING.fullmatch(cell.strip()))
+        if headings:
+            columns, width = headings, len(cells)
+            continue
+        if columns and len(cells) == width:
+            if any(_PAYMENT_TABLE_VALUE.fullmatch(cells[index]) for index in columns):
+                return True
+        elif columns:
+            columns, width = (), 0
+    return False
 
 
 def source_has_payment_instructions(text):
@@ -560,6 +592,8 @@ def source_has_payment_instructions(text):
     # PDF text extraction can split a field heading over two adjacent lines.
     # Join only a recognized two-word heading; never flatten the entire page.
     text = _SPLIT_PAYMENT_LABEL.sub(r"\1 ", text)
+    if _payment_table_has_value(text):
+        return True
     if _PAYMENT_ID.search(text):
         return True
     for context in _PAYMENT_CONTEXT.finditer(text):
@@ -569,6 +603,47 @@ def source_has_payment_instructions(text):
         if _CONTEXTUAL_PAYMENT_ID.search("\n".join(following.splitlines()[:5])):
             return True
     return False
+
+
+def _without_payment_instructions(text):
+    """Remove detectable payment blocks from a text-only reader projection.
+
+    Unrelated source lines can remain available for human-reviewed technical
+    excerpts. The original stays unchanged, and this makes no claim about
+    scanned pixels or about payment forms the detector cannot recognize.
+    """
+    if not source_has_payment_instructions(text):
+        return text
+    normalized = _SPLIT_PAYMENT_LABEL.sub(r"\1 ", text)
+    if _payment_table_has_value(normalized):
+        # A flattened table does not establish which neighboring text or
+        # cells carry the financial context. Keep the entire page local.
+        return ""
+    spans = [match.span() for match in _PAYMENT_ID.finditer(normalized)]
+    for _, stop in tuple(spans):
+        # A second generic account field beside an explicit bank field shares
+        # its financial context even without a repeated payment heading.
+        nearby = "".join(normalized[stop:stop + 220].splitlines(keepends=True)[:5])
+        spans.extend((stop + match.start(), stop + match.end())
+                     for match in _CONTEXTUAL_PAYMENT_ID.finditer(nearby))
+    for context in _PAYMENT_CONTEXT.finditer(normalized):
+        following = normalized[context.end():context.end() + 220]
+        if _NEGATED_PAYMENT_CONTEXT.match(following.lstrip(" \t\r\n")):
+            continue
+        window = "".join(following.splitlines(keepends=True)[:5])
+        matches = tuple(_CONTEXTUAL_PAYMENT_ID.finditer(window))
+        if matches:
+            spans.append((context.start(), context.end() + matches[-1].end()))
+    if not spans:
+        return ""  # The detector and projector must never disagree open.
+    kept, position = [], 0
+    for line in normalized.splitlines(keepends=True):
+        end = position + len(line)
+        if not any(position < stop and end > start for start, stop in spans):
+            kept.append(line)
+        position = end
+    result = "".join(kept)
+    return "" if source_has_payment_instructions(result) else result
 
 
 def table_has_payment_instructions(columns, rows):

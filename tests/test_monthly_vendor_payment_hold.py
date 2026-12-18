@@ -68,8 +68,9 @@ def test_ordinary_technical_identifiers_do_not_become_payment_details(text):
     assert financial_output_gate(text=text, destination='activity_summary').allowed
 
 
-def test_reviewed_payment_page_cannot_reach_any_client_output():
-    draft, source, image = reviewed_page()
+@pytest.mark.parametrize('text', [PAYMENT, 'Work\tBank account number\nSynthetic service\t000000000'])
+def test_reviewed_payment_page_cannot_reach_any_client_output(text):
+    draft, source, image = reviewed_page(text)
     decision = financial_output_gate(source=source, page=1, profile=draft.profile,
                                      destination='improvements')
     assert not decision.allowed

@@ -7,7 +7,7 @@ from app import monthly_report_sources as sources
 from app.monthly_report_content_policy import (
     _CURRENCIES, _CURRENCY_SYMBOLS, ambiguous_price_columns, contains_price,
     contains_private_contact, page_allowed, page_status, price_column,
-    table_price_columns, proposal_price_columns, technical_source_text,
+    table_price_columns, proposal_price_columns, source_has_payment_instructions, technical_source_text,
 )
 from app.monthly_report_model import ResolvedBlock
 from app.monthly_report_pre_model_routing import (
@@ -879,7 +879,7 @@ def _activity_source_pages(content):
             # A priced page remains ineligible as unchanged source artwork,
             # but independently safe source-authored lines may still become
             # cited technical Activity. This changes no source or review.
-            if contains_price(text):
+            if contains_price(text) or source_has_payment_instructions(text):
                 text = technical_source_text(text, allow_contact=True)
             yield number, text
         return
@@ -1161,6 +1161,11 @@ def native_update(contents, destination, existing=None, *, table_columns=None):
                         text, content.source.suffix, with_dates=True)
                 for line, header_date in activity_lines:
                     line = _native_activity_text(line)
+                    if (source_has_payment_instructions(content.source.page_texts[number - 1])
+                            and line not in text):
+                        # A raw vendor-passage reader must not bypass the
+                        # payment-safe projection prepared for this page.
+                        continue
                     if contains_price(line):
                         line = technical_source_text(line, allow_contact=True)
                     if _date_only_source_label(line):

@@ -23,7 +23,9 @@ from app.api_retry import (
 )
 from app.ai_client import ai_available, foundry_settings, make_client
 from app.config import ANTHROPIC_API_KEY, ANTHROPIC_MODEL
-from app.monthly_report_content_policy import contains_price, contains_private_contact, technical_source_text
+from app.monthly_report_content_policy import (
+    contains_price, contains_private_contact, source_has_payment_instructions, technical_source_text,
+)
 from app.monthly_report_fact_provenance import (
     anchored_fact_problem, page_digest, verify_claim_qualifiers,
     verify_draft_outcomes,
@@ -754,6 +756,9 @@ def normalize_facts(value, source, pages, profile, period, vendors=()):
                 "A fact's evidence quote contains pricing. Choose a price-free excerpt; "
                 "no facts were accepted."
             )
+        if (source_has_payment_instructions(text) or source_has_payment_instructions(quote)
+                or source_has_payment_instructions(page_text) and quote not in technical_source_text(page_text)):
+            raise ValueError("A fact cites payment instructions. Choose a technical excerpt; no facts were accepted.")
         if contains_price(text) or numbers(text) - numbers(quote):
             raise ValueError(
                 "A suggested fact included pricing or unsupported numbers. No facts were accepted."
@@ -885,14 +890,21 @@ def drafting_request(block_key, sources, period, vendors=(), tags=(), instructio
                    and not contains_private_contact(value)
                    for value in fields):
             return False
+        if source_has_payment_instructions("\n".join(fields)):
+            return False
         source = by_source.get(f.source_id) if isinstance(f.source_id, str) else None
+        if (source is not None and type(f.page) is int and 1 <= f.page <= len(source.page_texts)
+                and source_has_payment_instructions(source.page_texts[f.page - 1])
+                and f.quote not in technical_source_text(source.page_texts[f.page - 1])):
+            return False
 
         def safe_digest_or_text(value, expected):
             if not isinstance(value, str):
                 return False
             if value and re.fullmatch(r"[0-9a-f]{64}", value) and value == expected:
                 return True
-            return not contains_price(value) and not contains_private_contact(value)
+            return (not contains_price(value) and not contains_private_contact(value)
+                    and not source_has_payment_instructions(value))
 
         # These provenance fields also appear in asdict(f). Only the actual
         # source/page digests may bypass text filtering; a legacy or malformed
@@ -910,7 +922,8 @@ def drafting_request(block_key, sources, period, vendors=(), tags=(), instructio
         # A generated identity ends in hexadecimal, which can spell a currency
         # token (e.g. "9cad"); only a recomputed derivation exempts it.
         if not generated_identity(f) and (not isinstance(f.id, str)
-                or contains_price(f.id) or contains_private_contact(f.id)):
+                or contains_price(f.id) or contains_private_contact(f.id)
+                or source_has_payment_instructions(f.id)):
             return False
         # The source reference is exempt only as a canonical traced identity:
         # a full content-digest shape AND equality with both stored source
@@ -923,7 +936,8 @@ def drafting_request(block_key, sources, period, vendors=(), tags=(), instructio
             return True
         return (isinstance(f.source_id, str)
                 and not contains_price(f.source_id)
-                and not contains_private_contact(f.source_id))
+                and not contains_private_contact(f.source_id)
+                and not source_has_payment_instructions(f.source_id))
     facts = tuple(f for f in candidates if permitted_fact(f))
     if not facts:
         if candidates:
@@ -939,14 +953,17 @@ def drafting_request(block_key, sources, period, vendors=(), tags=(), instructio
             raise ValueError(problem + " Read current evidence before drafting.")
     if problems := _unverified_fact_dates(facts, sources):
         raise ValueError(problems[0])
-    if contains_price(instruction) or contains_private_contact(instruction):
+    if (contains_price(instruction) or contains_private_contact(instruction)
+            or source_has_payment_instructions(instruction)):
         raise ValueError("Remove pricing and private contacts from redrafting notes before sending them.")
     # UI-supplied vendor/tag hints are optional and cannot grant disclosure
     # of unrelated source contact or financial fields to the reader.
     vendors = tuple(item for item in vendors if isinstance(item, str)
-                    and not contains_price(item) and not contains_private_contact(item))
+                    and not contains_price(item) and not contains_private_contact(item)
+                    and not source_has_payment_instructions(item))
     tags = tuple(item for item in tags if isinstance(item, str)
-                 and not contains_price(item) and not contains_private_contact(item))
+                 and not contains_price(item) and not contains_private_contact(item)
+                 and not source_has_payment_instructions(item))
     payload = {
         "block": block_key,
         "period": period.key,
