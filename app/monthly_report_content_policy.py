@@ -584,6 +584,14 @@ def table_has_payment_instructions(columns, rows):
     return False
 
 
+# A short laboratory page can carry a real measurement beside a sign-off.
+# Limit this to a labeled pH value, not a phone number, date or bare number.
+_LAB_PH_RESULT = re.compile(
+    r"\bph[ \t]*[:=]?[ \t]*(?:\r?\n[ \t]*)?(?:0?[0-9]|1[0-4])(?:\.\d{1,3})?(?![\d./-])",
+    re.I,
+)
+
+
 def page_status(text, *, unreadable=False):
     """Proposals only; a readable page still needs a visual client-output check."""
     if source_has_payment_instructions(text):
@@ -603,7 +611,10 @@ def page_status(text, *, unreadable=False):
         words = []
     if not words:
         return ("review", "Image or unreadable page — inspect before including") if unreadable else ("blank", "No report content found")
-    if len(words) < 35 and re.search(r"\b(?:signature|signed by|authorized by|accepted by|approved by)\b", normalized) and not re.search(r"\b(?:work|repair|inspected|finding|result|equipment|service performed)\b", normalized):
+    if (len(words) < 35
+            and re.search(r"\b(?:signature|signed by|authorized by|accepted by|approved by)\b", normalized)
+            and not re.search(r"\b(?:work|repair|inspected|finding|result|equipment|service performed)\b", normalized)
+            and not _LAB_PH_RESULT.search(text)):
         return "signature", "Signature-only page — leave out of the monthly report"
     return ("review", "Image content needs a visual check") if unreadable else ("technical", "Check relevance and confirm that no pricing is visible")
 
