@@ -56,8 +56,20 @@ def exercise(browser, method):
         expect(field).not_to_have_value("")
         original = activity.input_value()
         assert original
+        # The warning links belong to the delivered empty value, not the
+        # keystroke alone. An idle script can still be the render *before*
+        # the blur reaches the server. Require the next full render before
+        # exercising those links, as the local preparer-navigation gate does.
+        before = page.locator('.epc-workspace').get_attribute('data-epc-full-render')
+        assert before
         field.fill("")
         field.press("Tab")
+        page.wait_for_function("""before => {
+            const stamp=document.querySelector('.epc-workspace')?.dataset.epcFullRender;
+            return stamp && stamp!==before && document.querySelector('[data-testid="stApp"]')
+                ?.getAttribute('data-test-script-state')==='notRunning';
+        }""", arg=before, timeout=45000)
+        expect(field).to_have_value("")
         links = prepared_links(page)
         paged = page.locator('.st-key-monthly_page_navigation_top').get_by_role(
             "combobox", name="Report page", exact=True).count() == 1
