@@ -183,7 +183,8 @@ def source_manifest(draft, source, content=None):
         items.append(ManifestItem(source.id, source.sha256, key, kind, page,
                                   section, status, reason))
 
-    if source.id not in {item.id for item in draft.sources}:
+    canonical_sources = tuple(item for item in draft.sources if item.id == source.id)
+    if not canonical_sources:
         add("source:retired", "source", None, "", "blocked", "Source is no longer in this report.")
         return SourceManifest(source.id, source.sha256, source.fingerprint,
                               source.filename, draft.period.key, tuple(items))
@@ -219,6 +220,8 @@ def source_manifest(draft, source, content=None):
     # counting it again as a photo would double-count a scan canary.
     images = image_indexes if source.suffix == ".docx" else set()
 
+    canonical_revision = len(canonical_sources) == 1 and canonical_sources[0] == source
+
     def decision(number):
         status, reason = source_page_status(source, number)
         excluded = exclusions.get(number)
@@ -227,7 +230,14 @@ def source_manifest(draft, source, content=None):
         if excluded:
             return "blocked", "Page exclusion belongs to an older source revision."
         if status in {"pricing", "legal", "signature"}:
-            return "excluded", "Client-output policy exclusion: " + reason
+            # Exact, unique, currently approved image occurrences have
+            # already passed the deliberate-include gate. Report what is
+            # attached rather than treating a detector label as disposition.
+            # Pricing exceptions keep their independent accounting policy.
+            if status == "pricing" or number not in approved_images:
+                return "excluded", "Client-output policy exclusion: " + reason
+            if not canonical_revision:
+                return "blocked", "The current report has a conflicting or duplicate source revision; reopen the original."
         if content is None and (status == "blank" or (
                 status == "review" and number not in source.needs_vision
                 and numeric_only_page(source.page_texts[number - 1]))):
