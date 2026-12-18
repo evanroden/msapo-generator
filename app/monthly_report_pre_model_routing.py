@@ -244,6 +244,20 @@ def hidden_worksheet_pages(contents):
     return frozenset(hidden)
 
 
+def payment_source_page(content, number):
+    """Hold a mixed payment page until a separate excerpt is reviewed."""
+    from app.monthly_report_content_policy import source_has_payment_instructions, table_has_payment_instructions
+    source = content.source
+    if type(number) is not int or not 1 <= number <= len(source.page_texts):
+        return True
+    if source_has_payment_instructions(source.page_texts[number - 1]):
+        return True
+    if source.suffix in {'.csv', '.xlsx'} and number <= len(content.tables):
+        table = content.tables[number - 1]
+        return table_has_payment_instructions(table.columns, table.rows)
+    return False
+
+
 def choose_reader_pages(profile, contents, destination, *, period=None, corrections=None,
                         accepted_pages=(), native_mapped=()):
     """Return exact eligible (source id, page) pairs without modifying evidence.
@@ -274,6 +288,7 @@ def choose_reader_pages(profile, contents, destination, *, period=None, correcti
         for number, text in enumerate(source.page_texts, 1):
             identity = (source.id, number)
             if (identity in accepted or identity in native or identity in hidden
+                    or payment_source_page(content, number)
                     or not _site_matches(source, text, profile)):
                 continue
             role = classify_page(content, number)
