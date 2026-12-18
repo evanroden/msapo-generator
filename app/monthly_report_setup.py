@@ -276,13 +276,17 @@ def merge_blocks(existing: ResolvedBlock | None, incoming: ResolvedBlock) -> Res
         text = "\n\n".join(t for t in (text, incoming.text) if t)
     from app.monthly_report_asset_instances import merge_picture_occurrences, with_asset_instances
     images, captions, instances = merge_picture_occurrences(
-        existing, incoming, preserve_source_page_order=existing.key == incoming.key == "water_reports")
+        existing, incoming, preserve_source_page_order=(
+            existing.key == incoming.key == "water_reports"
+            and not existing.manual_page_order and not incoming.manual_page_order),
+        manual_page_order=existing.manual_page_order or incoming.manual_page_order)
     merged = replace(existing, source="This month", text=text,
                    rows=existing.rows + tuple(r for r in incoming.rows if r not in existing.rows),
                    asset_hashes=images, asset_captions=captions,
                    references=tuple(dict.fromkeys((*existing.references, *incoming.references))),
                    extra_tables=existing.extra_tables + _new_extra_tables(existing, incoming),
                    org_nodes=existing.org_nodes or incoming.org_nodes,
+                   manual_page_order=existing.manual_page_order or incoming.manual_page_order,
                    photos_per_page=existing.photos_per_page if existing.asset_hashes else incoming.photos_per_page,
                    ai_written=existing.ai_written or incoming.ai_written, reviewed_fingerprint="", client_reviewed_fingerprint="")
     # Each occurrence keeps only its own source/page context. The immutable

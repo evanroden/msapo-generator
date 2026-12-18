@@ -27,6 +27,7 @@ def _picture_identity(block):
 def remove_saved_picture(block, index):
     """Remove one picture without guessing which narrative evidence to discard."""
     block = preserve_asset_reviews(block, block)
+    from app.monthly_report_asset_instances import asset_instances, has_custom_source_page_order, ordered_source_pages
     keep = tuple(n for n in range(len(block.asset_hashes)) if n != index)
     refs = block.references
     removed_context = {ref for ref in asset_context(block, index) if ref in block.references}
@@ -43,6 +44,9 @@ def remove_saved_picture(block, index):
         asset_hashes=tuple(block.asset_hashes[n] for n in keep),
         asset_captions=tuple(block.asset_captions[n] if n < len(block.asset_captions) else "" for n in keep),
         references=refs,
+        manual_page_order=(block.manual_page_order or ordered_source_pages(asset_instances(block))
+                           if block.key == "water_reports" and has_custom_source_page_order(block)
+                           else block.manual_page_order),
         client_reviewed_fingerprint="",
         reviewed_fingerprint="",
     )

@@ -119,7 +119,29 @@ def source_page_identity(instance):
     return next(iter(pairs)) if len(pairs) == 1 else None
 
 
-def merge_picture_occurrences(existing, incoming, *, preserve_source_page_order=False):
+def has_custom_source_page_order(block):
+    """Recognize an already saved nonascending packet before a page is removed."""
+    last = {}
+    for instance in asset_instances(block):
+        identity = source_page_identity(instance)
+        if identity is None:
+            continue
+        source, number = identity
+        if source in last and number < last[source]:
+            return True
+        last[source] = number
+    return False
+
+
+def ordered_source_pages(instances):
+    """Capture only unambiguous physical pages from an explicit arrangement."""
+    pages = tuple(source_page_identity(item) for item in instances)
+    return tuple(page for page in pages if page is not None and page[0] and len(page[0]) <= 300
+                 and ":" not in page[0] and page[1] <= 999999 and pages.count(page) == 1)
+
+
+def merge_picture_occurrences(existing, incoming, *, preserve_source_page_order=False,
+                              manual_page_order=()):
     """Merge a source page by origin; keep equal independent occurrences apart."""
     records = list(asset_instances(existing))
     images = list(existing.asset_hashes)
@@ -185,7 +207,21 @@ def merge_picture_occurrences(existing, incoming, *, preserve_source_page_order=
             records[n] = replace(item, key=prior.key)
         else:
             position = len(records)
-            if page is not None and page[0] in ordered_sources:
+            if page is not None and page in manual_page_order:
+                # Do not rearrange current pages if a stale/ambiguous receipt
+                # disagrees with them. Otherwise restore a previously removed
+                # page between its surviving neighbors, including other files.
+                ranks = {identity: n for n, identity in enumerate(manual_page_order)}
+                anchors = [(n, ranks[identity]) for n, record in enumerate(records)
+                           if (identity := source_page_identity(record)) in ranks]
+                if all(a[1] < b[1] for a, b in zip(anchors, anchors[1:])):
+                    later = [n for n, rank in anchors if rank > ranks[page]]
+                    earlier = [n for n, rank in anchors if rank < ranks[page]]
+                    if later:
+                        position = later[0]
+                    elif earlier:
+                        position = earlier[-1] + 1
+            elif page is not None and page[0] in ordered_sources:
                 neighbors = [(n, identity[1]) for n, record in enumerate(records)
                              if (identity := source_page_identity(record)) is not None
                              and identity[0] == page[0]]

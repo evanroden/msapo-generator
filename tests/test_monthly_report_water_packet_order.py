@@ -1,6 +1,6 @@
 """Newly reviewed Water pages retain packet order without moving saved pages."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from io import BytesIO
 from shutil import which
 
@@ -67,6 +67,55 @@ def test_other_report_sections_remain_append_only():
     existing = _block((("packet", 1), ("certificate", 1)), key="vendor_reports")
     addition = _block((("packet", 2),), key="vendor_reports")
     assert _pages(merge_blocks(existing, addition)) == (("packet", 1), ("certificate", 1), ("packet", 2))
+
+
+@pytest.mark.parametrize("legacy_saved_order", [False, True])
+def test_manual_order_survives_exclusion_reopen_and_reinclusion(monkeypatch, tmp_path, legacy_saved_order):
+    from app.monthly_report_page_controls import revise_included_page
+    from test_monthly_report_page_manager import _prepared
+
+    profile, content, block = _prepared(monkeypatch, tmp_path, pages=3)
+    source = content.source
+    moved, source = revise_included_page(block, source, 1, "later")
+    wanted = tuple((source.id, n) for n in (2, 1, 3))
+    assert _pages(moved) == wanted
+    assert moved.manual_page_order == wanted
+    if legacy_saved_order:
+        # Before this receipt existed, a saved descending packet was the only
+        # evidence of its arrangement. Capture it before the page disappears.
+        moved = replace(moved, manual_page_order=())
+    removed, omitted_source = revise_included_page(moved, source, 1, "omit")
+    assert _pages(removed) == (wanted[0], wanted[2])  # Ascending alone is misleading.
+    assert removed.manual_page_order == wanted
+    reopened = library.block_from_dict(asdict(removed))
+    assert reopened.manual_page_order == wanted
+    reviewed = replace(omitted_source, selected_pages=source.selected_pages,
+                       client_page_reviews=source.client_page_reviews,
+                       client_page_exclusions=())
+    candidate = replace(content, source=reviewed)
+    addition = prepare_section_pages(profile, (candidate,), "water_reports", {reopened.key: reopened},
+                                     only_pages=frozenset({(source.id, 1)}))["water_reports"]
+    restored = merge_blocks(reopened, addition)
+    assert _pages(restored) == wanted
+    assert restored.asset_captions == tuple(moved.asset_captions)
+    assert not pending_asset_indexes(restored)
+    assert merge_blocks(restored, addition) == restored
+
+
+def test_manual_order_receipt_cannot_override_current_conflicting_order():
+    current = _block((("packet", 3), ("packet", 1)))
+    current = replace(current, manual_page_order=(("packet", 1), ("packet", 2), ("packet", 3)))
+    restored = merge_blocks(current, _block((("packet", 2),)))
+    assert _pages(restored) == (("packet", 3), ("packet", 1), ("packet", 2))
+
+
+@pytest.mark.parametrize("bad", [True, (("packet", True),), (("packet", 0),),
+                                  (("packet:other", 1),), (("packet", 1), ("packet", 1))])
+def test_invalid_saved_manual_order_is_rejected(bad):
+    record = asdict(_block((("packet", 1),)))
+    record["manual_page_order"] = bad
+    with pytest.raises(library.LibraryError):
+        library.block_from_dict(record)
 
 
 def test_inserting_a_page_keeps_legacy_occurrence_matching_stable():
