@@ -404,3 +404,40 @@ def test_reviewed_inspection_values_reach_actual_word_and_pdf(evidence):
     assert "Synthetic activity." in text
     assert all(value in text for value in ("DRIVE-1", "2026-11-12", "24", "Hz", "Inspected"))
     assert text.count("DRIVE-1") == 1
+
+
+@pytest.mark.skipif(which("libreoffice") is None, reason="real PDF renderer unavailable")
+def test_reviewed_inspection_values_reach_native_layout_word_and_pdf(evidence, tmp_path, monkeypatch):
+    from docx import Document
+    import pymupdf
+    from app import pdf_converter
+    from app.monthly_report_native_layout import NativeLayoutError, build_native_docx
+
+    draft, contents, value, _, _ = _ready_report(evidence)
+    published = review.publish(draft, contents, value, expected_revision=review.revision(value),
+                               expected_block=draft.blocks[0].fingerprint, confirmed=True)
+    design = Document()
+    design.add_paragraph("Synthetic old site")
+    design.add_heading("MONTHLY ACTIVITY SUMMARY", 1)
+    design.add_paragraph("Old synthetic activity placeholder")
+    design.add_heading("TRAINING SUMMARY", 1)
+    design.add_paragraph("Old synthetic training placeholder")
+    source = tmp_path / "synthetic-native-design.docx"
+    design.save(source)
+    original = source.read_bytes()
+    unreviewed = replace(published.blocks[0], references=())
+    with pytest.raises(NativeLayoutError, match="no native table geometry"):
+        build_native_docx(replace(published, blocks=(unreviewed,)), source)
+    raw = build_native_docx(published, source)
+    word = Document(BytesIO(raw))
+    cells = [cell.text for table in word.tables for row in table.rows for cell in row.cells]
+    assert cells.count("DRIVE-1") == 1 and all(value in cells for value in ("24", "Hz", "Inspected"))
+    assert "Old synthetic activity placeholder" not in "\n".join(p.text for p in word.paragraphs)
+    path = tmp_path / "synthetic-inspection-output.docx"
+    path.write_bytes(raw)
+    monkeypatch.setattr(pdf_converter, "OUTPUT_DIR", tmp_path)
+    pdf = pdf_converter.convert_to_pdf(path).read_bytes()
+    with pymupdf.open(stream=pdf, filetype="pdf") as document:
+        text = "\n".join(page.get_text() for page in document)
+    assert text.count("DRIVE-1") == 1 and all(value in text for value in ("24", "Hz", "Inspected"))
+    assert source.read_bytes() == original
