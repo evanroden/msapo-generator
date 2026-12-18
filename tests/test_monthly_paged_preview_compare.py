@@ -31,3 +31,15 @@ def test_navigation_p95_is_a_labeled_diagnostic_not_a_pass_claim(monkeypatch):
     assert result["methods"]["keyboard"] == {"samples": 2, "p95_seconds": .08, "within_target": True}
     assert "small synthetic sample" in result["qualification"]
     assert _navigation_diagnostic([])["methods"]["pointer"]["within_target"] is None
+
+
+def test_capped_browser_lane_keeps_resource_limits_and_actual_comparison():
+    root = Path(__file__).resolve().parents[1]
+    workflow = (root / '.github/workflows/monthly-paged-preview-latency.yml').read_text()
+    name = '      - name: Measure real browser against production image at 512MiB and 0.5 CPU\n'
+    lane = workflow.split(name, 1)[1].split('      - name:', 1)[0]
+    assert 'timeout-minutes: 18' in lane
+    assert '--memory=512m --memory-swap=512m --cpus=0.5' in lane
+    assert 'QA491_EXTERNAL_SERVER=1 python scripts/qa_monthly_paged_preview_browser_latency.py' in lane
+    assert 'browser-capped.json' in lane and '.State.OOMKilled' in lane
+    assert 'python scripts/qa_monthly_paged_preview_compare.py' in workflow
