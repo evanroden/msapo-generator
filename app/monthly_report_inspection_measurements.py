@@ -87,6 +87,17 @@ class InspectionProposal:
                                  separators=(",", ":")).encode()).hexdigest()
 
 
+def offers_review(content):
+    """A cheap hint from existing intake metadata, never an approval."""
+    source = content.source
+    if source.suffix == ".xlsx":
+        return any(_INSPECTION_LABEL.search(table.name) and not _OTHER_FAMILY.search(table.name)
+                   and _columns(table.columns) is not None for table in content.tables)
+    if source.suffix == ".pdf":
+        return any(_PDF_INSPECTION_HEADING.search(text[:500]) for text in source.page_texts)
+    return False
+
+
 def prepare(draft, contents):
     """Read a current report's originals without accepting any measurements."""
     from app.monthly_report_work_order_review_flow import scope
@@ -105,7 +116,7 @@ def prepare(draft, contents):
             raise ValueError("An inspection source changed or was removed. Reopen its current file.")
         found = extract(draft.profile, draft.period, content)
         rows.extend(found.rows)
-        notices.extend(found.notices)
+        notices.extend(f"{source.filename} · {notice}" for notice in found.notices)
         if len(rows) > MAX_ROWS:
             raise ValueError("Inspection sources exceed the row review budget.")
     return InspectionProposal(scope(draft), reconcile(rows),

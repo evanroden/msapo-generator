@@ -1,13 +1,15 @@
 """Synthetic report-owned inspection decisions, without automatic publication."""
 from dataclasses import asdict, replace
+from io import BytesIO
 import json
+from shutil import which
 
 import pytest
 
 from app import monthly_report_library as library, monthly_report_sources as sources
 from app import monthly_report_inspection_review as review
 from app.monthly_report_inspection_measurements import prepare
-from app.monthly_report_model import ReportPeriod, synthetic_draft, synthetic_profiles
+from app.monthly_report_model import ReportPeriod, ResolvedBlock, default_sections, synthetic_draft, synthetic_profiles
 from test_monthly_inspection_measurements import workbook, pdf_table
 
 
@@ -80,6 +82,21 @@ def test_conflicting_source_values_need_an_exact_choice(evidence):
     assert value["decisions"][0]["values"]["reading"] == chosen.reading
 
 
+def test_bulk_accept_is_explicit_bounded_and_never_overwrites_a_prior_choice(evidence):
+    draft, contents = evidence
+    group, = prepare(draft, contents).groups
+    value = review.begin(draft, contents)
+    key = review.group_key(group)
+    with pytest.raises(ValueError, match="Confirm"):
+        review.accept_matching(draft, contents, value, groups=(key,), confirmed=False)
+    accepted = review.accept_matching(draft, contents, value, groups=(key,), confirmed=True)
+    assert len(accepted["decisions"]) == 1 and accepted["decisions"][0]["included"]
+    with pytest.raises(ValueError, match="individual review"):
+        review.accept_matching(draft, contents, accepted, groups=(key,), confirmed=True)
+    with pytest.raises(ValueError, match="Confirm"):
+        review.accept_matching(draft, contents, value, groups=tuple(str(n) for n in range(51)), confirmed=True)
+
+
 def test_unresolved_row_can_be_left_out_without_approving_or_losing_valid_row(evidence):
     draft, _ = evidence
     valid = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
@@ -96,7 +113,7 @@ def test_unresolved_row_can_be_left_out_without_approving_or_losing_valid_row(ev
                           included=True, values=row_values(valid_row), confirmed=True)
     with pytest.raises(ValueError, match="need.*review"):
         review.project(draft, contents, value)
-    with pytest.raises(ValueError, match="separate"):
+    with pytest.raises(ValueError, match="unit"):
         review.decide(draft, contents, value, group=review.unresolved_key(missing), choice=missing.key,
                       included=True, values=row_values(missing), confirmed=True)
     value = review.decide(draft, contents, value, group=review.unresolved_key(missing), choice=missing.key,
@@ -106,8 +123,36 @@ def test_unresolved_row_can_be_left_out_without_approving_or_losing_valid_row(ev
     assert len(table.rows) == 1 and table.rows[0][1] == "DRIVE-1"
 
 
+def test_missing_unit_can_be_explicitly_corrected_but_not_a_foreign_month(evidence):
+    draft, _ = evidence
+    missing = ("Demo North", "DRIVE-2", "2026-11-12", "7", "", "Unit missing")
+    prior = ("Demo North", "DRIVE-3", "2026-10-12", "8", "Hz", "Previous month")
+    content, _ = sources.ingest(draft.profile, "synthetic.xlsx", workbook((missing, prior)))
+    contents = (content,)
+    draft = replace(draft, sources=(content.source,))
+    proposal = prepare(draft, contents)
+    by_equipment = {row.equipment: row for row in proposal.needs_review}
+    fixed = row_values(by_equipment["DRIVE-2"])
+    fixed["unit"] = "Hz"
+    value = review.decide(draft, contents, review.begin(draft, contents),
+                          group=review.unresolved_key(by_equipment["DRIVE-2"]),
+                          choice=by_equipment["DRIVE-2"].key, included=True,
+                          values=fixed, confirmed=True)
+    changed_date = row_values(by_equipment["DRIVE-3"])
+    changed_date["date"] = "2026-11-12"
+    with pytest.raises(ValueError, match="separate"):
+        review.decide(draft, contents, value, group=review.unresolved_key(by_equipment["DRIVE-3"]),
+                      choice=by_equipment["DRIVE-3"].key, included=True, values=changed_date, confirmed=True)
+    value = review.decide(draft, contents, value, group=review.unresolved_key(by_equipment["DRIVE-3"]),
+                          choice=by_equipment["DRIVE-3"].key, included=False, values=changed_date, confirmed=True)
+    table, = review.project(draft, contents, value)
+    assert table.rows[0][1:5] == ("DRIVE-2", "2026-11-12", "7", "Hz")
+
+
 @pytest.mark.parametrize("field,value", [("date", "2026-12-01"), ("reading", "NaN"),
+                                          ("date", "2026-11-13"),
                                           ("unit", ""), ("equipment", ""),
+                                          ("note", "Unsafe\x01character"),
                                           ("note", "Remittance: bank account 12345678")])
 def test_invalid_or_financial_corrections_cannot_be_accepted(evidence, field, value):
     draft, contents = evidence
@@ -141,3 +186,188 @@ def test_damaged_or_duplicate_decisions_fail_closed(evidence):
     value["decisions"].append(value["decisions"][0])
     with pytest.raises(ValueError, match="damaged"):
         review.decoded(json.dumps(value))
+
+
+def _ready_report(evidence):
+    draft, contents = evidence
+    sections = tuple(replace(section, included=section.key == "activity") for section in default_sections())
+    draft = replace(draft, sections=sections, synthetic=False,
+                    blocks=(ResolvedBlock("activity_summary", "This month", text="Synthetic activity."),))
+    group, = prepare(draft, contents).groups
+    row = group.options[0][0]
+    value = review.decide(draft, contents, review.begin(draft, contents), group=review.group_key(group),
+                          choice=row.key, included=True, values=row_values(row), confirmed=True)
+    return review.save(draft, contents, value), contents, value, group, row
+
+
+def test_explicit_publication_is_source_scoped_and_never_overwrites_manual_edits(evidence):
+    draft, contents, value, group, row = _ready_report(evidence)
+    block, = draft.blocks
+    with pytest.raises(ValueError, match="confirm"):
+        review.publish(draft, contents, value, expected_revision=review.revision(value),
+                       expected_block=block.fingerprint, confirmed=False)
+    with pytest.raises(ValueError, match="changed"):
+        review.publish(draft, contents, value, expected_revision=review.revision(value),
+                       expected_block="stale", confirmed=True)
+    published = review.publish(draft, contents, value, expected_revision=review.revision(value),
+                               expected_block=block.fingerprint, confirmed=True)
+    block, = published.blocks
+    assert block.text == "Synthetic activity." and len(block.extra_tables) == 1
+    assert block.extra_tables[0].rows[0][1:] == ("DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
+    saved = review.decoded(published.source_row_reviews[0])
+    assert review.check_binding(published) is None
+    assert review.publish(published, contents, saved, expected_revision=review.revision(saved),
+                          expected_block=block.fingerprint, confirmed=True) == published
+    from app.monthly_report_source_scope import source_uses, _covered_use
+    owner = next(source for source in published.sources if source.id == row.source_id)
+    uses = source_uses(published, owner.id)
+    assert len(uses) == 1 and uses[0][0] == "rows"
+    assert _covered_use(uses[0], owner, published.profile, published.period, sources=published.sources)
+    edited = replace(block, extra_tables=(replace(block.extra_tables[0], rows=(("manual",) * 6,)),))
+    changed = replace(published, blocks=(edited,))
+    assert review.check_binding(changed)
+    with pytest.raises(ValueError, match="edited or removed"):
+        review.publish(changed, contents, saved, expected_revision=review.revision(saved),
+                       expected_block=edited.fingerprint, confirmed=True)
+    assert changed.blocks[0] == edited
+
+    corrected_values = row_values(row)
+    corrected_values["reading"] = "25"
+    corrected = review.decide(published, contents, saved, group=review.group_key(group), choice=row.key,
+                              included=True, values=corrected_values, confirmed=True)
+    staged = review.save(published, contents, corrected, expected_revision=review.revision(saved))
+    assert review.check_binding(staged), "Changed review decisions must not silently export the old table."
+    from app.monthly_report_checks import preflight
+    assert any(item.code == "inspection_source" and item.blocking for item in preflight(staged))
+    replaced = review.publish(staged, contents, corrected, expected_revision=review.revision(corrected),
+                              expected_block=block.fingerprint, confirmed=True)
+    assert len(replaced.blocks[0].extra_tables) == 1
+    assert replaced.blocks[0].extra_tables[0].rows[0][3] == "25"
+    assert review.check_binding(replaced) is None
+    assert review.check_binding(replace(replaced, source_row_reviews=()))
+    unlinked = replace(replaced.blocks[0], references=tuple(
+        ref for ref in replaced.blocks[0].references if not ref.startswith("inspection-review:v1:")))
+    assert review.check_binding(replace(replaced, blocks=(unlinked,)))
+
+
+def test_existing_broad_citations_do_not_get_attributed_to_new_rows(evidence):
+    draft, contents, value, _, row = _ready_report(evidence)
+    block, = draft.blocks
+    other = next(source for source in draft.sources if source.id != row.source_id)
+    cited = replace(block, references=(sources.source_reference(other, 1),))
+    changed = replace(draft, blocks=(cited,))
+    published = review.publish(changed, contents, value, expected_revision=review.revision(value),
+                               expected_block=cited.fingerprint, confirmed=True)
+    from app.monthly_report_source_scope import source_uses, _covered_use
+    other_uses = source_uses(published, other.id)
+    assert [use[0] for use in other_uses] == ["text"]
+    # The old text remains independently subject to its existing source gate.
+    assert not _covered_use(other_uses[0], other, published.profile, published.period, sources=published.sources)
+    owner = next(source for source in draft.sources if source.id == row.source_id)
+    assert [use[0] for use in source_uses(published, owner.id)] == ["rows"]
+    current = published.blocks[0]
+    modified = replace(current, extra_tables=(replace(current.extra_tables[0], rows=(("changed",) * 6,)),))
+    stale = replace(published, blocks=(modified,))
+    # A stale table receipt restores conservative broad attribution, rather
+    # than exempting the changed output from the old source's checks.
+    assert [use[0] for use in source_uses(stale, other.id)] == ["text", "rows"]
+
+
+def test_replacing_review_after_source_revision_removes_only_unchanged_owned_table(evidence):
+    draft, contents, value, _, row = _ready_report(evidence)
+    published = review.publish(draft, contents, value, expected_revision=review.revision(value),
+                               expected_block=draft.blocks[0].fingerprint, confirmed=True)
+    old = review.saved(published)
+    owner = next(source for source in published.sources if source.id == row.source_id)
+    changed = replace(owner, vendor="Synthetic service team")
+    current_contents = tuple(replace(content, source=changed) if content.source.id == owner.id else content
+                             for content in contents)
+    current = replace(published, sources=tuple(changed if source.id == owner.id else source
+                                               for source in published.sources))
+    assert review.check_binding(current)
+    fresh = review.begin(current, current_contents)
+    fresh["published"], fresh["published_decisions"] = old["published"], old["published_decisions"]
+    current = review.save(current, current_contents, fresh, expected_revision=review.revision(old))
+    proposal = review.validate(current, current_contents, fresh)
+    ready = review.accept_matching(current, current_contents, fresh,
+                                  groups=tuple(review.group_key(group) for group in proposal.groups), confirmed=True)
+    current = review.save(current, current_contents, ready, expected_revision=review.revision(fresh))
+    republished = review.publish(current, current_contents, ready, expected_revision=review.revision(ready),
+                                 expected_block=current.blocks[0].fingerprint, confirmed=True)
+    assert republished.blocks[0].text == "Synthetic activity."
+    assert len(republished.blocks[0].extra_tables) == 1
+    assert republished.blocks[0].extra_tables[0].reference.endswith(changed.fingerprint)
+    assert review.check_binding(republished) is None
+
+
+def test_removed_original_allows_explicit_removal_without_losing_other_content(evidence):
+    draft, contents, value, _, _ = _ready_report(evidence)
+    published = review.publish(draft, contents, value, expected_revision=review.revision(value),
+                               expected_block=draft.blocks[0].fingerprint, confirmed=True)
+    saved = review.saved(published)
+    missing = replace(published, sources=())
+    assert review.check_binding(missing)
+    with pytest.raises(ValueError, match="changed"):
+        review.remove_published(missing, saved, expected_revision="stale",
+                                expected_block=missing.blocks[0].fingerprint, confirmed=True)
+    modified = replace(missing.blocks[0], extra_tables=(replace(missing.blocks[0].extra_tables[0],
+                                                               rows=(("manual",) * 6,)),))
+    with pytest.raises(ValueError, match="edited or removed"):
+        review.remove_published(replace(missing, blocks=(modified,)), saved,
+                                expected_revision=review.revision(saved),
+                                expected_block=modified.fingerprint, confirmed=True)
+    removed = review.remove_published(missing, saved, expected_revision=review.revision(saved),
+                                      expected_block=missing.blocks[0].fingerprint, confirmed=True)
+    assert removed.blocks[0].text == "Synthetic activity." and not removed.blocks[0].extra_tables
+    assert not review.saved(removed)["published"] and review.check_binding(removed) is None
+
+
+def test_adding_inspection_tables_keeps_existing_picture_reviews(evidence):
+    from app.monthly_report_asset_review import approve_all_assets, pending_asset_indexes
+    draft, contents, value, _, _ = _ready_report(evidence)
+    block = approve_all_assets(replace(draft.blocks[0], asset_hashes=("synthetic.png",),
+                                       asset_captions=("Existing approved picture",)))
+    draft = replace(draft, blocks=(block,))
+    published = review.publish(draft, contents, value, expected_revision=review.revision(value),
+                               expected_block=block.fingerprint, confirmed=True)
+    assert not pending_asset_indexes(published.blocks[0])
+    assert published.blocks[0].asset_hashes == block.asset_hashes
+
+
+def test_review_edits_cannot_replace_published_ownership(evidence):
+    draft, contents, value, _, _ = _ready_report(evidence)
+    value["published"] = [{"reference": "fake:1:fake", "columns": list(review.COLUMNS),
+                           "rows": [["x"] * 6], "receipt": "fake"}]
+    value["published_decisions"] = review.revision(value["decisions"])
+    with pytest.raises(ValueError, match="only through"):
+        review.save(draft, contents, value, expected_revision=review.revision(
+            review.decoded(draft.source_row_reviews[0])))
+
+
+@pytest.mark.skipif(which("libreoffice") is None, reason="real PDF renderer unavailable")
+def test_reviewed_inspection_values_reach_actual_word_and_pdf(evidence):
+    from docx import Document
+    import pymupdf
+    from app.monthly_report_docx import generate_report
+
+    draft, contents, value, _, row = _ready_report(evidence)
+    from app.monthly_report_source_scope import contribution_receipt
+    other = next(source for source in draft.sources if source.id != row.source_id)
+    prior_reference = sources.source_reference(other, 1)
+    prior_receipt = contribution_receipt(prior_reference, draft.profile, draft.period,
+                                         "activity_summary", text=draft.blocks[0].text, source=other)
+    cited = replace(draft.blocks[0], references=(prior_reference, prior_receipt))
+    draft = replace(draft, blocks=(cited,))
+    published = review.publish(draft, contents, value, expected_revision=review.revision(value),
+                               expected_block=draft.blocks[0].fingerprint, confirmed=True)
+    package = generate_report(published, acknowledged_fingerprint=published.fingerprint)
+    assert package.docx and package.pdf, package.pdf_error
+    word = Document(BytesIO(package.docx))
+    cells = [cell.text for table in word.tables for row in table.rows for cell in row.cells]
+    assert all(value in cells for value in ("DRIVE-1", "2026-11-12", "24", "Hz", "Inspected"))
+    assert cells.count("DRIVE-1") == 1
+    with pymupdf.open(stream=package.pdf, filetype="pdf") as pdf:
+        text = "\n".join(page.get_text() for page in pdf)
+    assert "Synthetic activity." in text
+    assert all(value in text for value in ("DRIVE-1", "2026-11-12", "24", "Hz", "Inspected"))
+    assert text.count("DRIVE-1") == 1

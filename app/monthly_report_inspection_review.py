@@ -11,6 +11,7 @@ from app.monthly_report_work_order_review_flow import scope
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _FIELDS = ("equipment", "date", "reading", "unit", "note")
 COLUMNS = ("Facility", "Equipment", "Date", "Reading", "Unit", "Note")
+_PUBLICATION_LINK = "inspection-review:v1:"
 
 
 def _encoded(value):
@@ -29,13 +30,17 @@ def decoded(text):
     try:
         value = json.loads(text)
         if (not isinstance(value, dict) or set(value) != {
-                "schema", "kind", "scope", "source_id", "source_fingerprint", "sources", "decisions"}
+                "schema", "kind", "scope", "source_id", "source_fingerprint", "sources", "decisions", "published", "published_decisions"}
                 or type(value["schema"]) is not int or value["schema"] != 1
                 or value["kind"] != "inspection" or value["source_id"] != "inspection-review"
                 or not isinstance(value["scope"], str) or not _HASH.fullmatch(value["scope"])
                 or not isinstance(value["source_fingerprint"], str) or not _HASH.fullmatch(value["source_fingerprint"])
                 or not isinstance(value["sources"], list) or len(value["sources"]) > 100
-                or not isinstance(value["decisions"], list) or len(value["decisions"]) > 5000):
+                or not isinstance(value["decisions"], list) or len(value["decisions"]) > 5000
+                or not isinstance(value["published"], list) or len(value["published"]) > 100
+                or not isinstance(value["published_decisions"], str)
+                or (value["published_decisions"] and not _HASH.fullmatch(value["published_decisions"]))
+                or bool(value["published"]) != bool(value["published_decisions"])):
             raise ValueError(message)
         for source in value["sources"]:
             if (not isinstance(source, list) or len(source) != 3
@@ -54,6 +59,16 @@ def decoded(text):
                            for field in _FIELDS)):
                 raise ValueError(message)
             seen.add(item["group"])
+        for item in value["published"]:
+            if (not isinstance(item, dict) or set(item) != {"reference", "columns", "rows", "receipt"}
+                    or not isinstance(item["reference"], str) or len(item["reference"]) > 300
+                    or item["columns"] != list(COLUMNS) or not isinstance(item["rows"], list)
+                    or len(item["rows"]) > 5000 or not isinstance(item["receipt"], str)
+                    or len(item["receipt"]) > 4_000_000
+                    or any(not isinstance(row, list) or len(row) != len(COLUMNS)
+                           or any(not isinstance(cell, str) or len(cell) > 500 for cell in row)
+                           for row in item["rows"])):
+                raise ValueError(message)
         return value
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
         raise ValueError(message) from exc
@@ -65,6 +80,13 @@ def group_key(group):
 
 def unresolved_key(row):
     return _hash(("unresolved", asdict(row)))
+
+
+def correctable(row):
+    """Allow explicit field correction, never a site, period or payment waiver."""
+    allowed = {"Equipment identity is missing.", "Unit is missing.",
+               "Reading is missing or not an unambiguous number."}
+    return bool(row.site and row.date and row.issues and set(row.issues) <= allowed)
 
 
 def _current(draft, contents):
@@ -79,7 +101,24 @@ def begin(draft, contents):
     proposal, sources = _current(draft, contents)
     return {"schema": 1, "kind": "inspection", "scope": scope(draft),
             "source_id": "inspection-review", "source_fingerprint": proposal.fingerprint,
-            "sources": sources, "decisions": []}
+            "sources": sources, "decisions": [], "published": [], "published_decisions": ""}
+
+
+def saved(draft):
+    from app.monthly_report_row_review_receipts import decoded as decode_receipt
+    values = []
+    for raw in draft.source_row_reviews:
+        if not isinstance(raw, str) or '"inspection"' not in raw:
+            continue
+        try:
+            candidate = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(candidate, dict) and candidate.get("kind") == "inspection":
+            values.append(decode_receipt(raw))
+    if len(values) > 1:
+        raise ValueError("Multiple inspection reviews need reconciliation; none were changed.")
+    return values[0] if values else None
 
 
 def validate(draft, contents, value):
@@ -95,17 +134,22 @@ def validate(draft, contents, value):
         candidates = [row for option in group.options for row in option] if group else []
         if item["group"] in unresolved:
             candidates = [unresolved[item["group"]]]
-            if item["included"]:
+            if item["included"] and not correctable(unresolved[item["group"]]):
                 raise ValueError("This inspection row needs its separate scope or financial review before inclusion.")
         selected = next((row for row in candidates if row.key == item["choice"]), None)
         if selected is None:
             raise ValueError("An inspection decision no longer names the same original row.")
         if item["included"]:
             _valid_values(draft, item["values"])
+            if item["values"]["date"] != selected.date:
+                raise ValueError("The inspection date differs from its original source. Review the source date separately.")
     return proposal
 
 
 def _valid_values(draft, values):
+    from app.monthly_report_text_cleanup import clean_characters
+    if any(clean_characters(value) != value for value in values.values()):
+        raise ValueError("Remove unsupported control characters from the inspection values before including them.")
     if not values["equipment"].strip() or not values["unit"].strip():
         raise ValueError("An inspection needs equipment, a reading and its unit.")
     try:
@@ -132,7 +176,7 @@ def decide(draft, contents, value, *, group, choice, included, values, confirmed
     candidates = [row for option in selected_group.options for row in option] if selected_group else []
     unresolved = next((row for row in proposal.needs_review if unresolved_key(row) == group), None)
     if unresolved is not None:
-        if included:
+        if included and not correctable(unresolved):
             raise ValueError("This inspection row needs its separate scope or financial review before inclusion.")
         candidates = [unresolved]
     if not any(row.key == choice for row in candidates):
@@ -142,6 +186,9 @@ def decide(draft, contents, value, *, group, choice, included, values, confirmed
         raise ValueError("The inspection values could not be saved safely.")
     if included:
         _valid_values(draft, values)
+        selected = next(row for row in candidates if row.key == choice)
+        if values["date"] != selected.date:
+            raise ValueError("The inspection date differs from its original source. Review the source date separately.")
     else:
         # An intentional omission needs only its original-row identity; do not
         # copy irrelevant or financial cells into the saved decision.
@@ -149,7 +196,30 @@ def decide(draft, contents, value, *, group, choice, included, values, confirmed
     result = json.loads(_encoded(value))
     result["decisions"] = [item for item in result["decisions"] if item["group"] != group]
     result["decisions"].append({"group": group, "choice": choice, "included": included, "values": values})
-    validate(draft, contents, result)
+    decoded(_encoded(result))
+    return result
+
+
+def accept_matching(draft, contents, value, *, groups, confirmed):
+    """Explicitly accept a bounded, displayed set of unambiguous original rows."""
+    proposal = validate(draft, tuple(contents), value)
+    if (confirmed is not True or not isinstance(groups, (tuple, list)) or not 1 <= len(groups) <= 50
+            or any(not isinstance(group, str) or not _HASH.fullmatch(group) for group in groups)
+            or len(set(groups)) != len(groups)):
+        raise ValueError("Confirm the displayed inspection readings before accepting them.")
+    available = {group_key(group): group for group in proposal.groups}
+    existing = {item["group"] for item in value["decisions"]}
+    result = json.loads(_encoded(value))
+    for identity in groups:
+        group = available.get(identity)
+        if group is None or group.conflict or identity in existing:
+            raise ValueError("The displayed readings changed or need individual review. Nothing was accepted.")
+        row = group.options[0][0]
+        values = {field: getattr(row, field) for field in _FIELDS}
+        _valid_values(draft, values)
+        result["decisions"].append({"group": identity, "choice": row.key,
+                                    "included": True, "values": values})
+    decoded(_encoded(result))
     return result
 
 
@@ -166,6 +236,10 @@ def save(draft, contents, value, *, expected_revision=""):
     existing = records[matches[0]] if matches else ""
     if (_hash(json.loads(existing)) if existing else "") != expected_revision:
         raise ValueError("The inspection review changed. Reopen it before saving this decision.")
+    prior = json.loads(existing) if existing else {"published": [], "published_decisions": ""}
+    if (value["published"] != prior["published"]
+            or value["published_decisions"] != prior["published_decisions"]):
+        raise ValueError("Published inspection tables can change only through the report inclusion action.")
     encoded = _encoded(value)
     if matches:
         records[matches[0]] = encoded
@@ -195,17 +269,187 @@ def project(draft, contents, value):
     sources = {source.id: source for source in draft.sources}
     facilities = {facility.key: facility.title for facility in draft.profile.facilities}
     tables = {}
-    for group in proposal.groups:
-        decision = decisions[group_key(group)]
+    selections = [(decisions[group_key(group)],
+                   tuple(row for option in group.options for row in option)) for group in proposal.groups]
+    selections.extend((decisions[unresolved_key(row)], (row,)) for row in proposal.needs_review)
+    for decision, candidates in selections:
         if not decision["included"]:
             continue
-        row = next(row for option in group.options for row in option if row.key == decision["choice"])
+        row = next(row for row in candidates if row.key == decision["choice"])
         if row.site not in facilities or row.source_id not in sources:
             raise ValueError("An inspection row no longer belongs to this report.")
         reference = source_reference(sources[row.source_id], row.page)
         values = decision["values"]
         tables.setdefault(reference, []).append((facilities[row.site], *(values[field] for field in _FIELDS)))
     return tuple(ReportTable(COLUMNS, tuple(rows), reference) for reference, rows in tables.items())
+
+
+def _remove_owned_tables(block, value):
+    """Remove only the exact tables this receipt previously included.
+
+    Their original source may have changed or been removed since inclusion.
+    That cannot authorize new output, but it should not trap old output in the
+    report. Verify the stored table and ownership marker without rebinding it
+    to the new source; any intervening table edit stops the operation.
+    """
+    from app.monthly_report_model import ReportTable
+    from app.monthly_report_source_scope import USE_PREFIX, _decode, _source_id, _table_digest
+
+    retained, references = list(block.extra_tables), list(block.references)
+    links = [reference for reference in references if reference.startswith(_PUBLICATION_LINK)]
+    previous_link = _PUBLICATION_LINK + value["published_decisions"] if value["published"] else ""
+    if links != ([previous_link] if previous_link else []):
+        raise ValueError("The included inspection review link changed. Existing content is unchanged.")
+    if previous_link:
+        references.remove(previous_link)
+    for previous in value["published"]:
+        old = ReportTable(tuple(previous["columns"]), tuple(tuple(row) for row in previous["rows"]), previous["reference"])
+        receipt = previous["receipt"]
+        record = _decode(receipt[len(USE_PREFIX):]) if receipt.startswith(USE_PREFIX) else {}
+        if (record.get("version") != 1 or record.get("purpose") != "inspection-measurements-v1"
+                or record.get("kind") != "rows" or record.get("key") != block.key
+                or record.get("reference") != old.reference or not _source_id(old.reference)
+                or record.get("columns") != list(old.columns)
+                or record.get("row_values") != [list(row) for row in old.rows]
+                or record.get("table") != _table_digest(old.columns, old.rows)
+                or retained.count(old) != 1 or references.count(receipt) != 1):
+            raise ValueError("An included inspection table was edited or removed. Keep those edits and review the table before replacing it.")
+        retained.remove(old)
+        references.remove(receipt)
+    return retained, references
+
+
+def _current_publication(draft, value, expected_revision, expected_block, confirmed):
+    from app.monthly_report_model import ResolvedBlock
+    from app.monthly_report_row_review_receipts import decoded as decode_receipt
+
+    current = next((block for block in draft.blocks if block.key == "activity_summary"),
+                   ResolvedBlock("activity_summary", "This month"))
+    if confirmed is not True or current.fingerprint != expected_block:
+        raise ValueError("The Activity section changed. Its existing content is unchanged; review it again.")
+    records = list(draft.source_row_reviews)
+    matches = [index for index, text in enumerate(records) if decode_receipt(text).get("kind") == "inspection"]
+    if (len(matches) != 1 or _hash(json.loads(records[matches[0]])) != expected_revision
+            or json.loads(records[matches[0]]) != value):
+        raise ValueError("The saved inspection review changed. Reopen it before changing tables.")
+    return current, records, matches[0]
+
+
+def remove_published(draft, value, *, expected_revision, expected_block, confirmed):
+    """Explicitly remove unchanged previously included tables, even if a source was removed."""
+    current, records, index = _current_publication(draft, value, expected_revision, expected_block, confirmed)
+    if not value["published"]:
+        raise ValueError("There are no included inspection tables to remove.")
+    retained, references = _remove_owned_tables(current, value)
+    changed = replace(current, extra_tables=tuple(retained), references=tuple(references),
+                      reviewed_fingerprint="", client_reviewed_fingerprint="")
+    from app.monthly_report_asset_review import preserve_asset_reviews
+    changed = preserve_asset_reviews(current, changed)
+    next_value = json.loads(_encoded(value))
+    next_value["published"], next_value["published_decisions"] = [], ""
+    records[index] = _encoded(next_value)
+    return replace(draft, blocks=tuple(changed if block.key == current.key else block for block in draft.blocks),
+                   source_row_reviews=tuple(records))
+
+
+def publish(draft, contents, value, *, expected_revision, expected_block, confirmed):
+    """Atomically add reviewed rows to this report, retaining existing edits."""
+    from app.monthly_report_model import used_block_keys
+    from app.monthly_report_source_scope import _source_id, inspection_table_receipt
+
+    contents = tuple(contents)
+    if confirmed is not True or "activity_summary" not in used_block_keys(draft):
+        raise ValueError("Include the Activity section and confirm the inspection tables first.")
+    current, records, index = _current_publication(draft, value, expected_revision, expected_block, confirmed)
+    if current.source == "Omit":
+        raise ValueError("The Activity section changed or is omitted. Its existing content is unchanged; review it again.")
+    tables = project(draft, contents, value)
+    retained, references = _remove_owned_tables(current, value)
+    source_by_id = {source.id: source for source in draft.sources}
+    published = []
+    for table in tables:
+        owner = source_by_id.get(_source_id(table.reference))
+        if owner is None or table in retained:
+            raise ValueError("An inspection table has ambiguous source or existing ownership. Nothing was changed.")
+        receipt = inspection_table_receipt(table.reference, draft.profile, draft.period, current.key,
+                                           columns=table.columns, rows=table.rows, source=owner)
+        if not receipt or receipt in references:
+            raise ValueError("The inspection source could not be bound uniquely. Nothing was changed.")
+        retained.append(table)
+        references.append(receipt)
+        published.append({"reference": table.reference, "columns": list(table.columns),
+                          "rows": [list(row) for row in table.rows], "receipt": receipt})
+    if published:
+        references.append(_PUBLICATION_LINK + _hash(value["decisions"]))
+    changed = replace(current, source="This month", extra_tables=tuple(retained),
+                      references=tuple(references), reviewed_fingerprint="", client_reviewed_fingerprint="")
+    from app.monthly_report_asset_review import preserve_asset_reviews
+    changed = preserve_asset_reviews(current, changed)
+    next_value = json.loads(_encoded(value))
+    next_value["published"] = published
+    next_value["published_decisions"] = _hash(value["decisions"]) if published else ""
+    decoded(_encoded(next_value))
+    records[index] = _encoded(next_value)
+    if sum(map(len, records)) > 16_000_000:
+        raise ValueError("This report's saved review budget is full; existing content is unchanged.")
+    blocks = tuple(changed if block.key == current.key else block for block in draft.blocks)
+    if not any(block.key == current.key for block in draft.blocks):
+        blocks += (changed,)
+    return replace(draft, blocks=blocks, source_row_reviews=tuple(records))
+
+
+def check_binding(draft):
+    """Keep changed decisions or table edits from silently exporting old rows."""
+    from app.monthly_report_model import ReportTable, used_block_keys
+    from app.monthly_report_row_review_receipts import decoded as decode_receipt
+    from app.monthly_report_source_scope import _source_id, inspection_table_receipt
+
+    if "activity_summary" not in used_block_keys(draft):
+        return None
+    block = next((item for item in draft.blocks if item.key == "activity_summary"), None)
+    if block is None or block.source == "Omit":
+        return None
+    notice = "Inspection decisions or source tables changed. Reopen the inspection review before creating the report."
+    try:
+        links = [reference for reference in block.references if reference.startswith(_PUBLICATION_LINK)]
+        reviews = []
+        for raw in draft.source_row_reviews:
+            if not isinstance(raw, str) or '"inspection"' not in raw:
+                continue
+            try:
+                candidate = json.loads(raw)
+            except (TypeError, ValueError):
+                continue  # Other malformed receipt families keep their own gates.
+            if isinstance(candidate, dict) and candidate.get("kind") == "inspection":
+                reviews.append(decode_receipt(raw))
+        if len(reviews) > 1 or (links and len(reviews) != 1):
+            return notice
+        if not reviews:
+            return None
+        value = reviews[0]
+        if not value["published"]:
+            return notice if links else None
+        if links != [_PUBLICATION_LINK + value["published_decisions"]]:
+            return notice
+        sources = {source.id: source for source in draft.sources}
+        if (len(sources) != len(draft.sources) or value["scope"] != scope(draft)
+                or value["published_decisions"] != _hash(value["decisions"])
+                or any(identity not in sources or sources[identity].sha256 != digest
+                       or sources[identity].fingerprint != fingerprint
+                       for identity, digest, fingerprint in value["sources"])):
+            return notice
+        for previous in value["published"]:
+            table = ReportTable(tuple(previous["columns"]), tuple(tuple(row) for row in previous["rows"]), previous["reference"])
+            owner = sources.get(_source_id(table.reference))
+            expected = (inspection_table_receipt(table.reference, draft.profile, draft.period, block.key,
+                                                 columns=table.columns, rows=table.rows, source=owner)
+                        if owner else "")
+            if (not expected or previous["receipt"] != expected or block.extra_tables.count(table) != 1
+                    or block.references.count(previous["receipt"]) != 1):
+                return notice
+        return None
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return notice
 
 
 def revision(value):
