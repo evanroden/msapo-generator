@@ -3,6 +3,7 @@ from dataclasses import replace
 from hashlib import sha256
 
 import pymupdf
+import pytest
 
 from app.monthly_report_content_policy import page_allowed, page_fingerprint, page_status, suggested_pages
 from app.monthly_report_model import ReportPeriod, ReportSource, synthetic_profiles
@@ -16,7 +17,7 @@ def test_signed_ph_result_is_offered_for_review_without_automatic_approval():
     source = ReportSource(digest, 'synthetic-water.pdf', digest, '.pdf',
                           classification='Water treatment', facility=profile.facilities[0].title,
                           page_texts=(text,), selected_pages=(1,))
-    assert page_status(text)[0] == 'technical'
+    assert page_status(text)[0] == 'review'
     assert suggested_pages(source) == (1,)
     assert not page_allowed(source, 1, profile=profile, destination='water_reports')
     reviewed = replace(source, client_page_reviews=((1, page_fingerprint(source, 1)),))
@@ -31,7 +32,8 @@ def test_signature_only_and_phone_number_do_not_become_a_lab_result():
     assert page_status(result + '\nBank account: 000000000')[0] == 'pricing'
 
 
-def test_signed_result_with_a_picture_still_needs_visual_review(monkeypatch, tmp_path):
+@pytest.mark.parametrize('with_picture', [False, True])
+def test_signed_result_still_needs_visual_review(monkeypatch, tmp_path, with_picture):
     from app import monthly_report_sources as sources
 
     monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
@@ -45,11 +47,13 @@ def test_signed_result_with_a_picture_still_needs_visual_review(monkeypatch, tmp
         page.insert_text((40, 60), 'Laboratory sample')
         page.insert_text((40, 80), 'pH: 7.4')
         page.insert_text((40, 100), 'Signed by: Synthetic Reviewer')
-        page.insert_image(pymupdf.Rect(40, 130, 120, 210), stream=image)
+        if with_picture:
+            page.insert_image(pymupdf.Rect(40, 130, 120, 210), stream=image)
         raw = pdf.tobytes()
     content, _ = sources.ingest(profile, 'synthetic-water.pdf', raw)
+    assert content.source.selected_pages == (1,)
     source = replace(content.source, classification='Water treatment',
-                     facility=profile.facilities[0].title, service_date='2026-09-02', selected_pages=(1,))
+                     facility=profile.facilities[0].title, service_date='2026-09-02')
     decision = automatic_water_upload(profile, ReportPeriod(2026, 9), replace(content, source=source), {})
     assert not decision.pages
     assert any('visual' in reason for reason in decision.exceptions), decision.exceptions
