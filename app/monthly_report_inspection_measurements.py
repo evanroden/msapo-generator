@@ -13,6 +13,13 @@ from app.monthly_report_work_order_normalized import _date
 MAX_TABLES = 100
 MAX_ROWS = 5000
 MAX_CELLS = 100_000
+_INSPECTION_LABEL = re.compile(r"\b(?:inspection|inspections|equipment readings|maintenance checks?)\b", re.I)
+_PDF_INSPECTION_HEADING = re.compile(
+    r"(?im)^[ \t]*(?:(?:equipment|site|maintenance)[ \t]+)?inspections?"
+    r"(?:[ \t]+(?:report|readings|checklist|results|log))?[ \t]*$"
+    r"|^[ \t]*(?:equipment readings|maintenance checks?)[ \t]*$"
+)
+_OTHER_FAMILY = re.compile(r"\b(?:water|laboratory|lab|training|proposal|invoice)\b", re.I)
 HEADERS = {
     "site": {"site", "facility", "hospital"},
     "equipment": {"equipment", "equipment id", "equipment number", "asset", "asset id", "asset number"},
@@ -168,7 +175,8 @@ def extract(profile, period, content):
         if len(tables) > MAX_TABLES:
             raise ValueError("Inspection workbook exceeds the table review budget.")
         for number, table in enumerate(tables, 1):
-            if _columns(table.columns) is None:
+            if (not _INSPECTION_LABEL.search(table.name) or _OTHER_FAMILY.search(table.name)
+                    or _columns(table.columns) is None):
                 continue
             locations = sources.worksheet_row_locations(table)
             if table.hidden or table.missing_formula_cache_count or len(locations) != len(table.rows):
@@ -180,10 +188,22 @@ def extract(profile, period, content):
         with sources._open_large_pdf(profile, source) as pdf:
             if len(pdf) > 150:
                 raise ValueError("Inspection PDF exceeds the page review budget.")
+            if len(pdf) != len(source.page_texts):
+                raise ValueError("The saved inspection PDF page inventory changed; review its original again.")
             for page_index, page in enumerate(pdf):
                 number = page_index + 1
                 if number in source.needs_vision:
                     notices.append(f"Page {number} needs visual review before extracting rows.")
+                    continue
+                # A generic results grid can be Water, a scorecard or another
+                # evidence family. An inspection heading is required before
+                # proposing these cells for Activity review.
+                page_text = source.page_texts[page_index]
+                if not _PDF_INSPECTION_HEADING.search(page_text[:500]):
+                    continue
+                from app.monthly_report_pre_model_routing import classify_page
+                role = classify_page(content, number)
+                if role.ambiguous or (role.destinations and "activity_summary" not in role.destinations):
                     continue
                 tables = page.find_tables(strategy="lines").tables
                 if not tables:

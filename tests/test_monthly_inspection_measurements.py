@@ -13,10 +13,10 @@ from app.monthly_report_model import ReportPeriod, synthetic_profiles
 HEADERS = ("Site", "Equipment ID", "Inspection date", "Reading", "Unit", "Note")
 
 
-def workbook(rows, *, columns=HEADERS, hidden=False):
+def workbook(rows, *, columns=HEADERS, hidden=False, sheet_name="Synthetic inspections"):
     book = Workbook()
     sheet = book.active
-    sheet.title = "Synthetic inspections"
+    sheet.title = sheet_name
     sheet.append(columns)
     for row in rows:
         sheet.append(row)
@@ -28,9 +28,10 @@ def workbook(rows, *, columns=HEADERS, hidden=False):
     return data.getvalue()
 
 
-def pdf_table(rows):
+def pdf_table(rows, *, heading="Inspection readings"):
     document = pymupdf.open()
     page = document.new_page()
+    page.insert_text((30, 30), heading, fontsize=10)
     xs = (30, 100, 185, 270, 335, 380, 555)
     height = 25
     for n, row in enumerate((HEADERS, *rows)):
@@ -112,6 +113,15 @@ def test_hidden_worksheet_and_ambiguous_columns_never_become_candidates(case):
     assert not extract(profile, period, hidden).rows
     duplicate, _ = sources.ingest(profile, "duplicate.xlsx", workbook(((*row, "Demo North"),), columns=(*HEADERS, "Facility")))
     assert not extract(profile, period, duplicate).rows
+
+
+def test_unrelated_lab_table_with_similar_columns_is_not_routed_as_inspection(case):
+    profile, period = case
+    row = ("Demo North", "TOWER-1", "2026-11-12", "24", "ppm", "Sample")
+    xlsx, _ = sources.ingest(profile, "synthetic.xlsx", workbook((row,), sheet_name="Water lab"))
+    pdf, _ = sources.ingest(profile, "synthetic.pdf", pdf_table((row,), heading="Water lab results"))
+    assert not extract(profile, period, xlsx).rows
+    assert not extract(profile, period, pdf).rows
 
 
 def test_a_changed_original_or_site_context_cannot_inherit_candidates(case):
