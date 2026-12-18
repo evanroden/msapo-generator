@@ -288,7 +288,8 @@ def outline(draft: ReportDraft) -> tuple[tuple[str, tuple[str, ...], int], ...]:
             return len(org_groups(block.org_nodes)) if block.org_nodes else len(tuple(picture_runs(block, draft.sources))) if spec.type == "image_grid" else len(block.asset_hashes)
         except ValueError:
             return 0  # Preflight explains the invalid chart/layout; no preview crash.
-    for section in included_sections(draft.sections):
+    section_plan = included_sections(draft.sections) if native_design else _builtin_semantic_sections(draft)
+    for section in section_plan:
         images = sum(image_count(b, blocks[b.key]) for b in section.blocks if b.key in blocks)
         has_other = any(blocks[b.key].text or blocks[b.key].rows or blocks[b.key].extra_tables for b in section.blocks if b.key in blocks)
         divider = int(native_design or bool(_divider_asset(section, all_blocks)))
@@ -669,9 +670,33 @@ def _build_docx(draft, *, asset_loader=None, source_view=None):
         return _build_verified_docx(draft, asset_loader=asset_loader, source_view=operation.view)
 
 
+def _proposal_has_printable_content(draft, section):
+    """Do not emit an empty proposal heading as if it were a report page."""
+    from app.monthly_report_text_cleanup import _block as clean_block
+    blocks = {block.key: block for block in draft.blocks}
+
+    def cells_have_text(rows):
+        return any(cell is not None and str(cell).strip() for row in rows for cell in row)
+
+    for spec in section.blocks:
+        block = blocks.get(spec.key)
+        if block is None or block.source == "Omit":
+            continue
+        # Assembly applies the same cleanup before rendering. Use its result
+        # here too, including when the editor asks about a not-yet-cleaned draft.
+        block = clean_block(block)
+        if (block.text.strip() or block.org_nodes or block.asset_hashes
+                or cells_have_text(block.rows)
+                or any(cells_have_text(table.rows) for table in block.extra_tables)):
+            return True
+    return any(item.included and item.category != "issue" for item in draft.follow_ups)
+
+
 def _builtin_semantic_sections(draft):
     blocks = {block.key: block for block in draft.blocks}
-    sections = included_sections(draft.sections)
+    # Keep the section's design number even when its empty page is omitted.
+    sections = tuple(section for section in included_sections(draft.sections)
+                     if section.key != "proposals" or _proposal_has_printable_content(draft, section))
     # Built-in organization combines charts, contacts and outage procedures.
     # Its contents, divider and page title must describe the actual blocks,
     # rather than presenting outage diagrams as an organizational chart.

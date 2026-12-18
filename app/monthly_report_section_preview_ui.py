@@ -775,6 +775,25 @@ def _register_preview_request(state, section_key, fingerprint, draft, assets, ti
     state['ready_after'][section_key] = monotonic() + DEBOUNCE_SECONDS if prior else 0
 
 
+def _preview_order(draft):
+    """Match the generic output plan without changing the section editor."""
+    from app.monthly_report_designs import _digest
+    from app.monthly_report_docx import _proposal_has_printable_content
+    sections = tuple(section for section in draft.sections if section.included)
+    proposal = next((section for section in sections if section.key == 'proposals'), None)
+    if proposal is not None and not _proposal_has_printable_content(draft, proposal):
+        try:
+            # The worker independently validates the design; do not hash its
+            # original bytes on every editor rerun merely to order previews.
+            generic = not _digest(draft.profile)
+        except (OSError, ValueError):
+            # The existing preview/preflight path reports an unavailable design.
+            generic = False
+        if generic:
+            sections = tuple(section for section in sections if section.key != 'proposals')
+    return ('cover',) + tuple(section.key for section in sections if section.included)
+
+
 def render_ordered_section_preview(draft, section_key, assets, prefix):
     title = 'Cover' if section_key == 'cover' else next(
         (section.title for section in draft.sections if section.key == section_key), 'Report section')
@@ -784,12 +803,15 @@ def render_ordered_section_preview(draft, section_key, assets, prefix):
                 draft.period.key, draft.profile.template)
     _reset_report_preview_identity(state, identity)
     try:
+        order = _preview_order(draft)
+        _sync_preview_order(state, order)
+        if section_key not in order:
+            st.info('This section has no content to include in the report yet.')
+            return None
         fingerprint = section_preview_fingerprint(draft, section_key)
     except Exception:
         st.warning('The section preview is unavailable. Your edits are still here.')
         return None
-    _sync_preview_order(state, ('cover',) + tuple(
-        section.key for section in draft.sections if section.included))
     _register_preview_request(state, section_key, fingerprint, draft, assets, title)
     refresh_preparation(state)
     _enqueue_visible(state, section_key)
@@ -831,10 +853,10 @@ def reconcile_preview_requests(draft, assets, prefix):
                 tuple(f.key for f in draft.profile.facilities),
                 draft.period.key, draft.profile.template)
     _reset_report_preview_identity(state, identity)
-    _sync_preview_order(state, ('cover',) + tuple(
-        section.key for section in draft.sections if section.included))
+    order = _preview_order(draft)
+    _sync_preview_order(state, order)
     for section in draft.sections:
-        if not section.included:
+        if section.key not in order:
             continue
         try:
             fingerprint = section_preview_fingerprint(draft, section.key)
