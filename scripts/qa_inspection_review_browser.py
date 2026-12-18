@@ -75,11 +75,12 @@ def validate(word, pdf):
     doc = Document(BytesIO(word))
     cells = [cell.text for table in doc.tables for row in table.rows for cell in row.cells]
     assert cells.count("DRIVE-1") == cells.count("DRIVE-2") == 1
-    assert "25" in cells and "7" in cells and "24" not in cells
+    assert "26" in cells and "7" in cells and "24" not in cells and "25" not in cells
     with pymupdf.open(stream=pdf, filetype="pdf") as document:
         text = "\n".join(page.get_text() for page in document)
     assert text.count("DRIVE-1") == text.count("DRIVE-2") == 1
-    assert "25" in text and "7" in text and "24" not in text
+    lines = {line.strip() for line in text.splitlines()}
+    assert {"26", "7"} <= lines and not {"24", "25"} & lines
     return {"word_sha256": sha256(word).hexdigest(), "pdf_sha256": sha256(pdf).hexdigest()}
 
 
@@ -128,6 +129,15 @@ def exercise(browser, name, url, originals):
         rows = [row for table in included["tables"] for row in table["rows"]]
         assert sorted((row[1], row[3]) for row in rows) == [("DRIVE-1", "25"), ("DRIVE-2", "7")]
         assert included["text"] == "Keep this synthetic note."
+        # A later correction must invalidate the included table until the
+        # reviewed change is deliberately included, not export stale rows.
+        page.get_by_role("textbox", name="Reading", exact=True).fill("26")
+        page.get_by_role("button", name="Mark reading ready", exact=True).click()
+        settled(page, "v=>v.decisions===2 && !v.valid")
+        page.get_by_role("button", name="Add reviewed inspection tables to Activity", exact=True).click()
+        corrected = settled(page, "v=>v.tables.length===2 && v.valid && "
+                            "v.tables.some(t=>t.rows.some(r=>r[1]==='DRIVE-1' && r[3]==='26'))")
+        assert corrected["text"] == included["text"]
         page.get_by_role("button", name="Save synthetic report", exact=True).click()
         baseline = settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint")
         page.set_viewport_size({"width": 545, "height": 757})
