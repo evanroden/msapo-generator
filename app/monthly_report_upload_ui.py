@@ -2613,6 +2613,8 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
         render_current_source_details()
         if destination == "activity_summary":
             render_workorder_metrics(profile, period, prefix, contents, blocks, additions=additions)
+            from app.monthly_report_vendor_excerpt_ui import render_vendor_excerpt_review
+            render_vendor_excerpt_review(profile, period, prefix, contents, {**blocks, **additions})
     pending = st.session_state.get(local_key + "_pending")
     if pending and st.button("Add new source suggestions to my edits", key=local_key + "_accept_suggestions_" + pending[0]["token"]):
         from concurrent.futures import Future
