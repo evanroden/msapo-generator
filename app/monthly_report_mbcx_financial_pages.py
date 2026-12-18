@@ -51,8 +51,11 @@ def has_financial_page_review(source, number):
 
 def financial_page_allowed(source,number,profile,destination,*,output_captions=()):
     if destination!='mbcx_report' or profile is None or source.suffix!='.pdf':return False
-    from app.monthly_report_content_policy import contains_price,page_fingerprint,page_status
+    from app.monthly_report_content_policy import contains_price,page_fingerprint,page_status,source_has_payment_instructions
     if type(number) is not int or not 1<=number<=len(source.page_texts):return False
+    if (source_has_payment_instructions(source.page_texts[number-1])
+        or source_has_payment_instructions(dict(source.captions).get(number,''))
+        or any(source_has_payment_instructions(caption) for caption in output_captions)):return False
     review=source.financial_source_review
     if (review is None or review.version!=1 or review.source_id!=source.id
         or review.source_sha256!=source.sha256 or review.scope!=scope_for(profile)
@@ -79,7 +82,7 @@ def financial_page_allowed(source,number,profile,destination,*,output_captions=(
 def review_pages(profile,content,numbers,*,source_confirmed,visual_fingerprints,financial_semantics):
     """Atomic explicit batch review, called only after showing these exact pages."""
     from app import monthly_report_sources as sources
-    from app.monthly_report_content_policy import page_fingerprint,contains_price,page_status
+    from app.monthly_report_content_policy import page_fingerprint,contains_price,page_status,source_has_payment_instructions
     source=content.source
     sources.source_bytes(profile,source)  # verify stored original, not metadata
     numbers=tuple(numbers)
@@ -95,6 +98,9 @@ def review_pages(profile,content,numbers,*,source_confirmed,visual_fingerprints,
     # Validate the complete batch before producing any changed source record.
     for number in numbers:
         if visual[number]!=page_review_fingerprint(source,number):raise ValueError('The reviewed page changed.')
+        if (source_has_payment_instructions(source.page_texts[number-1])
+            or source_has_payment_instructions(dict(source.captions).get(number,''))):
+            raise ValueError('Bank or remittance details cannot be included in this report page.')
         if known_vendor_total(source,number):raise ValueError('A vendor-invoice total cannot be included in the monthly report.')
         if number in dict(source.client_page_exclusions):raise ValueError('A selected page was deliberately excluded. Restore it explicitly in page review first.')
         status,_=page_status(source.page_texts[number-1],unreadable=number in source.needs_vision)
