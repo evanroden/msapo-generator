@@ -524,8 +524,50 @@ def numeric_only_page(text):
         for word in re.findall(r"[A-Za-z]+", without_footer))
 
 
+# Readable banking fields on a source page are never a client attachment.
+# Ordinary job, PO, utility-account and equipment identifiers are not proof.
+# Horizontal whitespace plus, at most, the immediately following line. Do
+# not erase page/layout boundaries or sweep an unrelated identifier into a block.
+_PAYMENT_VALUE = r"[ \t]*(?:[#:=|][ \t]*){0,2}(?:\r?\n[ \t]*)?\d(?:[ -]?\d){5,}\b"
+_PAYMENT_ID = re.compile(
+    r"(?:\b(?:bank[ \t]+(?:account|acct\.?)|(?:ABA|ACH|wire|bank)[ \t]+(?:routing|RTN)|"
+    r"ABA[ \t]+(?:number|no\.?|#))|(?:^|[|;•*·])[ \t]*routing[ \t]+(?:number|no\.?|#))"
+    r"(?:[ \t]+(?:number|no\.?))?" + _PAYMENT_VALUE, re.I | re.M)
+# Require a heading or labeled field. A sentence mentioning (or negating)
+# instructions is not a payment block, especially near a utility account.
+_PAYMENT_CONTEXT = re.compile(
+    r"(?:^|[|•*·])[ \t]*(?:remit(?:tance)?[ \t]+(?:info(?:rmation)?|instructions|details)|"
+    r"remit[ \t]+to(?:[ \t]+[A-Za-z][A-Za-z0-9 .,&()/-]{0,75})?|"
+    r"(?:banking|payment)[ \t]+instructions|"
+    r"(?:EFT|ACH|wire(?:[ \t]*[/&][ \t]*ACH)?)[ \t]+(?:payments?|transfer|details|instructions)|"
+    r"EFT[ \t]*\([ \t]*wire[ \t]*/[ \t]*ACH[ \t]*\)[ \t]+payments?)"
+    r"(?:[ \t]+(?:details|info(?:rmation)?|instructions|payments?|transfers?|deposits?))*"
+    r"[ \t]*(?::|(?=\r?$))", re.I | re.M)
+_NEGATED_PAYMENT_CONTEXT = re.compile(
+    r"^[ \t]*(?:none\b|n[ \t]*/[ \t]*a\b|not\b|no[ \t]+(?:bank|payment|remittance)\b)", re.I)
+_CONTEXTUAL_PAYMENT_ID = re.compile(
+    r"(?:^|[|;•*·])[ \t]*(?:(?:account|acct\.?)[ \t]*(?:#|no\.?|number)|(?:ABA|RTN)(?:[ \t]+Routing)?)"
+    + _PAYMENT_VALUE, re.I | re.M)
+
+
+def source_has_payment_instructions(text):
+    """Recognize readable financial identifiers, not a price or OCR clearance."""
+    if _PAYMENT_ID.search(text):
+        return True
+    for context in _PAYMENT_CONTEXT.finditer(text):
+        following = text[context.end():context.end() + 220]
+        if _NEGATED_PAYMENT_CONTEXT.match(following.lstrip(" \t\r\n")):
+            continue
+        if _CONTEXTUAL_PAYMENT_ID.search("\n".join(following.splitlines()[:5])):
+            return True
+    return False
+
+
 def page_status(text, *, unreadable=False):
     """Proposals only; a readable page still needs a visual client-output check."""
+    if source_has_payment_instructions(text):
+        # Reuse the existing non-overridable raw-financial routing category.
+        return "pricing", "Contains bank or remittance details; use a separate technical excerpt"
     if contains_price(text):
         return "pricing", "Contains pricing — cannot be included in the client report"
     normalized = " ".join(text.casefold().split())
@@ -550,6 +592,8 @@ def source_page_status(source, page):
     if type(page) is not int or not 1 <= page <= len(source.page_texts):
         raise ValueError("Source page is unavailable.")
     text = source.page_texts[page - 1]
+    if source_has_payment_instructions(dict(source.captions).get(page, "")):
+        return "pricing", "Caption contains bank or remittance details"
     kind, reason = page_status(text, unreadable=page in source.needs_vision)
     if kind not in {"pricing", "legal"} and numeric_only_page(text):
         return "review", "Only numbers were extracted — inspect the original page before including it"
