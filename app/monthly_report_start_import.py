@@ -792,6 +792,15 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
         if item.id in workflow_captions:
             return workflow_captions[item.id][0]
         return _picture_fallback_slot(section, item)
+
+    chart_label = re.compile(r"\s*(?:organizational|organization|org)\s+chart\s*", re.I)
+    chart_positions = {(item.part, item.word_section, item.position)
+                       for item in inspection.items if item.kind == "text" and chart_label.fullmatch(item.text)}
+
+    def explicit_chart_label(picture):
+        return (bool(chart_label.fullmatch(picture.text))
+                or (picture.part, picture.word_section, picture.position) in chart_positions)
+
     result = {}
     for section in section_reviews(inspection, source_view=source_view):
         cover_default = suggested_cover_photo(section.items, native_furniture_ids=furniture_ids) if section.key == "cover" else None
@@ -931,27 +940,22 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                     # they can contain amounts only in pixels.
                     from app.monthly_report_visual_preservation import VISUAL_SLOTS
                     slot = VISUAL_SLOTS.get(section.key, "")
-                if section.key == "organization" and slot == "org_chart" and any(
-                        other.kind == "unsupported" and other.section == "organization"
-                        for other in inspection.items):
-                    # The team chart is already a native Word chart on this
-                    # page, so two unlabeled pictures beside it are the
-                    # daytime and after-hours outage workflow charts, in
-                    # document order. The writer can swap them in the picture
-                    # choices; nothing is dropped.
-                    unlabeled = tuple(
-                        other.id for other in section.items
-                        if other.kind == "image" and other.id not in kept_native
-                        and not other.suggested_slot.startswith("divider_")
-                        and not small_artwork(other)
-                        and picture_slot(section, other) == "org_chart")
-                    if len(unlabeled) == 2 and item.id in unlabeled:
-                        slot = ("business_hours_workflow", "after_hours_workflow")[unlabeled.index(item.id)]
+                if (section.key == "organization" and slot == "org_chart"
+                        and not explicit_chart_label(item)):
+                    # Placement and document order do not prove whether an
+                    # unlabeled image is a chart, contact page, or procedure.
+                    # In particular, never assign day/night by position.
+                    if not small_artwork(item):
+                        plan.setdefault("ambiguous_workflow_pictures", []).append(item.id)
+                        questions.append("Choose each organization picture's purpose, or leave it out.")
+                        continue
                 colliders = tuple(
                     other for other in section.items
                     if other.kind == "image" and other.id not in kept_native
                     and not other.suggested_slot.startswith("divider_")
                     and not small_artwork(other)
+                    and not (section.key == "organization" and slot == "org_chart"
+                             and not explicit_chart_label(other))
                     and picture_slot(section, other) == slot)
                 if (slot and section.key not in ("cover", "other")
                         and single_picture.get(slot) and len(colliders) > 1):
