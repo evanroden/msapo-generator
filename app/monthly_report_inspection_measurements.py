@@ -7,7 +7,9 @@ import re
 import unicodedata
 
 from app import monthly_report_sources as sources
-from app.monthly_report_content_policy import contains_price, table_has_payment_instructions
+from app.monthly_report_content_policy import (
+    contains_price, source_has_payment_instructions, table_has_payment_instructions,
+)
 from app.monthly_report_work_order_normalized import _date
 
 MAX_TABLES = 100
@@ -237,6 +239,7 @@ def extract(profile, period, content):
                 page_text = source.page_texts[page_index]
                 if not _PDF_INSPECTION_HEADING.search(page_text[:500]):
                     continue
+                financial_page = contains_price(page_text) or source_has_payment_instructions(page_text)
                 from app.monthly_report_pre_model_routing import classify_page
                 role = classify_page(content, number)
                 if role.ambiguous or (role.destinations and "activity_summary" not in role.destinations):
@@ -256,6 +259,11 @@ def extract(profile, period, content):
                         lambda row, page=number, table=index: f"Page {page}, table {table}, row {row + 2}",
                         columns, rows)
                     if matched:
+                        if financial_page:
+                            from dataclasses import replace
+                            found = tuple(replace(item, issues=(*item.issues,
+                                "The original page needs financial review before these rows can be included."))
+                                for item in found)
                         candidates.extend(found)
     else:
         raise ValueError("Inspection measurements require a PDF or XLSX original.")
