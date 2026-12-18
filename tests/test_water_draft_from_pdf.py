@@ -621,3 +621,78 @@ st.session_state.report = updated
         f"Confirm replacement of source {old_source.id[:8]}, page 1 citation"]
     app.button[0].click().run()
     assert not app.exception and app.session_state.report == repaired
+
+
+def _water_editor_app(report, prefix):
+    from streamlit.testing.v1 import AppTest
+    app = AppTest.from_string(f'''
+import streamlit as st
+from app.monthly_report_water_draft_ui import render_water_draft
+report = st.session_state.report
+updated, blocks = render_water_draft(report, {{b.key: b for b in report.blocks}},
+                                     {prefix!r}, lambda key, default: key)
+st.session_state.report = updated
+st.session_state.blocks = blocks
+''')
+    app.session_state.report = report
+    return app
+
+
+def test_water_draft_auto_shows_before_any_update_block_exists():
+    """Eligible evidence alone offers the editable draft (#1543)."""
+    report = _draft(sources=(_water_source(),), blocks=())
+    app = _water_editor_app(report, "synthetic_water_no_block")
+    app.run()
+    assert not app.exception
+    assert [widget.label for widget in app.text_area] == ["Review and edit draft"]
+    assert "Glycol within range." in app.text_area[0].value
+    # Nothing printable is created before an explicit Use action.
+    assert _update(app.session_state.report) is None
+    assert app.session_state.report.water_draft_review.text == app.text_area[0].value
+    app.checkbox[0].check().run()
+    next(button for button in app.button if button.label == "Use / replace update").click().run()
+    assert not app.exception
+    assert "Glycol within range." in _update(app.session_state.report).text
+
+
+def test_water_candidate_text_survives_scope_change_but_approval_does_not():
+    """Month/site/strategy change invalidates approval, never the wording."""
+    prior = ResolvedBlock("water_monthly_update", "This month", text="Committed synthetic wording.")
+    report = _draft(sources=(_water_source(),), blocks=(prior,))
+    app = _water_editor_app(report, "synthetic_water_scope")
+    app.run()
+    app.text_area[0].set_value("Edited candidate wording.").run()
+    app.checkbox[0].check().run()
+    assert app.session_state.report.water_draft_review.approved
+    moved = replace(app.session_state.report, period=ReportPeriod(2026, 12))
+    app.session_state.report = moved
+    app.run()
+    assert not app.exception
+    assert app.text_area[0].value == "Edited candidate wording."
+    assert app.session_state.report.water_draft_review.text == "Edited candidate wording."
+    assert not app.session_state.report.water_draft_review.approved
+    assert next(button for button in app.button
+                if button.label == "Use / replace update").disabled
+    assert _update(app.session_state.report) == prior
+
+
+def test_water_add_control_keeps_committed_wording_and_citations():
+    """Add appends reviewed wording; Replace-only retirement never applies."""
+    source_a = _water_source()
+    proposal_a = propose_water_update(_draft(sources=(source_a,)))
+    applied = apply_water_draft(_draft(sources=(source_a,)), proposal_a.text, proposal_a.references)
+    source_b = _water_source(id="b" * 64, sha256="b" * 64, vendor="Synthetic Water B",
+                             findings="New synthetic result.", out_of_limit="", actions="",
+                             follow_ups="", recommendations="",
+                             page_texts=("Site: Synthetic North\nNew synthetic result.",))
+    report = replace(applied, sources=(source_b,))
+    app = _water_editor_app(report, "synthetic_water_add")
+    app.run()
+    assert not app.exception
+    assert "New synthetic result." in app.text_area[0].value
+    app.checkbox[0].check().run()
+    next(button for button in app.button if button.label == "Add to update").click().run()
+    assert not app.exception
+    block = _update(app.session_state.report)
+    assert proposal_a.text in block.text and "New synthetic result." in block.text
+    assert set(proposal_a.references) <= set(block.references)
