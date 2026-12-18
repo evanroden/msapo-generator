@@ -81,7 +81,11 @@ st.button('Save progress')
 ''', default_timeout=20).run()
     assert not app.exception
     assert jobs == [], 'The browser must report a visible pane before conversion starts'
-    assert len(app.get('bidi_component')) == 13
+    # The empty Proposal section is explained inline instead of scheduling a
+    # title-only report page. Cover and the other eleven sections still have
+    # their deferred preview panes.
+    assert len(app.get('bidi_component')) == 12
+    assert any('no content to include' in item.value for item in app.info)
     app.text_area[0].set_value('An edit while previews are offscreen').run()
     assert not app.exception and jobs == []
     assert next(item for item in app.button if item.label == 'Save progress')
