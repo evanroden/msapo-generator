@@ -81,13 +81,32 @@ def test_payment_only_cannot_become_a_reader_or_notes_request():
         draft_request(original.page_texts[0])
 
 
-def test_native_activity_keeps_separate_safe_work_without_payment():
+def test_native_activity_does_not_automatically_publish_a_payment_page_excerpt():
     from app.monthly_report_sources import SourceContent
     from app.monthly_report_structured_uploads import native_update
     original = source('Bank account: ' + SECRET + '\n' + TECH)
     updated = native_update((SourceContent(original, ()),), 'activity_summary')
-    assert TECH in updated.text and SECRET not in updated.text
-    assert updated.references
+    assert not updated.text and not updated.references
+
+
+def test_native_activity_keeps_a_clean_neighboring_page():
+    from app.monthly_report_sources import SourceContent
+    from app.monthly_report_structured_uploads import native_update
+    original = replace(source('Bank account: ' + SECRET + '\n' + TECH),
+                       page_texts=('Bank account: ' + SECRET + '\n' + TECH,
+                                   'Inspected pump P-TEST-42 at 128 psi.'))
+    updated = native_update((SourceContent(original, ()),), 'activity_summary')
+    assert 'Inspected pump P-TEST-42' in updated.text and SECRET not in updated.text
+    assert len(updated.references) == 1 and ':2:' in updated.references[0]
+
+
+def test_native_activity_holds_a_bank_column_from_table_metadata():
+    from app.monthly_report_sources import SourceContent, SourceTable
+    from app.monthly_report_structured_uploads import native_update
+    original = replace(source(TECH), suffix='.csv')
+    table = SourceTable('Sheet', ('Work performed', 'Bank account'), ((TECH, SECRET),))
+    updated = native_update((SourceContent(original, (table,)),), 'activity_summary')
+    assert not updated.text and not updated.references
 
 
 def test_contextual_account_cannot_be_accepted_or_reused_as_a_fact():
