@@ -17,7 +17,9 @@ from zipfile import BadZipFile, ZipFile
 import streamlit as st
 
 from app import monthly_report_ai as ai
-from app.monthly_report_content_policy import contains_price, contains_private_contact, technical_source_text
+from app.monthly_report_content_policy import (
+    contains_price, contains_private_contact, source_has_payment_instructions, technical_source_text,
+)
 from app.receipt_jobs import start_receipt
 
 MAX_NOTE_BYTES = 4 * 1024 * 1024
@@ -110,6 +112,9 @@ def safe_notes(raw: str) -> tuple[str, tuple[str, ...]]:
     if not isinstance(raw, str) or len(raw) > MAX_NOTE_CHARS:
         raise ValueError("Provide up to 20,000 characters of Activity notes.")
     lines, notices = [], []
+    if source_has_payment_instructions(raw):
+        raw = technical_source_text(raw)
+        notices.append("Payment instructions were excluded from the draft input.")
     for line in raw.splitlines():
         line = line.strip()
         if not line:
