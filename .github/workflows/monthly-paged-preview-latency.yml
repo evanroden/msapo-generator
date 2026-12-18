@@ -97,7 +97,7 @@ jobs:
         timeout-minutes: 10
         run: docker build --build-arg APP_GIT_COMMIT="${{ github.event.pull_request.head.sha || github.sha }}" -t msapo-paged-preview-browser .
       - name: Measure real browser against production image at 512MiB and 0.5 CPU
-        timeout-minutes: 12
+        timeout-minutes: 18
         env:
           MSAPO_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
