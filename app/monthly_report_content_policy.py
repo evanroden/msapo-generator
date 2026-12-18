@@ -541,7 +541,7 @@ _PAYMENT_ID = re.compile(
 _PAYMENT_CONTEXT = re.compile(
     r"(?:^|[|•*·])[ \t]*(?:remit(?:tance)?[ \t]+(?:info(?:rmation)?|instructions|details)|"
     r"remit[ \t]+to(?:[ \t]+[A-Za-z][A-Za-z0-9 .,&()/-]{0,75})?|"
-    r"(?:banking|payment)[ \t]+instructions|"
+    r"banking[ \t]+instructions|payment[ \t]+(?:instructions|details|info(?:rmation)?)|"
     r"(?:EFT|ACH|wire(?:[ \t]*[/&][ \t]*ACH)?)[ \t]+(?:payments?|transfer|details|instructions)|"
     r"EFT[ \t]*\([ \t]*wire[ \t]*/[ \t]*ACH[ \t]*\)[ \t]+payments?)"
     r"(?:[ \t]+(?:details|info(?:rmation)?|instructions|payments?|transfers?|deposits?))*"
