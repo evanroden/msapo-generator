@@ -9,6 +9,7 @@ from datetime import date
 
 from app.monthly_report_content_policy import (
     schema_price_columns,
+    table_has_payment_instructions,
     table_has_pricing,
 )
 from app.monthly_report_model import (
@@ -22,7 +23,8 @@ from app.monthly_report_model import (
 )
 from app.monthly_report_page_reference import page_identity
 from app.monthly_report_financial_policy import (
-    financial_output_gate, OUTPUT_PRICE_BLOCK, OUTPUT_UNREADABLE_BLOCK,
+    financial_output_gate, is_ar_upload_destination, OUTPUT_PAYMENT_BLOCK,
+    OUTPUT_PRICE_BLOCK, OUTPUT_UNREADABLE_BLOCK,
 )
 
 
@@ -351,7 +353,7 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                             # Section preview intentionally tolerates incomplete
                             # ordinary page selection, never detected prices or
                             # an unreadable source raster without page review.
-                            if decision.reason in (OUTPUT_PRICE_BLOCK, OUTPUT_UNREADABLE_BLOCK):
+                            if decision.reason in (OUTPUT_PAYMENT_BLOCK, OUTPUT_PRICE_BLOCK, OUTPUT_UNREADABLE_BLOCK):
                                 checks.append(ReportCheck("pricing", decision.reason,
                                                           True, block.key, targets))
                         # A blank page can only reach here through a deliberate include
@@ -371,6 +373,9 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
             # when rendered, so a bare numeric cell under a pricing heading is
             # a price even though the fragment alone carries no schema (#1270).
             for table in fold_continuation_tables(block.extra_tables):
+                if (not is_ar_upload_destination(block.key)
+                        and table_has_payment_instructions(table.columns, table.rows)):
+                    checks.append(ReportCheck("pricing", OUTPUT_PAYMENT_BLOCK, True, block.key))
                 if not financial_output_gate(table_pricing=table_has_pricing(
                         table.columns, table.rows, destination=block.key)).allowed:
                     checks.append(ReportCheck("pricing", "Remove pricing or clarify ambiguous total rows in the client table.", True, block.key))
@@ -436,6 +441,9 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                              if index < len(block.asset_hashes))
                 texts.extend((spec.key, cell) for row in block.rows for cell in row)
                 if block.rows:
+                    if (not is_ar_upload_destination(spec.key)
+                            and table_has_payment_instructions(tuple(c.title for c in spec.columns), block.rows)):
+                        checks.append(ReportCheck("pricing", OUTPUT_PAYMENT_BLOCK, True, spec.key))
                     if not financial_output_gate(table_pricing=table_has_pricing(
                             tuple(c.title for c in spec.columns), block.rows,
                             work_orders=spec.type == "work_order_grid",
@@ -463,8 +471,11 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                 f"Remove unsupported text characters ({codes}) from {key.replace('_', ' ')} before creating the report.",
                 True, key, correction_targets))
         # The destination lets the gate read bare AR amounts as money (#458).
-        if not financial_output_gate(text=text, destination=key).allowed:
-            checks.append(ReportCheck("pricing", f"Remove pricing from {key.replace('_', ' ')}. Client reports cannot contain prices.", True, key, correction_targets))
+        financial = financial_output_gate(text=text, destination=key)
+        if not financial.allowed:
+            message = (financial.reason if financial.reason == OUTPUT_PAYMENT_BLOCK else
+                       f"Remove pricing from {key.replace('_', ' ')}. Client reports cannot contain prices.")
+            checks.append(ReportCheck("pricing", message, True, key, correction_targets))
         # Phone numbers and emails in report text are allowed everywhere: the
         # report is shared between the contractor and the client and needs them.
         phrases = placeholder_matches(text)

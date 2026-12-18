@@ -153,6 +153,7 @@ class ReviewedFinancialPage:
 
 OUTPUT_PRICE_BLOCK = "Remove pricing before including this content in a client report."
 OUTPUT_UNREADABLE_BLOCK = "Review the unreadable source page as non-financial before including it."
+OUTPUT_PAYMENT_BLOCK = "Remove bank or remittance details before including this content in a client report."
 
 
 # Bare balance labels are ambiguous outside a receivable section (e.g. air
@@ -186,9 +187,15 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
     Native artwork callers supply a suitability result only after checking the
     exact original occurrence inventory. This function does not read pixels.
     """
-    from app.monthly_report_content_policy import page_status, page_fingerprint, page_include_overridden
+    from app.monthly_report_content_policy import (
+        page_status, page_fingerprint, page_include_overridden,
+        source_has_payment_instructions,
+    )
 
     ar_upload = is_ar_upload_destination(destination)
+    if (not ar_upload and (source_has_payment_instructions(text)
+            or any(source_has_payment_instructions(c) for c in output_captions))):
+        return FinancialDecision(False, OUTPUT_PAYMENT_BLOCK)
     if (not ar_upload
             and (table_pricing or _contains_output_amount(text, destination)
                  or any(_contains_output_amount(c, destination) for c in output_captions))):
@@ -199,6 +206,12 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
         return FinancialDecision(True, "No detected monetary output.")
     if type(page) is not int or not 1 <= page <= len(source.page_texts):
         return FinancialDecision(False, "Restore the exact source page before including it.")
+    page_text = source.page_texts[page - 1]
+    if (not ar_upload and (source_has_payment_instructions(page_text)
+            or source_has_payment_instructions(dict(source.captions).get(page, "")))):
+        # This is checked before any older financial-page review: a receipt
+        # for a different policy cannot authorize a raw payment instruction.
+        return FinancialDecision(False, OUTPUT_PAYMENT_BLOCK)
     from app.monthly_report_mbcx_financial_pages import financial_page_allowed, has_financial_page_review
     if has_financial_page_review(source, page):
         # Preserve the existing exact MBCx review contract; never fall back to
@@ -207,7 +220,6 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
                                          output_captions=output_captions)
         return FinancialDecision(allowed, "Existing scoped financial-page review." if allowed else
                                  "Remove or renew the existing financial-page review.")
-    page_text = source.page_texts[page - 1]
     if (not ar_upload
             and (_contains_output_amount(page_text, destination)
                  or _contains_output_amount(dict(source.captions).get(page, ""), destination))):

@@ -548,10 +548,18 @@ _NEGATED_PAYMENT_CONTEXT = re.compile(
 _CONTEXTUAL_PAYMENT_ID = re.compile(
     r"(?:^|[|;•*·])[ \t]*(?:(?:account|acct\.?)[ \t]*(?:#|no\.?|number)|(?:ABA|RTN)(?:[ \t]+Routing)?)"
     + _PAYMENT_VALUE, re.I | re.M)
+_SPLIT_PAYMENT_LABEL = re.compile(
+    r"\b(remit(?:tance)?|banking|payment|eft|ach|wire|aba|bank)[ \t]*\r?\n[ \t]*"
+    r"(?=(?:account|acct|routing|rtn|instructions|details|information|payments?|transfer)\b)",
+    re.I,
+)
 
 
 def source_has_payment_instructions(text):
     """Recognize readable financial identifiers, not a price or OCR clearance."""
+    # PDF text extraction can split a field heading over two adjacent lines.
+    # Join only a recognized two-word heading; never flatten the entire page.
+    text = _SPLIT_PAYMENT_LABEL.sub(r"\1 ", text)
     if _PAYMENT_ID.search(text):
         return True
     for context in _PAYMENT_CONTEXT.finditer(text):
@@ -559,6 +567,19 @@ def source_has_payment_instructions(text):
         if _NEGATED_PAYMENT_CONTEXT.match(following.lstrip(" \t\r\n")):
             continue
         if _CONTEXTUAL_PAYMENT_ID.search("\n".join(following.splitlines()[:5])):
+            return True
+    return False
+
+
+def table_has_payment_instructions(columns, rows):
+    """Check each row with its headings without joining unrelated records."""
+    headings = tuple(str(value or "") for value in columns)
+    for row in rows:
+        values = tuple(str(value or "") for value in row)
+        if source_has_payment_instructions(" | ".join(values)):
+            return True
+        labeled = "\n".join(f"{heading}: {value}" for heading, value in zip(headings, values))
+        if source_has_payment_instructions(labeled):
             return True
     return False
 
