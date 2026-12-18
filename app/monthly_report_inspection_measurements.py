@@ -1,0 +1,208 @@
+"""Source-bound inspection-row candidates; extraction never approves output."""
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from hashlib import sha256
+import json
+import re
+import unicodedata
+
+from app import monthly_report_sources as sources
+from app.monthly_report_content_policy import contains_price, table_has_payment_instructions
+from app.monthly_report_work_order_normalized import _date
+
+MAX_TABLES = 100
+MAX_ROWS = 5000
+MAX_CELLS = 100_000
+HEADERS = {
+    "site": {"site", "facility", "hospital"},
+    "equipment": {"equipment", "equipment id", "equipment number", "asset", "asset id", "asset number"},
+    "date": {"date", "inspection date", "service date", "reading date"},
+    "reading": {"reading", "measurement", "measured value", "reading value", "value"},
+    "unit": {"unit", "units", "unit of measure"},
+    "note": {"note", "notes", "remark", "remarks", "observation", "observations"},
+}
+
+
+@dataclass(frozen=True)
+class InspectionCandidate:
+    source_id: str
+    source_sha256: str
+    source_fingerprint: str
+    page: int
+    location: str
+    original_cells: tuple[str, ...]
+    site: str
+    equipment: str
+    date: str
+    reading: str
+    unit: str
+    note: str
+    issues: tuple[str, ...] = ()
+
+    @property
+    def key(self):
+        value = (self.source_sha256, self.page, self.location, self.original_cells)
+        return sha256(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class InspectionExtraction:
+    rows: tuple[InspectionCandidate, ...]
+    notices: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class InspectionGroup:
+    identity: tuple[str, str, str]
+    options: tuple[tuple[InspectionCandidate, ...], ...]
+
+    @property
+    def conflict(self):
+        return len(self.options) > 1
+
+
+def reconcile(rows):
+    """Group equivalent evidence; differing values remain explicit choices."""
+    groups = {}
+    for row in rows:
+        if row.issues:
+            continue
+        identity = (row.site, " ".join(row.equipment.split()), row.date)
+        # The normalized value is used for comparison only. The chosen source
+        # spelling and both original coordinates remain available for review.
+        # Unit case can be meaningful (mW and MW); never drop the micro sign
+        # or punctuation when deciding whether two measurements agree.
+        unit = " ".join(unicodedata.normalize("NFKC", row.unit).split())
+        value = (Decimal(row.reading), unit, " ".join(row.note.split()))
+        groups.setdefault(identity, {}).setdefault(value, []).append(row)
+    return tuple(InspectionGroup(identity, tuple(tuple(option) for option in variants.values()))
+                 for identity, variants in groups.items())
+
+
+def _words(value):
+    return " ".join(re.findall(r"[a-z0-9]+", str(value).casefold()))
+
+
+def _text(value):
+    return "" if value is None else str(value).strip()
+
+
+def _columns(columns):
+    """Use only one explicit heading for each required physical column."""
+    names = tuple(_words(value) for value in columns)
+    result = {}
+    for key, aliases in HEADERS.items():
+        found = [index for index, name in enumerate(names) if name in aliases]
+        if len(found) > 1 or (key != "note" and not found):
+            return None
+        result[key] = found[0] if found else None
+    return result
+
+
+def _site(profile, value):
+    key = _words(value)
+    matches = [facility.key for facility in profile.facilities
+               if key and key in {_words(name) for name in (facility.key, facility.title, *facility.aliases)}]
+    return matches[0] if len(matches) == 1 else ""
+
+
+def _row(profile, period, source, page, location, columns, mapping, cells):
+    cells = tuple(_text(value) for value in cells)
+    def cell(name):
+        index = mapping[name]
+        return cells[index] if index is not None and index < len(cells) else ""
+    site, equipment, day = _site(profile, cell("site")), cell("equipment"), _date(cell("date"))
+    reading, unit, note = cell("reading"), cell("unit"), cell("note")
+    issues = []
+    if not site:
+        issues.append("Site is missing, ambiguous or outside the selected report.")
+    from app.monthly_report_source_scope import page_site_conflicts
+    if (source.facility and not _site(profile, source.facility)
+            or 1 <= page <= len(source.page_texts) and page_site_conflicts(source.page_texts[page - 1], profile)):
+        issues.append("Source page names a site outside this report.")
+    if not equipment:
+        issues.append("Equipment identity is missing.")
+    if not day or not period.start.isoformat() <= day <= period.end.isoformat():
+        issues.append("Inspection date is missing, ambiguous or outside this month.")
+    try:
+        number = Decimal(reading)
+        if not reading or not number.is_finite():
+            raise InvalidOperation
+    except InvalidOperation:
+        issues.append("Reading is missing or not an unambiguous number.")
+    if not unit:
+        issues.append("Unit is missing.")
+    if any(len(value) > 500 for value in cells) or contains_price("\n".join(cells)):
+        issues.append("The row needs content or financial review before inclusion.")
+    return InspectionCandidate(source.id, source.sha256, source.fingerprint, page, location,
+                               cells, site, equipment, day, reading, unit, note, tuple(issues))
+
+
+def _rows(profile, period, source, page, location, columns, rows):
+    mapping = _columns(columns)
+    if mapping is None:
+        return (), False
+    if len(rows) > MAX_ROWS or sum(len(row) for row in rows) > MAX_CELLS:
+        raise ValueError("Inspection table exceeds the review budget.")
+    financial = table_has_payment_instructions(columns, rows)
+    result = []
+    for number, row in enumerate(rows):
+        if not any(_text(value) for value in row):
+            continue
+        candidate = _row(profile, period, source, page, location(number), columns, mapping, row)
+        if financial:
+            from dataclasses import replace
+            candidate = replace(candidate, issues=(*candidate.issues,
+                                "The source table needs payment-details review."))
+        result.append(candidate)
+    return tuple(result), True
+
+
+def extract(profile, period, content):
+    """Read a supported original into review candidates with physical locations."""
+    source = content.source
+    candidates, notices = [], []
+    if source.suffix == ".xlsx":
+        raw = sources.source_bytes(profile, source)
+        tables = sources._spreadsheet(raw, ".xlsx")
+        if len(tables) > MAX_TABLES:
+            raise ValueError("Inspection workbook exceeds the table review budget.")
+        for number, table in enumerate(tables, 1):
+            if _columns(table.columns) is None:
+                continue
+            locations = sources.worksheet_row_locations(table)
+            if table.hidden or table.missing_formula_cache_count or len(locations) != len(table.rows):
+                notices.append(f"Worksheet {number} needs visible, cached cells and exact row locations.")
+                continue
+            found, _ = _rows(profile, period, source, number, locations.__getitem__, table.columns, table.rows)
+            candidates.extend(found)
+    elif source.suffix == ".pdf":
+        with sources._open_large_pdf(profile, source) as pdf:
+            if len(pdf) > 150:
+                raise ValueError("Inspection PDF exceeds the page review budget.")
+            for page_index, page in enumerate(pdf):
+                number = page_index + 1
+                if number in source.needs_vision:
+                    notices.append(f"Page {number} needs visual review before extracting rows.")
+                    continue
+                tables = page.find_tables(strategy="lines").tables
+                if not tables:
+                    tables = page.find_tables(strategy="text").tables
+                if len(tables) > 16:
+                    raise ValueError("Inspection PDF page exceeds the table review budget.")
+                for index, table in enumerate(sorted(tables, key=lambda item: (item.bbox[1], item.bbox[0])), 1):
+                    values = table.extract()
+                    if not values:
+                        continue
+                    columns = tuple(_text(cell) for cell in values[0])
+                    rows = tuple(tuple(_text(cell) for cell in row) for row in values[1:])
+                    found, matched = _rows(profile, period, source, number,
+                        lambda row, page=number, table=index: f"Page {page}, table {table}, row {row + 2}",
+                        columns, rows)
+                    if matched:
+                        candidates.extend(found)
+    else:
+        raise ValueError("Inspection measurements require a PDF or XLSX original.")
+    if len(candidates) > MAX_ROWS:
+        raise ValueError("Inspection sources exceed the row review budget.")
+    return InspectionExtraction(tuple(candidates), tuple(notices))
