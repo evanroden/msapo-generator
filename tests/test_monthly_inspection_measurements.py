@@ -75,6 +75,15 @@ def test_same_equipment_conflicting_values_require_a_choice(case):
     assert group.conflict and len(group.options) == 2
 
 
+def test_same_source_repeated_rows_do_not_silently_become_one_observation(case):
+    profile, period = case
+    row = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
+    content, _ = sources.ingest(profile, "synthetic.xlsx", workbook((row, row)))
+    group, = reconcile(extract(profile, period, content).rows)
+    assert group.conflict and len(group.options[0]) == 2
+    assert group.options[0][0].location != group.options[0][1].location
+
+
 def test_proposal_is_report_scoped_and_rejects_stale_or_duplicate_sources(case):
     profile, period = case
     row = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
@@ -85,6 +94,8 @@ def test_proposal_is_report_scoped_and_rejects_stale_or_duplicate_sources(case):
     assert first.fingerprint == prepare(draft, (xlsx,)).fingerprint
     with pytest.raises(ValueError, match="more than once"):
         prepare(draft, (xlsx, xlsx))
+    with pytest.raises(ValueError, match="duplicate source identities"):
+        prepare(replace(draft, sources=(xlsx.source, xlsx.source)), (xlsx,))
     changed = replace(draft, sources=(replace(xlsx.source, facility="Other site"),))
     with pytest.raises(ValueError, match="changed or was removed"):
         prepare(changed, (xlsx,))

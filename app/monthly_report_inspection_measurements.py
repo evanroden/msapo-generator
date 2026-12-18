@@ -67,7 +67,11 @@ class InspectionGroup:
 
     @property
     def conflict(self):
-        return len(self.options) > 1
+        # Matching rows in different originals can corroborate one reading.
+        # Repeated physical rows in the same original may instead be separate
+        # observations; require a decision rather than silently collapsing.
+        return (len(self.options) > 1 or any(
+            len({row.source_id for row in option}) != len(option) for option in self.options))
 
 
 @dataclass(frozen=True)
@@ -87,6 +91,8 @@ def prepare(draft, contents):
     """Read a current report's originals without accepting any measurements."""
     from app.monthly_report_work_order_review_flow import scope
     current = {source.id: source for source in draft.sources}
+    if len(current) != len(draft.sources):
+        raise ValueError("The report has ambiguous duplicate source identities; no inspection rows were changed.")
     rows, notices, seen = [], [], set()
     for content in sorted(contents, key=lambda item: item.source.id):
         source = content.source
