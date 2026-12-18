@@ -225,6 +225,10 @@ def exercise(browser, name):
         page.get_by_role("button", name="Include reviewed rows in Maintenance", exact=True).click()
         assert settled(page, "v=>v.saved && v.saved.fingerprint===v.working.fingerprint") == baseline
         page.get_by_role("button", name="Generate synthetic Word and PDF", exact=True).click()
+        expect(page.get_by_role("button", name="Download synthetic Word", exact=True)).to_be_visible(timeout=120000)
+        settled(page, "v=>v.saved && v.saved.fingerprint===v.working.fingerprint")
+        render_marker = page.locator("[data-synthetic-render-count]")
+        before_downloads = render_marker.get_attribute("data-synthetic-render-count")
         outputs = {}
         for kind, extension in (("Word", "docx"), ("PDF", "pdf")):
             button = page.get_by_role("button", name="Download synthetic " + kind, exact=True)
@@ -234,6 +238,8 @@ def exercise(browser, name):
             target = out / ("reviewed." + extension)
             event.value.save_as(target)
             outputs[extension] = target.read_bytes()
+        assert render_marker.get_attribute("data-synthetic-render-count") == before_downloads, (
+            "Downloading the generated files unexpectedly reran the report fixture")
         record["outputs"] = validate_output(outputs["docx"], outputs["pdf"])
         assert receipt(page) == baseline
         page.screenshot(path=str(out / "reopened-narrow.png"), full_page=True)
