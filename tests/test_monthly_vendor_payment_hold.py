@@ -19,6 +19,7 @@ from tests.conftest import requires_libreoffice
 
 
 PAYMENT = "Synthetic service performed.\nBank account: 000000000"
+PLAIN_PAYMENT = "SERVICE REPORT\nSynthetic pump inspected.\nPayment details:\nAccount number: 000000000"
 
 
 def reviewed_page(text=PAYMENT):
@@ -47,6 +48,9 @@ def reviewed_page(text=PAYMENT):
 
 @pytest.mark.parametrize('text', [
     PAYMENT,
+    PLAIN_PAYMENT,
+    "Synthetic service performed.\nPayment\ndetails:\nAccount number: 000000000",
+    "Synthetic service performed.\nPAYMENT INFORMATION\nAccount no.: 000000000",
     'Synthetic service performed.\nACH routing number:\n000000000',
     'Synthetic service performed.\nRemittance instructions:\nAccount #: 000000000',
     'Synthetic service performed.\nRemittance\nInstructions:\nAccount #: 000000000',
@@ -61,6 +65,10 @@ def test_readable_payment_details_are_a_hard_output_hold(text):
 @pytest.mark.parametrize('text', [
     'Utility account number: 000000000. Pump tested at 80 psi.',
     'Work order 000000000. The service team inspected the valve.',
+    'Payment details:\nUtility account number: 000000000. Pump tested at 80 psi.',
+    'See payment details when available.\nAccount number: 000000000',
+    'Payment details:\nNo bank details provided.\nAccount number: 000000000',
+    'Payment information:\nWork order number: 000000000',
     'No payment instructions were included. Utility account number: 000000000.',
 ])
 def test_ordinary_technical_identifiers_do_not_become_payment_details(text):
@@ -68,7 +76,8 @@ def test_ordinary_technical_identifiers_do_not_become_payment_details(text):
     assert financial_output_gate(text=text, destination='activity_summary').allowed
 
 
-@pytest.mark.parametrize('text', [PAYMENT, 'Work\tBank account number\nSynthetic service\t000000000'])
+@pytest.mark.parametrize('text', [PAYMENT, PLAIN_PAYMENT,
+                                  'Work\tBank account number\nSynthetic service\t000000000'])
 def test_reviewed_payment_page_cannot_reach_any_client_output(text):
     draft, source, image = reviewed_page(text)
     decision = financial_output_gate(source=source, page=1, profile=draft.profile,
@@ -137,9 +146,10 @@ def test_payment_in_a_current_caption_revokes_an_otherwise_safe_page():
     draft, source, _ = reviewed_page('Synthetic service report. Pump tested.')
     assert financial_output_gate(source=source, page=1, profile=draft.profile,
                                  destination='improvements').allowed
-    assert not financial_output_gate(source=source, page=1, profile=draft.profile,
-                                     destination='improvements', output_captions=(PAYMENT,)).allowed
-    altered = replace(source, captions=((1, PAYMENT),))
+    for caption in (PAYMENT, PLAIN_PAYMENT):
+        assert not financial_output_gate(source=source, page=1, profile=draft.profile,
+                                         destination='improvements', output_captions=(caption,)).allowed
+    altered = replace(source, captions=((1, PLAIN_PAYMENT),))
     altered = replace(altered, client_page_reviews=((1, page_fingerprint(altered, 1)),))
     assert not financial_output_gate(source=altered, page=1, profile=draft.profile,
                                      destination='improvements').allowed
@@ -214,3 +224,62 @@ def test_clean_technical_page_reaches_actual_pdf():
     assert package.pdf and package.pdf.startswith(b'%PDF-'), package.pdf_error
     with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
         assert any(page.get_images() for page in pdf)
+
+
+@requires_libreoffice
+def test_reviewed_clean_content_agrees_in_section_full_word_and_pdf():
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    from docx import Document
+    from PIL import Image
+
+    from app.monthly_report_preview import preview_section
+
+    draft, clean_source, _ = reviewed_page('SERVICE REPORT\nSynthetic pump inspected.')
+    _, payment_source, _ = reviewed_page(PLAIN_PAYMENT)
+    clean_image = BytesIO()
+    Image.new('RGB', (90, 60), (14, 83, 229)).save(clean_image, format='PNG')
+    selection = draft.blocks[0]
+    stale_asset = selection.asset_hashes[0]
+    asset = sha256(clean_image.getvalue()).hexdigest() + '.png'
+    selection = replace(selection, asset_hashes=(asset,),
+                        asset_provenance=((asset, dict(selection.asset_provenance)[stale_asset]),))
+    selection = approve_all_assets(selection)
+    accepted = 'Checked the synthetic pump.'
+    summary = ResolvedBlock('activity_summary', 'This month', text=accepted)
+    section = replace(draft.sections[0], blocks=(BlockSpec('activity_summary', 'text'), *draft.sections[0].blocks))
+    # Keep both originals intact in the source list. Only one exact asset and
+    # its source receipt may be used, even if the held source has a saved review.
+    draft = replace(draft, sections=(section,), blocks=(summary, selection),
+                    sources=(clean_source, replace(payment_source, selected_pages=())))
+
+    def load(ref):
+        assert ref == asset, 'Only the accepted source may reach a renderer'
+        return clean_image.getvalue()
+
+    section_pdf = preview_section(draft, 'activity', asset_loader=load).pdf
+    full_preview = preview_report(draft, asset_loader=load).pdf
+    pkg = generate_report(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=load)
+    assert pkg.pdf, pkg.pdf_error
+    finished = Document(BytesIO(pkg.docx))
+    assert len(finished.inline_shapes) == 1
+    assert sum(p.text == accepted for p in finished.paragraphs) == 1
+    with ZipFile(BytesIO(pkg.docx)) as z:
+        assert not any(name.startswith('word/embeddings/') for name in z.namelist())
+        for name in z.namelist():
+            if name.endswith('.xml'):
+                part = z.read(name)
+                assert b'Payment details:' not in part and b'Account number:' not in part
+    for output in (section_pdf, full_preview, pkg.pdf):
+        with pymupdf.open(stream=output, filetype='pdf') as pdf:
+            has_approved_color = False
+            for page in pdf:
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(0.5, 0.5), alpha=False)
+                colors = Image.frombytes('RGB', (pix.width, pix.height), pix.samples).getcolors(200000)
+                assert colors is not None
+                has_approved_color |= any(count > 50 and r < 35 and 60 < g < 105 and b > 200
+                                          for count, (r, g, b) in colors)
+            assert has_approved_color
+    assert draft.sources[1].sha256 == payment_source.sha256
+    assert draft.sources[1].page_texts == payment_source.page_texts
