@@ -28,6 +28,35 @@ def _row_belongs(columns, row, profile):
     return len(set(matches)) == 1
 
 
+def _inventory_only_table(columns, rows):
+    """Avoid making proposal decisions from a clearly identified asset list.
+
+    An asset reference on its own is also common in real proposals. Preserve
+    explicit proposal/quote fields and an actionable scope with a recognized
+    decision for ordinary human review; only the unambiguous inventory shape
+    is kept out of automatic proposal carryover.
+    """
+    from app.monthly_report_followups import _DECISIONS, proposal_decision_titles
+
+    names = tuple(_name(column) for column in columns)
+    if (any(re.search(r'\b(?:proposal|quote|quotation|bid)\b', name) for name in names)
+            or any(name in {'project number', 'project no'} for name in names)):
+        return False
+    scope = {'scope', 'scope of work', 'work description', 'description of work'}
+    decision_indexes = [index for index, title in enumerate(proposal_decision_titles(columns)) if title]
+    if any(name in scope for name in names) and any(
+            index < len(row) and ' '.join(str(row[index]).casefold().split()) in _DECISIONS
+            for row in rows for index in decision_indexes):
+        return False
+    identity = {'asset id', 'asset number', 'asset tag', 'equipment id',
+                'equipment number', 'equipment tag', 'equipment identifier'}
+    characteristics = {'asset', 'asset name', 'asset type', 'equipment', 'equipment name',
+                       'equipment type', 'manufacturer', 'model', 'model number',
+                       'serial number', 'installation date', 'install date',
+                       'replacement year', 'expected replacement', 'end of life'}
+    return bool(identity.intersection(names) and len(characteristics.intersection(names)) >= 2)
+
+
 def carry_starting_proposals(draft, inspection, analysis, plans, *, filename):
     """Add only same-scope prior table rows as unconfirmed carryover.
 
@@ -78,6 +107,8 @@ def carry_starting_proposals(draft, inspection, analysis, plans, *, filename):
     for number, item in items:
         table, _ = table_without_prices(item)
         if table is None or not table.columns:
+            continue
+        if _inventory_only_table(table.columns, table.rows):
             continue
         positions = [index for index in range(item.table_header_row, len(item.rows))
                      if index >= len(item.table_row_roles) or item.table_row_roles[index] != 'repeated_header'][1:]
