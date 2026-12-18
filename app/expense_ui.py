@@ -2275,7 +2275,38 @@ def _mark_receipt_section_edited(token: str) -> None:
     # An explicit selection, including a return to Miscellaneous, takes priority
     # over a delayed model suggestion. The scalar draft mirror preserves this
     # flag when workflow switching removes the corresponding widget.
-    st.session_state[f"expense_section_edited_{token}"] = True
+    key = f"expense_section_{token}"
+    remembered = f"expense_section_last_valid_{token}"
+    selected = st.session_state.get(key)
+    if selected is None:
+        # A required segmented control cannot be intentionally cleared. If an
+        # earlier edit reaches the server before this control hydrates, its
+        # initial browser state can later arrive as None. Restore only the
+        # exact valid value already held for this receipt line; never guess.
+        prior = st.session_state.get(remembered)
+        if not isinstance(prior, str) or prior not in _SECTION_LABELS:
+            # A browser that spans an upgrade may have the established draft
+            # mirror but not yet have rendered the new per-line memory key.
+            snapshot = st.session_state.get("expense_draft_snapshot", {})
+            prior = snapshot.get(key) if isinstance(snapshot, dict) else None
+        if isinstance(prior, str) and prior in _SECTION_LABELS:
+            st.session_state[key] = prior
+            st.session_state[remembered] = prior
+        return
+    if isinstance(selected, str) and selected in _SECTION_LABELS:
+        st.session_state[remembered] = selected
+        st.session_state[f"expense_section_edited_{token}"] = True
+
+
+def _remember_receipt_section(token: str) -> None:
+    key = f"expense_section_{token}"
+    selected = st.session_state.get(key)
+    if isinstance(selected, str) and selected in _SECTION_LABELS:
+        st.session_state[f"expense_section_last_valid_{token}"] = selected
+        # Reassert the exact delivered value before mounting this required
+        # widget. A partially rendered browser must receive its current value,
+        # not an empty initial selection from an interrupted earlier render.
+        st.session_state[key] = selected
 
 
 def _seed_receipt_fields(token: str, analysis: ReceiptAnalysis) -> None:
@@ -2333,6 +2364,7 @@ def _seed_receipt_fields(token: str, analysis: ReceiptAnalysis) -> None:
         ):
             st.session_state[section_key] = analysis.expense_section_guess
         st.session_state[seeded_key] = True
+    _remember_receipt_section(token)
 
 
 def _seed_additional_receipt_line_fields(line_token: str) -> None:
@@ -2351,6 +2383,7 @@ def _seed_additional_receipt_line_fields(line_token: str) -> None:
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
+    _remember_receipt_section(line_token)
 
 
 def _seed_job_allocation(prefix: str, seed: ExpenseAllocation) -> None:
