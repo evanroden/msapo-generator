@@ -433,16 +433,19 @@ def _section_preview_docx(draft, section_key, asset_loader=None, *, source_view=
         ).data
 
     raw = _build_docx(scope, asset_loader=image_asset if asset_loader else None)
-    index = next((n for n, value in enumerate(scope.sections) if value.key == section_key), 0)
     if section is None:
         return _slice_document_sections(raw, 0, 1)
-    from app.monthly_report_docx import _divider_asset
+    from app.monthly_report_docx import _builtin_semantic_sections, _divider_asset
+    emitted = _builtin_semantic_sections(scope)
+    index = next((n for n, value in enumerate(emitted) if value.key == section_key), None)
+    if index is None:
+        raise ValueError("This section has no report content to preview.")
     blocks = {block.key: block for block in scope.blocks}
     # The generic assembler emits a divider section only when that section
-    # actually has selected artwork. Empty scaffold sections still occupy one
-    # body section, preserving the selected section's real numbering.
-    first = 2 + sum(1 + bool(_divider_asset(item, blocks)) for item in scope.sections[:index])
-    count = 1 + bool(_divider_asset(scope.sections[index], blocks))
+    # actually has selected artwork. Slice the assembler's emitted plan so an
+    # omitted empty proposal scaffold cannot shift the following section.
+    first = 2 + sum(1 + bool(_divider_asset(item, blocks)) for item in emitted[:index])
+    count = 1 + bool(_divider_asset(emitted[index], blocks))
     return _slice_document_sections(raw, first, count)
 
 
