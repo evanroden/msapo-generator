@@ -347,10 +347,17 @@ def block_from_dict(value: dict) -> ResolvedBlock:
                 or any(not isinstance(ref, str) or len(ref) > 300 for ref in water_refs)
                 or (water_refs and value["key"] != "water_monthly_update")):
             raise ValueError("Invalid saved Water prose references.")
+        contact_layout_receipt = value.get("contact_layout_receipt", "")
+        if (not isinstance(contact_layout_receipt, str)
+                or (contact_layout_receipt and (
+                    value.get("key") != "contact_matrix"
+                    or not re.fullmatch(r"[0-9a-f]{64}", contact_layout_receipt)))):
+            raise ValueError("Invalid contact layout receipt.")
         block = ResolvedBlock(
             key=value["key"], source=value["source"], text=value.get("text", ""),
             cover_original=occurrence_from_dict(value),
             water_prose_references=tuple(water_refs),
+            contact_layout_receipt=contact_layout_receipt,
             rows=tuple(tuple(str(cell) for cell in row) for row in value.get("rows", ())),
             asset_hashes=tuple(value.get("asset_hashes", ())), references=tuple(value.get("references", ())),
             ai_written=value.get("ai_written", False), reviewed_fingerprint=value.get("reviewed_fingerprint", ""),

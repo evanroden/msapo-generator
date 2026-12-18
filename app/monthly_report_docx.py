@@ -693,24 +693,15 @@ def _proposal_has_printable_content(draft, section):
 
 
 def _builtin_semantic_sections(draft):
-    blocks = {block.key: block for block in draft.blocks}
     # Keep the section's design number even when its empty page is omitted.
     sections = tuple(section for section in included_sections(draft.sections)
                      if section.key != "proposals" or _proposal_has_printable_content(draft, section))
     # Built-in organization combines charts, contacts and outage procedures.
     # Its contents, divider and page title must describe the actual blocks,
     # rather than presenting outage diagrams as an organizational chart.
-    def has_content(key):
-        block = blocks.get(key)
-        return bool(block and block.source != "Omit" and (
-            block.text.strip() or block.org_nodes or block.rows or block.asset_hashes
-            or any(table.rows for table in block.extra_tables)))
-    workflows_present = any(has_content(key) for key in (
-        "business_hours_workflow", "after_hours_workflow"))
-    if workflows_present:
-        organization_title = ("Organization and outage procedures" if has_content("org_chart")
-                              or has_content("contact_matrix") else "Outage procedures")
-        sections = tuple(replace(section, title=organization_title)
+    from app.monthly_report_organization_titles import organization_title
+    if title := organization_title(draft):
+        sections = tuple(replace(section, title=title)
                          if section.key == "organization" and section.title == "Organizational Chart"
                          else section for section in sections)
     return sections
