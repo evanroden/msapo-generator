@@ -698,6 +698,30 @@ def profile_sections(profile: ReportProfile) -> tuple[SectionSpec, ...]:
     return tuple(sections[k] for k in profile.section_order or tuple(sections))
 
 
+def display_sections(draft: ReportDraft) -> tuple[SectionSpec, ...]:
+    """Keep design numbers for the recognized, pinned built-in skeleton only.
+
+    Native and legacy drafts keep their existing contiguous numbering. For a
+    built-in pin, count the full design order before applying monthly omissions.
+    If the draft uses an unrecognized order or custom section structure, keep
+    legacy numbering instead of inferring what its design intended.
+    """
+    if draft.profile.template == "enfra_builtin:monthly_review_v1":
+        standard = default_sections()
+        known = {section.key: section for section in (*standard, *optional_sections())}
+        order = draft.profile.section_order or tuple(section.key for section in standard)
+        keys = tuple(section.key for section in draft.sections)
+        present = set(keys)
+        if (len(set(order)) == len(order) and set(order) <= known.keys()
+                and keys == tuple(key for key in order if key in present)
+                and all(section.appendix == known[section.key].appendix for section in draft.sections)):
+            planned = included_sections(tuple(known[key] for key in order))
+            numbers = {section.key: section.number for section in planned}
+            return tuple(replace(section, number=numbers[section.key]) if not section.appendix else section
+                         for section in draft.sections if section.included)
+    return included_sections(draft.sections)
+
+
 def picture_replacement_references(block: ResolvedBlock) -> tuple[str, ...]:
     """Keep explicit native logo placement when replacing its artwork bytes.
 

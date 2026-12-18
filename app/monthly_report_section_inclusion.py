@@ -20,7 +20,7 @@ def render_section_inclusion(draft, section, prefix, field):
     included = st.checkbox(
         "Include " + section.title + " in this report", value=section.included,
         key=field(prefix + "_section_included_" + section.key, section.included),
-        help="Uncheck to exclude this section from the report. Content is kept. Section and contents numbering update automatically.")
+        help="Uncheck to exclude this section from the report. Content is kept. The report contents update automatically.")
     # Render the old included section once more before applying a removal.
     # Native fields delivered with the checkbox click must reach their normal
     # collectors before those widgets disappear on the next rerun.
@@ -48,7 +48,7 @@ def render_section_summary(draft, prefix):
             + (f" · {len(left_out)} deliberately left out" if left_out else "")
             + ". Each section below has its own Include checkbox; uncheck it "
               "there to leave that section out. Its content and saved "
-              "history stay available; the report renumbers automatically."
+              "history stay available; the report contents update automatically."
         )
         if left_out:
             links = " · ".join(
