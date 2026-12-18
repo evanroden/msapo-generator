@@ -452,5 +452,32 @@ def check_binding(draft):
         return notice
 
 
+def verify_output_sources(draft):
+    """Check original bytes only for a published, included inspection review.
+
+    This runs at output boundaries, not on ordinary editor reruns. Bounded
+    streaming avoids copying whole workbooks and prevents a stale table from
+    being exported after its original was damaged or removed behind the draft.
+    """
+    from app.monthly_report_model import used_block_keys
+    if "activity_summary" not in used_block_keys(draft):
+        return
+    block = next((item for item in draft.blocks if item.key == "activity_summary"), None)
+    if block is None or block.source == "Omit":
+        return
+    if problem := check_binding(draft):
+        raise ValueError(problem)
+    value = saved(draft)
+    if not value or not value["published"]:
+        return
+    sources = {source.id: source for source in draft.sources}
+    from app.monthly_report_sources import _stream_verified_original
+    try:
+        for identity, _, _ in value["sources"]:
+            _stream_verified_original(draft.profile, sources[identity])
+    except (KeyError, OSError, ValueError) as exc:
+        raise ValueError("An inspection original changed or is unavailable. Restore the source or remove its included table before creating files.") from exc
+
+
 def revision(value):
     return _hash(value)

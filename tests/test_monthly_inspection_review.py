@@ -322,6 +322,39 @@ def test_removed_original_allows_explicit_removal_without_losing_other_content(e
     assert not review.saved(removed)["published"] and review.check_binding(removed) is None
 
 
+def test_final_word_and_pdf_retry_require_the_original_bytes(evidence, monkeypatch):
+    from app import monthly_report_docx as output
+    draft, contents, value, _, row = _ready_report(evidence)
+    published = review.publish(draft, contents, value, expected_revision=review.revision(value),
+                               expected_block=draft.blocks[0].fingerprint, confirmed=True)
+    original = next(source for source in published.sources if source.id == row.source_id)
+    path = sources._existing_original_path(published.profile, original.sha256, original.suffix)
+    raw = path.read_bytes()
+    def replace_original(data):
+        # Originals are intentionally read-only and may share an object-pool
+        # inode. Simulate a replaced path without modifying that backing file.
+        path.unlink()
+        path.write_bytes(data)
+    word = output.assemble_docx(published, acknowledged_fingerprint=published.fingerprint)
+    package = output.ReportPackage(word, b"%PDF-synthetic", "test.docx", "test.pdf", published.fingerprint)
+    replace_original(b"damaged synthetic original")
+    with pytest.raises(ValueError, match="inspection original changed or is unavailable"):
+        output.assemble_docx(published, acknowledged_fingerprint=published.fingerprint)
+    with pytest.raises(ValueError, match="inspection original changed or is unavailable"):
+        output.retry_report_pdf(published, package)
+    replace_original(raw)
+    assert output.retry_report_pdf(published, package) is package
+
+    build = output._build_docx
+    def changed_during_assembly(*args, **kwargs):
+        result = build(*args, **kwargs)
+        replace_original(b"changed during assembly")
+        return result
+    monkeypatch.setattr(output, "_build_docx", changed_during_assembly)
+    with pytest.raises(ValueError, match="inspection original changed or is unavailable"):
+        output.assemble_docx(published, acknowledged_fingerprint=published.fingerprint)
+
+
 def test_adding_inspection_tables_keeps_existing_picture_reviews(evidence):
     from app.monthly_report_asset_review import approve_all_assets, pending_asset_indexes
     draft, contents, value, _, _ = _ready_report(evidence)
