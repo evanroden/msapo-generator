@@ -85,3 +85,48 @@ def test_exceptional_page_cannot_get_credit_from_stale_or_nonunique_draft_source
     assert all(record.status != "extracted" for record in manifest.items)
     if case.startswith("duplicate"):
         assert any(record.key == "source:duplicate" and record.status == "blocked" for record in manifest.items)
+
+
+def test_word_photo_cannot_override_a_blocked_exceptional_source_revision(monkeypatch, tmp_path):
+    from io import BytesIO
+    from docx import Document
+    from docx.shared import Inches
+    from PIL import Image
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    photo = BytesIO()
+    Image.new("RGB", (380, 250), "navy").save(photo, format="PNG")
+    photo.seek(0)
+    word = Document()
+    word.add_heading("2 Monthly Activity Summary", 1)
+    word.add_paragraph("Improvement Highlights")
+    cell = word.add_table(rows=1, cols=1).cell(0, 0)
+    cell.add_paragraph("Terms and conditions with limitation of liability and governing law.")
+    cell.add_paragraph().add_run().add_picture(photo, width=Inches(3))
+    out = BytesIO()
+    word.save(out)
+    item, _ = sources.ingest(PROFILE, "synthetic-word-exception.docx", out.getvalue())
+    number, = sources.image_numbers(item)
+    assert source_page_status(item.source, number)[0] == "legal"
+    ordinary = replace(item.source, facility=PROFILE.facilities[0].title,
+                       service_date="2026-11-12", selected_pages=(number,))
+    proof = page_fingerprint(ordinary, number)
+    exact = replace(ordinary, client_page_reviews=((number, proof),),
+                    client_page_include_overrides=((number, proof),))
+    approved = replace(item, source=exact)
+    prepared = prepare_section_pages(PROFILE, (approved,), "improvements", {}, period=PERIOD)
+    draft = ReportDraft(PROFILE, PERIOD, "Synthetic Reviewer", (SECTION,),
+                        (prepared["improvements"],), sources=(exact,))
+    current, = report_manifest(draft, (approved,))
+    by_key = {record.key: record for record in current.items}
+    assert by_key[f"photo:{number}"].status == "extracted"
+    assert by_key[f"photo:{number}"].section == "Monthly Activity"
+    revoked = replace(ordinary, client_page_reviews=())
+    duplicate_draft = replace(draft, sources=(exact, revoked))
+    duplicate, = report_manifest(duplicate_draft, (approved,))
+    rows = {record.key: record for record in duplicate.items}
+    assert rows["source:duplicate"].status == "blocked"
+    assert rows[f"page:{number}"].status == "blocked"
+    assert rows[f"photo:{number}"].status == "blocked"
+    stale = source_manifest(replace(draft, sources=(revoked,)), exact, approved)
+    assert all(row.status != "extracted" for row in stale.items)
