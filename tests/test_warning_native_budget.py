@@ -43,13 +43,13 @@ def validate_workflow(text):
     assert steps[0].strip() == """- name: Native wide-pointer and narrow-keyboard warning, persistence and output journeys
         timeout-minutes: 35
         run: |
-          python scripts/ci_native_test_budget.py --minutes 33 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 43 --command-minutes 33 <<'NATIVE_TEST'
           python scripts/qa_warning_routes.py
           NATIVE_TEST"""
     assert steps[1].strip() == """- name: Preserve all original financial native admission and vendor-total gates
         timeout-minutes: 9
         run: |
-          python scripts/ci_native_test_budget.py --minutes 33 --command-minutes 8 <<'NATIVE_TEST'
+          python scripts/ci_native_test_budget.py --minutes 43 --command-minutes 8 <<'NATIVE_TEST'
           python scripts/qa_financial_pages.py
           NATIVE_TEST"""
     assert text.count('python scripts/qa_warning_routes.py') == 1
@@ -63,7 +63,7 @@ def validate_workflow(text):
         assert field in upload
 
 
-def test_warning_workflow_keeps_both_suites_and_original_caps():
+def test_warning_workflow_keeps_both_suites_and_individual_caps():
     validate_workflow(WORKFLOW.read_text())
 
 
@@ -93,7 +93,18 @@ def test_actual_workflow_invocations_share_one_deadline_and_financial_cap(monkey
             assert record.read_bytes() == original
     assert calls == [('          python scripts/qa_warning_routes.py\n', 33 * 60),
                      ('          python scripts/qa_financial_pages.py\n', 8 * 60)]
-    assert json.loads(record.read_text()) == {'seconds': 33 * 60, 'deadline': 100 + 33 * 60}
+    assert json.loads(record.read_text()) == {'seconds': 43 * 60, 'deadline': 100 + 43 * 60}
+
+
+def test_financial_suite_keeps_its_full_cap_after_a_32_minute_warning_run(monkeypatch, tmp_path):
+    record = tmp_path / 'msapo-native-test-budget.json'
+    budget.remaining_budget(record, 43 * 60, 100)
+    before = record.read_bytes()
+    calls = []
+    monkeypatch.setattr(budget, 'run_command', lambda command, remaining: calls.append(remaining) or 0)
+    assert invoke(monkeypatch, tmp_path, ['--minutes', '43', '--command-minutes', '8'],
+                  now=100 + 32 * 60) == 0
+    assert calls == [8 * 60] and record.read_bytes() == before
 
 
 @pytest.mark.parametrize('elapsed,expected', [(0,480), (19*60,480), (32*60,60), (33*60,0), (34*60,0)])
@@ -144,10 +155,11 @@ def test_aggregate_mismatch_still_refuses_without_executing(monkeypatch,tmp_path
 
 
 @pytest.mark.parametrize(('old','new'),[
-    ('--minutes 33 --command-minutes 8','--minutes 8'),
-    ('--minutes 33 --command-minutes 8','--minutes 33'),
+    ('--minutes 43 --command-minutes 8','--minutes 8'),
+    ('--minutes 43 --command-minutes 8','--minutes 43'),
+    ('--minutes 43 --command-minutes 33','--minutes 43'),
     ('--command-minutes 8','--command-minutes 9'),
-    ('--minutes 33','--minutes 41'),
+    ('--minutes 43','--minutes 41'),
     ('timeout-minutes: 35','timeout-minutes: 36'),
     ('timeout-minutes: 9','timeout-minutes: 10'),
     ('timeout-minutes: 75','timeout-minutes: 76'),
