@@ -7,7 +7,8 @@ from app import monthly_report_sources as sources
 from app.monthly_report_content_policy import (
     _CURRENCIES, _CURRENCY_SYMBOLS, ambiguous_price_columns, contains_price,
     contains_private_contact, page_allowed, page_status, price_column,
-    table_price_columns, proposal_price_columns, source_has_payment_instructions, technical_source_text,
+    table_price_columns, proposal_price_columns, source_has_payment_instructions,
+    table_has_payment_instructions, technical_source_text,
 )
 from app.monthly_report_model import ResolvedBlock
 from app.monthly_report_pre_model_routing import (
@@ -897,6 +898,21 @@ def _activity_source_pages(content):
         yield number, text
 
 
+def _payment_source_page(content, number):
+    source = content.source
+    if type(number) is not int or not 1 <= number <= len(source.page_texts):
+        return True  # An unbound table/item cannot authorize automatic output.
+    if source_has_payment_instructions(source.page_texts[number - 1]):
+        return True
+    # Workbook/CSV extraction maps each native table to its source item. Its
+    # table cells can establish a bank column even if the flattened text did
+    # not retain the layout needed to recognize it.
+    if source.suffix in {'.csv', '.xlsx'} and number <= len(content.tables):
+        table = content.tables[number - 1]
+        return table_has_payment_instructions(table.columns, table.rows)
+    return False
+
+
 def _csv_activity_entries(content):
     """Recognized vendor-work CSV columns only; never guess site or date scope.
 
@@ -1088,6 +1104,8 @@ def native_update(contents, destination, existing=None, *, table_columns=None):
             csv_rows = _csv_activity_entries(content)
             if csv_rows is not None:
                 for number, line in csv_rows:
+                    if _payment_source_page(content, number):
+                        continue  # A mixed payment page needs an explicitly reviewed excerpt.
                     origin = f"{content.source.id}:{number}:"
                     if any(ref.startswith(origin) for ref in existing.references):
                         continue
@@ -1102,6 +1120,8 @@ def native_update(contents, destination, existing=None, *, table_columns=None):
             from app.monthly_report_vendor_passages import read_vendor_document
             passage_pages = read_vendor_document(content.source)
             for number, text in _activity_source_pages(content):
+                if _payment_source_page(content, number):
+                    continue  # Reader projection is not approval to publish an excerpt.
                 # A mixed water/MBCx/quote page never becomes vendor Activity
                 # merely because another page made the whole file look native.
                 # Only the page's own heading or table can exclude it: the
@@ -1161,11 +1181,6 @@ def native_update(contents, destination, existing=None, *, table_columns=None):
                         text, content.source.suffix, with_dates=True)
                 for line, header_date in activity_lines:
                     line = _native_activity_text(line)
-                    if (source_has_payment_instructions(content.source.page_texts[number - 1])
-                            and line not in text):
-                        # A raw vendor-passage reader must not bypass the
-                        # payment-safe projection prepared for this page.
-                        continue
                     if contains_price(line):
                         line = technical_source_text(line, allow_contact=True)
                     if _date_only_source_label(line):
