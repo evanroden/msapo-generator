@@ -7,12 +7,11 @@ from app import monthly_report_sources as sources
 from app.monthly_report_content_policy import (
     _CURRENCIES, _CURRENCY_SYMBOLS, ambiguous_price_columns, contains_price,
     contains_private_contact, page_allowed, page_status, price_column,
-    table_price_columns, proposal_price_columns, source_has_payment_instructions,
-    table_has_payment_instructions, technical_source_text,
+    table_price_columns, proposal_price_columns, source_has_payment_instructions, technical_source_text,
 )
 from app.monthly_report_model import ResolvedBlock
 from app.monthly_report_pre_model_routing import (
-    choose_reader_pages, classify_page, hidden_worksheet_pages,
+    choose_reader_pages, classify_page, hidden_worksheet_pages, payment_source_page as _payment_source_page,
 )
 from app.monthly_report_reconciliation import preserve_noop_block
 
@@ -608,9 +607,15 @@ def reader_sources(contents, destination):
 
 
 def reader_notices(contents, destination):
-    if destination != "activity_summary":
-        return ()
-    return tuple(notice for content in contents if (notice := _activity_reader_notice(content)))
+    notices = [notice for content in contents
+               if destination == "activity_summary" and (notice := _activity_reader_notice(content))]
+    for content in contents:
+        if any(_payment_source_page(content, number)
+               for number in range(1, len(content.source.page_texts) + 1)):
+            notices.append(content.source.filename + ": a page contains bank or remittance details. "
+                           "Review the original and enter verified technical work separately; "
+                           "that page is not sent to the section reader.")
+    return tuple(notices)
 
 
 _CSV_ACTIVITY_COLUMNS = {
@@ -896,21 +901,6 @@ def _activity_source_pages(content):
                                   if index not in excluded)
                          for row in (table.columns, *table.rows))
         yield number, text
-
-
-def _payment_source_page(content, number):
-    source = content.source
-    if type(number) is not int or not 1 <= number <= len(source.page_texts):
-        return True  # An unbound table/item cannot authorize automatic output.
-    if source_has_payment_instructions(source.page_texts[number - 1]):
-        return True
-    # Workbook/CSV extraction maps each native table to its source item. Its
-    # table cells can establish a bank column even if the flattened text did
-    # not retain the layout needed to recognize it.
-    if source.suffix in {'.csv', '.xlsx'} and number <= len(content.tables):
-        table = content.tables[number - 1]
-        return table_has_payment_instructions(table.columns, table.rows)
-    return False
 
 
 def _csv_activity_entries(content):
@@ -1364,6 +1354,10 @@ def reader_update(contents, destination, value, existing=None, *, table_columns=
         number = item.get("page")
         if type(number) is not int or not 1 <= number <= len(source.page_texts):
             raise ValueError("The document reader returned an unknown page.")
+        if _payment_source_page(by_id[source.id], number):
+            # A cached or in-flight model result is not an explicit human
+            # acceptance of an excerpt from a payment-bearing original.
+            continue
         # Old cached or in-flight results may include a different explicit
         # section of the same mixed original. Keep only this source/page role.
         # Only the page's own heading or table can exclude it: the file-level

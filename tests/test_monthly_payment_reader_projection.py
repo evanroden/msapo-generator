@@ -109,6 +109,34 @@ def test_native_activity_holds_a_bank_column_from_table_metadata():
     assert not updated.text and not updated.references
 
 
+def test_section_reader_holds_mixed_page_but_keeps_a_clean_neighbor():
+    from app.monthly_report_pre_model_routing import choose_reader_pages
+    from app.monthly_report_sources import SourceContent
+    from app.monthly_report_structured_uploads import reader_notices, reader_request, reader_update
+    clean = 'Inspected pump P-TEST-42 at 128 psi.'
+    original = replace(source(TECH), page_texts=(TECH + '\nBank account: ' + SECRET, clean))
+    content = SourceContent(original, ())
+    assert choose_reader_pages(None, (content,), 'activity_summary') == ((original.id, 2),)
+    assert any('not sent' in notice for notice in reader_notices((content,), 'activity_summary'))
+    payload = reader_request(synthetic_profiles()[0], (content,), 'activity_summary')
+    assert SECRET not in str(payload) and clean in str(payload)
+    cached = {'items': [
+        {'source': original.id, 'page': 1, 'text': TECH, 'row': []},
+        {'source': original.id, 'page': 2, 'text': clean, 'row': []},
+    ]}
+    updated, _ = reader_update((content,), 'activity_summary', cached)
+    assert clean in updated.text and TECH not in updated.text
+    assert len(updated.references) == 1 and ':2:' in updated.references[0]
+
+
+def test_section_reader_holds_banking_table_even_if_flattened_text_is_clean():
+    from app.monthly_report_pre_model_routing import choose_reader_pages
+    from app.monthly_report_sources import SourceContent, SourceTable
+    original = replace(source(TECH), suffix='.csv')
+    table = SourceTable('Sheet', ('Work performed', 'Bank account'), ((TECH, SECRET),))
+    assert not choose_reader_pages(None, (SourceContent(original, (table,)),), 'activity_summary')
+
+
 def test_contextual_account_cannot_be_accepted_or_reused_as_a_fact():
     original = source(TECH + '\n' + PAYMENT_BLOCKS[1])
     bad_quote = 'Account #: ' + SECRET
