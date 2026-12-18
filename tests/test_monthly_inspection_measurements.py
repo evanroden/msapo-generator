@@ -141,11 +141,13 @@ def test_unrelated_lab_table_with_similar_columns_is_not_routed_as_inspection(ca
     assert not extract(profile, period, pdf).rows
 
 
-def test_inspection_row_on_payment_bearing_page_remains_held(case):
+@pytest.mark.parametrize("payment", ["Remittance: bank account 12345678",
+                                     "Payment details: | Account number: 12345678"])
+def test_inspection_row_on_payment_bearing_page_remains_held(case, payment):
     profile, period = case
     row = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
     with pymupdf.open(stream=pdf_table((row,)), filetype="pdf") as document:
-        document[0].insert_text((30, 500), "Remittance: bank account 12345678", fontsize=10)
+        document[0].insert_text((30, 500), payment, fontsize=10)
         raw = document.tobytes()
     content, _ = sources.ingest(profile, "synthetic.pdf", raw)
     result = extract(profile, period, content)
