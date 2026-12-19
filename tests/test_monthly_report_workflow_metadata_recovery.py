@@ -182,11 +182,9 @@ def test_actual_monthly_report_remains_editable_with_damaged_shared_metadata(
     assert library.load_snapshot(profile.contract, profile.key, draft.period) == updated
 
     # Repair of the temporary fixture restores the ordinary explicit action.
-    # Applying it updates this report only. Saving afterwards retains this
-    # report's own reviewed diagram as the other slot's contract standard.
-    # Merely using an existing contract default does not republish the copied
-    # version, which could otherwise restore it after a newer update. Repair
-    # itself rewrote nothing, and no other contract's standards move.
+    # Applying it updates this report only. A later shared report save must
+    # leave both existing defaults alone, including the report's own adjacent
+    # diagram. The explicit replacement control can still advance that slot.
     path.write_bytes(original)
     app.run()
     button(app, "Use contract default in this report").click().run()
@@ -199,6 +197,14 @@ def test_actual_monthly_report_remains_editable_with_damaged_shared_metadata(
     assert next(b.text for b in adopted.draft.blocks if b.key == "activity_summary") == (
         "Synthetic edit while shared procedures are unavailable.")
     assert library.load_snapshot_version(profile.contract, profile.key, draft.period, updated.revision) == updated
+    retained = workflows.load_standards(RRH_CONTRACT)
+    assert retained == healthy_standards
+    assert files(workflows._path()) == healthy_defaults
+    other_edit_label = ("Edit business-hours outage procedure" if other_key == "business_hours_workflow"
+                        else "Edit after-hours outage procedure")
+    button(app, other_edit_label).click().run()
+    button(app, "Replace contract default").click().run()
+    assert not app.exception
     retained = workflows.load_standards(RRH_CONTRACT)
     assert retained.revision == healthy_standards.revision + 1
     by_key = {item.key: item for item in retained.workflows}
