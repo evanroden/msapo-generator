@@ -30,7 +30,7 @@ MAX_PAGE_CHARS = 100_000
 MAX_EXCERPT_CHARS = 4_000
 _PRIVATE_CONTEXT = re.compile(
     r"\b(?:confidential|privileged|internal(?:[ -]+only)?|dispute|settlement|"
-    r"remittance|bank(?:ing)?|routing|payment|invoice|billing|billable|"
+    r"remittance|bank(?:ing)?|routing|payment|iban|swift|bic|invoice|billing|billable|"
     r"legal|attorney|litigation|quotation|quoted|pricing|signature|"
     r"signed[ -]+by|authorized[ -]+by|telephone|phone|fax|e-?mail)\b", re.I)
 _PRIVATE_PAGE = re.compile(

@@ -55,6 +55,13 @@ def test_bounded_payment_page_suggests_only_exact_native_technical_block(monkeyp
                                      destination="improvements").allowed
 
 
+def test_nonfinancial_word_with_swift_prefix_remains_eligible(monkeypatch, tmp_path):
+    technical = "Actions: Swiftly inspected the synthetic pump at 80 psi."
+    source, _ = source_pdf(monkeypatch, tmp_path, technical=technical)
+    proposal, = reviewed_excerpt_candidates(source, PROFILE, PERIOD)
+    assert proposal.text == technical
+
+
 @pytest.mark.parametrize("change", ["other_month", "unknown_month", "foreign_site", "scan", "changed_span"])
 def test_unverified_scope_time_scan_and_stale_span_stay_held(monkeypatch, tmp_path, change):
     source, _ = source_pdf(monkeypatch, tmp_path)
@@ -91,6 +98,8 @@ def test_page_qualifiers_or_conflicting_site_and_month_are_not_dropped(monkeypat
     "Actions: Call 555-555-1234 for service.",
     "Actions: Inspected the synthetic pump. Signature: Example Name.",
     "Actions: Inspected the pump.\nBank account: 987654321",
+    "Actions: Inspected the synthetic pump. IBAN: XY00 TEST 1234 5678 90.",
+    "Actions: Inspected the synthetic pump. SWIFT/BIC: ABCDXY12XXX.",
 ])
 def test_restricted_incomplete_or_mixed_native_block_is_not_suggested(monkeypatch, tmp_path, technical):
     source, _ = source_pdf(monkeypatch, tmp_path, technical=technical)
