@@ -219,16 +219,20 @@ def _row(profile, period, source, page, location, columns, mapping, cells):
     issues = []
     if not site:
         issues.append("Site is missing, ambiguous or outside the selected report.")
-    from app.monthly_report_source_scope import page_site_conflicts, reviewed_scope
+    from app.monthly_report_source_scope import page_site_conflicts, page_site_labels, reviewed_scope
     source_site = _site(profile, source.facility)
+    page_text = source.page_texts[page - 1] if 1 <= page <= len(source.page_texts) else ""
     if (source.facility and not source_site
-            or 1 <= page <= len(source.page_texts) and page_site_conflicts(source.page_texts[page - 1], profile)):
+            or page_site_conflicts(page_text, profile)):
         issues.append("Source page names a site outside this report.")
     elif source_site and site and source_site != site:
         # A combined report does not make two different site claims agree.
         # Keep both original values available for source-scope review rather
         # than assigning this reading to the row or document by assumption.
         issues.append("Inspection row site conflicts with the source site. Review the source scope.")
+    page_sites = {_site(profile, label) for label in page_site_labels(page_text)} - {""}
+    if site and page_sites and site not in page_sites:
+        issues.append("Inspection row site conflicts with the page site. Review the source scope.")
     if source.scope_review:
         scope = reviewed_scope(source, profile)
         if not scope or scope.get("kind") != "sites":

@@ -332,6 +332,38 @@ def test_stale_source_site_receipt_holds_the_inspection_row(case):
     assert len(result.rows) == 1 and result.rows[0].issues
 
 
+def test_explicit_pdf_page_site_cannot_be_overridden_by_combined_source_scope(case):
+    from app.monthly_report_source_scope import correct_scope
+
+    _, period = case
+    profile = synthetic_profiles()[1]
+    row = ("Demo South", "DRIVE-2", "2026-11-12", "24", "Hz", "Inspected")
+    with pymupdf.open(stream=pdf_table((row,)), filetype="pdf") as document:
+        document[0].insert_text((30, 45), "Facility: Demo North", fontsize=8)
+        raw = document.tobytes()
+    content, _ = sources.ingest(profile, "synthetic.pdf", raw)
+    source = correct_scope(replace(content.source, facility=""), profile, ("north", "south"))
+    result = extract(profile, period, replace(content, source=source))
+    assert len(result.rows) == 1
+    assert result.rows[0].site == "south" and result.rows[0].issues
+    assert sources.source_bytes(profile, source) == raw
+
+
+def test_matching_explicit_pdf_page_site_keeps_its_reading_eligible(case):
+    from app.monthly_report_source_scope import correct_scope
+
+    _, period = case
+    profile = synthetic_profiles()[1]
+    row = ("Demo South", "DRIVE-2", "2026-11-12", "24", "Hz", "Inspected")
+    with pymupdf.open(stream=pdf_table((row,)), filetype="pdf") as document:
+        document[0].insert_text((30, 45), "Facility: Demo South", fontsize=8)
+        raw = document.tobytes()
+    content, _ = sources.ingest(profile, "synthetic.pdf", raw)
+    source = correct_scope(replace(content.source, facility=""), profile, ("north", "south"))
+    result = extract(profile, period, replace(content, source=source))
+    assert len(result.rows) == 1 and not result.rows[0].issues
+
+
 def test_zero_is_a_real_reading_not_a_missing_value(case):
     profile, period = case
     row = ("Demo North", "DRIVE-1", "2026-11-12", 0, "Hz", "Inspected")

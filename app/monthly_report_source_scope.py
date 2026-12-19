@@ -90,6 +90,11 @@ _PAGE_SITE_LABEL = re.compile(
     r"(?im)^[ \t]*(?:facility|site|building)[ \t]*[:=][ \t]*([^\r\n]{1,160})")
 
 
+def page_site_labels(text):
+    """Return explicit page labels without inferring from incidental mentions."""
+    return tuple(_PAGE_SITE_LABEL.findall(text))
+
+
 def page_site_conflicts(text, profile):
     """True when a page's own site label falls outside the report scope.
 
@@ -103,7 +108,7 @@ def page_site_conflicts(text, profile):
     names = {" ".join(name.casefold().split()) for facility in profile.facilities
              for name in (facility.key, facility.title, *facility.aliases)}
     return any(" ".join(label.casefold().split()) not in names
-               for label in _PAGE_SITE_LABEL.findall(text))
+               for label in page_site_labels(text))
 
 
 def visual_source_scope_valid(source, profile, *, artwork_keys=()):
