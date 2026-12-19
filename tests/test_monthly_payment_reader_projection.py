@@ -18,6 +18,9 @@ PAYMENT_BLOCKS = (
     'Bank\naccount: ' + SECRET,
     'Wire instructions:\nAccount number\n' + SECRET,
     'Payment details:\nAccount number: ' + SECRET,
+    'Bank\nAccount\nNumber\n' + SECRET,
+    'Routing\nNumber\n' + SECRET,
+    'Payment instructions:\nAccount\nNumber\n' + SECRET,
 )
 
 
