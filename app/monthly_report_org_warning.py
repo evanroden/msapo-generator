@@ -339,6 +339,15 @@ def render_required_chart_link(check, draft, prefix):
     if not draft.prepared_by.strip():
         st.markdown("[Enter Prepared by first](#report-prepared-by)")
         return
+    from app.monthly_report_contact_layout import available
+    from app.monthly_report_checks import preflight
+    if available(draft) and not any(c.blocking and c.block_key == "contact_matrix"
+                                    for c in preflight(draft)):
+        from app.monthly_report_guided import _rich_text_scope
+        st.button("Use reviewed facility contacts for this page",
+                  key=prefix + "_warning_contact_layout_" + draft.fingerprint,
+                  on_click=use_reviewed_contacts,
+                  args=(prefix, draft.fingerprint, _rich_text_scope(prefix)))
     from app.monthly_report_model import ResolvedBlock
     block = blocks[0] if blocks else ResolvedBlock("org_chart", "This month")
     from app.monthly_report_guided import _rich_text_scope
@@ -347,6 +356,22 @@ def render_required_chart_link(check, draft, prefix):
               on_click=queue_required_chart,
               args=(prefix, draft.fingerprint, block.fingerprint,
                     _rich_text_scope(prefix)))
+
+
+def use_reviewed_contacts(prefix, report_revision, scope):
+    """Apply the choice only to the exact report that offered the button."""
+    from app.monthly_report_contact_layout import bind
+    from app.monthly_report_guided import _rich_text_scope
+    state = st.session_state
+    draft = state.get(prefix + "_draft")
+    if draft is None or draft.fingerprint != report_revision or scope != _rich_text_scope(prefix):
+        state[prefix + "_chart_warning_notice"] = (
+            "The report changed. Review its current contact picture before choosing it.")
+        return
+    try:
+        state[prefix + "_draft"] = bind(draft)
+    except ValueError as exc:
+        state[prefix + "_chart_warning_notice"] = str(exc)
 
 
 def queue_required_chart(prefix, report_revision, block_revision, scope):

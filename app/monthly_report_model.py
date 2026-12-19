@@ -296,6 +296,9 @@ class ResolvedBlock:
     # Exact references added by successful Water Use actions, not refs already
     # present for other content. A later Replace may retire only these.
     water_prose_references: tuple[str, ...] = ()
+    # An explicit, report-local decision to use this exact contact picture for
+    # the built-in organization layout. It does not approve the picture itself.
+    contact_layout_receipt: str = ""
 
     @property
     def fingerprint(self) -> str:
@@ -312,6 +315,8 @@ class ResolvedBlock:
         value.pop("water_prose_references")
         if self.cover_original is None:
             value.pop("cover_original")
+        if not self.contact_layout_receipt:
+            value.pop("contact_layout_receipt")
         # A new occurrence is a structural edit even when bytes/caption match a
         # removed image. Bind native callbacks to its incarnation while keeping
         # unchanged pre-occurrence historical fingerprints exactly compatible.
@@ -544,6 +549,8 @@ def _digest(value: object) -> str:
         if not record.get("source_coverage_receipts"):
             record.pop("source_coverage_receipts", None)
         for block in record["blocks"]:
+            if not block.get("contact_layout_receipt"):
+                block.pop("contact_layout_receipt", None)
             if not block.get("automatic_workflow_reviews"):
                 block.pop("automatic_workflow_reviews", None)
             if not block.get("water_prose_references"):
