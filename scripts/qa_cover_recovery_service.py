@@ -299,6 +299,26 @@ _STABLE_VISIBLE_COVER_POINT = r"""() => {
 }"""
 
 
+_STABLE_PAGER_SELECTION = r"""() => {
+    const inputs = [...document.querySelectorAll('.st-key-monthly_page_navigation_top input[role=combobox]')]
+        .filter(n => n.offsetParent !== null && !n.closest('[inert],[data-stale=true],[data-epc-retired-monthly]'));
+    const boxes = [...document.querySelectorAll('[role=listbox]')].filter(n => n.getClientRects().length);
+    if (inputs.length !== 1 || boxes.length !== 1) { delete window.qaPagerSelection; return false; }
+    const box=boxes[0], bounds=box.getBoundingClientRect();
+    const matches=[...box.querySelectorAll('[role=option]')].filter(n => n.textContent.trim()===inputs[0].value);
+    if(matches.length!==1) { delete window.qaPagerSelection; return false; }
+    const row=matches[0], rect=row.getBoundingClientRect(), x=rect.left+rect.width/2, y=rect.top+rect.height/2;
+    if(x<bounds.left||x>=bounds.right||y<bounds.top||y>=bounds.bottom||!row.contains(document.elementFromPoint(x,y))) {
+        delete window.qaPagerSelection; return false;
+    }
+    const now=performance.now(), prior=window.qaPagerSelection;
+    if(!prior||prior.box!==box||prior.row!==row||prior.top!==box.scrollTop||prior.x!==x||prior.y!==y) {
+        window.qaPagerSelection={box,row,top:box.scrollTop,x,y,since:now}; return false;
+    }
+    return now-prior.since>=150;
+}"""
+
+
 def select_visible_cover(page):
     """No locator auto-scroll on a virtualized option and no selection retry."""
     point = page.evaluate(_VISIBLE_PAGER_POINT)
@@ -313,6 +333,13 @@ def select_visible_cover(page):
     page.mouse.click(point['x'], point['y'])
     menu = page.get_by_role('listbox')
     menu.wait_for(timeout=3000)
+    # The virtual list initially renders from the top, then positions the
+    # currently selected row. Checking for Cover before that position lands
+    # can skip the wheel and leave the test waiting at the opposite end.
+    # Wait for the actual selected row to settle, then make the same native
+    # scroll and single trusted pointer selection as before.
+    page.evaluate('delete window.qaPagerSelection')
+    page.wait_for_function(_STABLE_PAGER_SELECTION, timeout=5000)
     if page.evaluate(_VISIBLE_COVER_POINT) is None:
         box = menu.bounding_box()
         assert box, 'Opened pager listbox has no bounds'
