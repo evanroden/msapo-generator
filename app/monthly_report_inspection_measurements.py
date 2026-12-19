@@ -29,6 +29,7 @@ HEADERS = {
     "reading": {"reading", "measurement", "measured value", "reading value", "value"},
     "unit": {"unit", "units", "unit of measure"},
     "note": {"note", "notes", "remark", "remarks", "observation", "observations"},
+    "parameter": {"parameter", "measurement type", "reading type", "metric"},
 }
 
 
@@ -47,6 +48,7 @@ class InspectionCandidate:
     unit: str
     note: str
     issues: tuple[str, ...] = ()
+    parameter: str = ""
 
     @property
     def key(self):
@@ -62,7 +64,7 @@ class InspectionExtraction:
 
 @dataclass(frozen=True)
 class InspectionGroup:
-    identity: tuple[str, str, str]
+    identity: tuple[str, ...]
     options: tuple[tuple[InspectionCandidate, ...], ...]
 
     @property
@@ -83,8 +85,20 @@ class InspectionProposal:
 
     @property
     def fingerprint(self):
-        return sha256(json.dumps(asdict(self), sort_keys=True, ensure_ascii=False,
+        return sha256(json.dumps(review_identity(self), sort_keys=True, ensure_ascii=False,
                                  separators=(",", ":")).encode()).hexdigest()
+
+
+def review_identity(value):
+    """Keep pre-label review identities when no parameter was extracted."""
+    def strip_empty_parameter(item):
+        if isinstance(item, dict):
+            return {key: strip_empty_parameter(field) for key, field in item.items()
+                    if key != "parameter" or field != ""}
+        if isinstance(item, (tuple, list)):
+            return [strip_empty_parameter(field) for field in item]
+        return item
+    return strip_empty_parameter(asdict(value))
 
 
 def offers_review(content):
@@ -133,19 +147,37 @@ def prepare(draft, contents):
 
 
 def reconcile(rows):
-    """Group equivalent evidence; differing values remain explicit choices."""
-    groups = {}
+    """Group equivalent evidence; differing values remain explicit choices.
+
+    Separate named measurements only when a single original actually lists
+    every named kind for this equipment and day. Different labels in two
+    separate originals could be synonyms for the same measurement; keep those
+    together as a conflict rather than silently printing both.
+    """
+    by_equipment = {}
     for row in rows:
-        if row.issues:
-            continue
-        identity = (row.site, " ".join(row.equipment.split()), row.date)
-        # The normalized value is used for comparison only. The chosen source
-        # spelling and both original coordinates remain available for review.
-        # Unit case can be meaningful (mW and MW); never drop the micro sign
-        # or punctuation when deciding whether two measurements agree.
-        unit = " ".join(unicodedata.normalize("NFKC", row.unit).split())
-        value = (Decimal(row.reading), unit, " ".join(row.note.split()))
-        groups.setdefault(identity, {}).setdefault(value, []).append(row)
+        if not row.issues:
+            base = (row.site, " ".join(row.equipment.split()), row.date)
+            by_equipment.setdefault(base, []).append(row)
+    groups = {}
+    for base, readings in by_equipment.items():
+        def parameter(row):
+            return " ".join(unicodedata.normalize("NFKC", row.parameter).casefold().split())
+
+        labels = {parameter(row) for row in readings}
+        source_labels = {}
+        for row in readings:
+            source_labels.setdefault(row.source_id, set()).add(parameter(row))
+        separate = ("" not in labels and len(labels) > 1
+                    and any(found == labels for found in source_labels.values()))
+        for row in readings:
+            identity = (*base, parameter(row)) if separate else base
+            # Comparison does not change the selected source's spelling.
+            # Unit case can be meaningful (mW and MW); never drop the micro
+            # sign or punctuation when deciding whether readings agree.
+            unit = " ".join(unicodedata.normalize("NFKC", row.unit).split())
+            value = (Decimal(row.reading), unit, " ".join(row.note.split()), parameter(row))
+            groups.setdefault(identity, {}).setdefault(value, []).append(row)
     return tuple(InspectionGroup(identity, tuple(tuple(option) for option in variants.values()))
                  for identity, variants in groups.items())
 
@@ -164,7 +196,7 @@ def _columns(columns):
     result = {}
     for key, aliases in HEADERS.items():
         found = [index for index, name in enumerate(names) if name in aliases]
-        if len(found) > 1 or (key != "note" and not found):
+        if len(found) > 1 or (key not in {"note", "parameter"} and not found):
             return None
         result[key] = found[0] if found else None
     return result
@@ -183,7 +215,7 @@ def _row(profile, period, source, page, location, columns, mapping, cells):
         index = mapping[name]
         return cells[index] if index is not None and index < len(cells) else ""
     site, equipment, day = _site(profile, cell("site")), cell("equipment"), _date(cell("date"))
-    reading, unit, note = cell("reading"), cell("unit"), cell("note")
+    reading, unit, note, parameter = cell("reading"), cell("unit"), cell("note"), cell("parameter")
     issues = []
     if not site:
         issues.append("Site is missing, ambiguous or outside the selected report.")
@@ -203,10 +235,12 @@ def _row(profile, period, source, page, location, columns, mapping, cells):
         issues.append("Reading is missing or not an unambiguous number.")
     if not unit:
         issues.append("Unit is missing.")
-    if any(len(value) > 500 for value in cells) or contains_price("\n".join(cells)):
+    from app.monthly_report_text_cleanup import clean_characters
+    if (any(len(value) > 500 for value in cells) or contains_price("\n".join(cells))
+            or clean_characters(parameter) != parameter or source_has_payment_instructions(parameter)):
         issues.append("The row needs content or financial review before inclusion.")
     return InspectionCandidate(source.id, source.sha256, source.fingerprint, page, location,
-                               cells, site, equipment, day, reading, unit, note, tuple(issues))
+                               cells, site, equipment, day, reading, unit, note, tuple(issues), parameter)
 
 
 def _rows(profile, period, source, page, location, columns, rows):

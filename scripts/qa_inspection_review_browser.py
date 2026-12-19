@@ -49,6 +49,18 @@ def inputs():
     return workbook.getvalue(), pdf
 
 
+def named_input():
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Synthetic inspections"
+    sheet.append(("Site", "Equipment ID", "Inspection date", "Measurement type", "Reading", "Unit", "Note"))
+    sheet.append(("Demo North", "DRIVE-3", "2026-09-12", "Voltage", "24", "V", "Inspected"))
+    sheet.append(("Demo North", "DRIVE-3", "2026-09-12", "Current", "2", "A", "Inspected"))
+    output = BytesIO()
+    book.save(output)
+    return output.getvalue()
+
+
 def free_port():
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
@@ -169,6 +181,73 @@ def exercise(browser, name, url, originals):
         context.close()
 
 
+def exercise_named(browser, name, url, original):
+    out = OUT / (name + "-named")
+    out.mkdir(parents=True, exist_ok=True)
+    context = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
+    context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": url}])
+    errors, external = [], []
+    def route(request):
+        parsed = urlparse(request.request.url)
+        if parsed.scheme in ("data", "blob") or parsed.hostname in {"127.0.0.1", "localhost"}:
+            request.continue_()
+        else:
+            external.append(parsed.hostname or parsed.scheme)
+            request.abort()
+    context.route("**/*", route)
+    page = context.new_page()
+    page.set_default_timeout(30000)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    context.tracing.start(screenshots=True, snapshots=True)
+    try:
+        page.goto(url, wait_until="domcontentloaded")
+        settled(page, "v=>v.sources===0 && v.decisions===0")
+        page.locator('input[type="file"]').set_input_files({
+            "name": "synthetic-named.xlsx",
+            "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "buffer": original})
+        settled(page, "v=>v.sources===1 && v.originals_valid && v.decisions===0")
+        panel = page.get_by_test_id("stExpander").filter(has=page.get_by_text("Inspection measurements", exact=True))
+        if not panel.evaluate("n=>(n.matches('details')?n:n.querySelector('details')).open"):
+            panel.locator("summary").click()
+        page.get_by_role("button", name="Review current inspection files", exact=True).click()
+        settled(page, "v=>v.decisions===0")
+        page.get_by_role("button", name="Accept these 2 readings", exact=True).click()
+        settled(page, "v=>v.decisions===2")
+        page.get_by_role("button", name="Add reviewed inspection tables to Activity", exact=True).click()
+        included = settled(page, "v=>v.tables.length===1 && v.valid")
+        table, = included["tables"]
+        assert table["columns"] == ["Facility", "Equipment", "Date", "Measurement", "Reading", "Unit", "Note"]
+        assert {(row[3], row[4], row[5]) for row in table["rows"]} == {("Voltage", "24", "V"), ("Current", "2", "A")}
+        page.get_by_role("button", name="Save synthetic report", exact=True).click()
+        baseline = settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint")
+        page.reload(wait_until="domcontentloaded")
+        assert settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint") == baseline
+        page.get_by_role("button", name="Generate synthetic Word and PDF", exact=True).click()
+        output = {}
+        for kind in ("Word", "PDF"):
+            button = page.get_by_role("button", name="Download synthetic " + kind, exact=True)
+            expect(button).to_be_visible(timeout=120000)
+            with page.expect_download(timeout=120000) as event:
+                button.click()
+            path = out / ("inspection.docx" if kind == "Word" else "inspection.pdf")
+            event.value.save_as(path)
+            output[kind] = path.read_bytes()
+        doc = Document(BytesIO(output["Word"]))
+        cells = [cell.text for table in doc.tables for row in table.rows for cell in row.cells]
+        assert cells.count("DRIVE-3") == 2 and all(item in cells for item in ("Voltage", "24", "Current", "2"))
+        with pymupdf.open(stream=output["PDF"], filetype="pdf") as document:
+            text = "\n".join(page.get_text() for page in document)
+        assert text.count("DRIVE-3") == 2 and all(item in text for item in ("Voltage", "24", "Current", "2"))
+        assert not errors and not external
+    except Exception:
+        page.screenshot(path=str(out / "first-failure.png"), full_page=True)
+        (out / "first-failure.html").write_text(page.content())
+        raise
+    finally:
+        context.tracing.stop(path=str(out / "trace.zip"))
+        context.close()
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     port = free_port()
@@ -203,6 +282,7 @@ def main():
                         browser = getattr(playwright, name).launch(headless=True)
                         try:
                             exercise(browser, name, url, originals)
+                            exercise_named(browser, name, url, named_input())
                             print(f"PASS {name} inspection review", flush=True)
                         except Exception as error:
                             failures.append(f"{name}: {error}")

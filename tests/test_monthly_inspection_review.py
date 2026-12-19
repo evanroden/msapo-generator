@@ -29,6 +29,19 @@ def row_values(row):
     return {key: getattr(row, key) for key in ("equipment", "date", "reading", "unit", "note")}
 
 
+def test_existing_unlabelled_review_identities_are_unchanged():
+    from app.monthly_report_inspection_measurements import InspectionCandidate, InspectionGroup, InspectionProposal
+    row = InspectionCandidate("a" * 64, "b" * 64, "c" * 64, 1, "Sheet!A2:F2",
+                              ("north", "asset", "date", "1", "V", "ok"),
+                              "north", "asset", "2026-09-01", "1", "V", "ok")
+    group = InspectionGroup(("north", "asset", "2026-09-01"), ((row,),))
+    proposal = InspectionProposal("d" * 64, (group,), (), ())
+    # Frozen against the preceding implementation, not the new encoder.
+    assert proposal.fingerprint == "57e8bd56e1b52ee97555bd9450aa65f37e140cb1e1ef6499b7cfe936a99f8a19"
+    assert review.group_key(group) == "86e9321963de049440ea146e942690d9a1c084b74ffe20b4d1ddc83c5c7a59e7"
+    assert review.unresolved_key(row) == "efe8d1dd8ddeb6c9417fd41a6e819f778423c28d691b9e1dd76597322ca0c707"
+
+
 def test_review_requires_explicit_decision_and_survives_reopen(evidence):
     draft, contents = evidence
     proposed = prepare(draft, contents)
@@ -80,6 +93,63 @@ def test_conflicting_source_values_need_an_exact_choice(evidence):
                           included=True, values=row_values(chosen), confirmed=True)
     assert value["decisions"][0]["choice"] == chosen.key
     assert value["decisions"][0]["values"]["reading"] == chosen.reading
+
+
+def _named_measurements_report(evidence):
+    draft, _ = evidence
+    columns = ("Site", "Equipment ID", "Inspection date", "Measurement type", "Reading", "Unit", "Note")
+    rows = (("Demo North", "DRIVE-1", "2026-11-12", "Voltage", "24", "V", "Inspected"),
+            ("Demo North", "DRIVE-1", "2026-11-12", "Current", "2", "A", "Inspected"))
+    content, _ = sources.ingest(draft.profile, "synthetic-named.xlsx", workbook(rows, columns=columns))
+    sections = tuple(replace(section, included=section.key == "activity") for section in default_sections())
+    draft = replace(draft, sources=(content.source,), sections=sections, synthetic=False,
+                    blocks=(ResolvedBlock("activity_summary", "This month", text="Synthetic activity."),))
+    contents = (content,)
+    proposal = prepare(draft, contents)
+    assert len(proposal.groups) == 2 and not any(group.conflict for group in proposal.groups)
+    value = review.accept_matching(draft, contents, review.begin(draft, contents),
+                                   groups=tuple(review.group_key(group) for group in proposal.groups),
+                                   confirmed=True)
+    draft = review.save(draft, contents, value)
+    return review.publish(draft, contents, value, expected_revision=review.revision(value),
+                          expected_block=draft.blocks[0].fingerprint, confirmed=True), contents
+
+
+def test_named_measurements_survive_review_and_reopen(evidence):
+    published, _ = _named_measurements_report(evidence)
+    restored = library.draft_from_dict(asdict(published))
+    assert review.check_binding(restored) is None
+    table, = restored.blocks[0].extra_tables
+    assert table.columns == review.NAMED_COLUMNS
+    assert {(row[3], row[4], row[5]) for row in table.rows} == {("Voltage", "24", "V"), ("Current", "2", "A")}
+
+
+def test_changed_named_measurement_is_not_exported_without_new_review(evidence):
+    published, _ = _named_measurements_report(evidence)
+    block, = published.blocks
+    table, = block.extra_tables
+    modified = (table.rows[0][:3] + ("Different measurement",) + table.rows[0][4:], *table.rows[1:])
+    changed = replace(published, blocks=(replace(block, extra_tables=(replace(table, rows=modified),)),))
+    assert review.check_binding(changed)
+    from app.monthly_report_checks import preflight
+    assert any(check.blocking and "inspection" in check.message.casefold() for check in preflight(changed))
+
+
+@pytest.mark.skipif(which("libreoffice") is None, reason="real PDF renderer unavailable")
+def test_named_measurements_reach_actual_word_and_pdf(evidence):
+    from docx import Document
+    import pymupdf
+    from app.monthly_report_docx import generate_report
+
+    draft, _ = _named_measurements_report(evidence)
+    package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
+    assert package.docx and package.pdf, package.pdf_error
+    word = Document(BytesIO(package.docx))
+    cells = [cell.text for table in word.tables for row in table.rows for cell in row.cells]
+    assert all(value in cells for value in ("Voltage", "24", "Current", "2"))
+    with pymupdf.open(stream=package.pdf, filetype="pdf") as pdf:
+        text = "\n".join(page.get_text() for page in pdf)
+    assert all(value in text for value in ("Voltage", "24", "Current", "2"))
 
 
 def test_bulk_accept_is_explicit_bounded_and_never_overwrites_a_prior_choice(evidence):
@@ -407,15 +477,21 @@ def test_reviewed_inspection_values_reach_actual_word_and_pdf(evidence):
 
 
 @pytest.mark.skipif(which("libreoffice") is None, reason="real PDF renderer unavailable")
-def test_reviewed_inspection_values_reach_native_layout_word_and_pdf(evidence, tmp_path, monkeypatch):
+@pytest.mark.parametrize("named", [False, True])
+def test_reviewed_inspection_values_reach_native_layout_word_and_pdf(evidence, tmp_path, monkeypatch, named):
     from docx import Document
     import pymupdf
     from app import pdf_converter
     from app.monthly_report_native_layout import NativeLayoutError, build_native_docx
 
-    draft, contents, value, _, _ = _ready_report(evidence)
-    published = review.publish(draft, contents, value, expected_revision=review.revision(value),
-                               expected_block=draft.blocks[0].fingerprint, confirmed=True)
+    if named:
+        published, _ = _named_measurements_report(evidence)
+        expected, equipment_count = ("Voltage", "24", "Current", "2"), 2
+    else:
+        draft, contents, value, _, _ = _ready_report(evidence)
+        published = review.publish(draft, contents, value, expected_revision=review.revision(value),
+                                   expected_block=draft.blocks[0].fingerprint, confirmed=True)
+        expected, equipment_count = ("24", "Hz", "Inspected"), 1
     design = Document()
     design.add_paragraph("Synthetic old site")
     design.add_heading("MONTHLY ACTIVITY SUMMARY", 1)
@@ -431,7 +507,7 @@ def test_reviewed_inspection_values_reach_native_layout_word_and_pdf(evidence, t
     raw = build_native_docx(published, source)
     word = Document(BytesIO(raw))
     cells = [cell.text for table in word.tables for row in table.rows for cell in row.cells]
-    assert cells.count("DRIVE-1") == 1 and all(value in cells for value in ("24", "Hz", "Inspected"))
+    assert cells.count("DRIVE-1") == equipment_count and all(value in cells for value in expected)
     assert "Old synthetic activity placeholder" not in "\n".join(p.text for p in word.paragraphs)
     path = tmp_path / "synthetic-inspection-output.docx"
     path.write_bytes(raw)
@@ -439,5 +515,5 @@ def test_reviewed_inspection_values_reach_native_layout_word_and_pdf(evidence, t
     pdf = pdf_converter.convert_to_pdf(path).read_bytes()
     with pymupdf.open(stream=pdf, filetype="pdf") as document:
         text = "\n".join(page.get_text() for page in document)
-    assert text.count("DRIVE-1") == 1 and all(value in text for value in ("24", "Hz", "Inspected"))
+    assert text.count("DRIVE-1") == equipment_count and all(value in text for value in expected)
     assert source.read_bytes() == original

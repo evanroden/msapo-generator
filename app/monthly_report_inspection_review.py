@@ -1,16 +1,17 @@
 """Report-owned decisions for inspection candidates; never approves on read."""
-from dataclasses import asdict, replace
+from dataclasses import replace
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
 import re
 
-from app.monthly_report_inspection_measurements import prepare
+from app.monthly_report_inspection_measurements import prepare, review_identity
 from app.monthly_report_work_order_review_flow import scope
 
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _FIELDS = ("equipment", "date", "reading", "unit", "note")
 COLUMNS = ("Facility", "Equipment", "Date", "Reading", "Unit", "Note")
+NAMED_COLUMNS = ("Facility", "Equipment", "Date", "Measurement", "Reading", "Unit", "Note")
 _PUBLICATION_LINK = "inspection-review:v1:"
 
 
@@ -62,10 +63,10 @@ def decoded(text):
         for item in value["published"]:
             if (not isinstance(item, dict) or set(item) != {"reference", "columns", "rows", "receipt"}
                     or not isinstance(item["reference"], str) or len(item["reference"]) > 300
-                    or item["columns"] != list(COLUMNS) or not isinstance(item["rows"], list)
+                    or item["columns"] not in (list(COLUMNS), list(NAMED_COLUMNS)) or not isinstance(item["rows"], list)
                     or len(item["rows"]) > 5000 or not isinstance(item["receipt"], str)
                     or len(item["receipt"]) > 4_000_000
-                    or any(not isinstance(row, list) or len(row) != len(COLUMNS)
+                    or any(not isinstance(row, list) or len(row) != len(item["columns"])
                            or any(not isinstance(cell, str) or len(cell) > 500 for cell in row)
                            for row in item["rows"])):
                 raise ValueError(message)
@@ -75,11 +76,11 @@ def decoded(text):
 
 
 def group_key(group):
-    return _hash(asdict(group))
+    return _hash(review_identity(group))
 
 
 def unresolved_key(row):
-    return _hash(("unresolved", asdict(row)))
+    return _hash(("unresolved", review_identity(row)))
 
 
 def correctable(row):
@@ -279,9 +280,17 @@ def project(draft, contents, value):
         if row.site not in facilities or row.source_id not in sources:
             raise ValueError("An inspection row no longer belongs to this report.")
         reference = source_reference(sources[row.source_id], row.page)
-        values = decision["values"]
-        tables.setdefault(reference, []).append((facilities[row.site], *(values[field] for field in _FIELDS)))
-    return tuple(ReportTable(COLUMNS, tuple(rows), reference) for reference, rows in tables.items())
+        tables.setdefault(reference, []).append((facilities[row.site], row.parameter, decision["values"]))
+    result = []
+    for reference, rows in tables.items():
+        named = any(parameter for _, parameter, _ in rows)
+        columns = NAMED_COLUMNS if named else COLUMNS
+        values = tuple((facility, entry["equipment"], entry["date"],
+                        *((parameter,) if named else ()),
+                        entry["reading"], entry["unit"], entry["note"])
+                       for facility, parameter, entry in rows)
+        result.append(ReportTable(columns, values, reference))
+    return tuple(result)
 
 
 def _remove_owned_tables(block, value):

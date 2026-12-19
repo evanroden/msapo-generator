@@ -13,6 +13,17 @@ def _candidates(draft, contents):
                  and current[content.source.id] == content.source.fingerprint and offers_review(content))
 
 
+def _restart_review(draft, contents, bundle):
+    fresh = review.begin(draft, contents)
+    if bundle:
+        # Existing included tables remain until the new review is published.
+        fresh["published"] = bundle["published"]
+        fresh["published_decisions"] = bundle["published_decisions"]
+    draft = review.save(draft, contents, fresh,
+                        expected_revision=review.revision(bundle) if bundle else "")
+    return draft, fresh
+
+
 def render(draft, blocks, prefix, contents, selected):
     """Keep original evidence and explicit decisions in the current report."""
     contents = _candidates(draft, contents)
@@ -61,13 +72,7 @@ def render(draft, blocks, prefix, contents, selected):
                 st.warning("The report or source files changed. The earlier review and any included table are retained until you review the current files.")
             if st.button("Review current inspection files", key=key + "_start"):
                 try:
-                    fresh = review.begin(draft, contents)
-                    if bundle:
-                        fresh["published"] = bundle["published"]
-                        fresh["published_decisions"] = bundle["published_decisions"]
-                    draft = review.save(draft, contents, fresh,
-                                        expected_revision=review.revision(bundle) if bundle else "")
-                    bundle = fresh
+                    draft, bundle = _restart_review(draft, contents, bundle)
                     st.session_state[prefix + "_period_editor_refresh"] = True
                 except (ValueError, OSError) as exc:
                     st.warning(str(exc))
@@ -88,6 +93,14 @@ def render(draft, blocks, prefix, contents, selected):
                 proposal = cached[1]
         except (ValueError, OSError) as exc:
             st.warning(str(exc))
+            if (isinstance(exc, ValueError) and str(exc) ==
+                    "The report or inspection sources changed. The saved review remains unchanged; review current evidence."):
+                if st.button("Review current inspection files", key=key + "_recheck"):
+                    try:
+                        draft, bundle = _restart_review(draft, contents, bundle)
+                        st.session_state[prefix + "_period_editor_refresh"] = True
+                    except (ValueError, OSError) as retry_exc:
+                        st.warning(str(retry_exc))
             return draft, blocks
         for notice in proposal.notices:
             st.warning(notice)
@@ -95,9 +108,12 @@ def render(draft, blocks, prefix, contents, selected):
         ready = [group for group in proposal.groups
                  if not group.conflict and review.group_key(group) not in decisions][:50]
         if ready:
+            show_parameter = any(group.options[0][0].parameter for group in ready)
             st.caption("These readings have no detected conflicts. Check them before accepting them together.")
             st.dataframe([{"Site": sites.get(group.identity[0], group.identity[0]), "Equipment": group.identity[1],
-                           "Date": group.identity[2], "Reading": group.options[0][0].reading,
+                           "Date": group.identity[2],
+                           **({"Measurement": group.options[0][0].parameter} if show_parameter else {}),
+                           "Reading": group.options[0][0].reading,
                            "Unit": group.options[0][0].unit, "Note": group.options[0][0].note,
                            "Sources": "; ".join(names.get(row.source_id, "Source") + " · " + row.location
                                                 for row in group.options[0])}
@@ -121,6 +137,7 @@ def render(draft, blocks, prefix, contents, selected):
                 format_func=lambda identity: (
                     indexes[identity][0].equipment or "Unidentified equipment") + " · "
                     + (indexes[identity][0].date or "Date needs review") + " · "
+                    + ((indexes[identity][0].parameter + " · ") if indexes[identity][0].parameter else "")
                     + ("Reviewed" if identity in decisions else "Needs review"))
             row, group = indexes[selected_key]
             options = tuple(candidate for option in group.options for candidate in option) if group else (row,)
@@ -136,6 +153,8 @@ def render(draft, blocks, prefix, contents, selected):
             chosen = next(candidate for candidate in options if candidate.key == chosen_key)
             with st.form(key + "_row_" + selected_key[:20] + "_" + chosen_key[:12]):
                 st.caption("Site: " + sites.get(chosen.site, chosen.site or "Needs review") + " · Source date: " + chosen.date)
+                if chosen.parameter:
+                    st.caption("Measurement in original: " + chosen.parameter)
                 for issue in chosen.issues:
                     st.warning(issue)
                 editable = not chosen.issues or review.correctable(chosen)

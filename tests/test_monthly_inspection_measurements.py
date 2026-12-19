@@ -103,6 +103,67 @@ def test_same_equipment_conflicting_values_require_a_choice(case):
     assert group.conflict and len(group.options) == 2
 
 
+def test_named_measurements_from_one_original_can_be_reviewed_separately(case):
+    profile, period = case
+    columns = ("Site", "Equipment ID", "Inspection date", "Measurement type", "Reading", "Unit", "Note")
+    rows = (("Demo North", "DRIVE-1", "2026-11-12", "Voltage", "24", "V", "Inspected"),
+            ("Demo North", "DRIVE-1", "2026-11-12", "Current", "2", "A", "Inspected"))
+    content, _ = sources.ingest(profile, "synthetic.xlsx", workbook(rows, columns=columns))
+    result = extract(profile, period, content)
+    assert {row.parameter for row in result.rows} == {"Voltage", "Current"}
+    groups = reconcile(result.rows)
+    assert len(groups) == 2 and all(not group.conflict for group in groups)
+    assert {group.options[0][0].parameter for group in groups} == {"Voltage", "Current"}
+
+
+def test_named_pdf_and_spreadsheet_match_one_measurement_and_flag_the_other(case):
+    profile, period = case
+    columns = ("Site", "Equipment ID", "Inspection date", "Measurement type", "Reading", "Unit", "Note")
+    rows = (("Demo North", "DRIVE-1", "2026-11-12", "Voltage", "24", "V", "Inspected"),
+            ("Demo North", "DRIVE-1", "2026-11-12", "Current", "2", "A", "Inspected"))
+    xlsx, _ = sources.ingest(profile, "synthetic.xlsx", workbook(rows, columns=columns))
+    with pymupdf.open() as document:
+        page = document.new_page()
+        page.insert_text((30, 30), "Inspection readings", fontsize=10)
+        xs = (30, 100, 170, 240, 310, 360, 400, 565)
+        changed = ((*rows[0][:4], "25", *rows[0][5:]), rows[1])
+        for number, values in enumerate((columns, *changed)):
+            top = 55 + number * 25
+            for index, value in enumerate(values):
+                page.draw_rect(pymupdf.Rect(xs[index], top, xs[index + 1], top + 25))
+                page.insert_text((xs[index] + 3, top + 15), str(value), fontsize=6)
+        raw = document.tobytes()
+    pdf, _ = sources.ingest(profile, "synthetic.pdf", raw)
+    groups = reconcile((*extract(profile, period, xlsx).rows, *extract(profile, period, pdf).rows))
+    by_name = {group.options[0][0].parameter: group for group in groups}
+    assert set(by_name) == {"Voltage", "Current"}
+    assert by_name["Voltage"].conflict and len(by_name["Voltage"].options) == 2
+    assert not by_name["Current"].conflict and len(by_name["Current"].options[0]) == 2
+    assert {row.location for option in by_name["Current"].options for row in option} == {
+        "'Synthetic inspections'!A3:G3", "Page 1, table 1, row 3"}
+
+
+def test_different_labels_from_separate_originals_remain_ambiguous(case):
+    profile, period = case
+    columns = ("Site", "Equipment ID", "Inspection date", "Measurement type", "Reading", "Unit", "Note")
+    first = ("Demo North", "DRIVE-1", "2026-11-12", "Voltage", "24", "V", "Inspected")
+    second = ("Demo North", "DRIVE-1", "2026-11-12", "Motor voltage", "24", "V", "Inspected")
+    first_file, _ = sources.ingest(profile, "first.xlsx", workbook((first,), columns=columns))
+    second_file, _ = sources.ingest(profile, "second.xlsx", workbook((second,), columns=columns))
+    group, = reconcile((*extract(profile, period, first_file).rows, *extract(profile, period, second_file).rows))
+    assert group.conflict and len(group.options) == 2
+
+
+def test_a_missing_measurement_label_does_not_silently_duplicate_a_named_one(case):
+    profile, period = case
+    columns = ("Site", "Equipment ID", "Inspection date", "Measurement type", "Reading", "Unit", "Note")
+    rows = (("Demo North", "DRIVE-1", "2026-11-12", "Voltage", "24", "V", "Inspected"),
+            ("Demo North", "DRIVE-1", "2026-11-12", "", "24", "V", "Inspected"))
+    content, _ = sources.ingest(profile, "synthetic.xlsx", workbook(rows, columns=columns))
+    group, = reconcile(extract(profile, period, content).rows)
+    assert group.conflict and len(group.options) == 2
+
+
 def test_same_source_repeated_rows_do_not_silently_become_one_observation(case):
     profile, period = case
     row = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")

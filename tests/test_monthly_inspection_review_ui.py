@@ -2,6 +2,7 @@
 from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
+import json
 from shutil import which
 
 import pytest
@@ -25,10 +26,11 @@ st.session_state['test_draft'] = replace(draft, blocks=tuple(blocks.values()))
 '''
 
 
-def app_for(monkeypatch, tmp_path, rows, pdf_rows=None, *, hidden=False):
+def app_for(monkeypatch, tmp_path, rows, pdf_rows=None, *, hidden=False, columns=None):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     profile, period = synthetic_profiles()[0], ReportPeriod(2026, 11)
-    xlsx, _ = sources.ingest(profile, "synthetic.xlsx", workbook(rows, hidden=hidden))
+    raw = workbook(rows, hidden=hidden) if columns is None else workbook(rows, columns=columns, hidden=hidden)
+    xlsx, _ = sources.ingest(profile, "synthetic.xlsx", raw)
     contents = [xlsx]
     if pdf_rows is not None:
         pdf, _ = sources.ingest(profile, "synthetic.pdf", pdf_table(pdf_rows))
@@ -68,6 +70,22 @@ def test_matching_sources_require_one_explicit_review_then_include(monkeypatch, 
     assert stored() == original_storage  # Review and publication changed only this working draft.
     assert review.check_binding(draft) is None
     assert draft.blocks[0].extra_tables[0].rows[0][1:] == ("DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
+
+
+def test_named_measurements_are_visible_and_included_separately(monkeypatch, tmp_path):
+    columns = ("Site", "Equipment ID", "Inspection date", "Measurement type", "Reading", "Unit", "Note")
+    rows = (("Demo North", "DRIVE-1", "2026-11-12", "Voltage", "24", "V", "Inspected"),
+            ("Demo North", "DRIVE-1", "2026-11-12", "Current", "2", "A", "Inspected"))
+    app = app_for(monkeypatch, tmp_path, rows, columns=columns)
+    button(app, "Review current inspection files").click().run()
+    assert not app.exception
+    assert {row["Measurement"] for row in app.dataframe[0].value.to_dict("records")} == {"Voltage", "Current"}
+    button(app, "Accept these 2 readings").click().run()
+    button(app, "Add reviewed inspection tables to Activity").click().run()
+    assert not app.exception
+    table, = app.session_state["test_draft"].blocks[0].extra_tables
+    assert table.columns == review.NAMED_COLUMNS
+    assert {(row[3], row[4]) for row in table.rows} == {("Voltage", "24"), ("Current", "2")}
 
 
 @pytest.mark.skipif(which("libreoffice") is None, reason="real PDF renderer unavailable")
@@ -125,6 +143,28 @@ def test_removed_original_offers_safe_table_removal(monkeypatch, tmp_path):
     draft = app.session_state["test_draft"]
     assert draft.blocks[0].text == "Synthetic activity." and not draft.blocks[0].extra_tables
     assert review.check_binding(draft) is None
+
+
+def test_changed_extraction_can_be_reviewed_again_without_dropping_included_tables(monkeypatch, tmp_path):
+    row = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
+    app = app_for(monkeypatch, tmp_path, (row,))
+    button(app, "Review current inspection files").click().run()
+    button(app, "Accept these 1 readings").click().run()
+    button(app, "Add reviewed inspection tables to Activity").click().run()
+    draft = app.session_state["test_draft"]
+    included = draft.blocks[0].extra_tables
+    old_review = review.saved(draft)
+    old_review["source_fingerprint"] = "0" * 64  # Earlier extraction identity for the same originals.
+    app.session_state["test_draft"] = replace(draft, source_row_reviews=(json.dumps(old_review),))
+    app.run()
+    assert not app.exception and any("review current evidence" in warning.value for warning in app.warning)
+    button(app, "Review current inspection files").click().run()
+    draft = app.session_state["test_draft"]
+    assert draft.blocks[0].extra_tables == included and review.check_binding(draft)
+    app.run()  # The real guided host reruns after committing the replacement review.
+    button(app, "Accept these 1 readings").click().run()
+    button(app, "Add reviewed inspection tables to Activity").click().run()
+    assert not app.exception and review.check_binding(app.session_state["test_draft"]) is None
 
 
 def test_missing_unit_can_be_reviewed_without_automatic_approval(monkeypatch, tmp_path):

@@ -3183,17 +3183,20 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 weights = (tuple(_contact_column_weights(columns) for columns, *_ in tables)
                            if block.key == "contact_matrix" else ())
                 if block.key == "activity_summary" and not block.rows:
-                    from app.monthly_report_inspection_review import COLUMNS as INSPECTION_COLUMNS
+                    from app.monthly_report_inspection_review import COLUMNS as INSPECTION_COLUMNS, NAMED_COLUMNS
                     from app.monthly_report_source_scope import _current_inspection_table
                     if (len(tables) == len(block.extra_tables) and tables
-                            and all(table.columns == INSPECTION_COLUMNS and
+                            and all(table.columns in (INSPECTION_COLUMNS, NAMED_COLUMNS) and
                                     _current_inspection_table(draft, block, table)
                                     for table in block.extra_tables)):
-                        # The template need not have a six-column inspection
+                        # The template need not have either inspection
                         # prototype. Only exact reviewed inspection tables get
                         # neutral, page-width geometry; unrelated tables keep
                         # their existing native-layout guard.
-                        weights = tuple((145, 125, 105, 80, 75, 180) for _ in tables)
+                        weights = tuple((145, 125, 105, 80, 75, 180)
+                                        if table.columns == INSPECTION_COLUMNS else
+                                        (120, 110, 90, 115, 70, 65, 140)
+                                        for table in block.extra_tables)
                 if weights and all(value is not None for value in weights):
                     # Use each recognized table's own literal schema, not an
                     # unrelated table or sibling column positions.
