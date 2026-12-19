@@ -75,10 +75,16 @@ def test_same_length_corruption_with_restored_mtime_is_detected(identity_case, d
     target = {"original": original, "receipt": receipt, "manifest": manifest}[damaged]
     before = target.stat()
     raw = target.read_bytes()
-    target.unlink()
-    target.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
-    os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
-    assert target.stat().st_size == before.st_size
+    # Match the library's atomic replacement: allocate the new inode while
+    # the old path is still linked, so this test does not depend on ctime
+    # granularity when a filesystem would immediately reuse an unlinked inode.
+    replacement = target.with_name(target.name + '.replacement')
+    replacement.write_bytes(bytes([raw[0] ^ 1]) + raw[1:])
+    os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+    os.replace(replacement, target)
+    after = target.stat()
+    assert (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino)
+    assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
     with pytest.raises((ValueError, library.LibraryError)):
         runtime.cache_identity(draft)
     assert target.read_bytes() != raw

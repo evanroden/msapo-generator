@@ -23,9 +23,23 @@ def plans_for(sample, receipt=True):
         source_path=path, profile=profile, period=period)
 
 
-def save_sample(sample):
+def save_sample(sample, *, reviewed_chart_id=None):
     path, view, profile, period, inventory, receipt = sample
     plans = plans_for(sample)
+    if reviewed_chart_id is not None:
+        # Model the operator's role choice for this one synthetic picture.
+        # Unrelated questions and the original ambiguity guard remain intact.
+        organization = plans['organization']
+        question = "Choose each organization picture's purpose, or leave it out."
+        assert organization['ambiguous_workflow_pictures'] == [reviewed_chart_id]
+        assert not organization['approved'] and question in organization['questions']
+        assert reviewed_chart_id not in organization['selected']
+        organization['picture_roles'] = {reviewed_chart_id: 'org_chart'}
+        organization['picture_choices'] = [reviewed_chart_id]
+        organization['selected'].append(reviewed_chart_id)
+        organization['destinations'][reviewed_chart_id] = 'org_chart'
+        organization['questions'] = tuple(q for q in organization['questions'] if q != question)
+        organization['approved'] = not organization['questions']
     assert all(p['approved'] for p in plans.values()), plans
     mapped, _ = build_starting_import(path, view.original_inspection, tuple(plans.values()),
         source_view=view, profile=profile, period=period)
