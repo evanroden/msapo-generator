@@ -383,7 +383,10 @@ def review_training_event_source(review, profile):
             question = "Numbered " + name + " column needs source mapping review."
         if question and question not in questions:
             questions.append(question)
-    return replace(review, issues=tuple(questions))
+    # Saved reviews can predate the site-aware duplicate check. Re-evaluate
+    # against their original cells whenever they are displayed or published.
+    return replace(review, issues=tuple(questions),
+                   rows=_mark_training_duplicates(review.rows, review.kind, profile))
 
 
 def _matrix_issues(row, source_year, profile):
@@ -400,7 +403,7 @@ def _matrix_issues(row, source_year, profile):
     return tuple(issues)
 
 
-def _mark_training_duplicates(rows, kind):
+def _mark_training_duplicates(rows, kind, profile=None):
     """Repeated source identities remain visible until explicitly resolved."""
     label = "Duplicate Training source row needs review."
     cleared = tuple(replace(row, issues=tuple(i for i in row.issues if i != label))
@@ -418,12 +421,23 @@ def _mark_training_duplicates(rows, kind):
         else:
             continue
         groups.setdefault(key, []).append(index)
-    # Exact repeated evidence is represented once by add_event; it must not
-    # force duplicate manual entry. Conflicting facts for the same attendance
-    # identity still block import until reviewed. All physical source rows,
-    # including exact repeats, stay present in the review receipt.
+    def source_site(row):
+        if kind != "events":
+            return None
+        positions = _column_positions(_source_header_bases(row.origin.columns), SITE)
+        if len(positions) != 1:
+            return None  # Other source checks hold ambiguous site columns.
+        cell = row.origin.cells[positions[0]]
+        normalized = _normalize_site(cell, profile) if profile else ""
+        return ("site", normalized) if normalized else ("source-label", _name(cell))
+
+    # Exact repeated evidence is represented once by add_event. Its five-field
+    # output has no site column, so two otherwise equal rows from different
+    # source sites cannot be silently collapsed into a single attendance claim.
+    # Keep both original cells visible and require a deliberate resolution.
     duplicates = {n for indices in groups.values() if len(indices) > 1
-                  and len({(cleared[i].values, cleared[i].status.casefold().strip())
+                  and len({(cleared[i].values, cleared[i].status.casefold().strip(),
+                            source_site(cleared[i]))
                            for i in indices}) > 1
                   for n in indices}
     return tuple(replace(row, issues=(*row.issues, label))
@@ -487,7 +501,7 @@ def review_training_table(source: TrainingTableSource, profile: ReportProfile,
         row = replace(row, issues=_event_issues(row, period) if kind == "events"
                       else _matrix_issues(row, source_year, profile))
         candidates.append(row)
-    candidates = _mark_training_duplicates(candidates, kind)
+    candidates = _mark_training_duplicates(candidates, kind, profile)
     normalized_cols = EVENT_COLUMNS if kind == "events" else (
         "Team member", "Site", *columns[2:])
     if kind == "events":
@@ -543,11 +557,11 @@ def correct_training_row(review: TrainingImportReview, key: str, changes: dict[s
     rows = list(review.rows)
     rows[index] = updated
     return review_training_event_source(
-        replace(review, rows=_mark_training_duplicates(rows, review.kind)), profile)
+        replace(review, rows=_mark_training_duplicates(rows, review.kind, profile)), profile)
 
 
 def exclude_training_row(review: TrainingImportReview, key: str, *,
-                         expected_revision: str):
+                         expected_revision: str, profile: ReportProfile | None = None):
     if review.revision != expected_revision:
         raise ValueError("The Training review changed. Reopen its current rows.")
     matches = [index for index, row in enumerate(review.rows) if row.key == key]
@@ -555,7 +569,7 @@ def exclude_training_row(review: TrainingImportReview, key: str, *,
         raise ValueError("This source Training row is unavailable.")
     rows = list(review.rows)
     rows[matches[0]] = replace(rows[matches[0]], excluded=True)
-    return replace(review, rows=_mark_training_duplicates(rows, review.kind))
+    return replace(review, rows=_mark_training_duplicates(rows, review.kind, profile))
 
 
 def confirm_training_word_layout(review: TrainingImportReview, *,

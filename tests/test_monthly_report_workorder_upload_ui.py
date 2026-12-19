@@ -30,6 +30,7 @@ def test_csv_shows_grounded_totals_before_user_acceptance(monkeypatch, tmp_path)
     assert any("3 work orders · 2 completed · 1 open" in info.value for info in app.info)
     assert any("Uploaded rows only." in info.value for info in app.info)
     assert any("66.7%" in info.value for info in app.info)
+    assert any("not necessarily work completed during this month" in c.value for c in app.caption)
     assert sum(b.label == "Add totals to summary" for b in app.button) == 1
     before = next(w for w in app.text_area if w.label == "Activity summary").value
     assert "3 total" not in before  # reviewed proposal, not silent accepted work
@@ -46,6 +47,22 @@ def test_csv_shows_grounded_totals_before_user_acceptance(monkeypatch, tmp_path)
                        if block.key == "activity_summary"])
     assert "WO-TEST-1001" not in added  # raw source rows are not copied into narrative
     assert before in added  # earlier manual/library text remains
+    assert "Rows are selected using Date" in added
+
+
+def test_previously_accepted_legacy_totals_are_not_added_twice(monkeypatch, tmp_path):
+    app = monthly(monkeypatch, tmp_path)
+    _upload(monkeypatch)
+    app.run()
+    legacy = ("September 2026 work orders in the uploaded work_orders.csv: "
+              "3 total, 2 completed, 1 open; 66.7% of these recorded work orders completed.")
+    editor = next(w for w in app.text_area if w.label == "Activity summary")
+    editor.set_value("Prior review.\n\n" + legacy).run()
+    app.run()
+    assert not app.exception
+    assert next(w for w in app.text_area if w.label == "Activity summary").value == "Prior review.\n\n" + legacy
+    assert not any(b.label == "Add totals to summary" for b in app.button)
+    assert any("not verified completion dates" in c.value for c in app.caption)
 
 
 def test_manual_deletion_is_not_reversed_by_reader_rerun(monkeypatch, tmp_path):

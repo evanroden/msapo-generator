@@ -25,6 +25,8 @@ class WorkOrderEvidence:
     rows: tuple[tuple[str, str, str], ...]
     needs_site_confirmation: bool
     notices: tuple[str, ...] = ()
+    legacy_text: str = ""
+    date_column: str = ""
 
 
 _HEADERS = {
@@ -177,9 +179,13 @@ def work_order_evidence(content: SourceContent, period: ReportPeriod,
         total = len(rows)
         pct = f"{completed / total * 100:.1f}"
         label = f"{period.label} work orders in the uploaded {content.source.filename}"
-        text = (f"{label}: {total} total, {completed} completed, {opened} open; "
-                f"{pct}% of these recorded work orders completed.")
+        legacy_text = (f"{label}: {total} total, {completed} completed, {opened} open; "
+                       f"{pct}% of these recorded work orders completed.")
+        text = (f"{label}: {total} total, {completed} completed, {opened} open "
+                f"according to the statuses recorded in the file ({pct}% marked completed). "
+                f"Rows are selected using {table.columns[dated]}; a completed status does not "
+                "establish when the work was completed. Counts cover matching uploaded rows only.")
         output.append(WorkOrderEvidence(content.source.id, content.source.filename,
             source_reference(content.source, number), text, total, completed, opened,
-            rows, facility is None, tuple(notices)))
+            rows, facility is None, tuple(notices), legacy_text, table.columns[dated]))
     return tuple(output)

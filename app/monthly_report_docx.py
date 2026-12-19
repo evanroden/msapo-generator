@@ -646,6 +646,16 @@ def _format_table(table, has_header, header_rows=1, partial_rows=()):
                         run.bold = True
 
 
+def _keep_capital_tail(document, table, header_rows):
+    """Balance a compact generic Capital table without changing its source."""
+    section = document.sections[-1]
+    if any(value is None for value in (section.page_height, section.top_margin, section.bottom_margin)):
+        return
+    usable_height = (section.page_height - section.top_margin - section.bottom_margin) // 635
+    from app.monthly_report_table_pagination import keep_compact_final_rows_together
+    keep_compact_final_rows_together(table, header_rows=header_rows, usable_height_twips=usable_height)
+
+
 def assemble_docx(draft: ReportDraft, *, acknowledged_fingerprint: str = "",
                   asset_loader: Callable[[str], bytes] | None = None, source_view=None) -> bytes:
     from app.monthly_report_section_control import verify_custom_page_scope
@@ -899,6 +909,8 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                     for cell, value in zip(table.add_row().cells, values):
                         cell.text = "" if value is None else str(value)
                 _format_table(table, bool(spec.columns))
+                if spec.key in ("capital_renewal", "end_of_life") and spec.columns:
+                    _keep_capital_tail(document, table, 1)
                 if spec.key == "contact_matrix":
                     contact_tables.append((heading, table))
             for imported in fold_continuation_tables(block.extra_tables):
@@ -941,6 +953,8 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                 if spec.key == "thermal_capacity":
                     _fit_imported_table_columns(table, imported.columns, imported.rows)
                 _format_table(table, True, header_rows=2 if titled else 1, partial_rows=partial)
+                if spec.key in ("capital_renewal", "end_of_life"):
+                    _keep_capital_tail(document, table, 2 if titled else 1)
                 if spec.key == "work_orders" and not titled:
                     # The generic 13-column table otherwise gives the site
                     # label the same narrow width as a month, splitting names

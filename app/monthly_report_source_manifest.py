@@ -31,6 +31,7 @@ class ManifestItem:
     section: str
     status: str
     reason: str
+    location: str = ""
 
     def __post_init__(self):
         if self.status not in STATES:
@@ -179,11 +180,18 @@ def source_manifest(draft, source, content=None):
     actually reviewed and attached. This function never runs a paid reader.
     """
     items = []
-    def add(key, kind, page, section, status, reason):
-        items.append(ManifestItem(source.id, source.sha256, key, kind, page,
-                                  section, status, reason))
-
     canonical_sources = tuple(item for item in draft.sources if item.id == source.id)
+    canonical_revision = len(canonical_sources) == 1 and canonical_sources[0] == source
+
+    def add(key, kind, page, section, status, reason, location=""):
+        if canonical_sources and not canonical_revision:
+            # No item from an old or nonunique source object proves the
+            # current report's coverage, including pages, rows and photos.
+            status, section = "blocked", ""
+            reason = "The current report has a conflicting or duplicate source revision; reopen the original."
+        items.append(ManifestItem(source.id, source.sha256, key, kind, page,
+                                  section, status, reason, location))
+
     if not canonical_sources:
         add("source:retired", "source", None, "", "blocked", "Source is no longer in this report.")
         return SourceManifest(source.id, source.sha256, source.fingerprint,
@@ -220,8 +228,6 @@ def source_manifest(draft, source, content=None):
     # counting it again as a photo would double-count a scan canary.
     images = image_indexes if source.suffix == ".docx" else set()
 
-    canonical_revision = len(canonical_sources) == 1 and canonical_sources[0] == source
-
     def decision(number):
         status, reason = source_page_status(source, number)
         excluded = exclusions.get(number)
@@ -236,8 +242,6 @@ def source_manifest(draft, source, content=None):
             # Pricing exceptions keep their independent accounting policy.
             if status == "pricing" or number not in approved_images:
                 return "excluded", "Client-output policy exclusion: " + reason
-            if not canonical_revision:
-                return "blocked", "The current report has a conflicting or duplicate source revision; reopen the original."
         if content is None and (status == "blank" or (
                 status == "review" and number not in source.needs_vision
                 and numeric_only_page(source.page_texts[number - 1]))):
@@ -349,6 +353,7 @@ def source_manifest(draft, source, content=None):
                     "blocked", "Extracted table has incompatible row widths or types.")
                 continue
             row_states = []
+            locations = sources.worksheet_row_locations(table) if source.suffix == ".xlsx" else ()
             for index, row in enumerate(table.rows, 1):
                 identity = (number, tuple(row))
                 matched = accepted_rows[identity] > 0
@@ -359,7 +364,10 @@ def source_manifest(draft, source, content=None):
                 add(f"table:{number}:row:{index}", "row", number,
                     sections.get(section, section), state,
                     "Exact accepted table-row occurrence." if matched else
-                    "Parsed source row has no exact accepted editable destination.")
+                    "Parsed source row has no exact accepted editable destination.",
+                    locations[index - 1] if locations else
+                    "Worksheet row location unavailable in this saved extraction."
+                    if source.suffix == ".xlsx" else "")
                 row_states.append(state)
             if not table.rows:
                 state = "not_relevant"

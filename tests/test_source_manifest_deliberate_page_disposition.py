@@ -87,6 +87,49 @@ def test_exceptional_page_cannot_get_credit_from_stale_or_nonunique_draft_source
         assert any(record.key == "source:duplicate" and record.status == "blocked" for record in manifest.items)
 
 
+@pytest.mark.parametrize("case", ("revoked", "duplicate-contradiction", "duplicate-identical"))
+def test_ordinary_page_cannot_get_credit_from_stale_or_nonunique_draft_source(monkeypatch, tmp_path, case):
+    item, reviewed, _ = _fixture(monkeypatch, tmp_path, "Inspected synthetic pump.", "technical")
+    approved = replace(item, source=reviewed)
+    prepared = prepare_section_pages(PROFILE, (approved,), "improvements", {}, period=PERIOD)
+    revoked = replace(reviewed, client_page_reviews=())
+    current = {"revoked": (revoked,), "duplicate-contradiction": (reviewed, revoked),
+               "duplicate-identical": (reviewed, reviewed)}[case]
+    draft = ReportDraft(PROFILE, PERIOD, "Synthetic Reviewer", (SECTION,),
+                        (prepared["improvements"],), sources=current)
+    # A caller holding an older content object must never receive extraction
+    # credit after the report source was revoked, replaced, or duplicated.
+    record = _page_record(draft, approved)
+    assert record.status == "blocked"
+    assert not any(item.status == "extracted" for item in source_manifest(draft, reviewed, approved).items)
+
+
+def test_stale_source_cannot_credit_an_old_accepted_table_row():
+    from app.monthly_report_model import ColumnSpec, ResolvedBlock
+    from app.monthly_report_source_scope import contribution_receipt
+    from tests.test_monthly_report_source_manifest import source, draft_for, PERIOD as ROW_PERIOD
+
+    original = source(suffix=".csv", texts=("Work order,Task\n001,Synthetic inspection",))
+    table = sources.SourceTable("synthetic CSV", ("Work order", "Task"),
+                                (("001", "Synthetic inspection"),))
+    reference = sources.source_reference(original, 1)
+    receipt = contribution_receipt(reference, PROFILE, ROW_PERIOD, "activity_summary",
+                                   columns=table.columns, rows=table.rows, source=original)
+    block = ResolvedBlock("activity_summary", "Human", rows=table.rows,
+                          references=(reference, receipt))
+    section = SectionSpec("activity", "2", "Monthly Activity", (
+        BlockSpec("activity_summary", "table", columns=(
+            ColumnSpec("wo", "Work order"), ColumnSpec("task", "Task"))),))
+    draft = draft_for(original, block, section=section)
+    content = sources.SourceContent(original, (table,))
+    assert next(i for i in source_manifest(draft, original, content).items
+                if i.key == "table:1:row:1").status == "extracted"
+    stale_draft = replace(draft, sources=(replace(original, service_date="2026-09-08"),))
+    result = source_manifest(stale_draft, original, content)
+    assert next(i for i in result.items if i.key == "table:1:row:1").status == "blocked"
+    assert next(i for i in result.items if i.key == "table:1").status == "blocked"
+
+
 def test_word_photo_cannot_override_a_blocked_exceptional_source_revision(monkeypatch, tmp_path):
     from io import BytesIO
     from docx import Document

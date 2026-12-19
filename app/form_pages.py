@@ -150,10 +150,16 @@ class Pages:
             st.button("Next", key=f"form_page_next_{workflow}_{where}", disabled=following is None,
                       type="primary", on_click=_request, args=(workflow, following),
                       help=("Save this page and open " + title(workflow, following)) if following else None)
-        if where == "top" and st.session_state.pop(_scroll_key(workflow), False):
-            from uuid import uuid4
-            st.markdown('<span hidden data-epc-page-open="' + uuid4().hex + '"></span>',
-                        unsafe_allow_html=True)
+        if where == "top":
+            # Keep the Expense page blocks at the same native delta paths on
+            # page opens and ordinary reruns. Inserting a marker only on open
+            # can relabel a retained Review block as Generate before its old
+            # receipt widgets are retired, even when Review's CSS is hidden.
+            marker = st.empty() if workflow == "expense" else st
+            if st.session_state.pop(_scroll_key(workflow), False):
+                from uuid import uuid4
+                marker.markdown('<span hidden data-epc-page-open="' + uuid4().hex + '"></span>',
+                                unsafe_allow_html=True)
 
 
 def finish(workflow: str) -> None:

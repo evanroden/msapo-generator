@@ -4,9 +4,11 @@ on:
   pull_request:
     paths:
       - 'app/expense_ui.py'
+      - 'app/form_pages.py'
       - 'app/web_ui.py'
       - 'app/workflow_shell.css'
       - 'scripts/qa_pointer_controls.py'
+      - 'scripts/qa_expense_paged_owner.py'
       - '.github/workflows/pointer-controls.yml'
       - 'tests/fixtures/workspaces/expense_app.py'
       - 'tests/fixtures/workspaces/po_app.py'
@@ -15,9 +17,11 @@ on:
     branches: [main]
     paths:
       - 'app/expense_ui.py'
+      - 'app/form_pages.py'
       - 'app/web_ui.py'
       - 'app/workflow_shell.css'
       - 'scripts/qa_pointer_controls.py'
+      - 'scripts/qa_expense_paged_owner.py'
       - '.github/workflows/pointer-controls.yml'
       - 'tests/fixtures/workspaces/expense_app.py'
       - 'tests/fixtures/workspaces/po_app.py'
@@ -58,6 +62,9 @@ jobs:
       - name: Mouse box and label, WebKit touchscreen at phone and iPad widths
         timeout-minutes: 15
         run: python scripts/qa_pointer_controls.py
+      - name: Expense page ownership during a held native render
+        timeout-minutes: 5
+        run: python scripts/qa_expense_paged_owner.py
       - name: Preserve synthetic control crops, first failure and pointer geometry
         if: always()
         uses: actions/upload-artifact@v4

@@ -40,7 +40,8 @@ def render_source_manifest_audit(draft, contents, prefix):
             f"{candidates[index].key} · {candidates[index].status}"),
         key=key + "_item")
     item = candidates[chosen]
-    st.caption(item.reason + (f" · Report section: {item.section}" if item.section else ""))
+    st.caption(item.reason + (f" · Report section: {item.section}" if item.section else "")
+               + (f" · Original: {item.location}" if item.location else ""))
     from app.monthly_report_source_manager_ui import open_source_review
     # CSV/XLSX table indexes are not literal PDF/Word pages.
     can_open_page = item.page is not None and (item.kind in {"page", "photo"}

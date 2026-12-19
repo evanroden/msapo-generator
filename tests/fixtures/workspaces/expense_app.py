@@ -12,7 +12,7 @@ import pymupdf as fitz
 import streamlit as st
 import requests
 from openpyxl import load_workbook
-from app import expense_ui, expense_report, memory, receipt_jobs, reference_preview
+from app import expense_ui, expense_report, form_pages, memory, receipt_jobs, reference_preview
 from app.expense_report import build_expense_package as production_build_expense_package
 from app.monthly_report_preview_view import render_view as original_render_view
 from app.receipt_analyzer import ReceiptAnalysis
@@ -148,3 +148,6 @@ st.html('<span hidden data-qa-expense-draft-ack="true" data-ready="'
         + str(st.session_state['_fixture_full_runs']) + '" data-matches="'
         + escape(json.dumps(matches), quote=True) + '"></span>')
 st.caption('Synthetic expense generation count: ' + str(st.session_state.get('_fixture_generation_count', 0)))
+
+# Match the production Expense route: save the draft before taking a page request.
+form_pages.finish("expense")
