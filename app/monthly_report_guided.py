@@ -29,7 +29,7 @@ STEPS = ("1 · Report", "2 · This month’s work", "3 · Site information", "4 
 
 
 def _retain_reviewed_workflows(draft, assets):
-    """After a successful save, reviewed outage diagrams become contract defaults."""
+    """After a successful save, reviewed diagrams may fill missing defaults."""
     try:
         from app.monthly_report_workflow_standards import publish_reviewed_workflows
         publish_reviewed_workflows(draft, assets)
