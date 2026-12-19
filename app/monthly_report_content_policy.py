@@ -539,6 +539,18 @@ _PAYMENT_ID = re.compile(
     + r"(?:number|no\.?|#))|(?:^|[|;•*·])[ \t]*routing" + _PAYMENT_LABEL_GAP
     + r"(?:number|no\.?|#))(?:" + _PAYMENT_LABEL_GAP + r"(?:number|no\.?))?"
     + _PAYMENT_VALUE, re.I | re.M)
+# Explicit international bank fields can contain letters as well as digits.
+# Match a labeled, bounded identifier; do not treat an arbitrary account or
+# equipment code as banking information. This is a content hold, not a claim
+# that a recognized identifier is valid or complete.
+_IBAN_BODY = r"[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){11,30}"
+_BIC_BODY = r"[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?"
+_BIC_LABEL = r"(?:SWIFT(?:[ \t]*/[ \t]*BIC)?|BIC(?:[ \t]*/[ \t]*SWIFT)?)"
+_BANK_FIELD_GAP = r"(?:[ \t]*[:=#][ \t]*(?:\r?\n[ \t]*)?|[ \t]+|[ \t]*\r?\n[ \t]*)"
+_INTERNATIONAL_PAYMENT_ID = re.compile(
+    r"(?:\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP + _IBAN_BODY
+    + r"|\b" + _BIC_LABEL + r"(?:[ \t]+(?:code|identifier|number|no\.?))?"
+    + _BANK_FIELD_GAP + _BIC_BODY + r")(?![A-Z0-9])", re.I | re.M)
 # Require a heading or labeled field. A sentence mentioning (or negating)
 # instructions is not a payment block, especially near a utility account.
 _PAYMENT_CONTEXT = re.compile(
@@ -565,6 +577,12 @@ _PAYMENT_TABLE_HEADING = re.compile(
     r"routing\s+(?:number|no\.?|#)|ABA\s+(?:number|no\.?|#))"
     r"(?:\s+(?:number|no\.?))?)\s*[:#]?\s*$", re.I)
 _PAYMENT_TABLE_VALUE = re.compile(r"^[ \t]*\d(?:[ -]?\d){5,}[ \t]*$")
+_IBAN_TABLE_HEADING = re.compile(
+    r"^(?:IBAN(?:[ \t]+(?:number|no\.?))?|international[ \t]+bank[ \t]+account[ \t]+number[ \t]*\([ \t]*IBAN[ \t]*\))[ \t]*[:#]?$", re.I)
+_BIC_TABLE_HEADING = re.compile(
+    r"^" + _BIC_LABEL + r"(?:[ \t]+(?:code|identifier|number|no\.?))?[ \t]*[:#]?$", re.I)
+_IBAN_TABLE_VALUE = re.compile(_IBAN_BODY, re.I)
+_BIC_TABLE_VALUE = re.compile(_BIC_BODY, re.I)
 
 
 def _payment_table_has_value(text):
@@ -578,17 +596,32 @@ def _payment_table_has_value(text):
         if len(cells) < 2:
             columns, width = (), 0
             continue
-        headings = tuple(index for index, cell in enumerate(cells)
-                         if _PAYMENT_TABLE_HEADING.fullmatch(cell.strip()))
+        headings = tuple((index, pattern) for index, cell in enumerate(cells)
+                         for heading, pattern in ((_PAYMENT_TABLE_HEADING, _PAYMENT_TABLE_VALUE),
+                                                  (_IBAN_TABLE_HEADING, _IBAN_TABLE_VALUE),
+                                                  (_BIC_TABLE_HEADING, _BIC_TABLE_VALUE))
+                         if heading.fullmatch(cell.strip()))
         if headings:
             columns, width = headings, len(cells)
             continue
         if columns and len(cells) == width:
-            if any(_PAYMENT_TABLE_VALUE.fullmatch(cells[index]) for index in columns):
+            if any(pattern.fullmatch(cells[index].strip()) for index, pattern in columns):
                 return True
         elif columns:
             columns, width = (), 0
     return False
+
+
+def _international_payment_matches(text):
+    """Don't bind a table heading to the first cell of the following row."""
+    for match in _INTERNATIONAL_PAYMENT_ID.finditer(text):
+        if "\n" in match.group():
+            start = text.rfind("\n", 0, match.start()) + 1
+            end = text.find("\n", match.start())
+            if end >= 0 and "\t" in text[start:end]:
+                # The table parser above checks the actual column instead.
+                continue
+        yield match
 
 
 def source_has_payment_instructions(text):
@@ -598,7 +631,7 @@ def source_has_payment_instructions(text):
     text = _SPLIT_PAYMENT_LABEL.sub(r"\1 ", text)
     if _payment_table_has_value(text):
         return True
-    if _PAYMENT_ID.search(text):
+    if _PAYMENT_ID.search(text) or next(_international_payment_matches(text), None):
         return True
     for context in _PAYMENT_CONTEXT.finditer(text):
         following = text[context.end():context.end() + 220]
@@ -624,6 +657,7 @@ def _without_payment_instructions(text):
         # cells carry the financial context. Keep the entire page local.
         return ""
     spans = [match.span() for match in _PAYMENT_ID.finditer(normalized)]
+    spans.extend(match.span() for match in _international_payment_matches(normalized))
     for _, stop in tuple(spans):
         # A second generic account field beside an explicit bank field shares
         # its financial context even without a repeated payment heading.
