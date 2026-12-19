@@ -135,10 +135,20 @@ def exercise(browser, name):
         capital.get_by_role("button",name="Edit capital item",exact=True).first.click()
         decisions=capital.get_by_role("textbox",name="Decision",exact=True)
         expect(decisions).to_have_count(2)
+        # A streamed rerun can briefly retain the just-cleared primary editor
+        # while mounting the imported one. Wait for the outgoing fields and
+        # the complete run; the saved receipt alone can precede DOM cleanup.
+        expect(capital.get_by_role("textbox",name="Facility",exact=True)).to_have_count(0, timeout=35000)
+        settled(page, step="switch to imported capital row", key="capital_renewal", primary=0, imported=2)
         decisions.nth(1).fill(MARKER)
         close=capital.get_by_role("button",name="Close editing",exact=True)
         expect(close).to_have_count(1)
-        close.click()
+        # Keep the action bound to the imported card if an old streamed DOM
+        # node is momentarily present. The checks below still require every
+        # editor to close and the exact edit to survive save, reopen and output.
+        imported_card = capital.locator('[data-testid="stVerticalBlock"][class*="_card_"]').filter(
+            has=page.get_by_role("textbox",name="Asset",exact=True))
+        imported_card.get_by_role("button",name="Close editing",exact=True).click()
         state=settled(page, step="commit imported decision", key="capital_renewal", primary=0, imported=2, contains=MARKER)["working"]["capital_renewal"]
         assert state["rows"] == []
         assert state["extra"][0]["columns"] == ["Asset","Decision","Decision",""]
