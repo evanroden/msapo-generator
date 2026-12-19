@@ -275,16 +275,29 @@ def test_combined_table_with_no_single_source_site_keeps_each_selected_row(case)
     assert all(not row.issues for row in result.rows)
 
 
-def test_old_accepted_site_conflict_cannot_be_replayed(case, monkeypatch):
+@pytest.mark.parametrize("conflict", ("source", "reviewed-scope", "page"))
+def test_old_accepted_site_conflict_cannot_be_replayed_or_exported(case, monkeypatch, conflict):
     from app import monthly_report_inspection_review as review
+    from app.monthly_report_model import ResolvedBlock, default_sections
+    from app.monthly_report_source_scope import correct_scope
 
     _, period = case
     profile = synthetic_profiles()[1]
     row = ("Demo South", "DRIVE-2", "2026-11-12", "24", "Hz", "Inspected")
-    content, _ = sources.ingest(profile, "synthetic.xlsx", workbook((row,)))
-    source = replace(content.source, facility="Demonstration North Facility")
+    if conflict == "page":
+        with pymupdf.open(stream=pdf_table((row,)), filetype="pdf") as document:
+            document[0].insert_text((30, 45), "Facility: Demo North", fontsize=8)
+            raw = document.tobytes()
+        content, _ = sources.ingest(profile, "synthetic.pdf", raw)
+        source = correct_scope(replace(content.source, facility=""), profile, ("north", "south"))
+    else:
+        content, _ = sources.ingest(profile, "synthetic.xlsx", workbook((row,)))
+        source = (replace(content.source, facility="Demonstration North Facility") if conflict == "source"
+                  else correct_scope(replace(content.source, facility=""), profile, ("north",)))
     content = replace(content, source=source)
-    draft = replace(synthetic_draft(profile, period), sources=(source,))
+    sections = tuple(replace(section, included=section.key == "activity") for section in default_sections())
+    draft = replace(synthetic_draft(profile, period), sources=(source,), sections=sections,
+                    blocks=(ResolvedBlock("activity_summary", "This month"),))
     current = prepare(draft, (content,))
     candidate = replace(current.needs_review[0], issues=())
     legacy = replace(current, groups=reconcile((candidate,)), needs_review=())
@@ -298,8 +311,19 @@ def test_old_accepted_site_conflict_cannot_be_replayed(case, monkeypatch):
                               values={"equipment": candidate.equipment, "date": candidate.date,
                                       "reading": candidate.reading, "unit": candidate.unit,
                                       "note": candidate.note}, confirmed=True)
+        saved = review.save(draft, (content,), value)
+        published = review.publish(saved, (content,), value, expected_revision=review.revision(value),
+                                   expected_block=saved.blocks[0].fingerprint, confirmed=True)
     with pytest.raises(ValueError, match="changed"):
         review.validate(draft, (content,), value)
+    assert review.check_binding(published) is not None
+    with pytest.raises(ValueError, match="Inspection decisions"):
+        review.verify_output_sources(published)
+    from app.monthly_report_checks import preflight
+    from app.monthly_report_docx import assemble_docx
+    assert any(check.code == "inspection_source" and check.blocking for check in preflight(published))
+    with pytest.raises(ValueError, match="Inspection decisions"):
+        assemble_docx(published, acknowledged_fingerprint=published.fingerprint)
 
 
 @pytest.mark.parametrize("site_scope, blocked", [(('north',), True), (('south',), False),

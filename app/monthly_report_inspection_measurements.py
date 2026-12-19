@@ -209,26 +209,18 @@ def _site(profile, value):
     return matches[0] if len(matches) == 1 else ""
 
 
-def _row(profile, period, source, page, location, columns, mapping, cells):
-    cells = tuple(_text(value) for value in cells)
-    def cell(name):
-        index = mapping[name]
-        return cells[index] if index is not None and index < len(cells) else ""
-    site, equipment, day = _site(profile, cell("site")), cell("equipment"), _date(cell("date"))
-    reading, unit, note, parameter = cell("reading"), cell("unit"), cell("note"), cell("parameter")
-    issues = []
-    if not site:
-        issues.append("Site is missing, ambiguous or outside the selected report.")
+def _site_scope_issues(profile, source, page, site):
+    """Compare the row, source and page without changing any site decision."""
     from app.monthly_report_source_scope import page_site_conflicts, page_site_labels, reviewed_scope
+
+    if type(page) is not int or not 1 <= page <= len(source.page_texts):
+        return ("The source page is unavailable. Review the source scope.",)
+    issues = []
     source_site = _site(profile, source.facility)
-    page_text = source.page_texts[page - 1] if 1 <= page <= len(source.page_texts) else ""
-    if (source.facility and not source_site
-            or page_site_conflicts(page_text, profile)):
+    page_text = source.page_texts[page - 1]
+    if (source.facility and not source_site) or page_site_conflicts(page_text, profile):
         issues.append("Source page names a site outside this report.")
     elif source_site and site and source_site != site:
-        # A combined report does not make two different site claims agree.
-        # Keep both original values available for source-scope review rather
-        # than assigning this reading to the row or document by assumption.
         issues.append("Inspection row site conflicts with the source site. Review the source scope.")
     page_sites = {_site(profile, label) for label in page_site_labels(page_text)} - {""}
     if site and page_sites and site not in page_sites:
@@ -239,6 +231,20 @@ def _row(profile, period, source, page, location, columns, mapping, cells):
             issues.append("The source site review is missing or changed. Review the source scope.")
         elif site and site not in scope["facilities"]:
             issues.append("Inspection row site is outside the source's reviewed scope.")
+    return tuple(issues)
+
+
+def _row(profile, period, source, page, location, columns, mapping, cells):
+    cells = tuple(_text(value) for value in cells)
+    def cell(name):
+        index = mapping[name]
+        return cells[index] if index is not None and index < len(cells) else ""
+    site, equipment, day = _site(profile, cell("site")), cell("equipment"), _date(cell("date"))
+    reading, unit, note, parameter = cell("reading"), cell("unit"), cell("note"), cell("parameter")
+    issues = []
+    if not site:
+        issues.append("Site is missing, ambiguous or outside the selected report.")
+    issues.extend(_site_scope_issues(profile, source, page, site))
     if not equipment:
         issues.append("Equipment identity is missing.")
     if not day or not period.start.isoformat() <= day <= period.end.isoformat():

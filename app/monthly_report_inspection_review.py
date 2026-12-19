@@ -509,6 +509,8 @@ def check_binding(draft):
     """Keep changed decisions or table edits from silently exporting old rows."""
     from app.monthly_report_model import ReportTable, used_block_keys
     from app.monthly_report_row_review_receipts import decoded as decode_receipt
+    from app.monthly_report_inspection_measurements import _site, _site_scope_issues
+    from app.monthly_report_page_reference import page_identity
     from app.monthly_report_source_scope import _source_id, inspection_table_receipt
 
     if "activity_summary" not in used_block_keys(draft):
@@ -545,15 +547,29 @@ def check_binding(draft):
                        or sources[identity].fingerprint != fingerprint
                        for identity, digest, fingerprint in value["sources"])):
             return notice
+        site_checks = {}
         for previous in value["published"]:
             table = ReportTable(tuple(previous["columns"]), tuple(tuple(row) for row in previous["rows"]), previous["reference"])
             owner = sources.get(_source_id(table.reference))
-            expected = (inspection_table_receipt(table.reference, draft.profile, draft.period, block.key,
-                                                 columns=table.columns, rows=table.rows, source=owner)
-                        if owner else "")
+            identity = page_identity(table.reference)
+            if not owner or not identity or identity[0] != owner.id:
+                return notice
+            expected = inspection_table_receipt(table.reference, draft.profile, draft.period, block.key,
+                                                columns=table.columns, rows=table.rows, source=owner)
             if (not expected or previous["receipt"] != expected or block.extra_tables.count(table) != 1
                     or block.references.count(previous["receipt"]) != 1):
                 return notice
+            # Existing published decisions can predate current site checks.
+            # Recheck their exact output site against the still-bound source
+            # and page; a saved review must not bypass a newer scope hold.
+            for row in table.rows:
+                site = _site(draft.profile, row[0])
+                key = (owner.id, identity[1], site)
+                if key not in site_checks:
+                    site_checks[key] = not site or bool(_site_scope_issues(
+                        draft.profile, owner, identity[1], site))
+                if site_checks[key]:
+                    return notice
         return None
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return notice
