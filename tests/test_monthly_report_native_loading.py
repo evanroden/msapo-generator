@@ -150,5 +150,6 @@ def test_compact_empty_upload_reservation_matches_enlarged_native_dropzone():
     app = AppTest.from_string(APP).run()
     css = app.get("html")[1].proto.body
     assert '@media(max-width:900px),(pointer:coarse)' in css
-    assert 'height:4.5rem' in css and 'height:7.65rem' in css
+    assert 'height:4.25rem' in css and 'height:6.4rem' in css
+    assert 'line-height:1.6;min-height:1.5rem' in css
     assert 'button' not in css and 'input' not in css
