@@ -551,6 +551,24 @@ _INTERNATIONAL_PAYMENT_ID = re.compile(
     r"(?:\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP + _IBAN_BODY
     + r"|\b" + _BIC_LABEL + r"(?:[ \t]+(?:code|identifier|number|no\.?))?"
     + _BANK_FIELD_GAP + _BIC_BODY + r")(?![A-Z0-9])", re.I | re.M)
+# PDF text extraction may wrap the identifier itself, not just its heading.
+# Keep this to one adjacent line break and a labeled IBAN-shaped prefix; the
+# projection removes every line touched by the match. This is a privacy hold,
+# not an attempt to validate the account number.
+_WRAPPED_IBAN_ID = re.compile(
+    r"\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP
+    + r"(?P<value>[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){0,29}[ \t]*\r?\n[ \t]*"
+    # Typical grouped continuations have up to four characters per group;
+    # a longer unbroken continuation must contain a digit. This keeps a
+    # following ordinary sentence from being consumed as banking data.
+    + r"(?:[A-Z0-9]{1,4}(?:[ -][A-Z0-9]{1,4}){0,9}"
+    + r"|(?=[A-Z0-9]{5,30}(?![A-Z0-9]))(?=[A-Z0-9]*\d)[A-Z0-9]{5,30}))"
+    + r"(?![A-Z0-9])", re.I | re.M)
+# Even an incomplete labeled identifier is payment data. If its continuation
+# cannot be safely located, the reader projection keeps the whole page local.
+_PARTIAL_IBAN_ID = re.compile(
+    r"\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP
+    + r"[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){0,10}", re.I | re.M)
 # Require a heading or labeled field. A sentence mentioning (or negating)
 # instructions is not a payment block, especially near a utility account.
 _PAYMENT_CONTEXT = re.compile(
@@ -583,6 +601,7 @@ _BIC_TABLE_HEADING = re.compile(
     r"^" + _BIC_LABEL + r"(?:[ \t]+(?:code|identifier|number|no\.?))?[ \t]*[:#]?$", re.I)
 _IBAN_TABLE_VALUE = re.compile(_IBAN_BODY, re.I)
 _BIC_TABLE_VALUE = re.compile(_BIC_BODY, re.I)
+_IBAN_TABLE_PREFIX = re.compile(r"[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){0,29}", re.I)
 
 
 def _payment_table_has_value(text):
@@ -605,7 +624,9 @@ def _payment_table_has_value(text):
             columns, width = headings, len(cells)
             continue
         if columns and len(cells) == width:
-            if any(pattern.fullmatch(cells[index].strip()) for index, pattern in columns):
+            if any(pattern.fullmatch(cells[index].strip()) or
+                   (pattern is _IBAN_TABLE_VALUE and _IBAN_TABLE_PREFIX.fullmatch(cells[index].strip()))
+                   for index, pattern in columns):
                 return True
         elif columns:
             columns, width = (), 0
@@ -614,15 +635,26 @@ def _payment_table_has_value(text):
 
 def _international_payment_matches(text):
     """Don't bind a table heading to the first cell of the following row."""
-    for match in _INTERNATIONAL_PAYMENT_ID.finditer(text):
-        if "\n" in match.group():
-            start = text.rfind("\n", 0, match.start()) + 1
-            end = text.find("\n", match.start())
-            cells = text[start:end].split("\t") if end >= 0 else ()
-            if sum(bool(cell.strip()) for cell in cells) > 1:
-                # The table parser above checks the actual column instead.
-                continue
-        yield match
+    for pattern in (_INTERNATIONAL_PAYMENT_ID, _WRAPPED_IBAN_ID, _PARTIAL_IBAN_ID):
+        for match in pattern.finditer(text):
+            if pattern is _WRAPPED_IBAN_ID:
+                compact = re.sub(r"[ \t\r\n-]", "", match.group("value"))
+                if len(compact) < 15:
+                    continue
+            if "\n" in match.group():
+                start = text.rfind("\n", 0, match.start()) + 1
+                end = text.find("\n", match.start())
+                cells = text[start:end].split("\t") if end >= 0 else ()
+                if sum(bool(cell.strip()) for cell in cells) > 1:
+                    # A label-only table heading does not own the next row's
+                    # first cell. A wrapped value that already starts beside
+                    # the label in this very cell has explicit ownership.
+                    first_cell = text[match.start():end].split("\t", 1)[0]
+                    inline_value = (pattern in (_WRAPPED_IBAN_ID, _PARTIAL_IBAN_ID) and
+                                    re.search(r"\b[A-Z]{2}\d{2}", first_cell, re.I))
+                    if not inline_value:
+                        continue
+            yield match
 
 
 def source_has_payment_instructions(text):
@@ -658,7 +690,13 @@ def _without_payment_instructions(text):
         # cells carry the financial context. Keep the entire page local.
         return ""
     spans = [match.span() for match in _PAYMENT_ID.finditer(normalized)]
-    spans.extend(match.span() for match in _international_payment_matches(normalized))
+    international = tuple(_international_payment_matches(normalized))
+    complete = tuple(match for match in international if match.re is not _PARTIAL_IBAN_ID)
+    if any(match.re is _PARTIAL_IBAN_ID and not any(
+            other.start() <= match.start() and other.end() >= match.end() for other in complete)
+           for match in international):
+        return ""
+    spans.extend(match.span() for match in international)
     for _, stop in tuple(spans):
         # A second generic account field beside an explicit bank field shares
         # its financial context even without a repeated payment heading.
