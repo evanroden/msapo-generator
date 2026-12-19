@@ -46,6 +46,28 @@ def reserve_photo_count_slider(key):
     reserve_period_selector(key, "Photos per page")
 
 
+def reserve_date_input(key, label):
+    """Reserve the date label and native field while its lazy module loads.
+
+    Streamlit's pinned placeholder has only the input's height. A later
+    editor can otherwise move under a pointer when the label appears. The
+    live widget keeps its own layout, focus, values and accessibility.
+    """
+    if st.__version__ != "1.61.1":
+        return
+    skeleton = _selector(key) + ' > [data-testid="stSkeleton"]'
+    caption = json.dumps(label, ensure_ascii=False)
+    for char, escaped in (("<", r"\3c "), (">", r"\3e "), ("&", r"\26 ")):
+        caption = caption.replace(char, escaped)
+    st.html('<style>' + skeleton + '{height:auto;}'
+            + skeleton + '::before{content:' + caption + ';display:block;visibility:hidden;'
+            'font-size:.875rem;line-height:1.5;min-height:1.35rem;margin-bottom:.25rem;'
+            'white-space:normal;word-break:break-word;overflow-wrap:break-word;}'
+            + skeleton + '::after{content:"";display:block;height:2.5rem;}'
+            + '@media(max-width:900px),(pointer:coarse){'
+            + skeleton + '::after{height:max(2.5rem,48px);}}</style>')
+
+
 def reserve_empty_uploader(key, label, *, label_visibility="visible"):
     if (st.__version__ != "1.61.1" or st.session_state.get(key)
             or label_visibility not in {"visible", "collapsed"}):
