@@ -61,6 +61,18 @@ def named_input():
     return output.getvalue()
 
 
+def distinct_input():
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Synthetic inspections"
+    sheet.append(HEADERS)
+    sheet.append(("Demo North", "DRIVE-4", "2026-09-12", "31", "Hz", "First reading"))
+    sheet.append(("Demo North", "DRIVE-4", "2026-09-12", "32", "Hz", "Second reading"))
+    output = BytesIO()
+    book.save(output)
+    return output.getvalue()
+
+
 def free_port():
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
@@ -248,6 +260,76 @@ def exercise_named(browser, name, url, original):
         context.close()
 
 
+def exercise_distinct(browser, name, url, original):
+    out = OUT / (name + "-distinct")
+    out.mkdir(parents=True, exist_ok=True)
+    context = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
+    context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": url}])
+    errors, external = [], []
+    def route(request):
+        parsed = urlparse(request.request.url)
+        if parsed.scheme in ("data", "blob") or parsed.hostname in {"127.0.0.1", "localhost"}:
+            request.continue_()
+        else:
+            external.append(parsed.hostname or parsed.scheme)
+            request.abort()
+    context.route("**/*", route)
+    page = context.new_page()
+    page.set_default_timeout(30000)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    context.tracing.start(screenshots=True, snapshots=True)
+    try:
+        page.goto(url, wait_until="domcontentloaded")
+        settled(page, "v=>v.sources===0 && v.decisions===0")
+        page.locator('input[type="file"]').set_input_files({
+            "name": "synthetic-distinct.xlsx",
+            "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "buffer": original})
+        settled(page, "v=>v.sources===1 && v.originals_valid && v.decisions===0")
+        panel = page.get_by_test_id("stExpander").filter(has=page.get_by_text("Inspection measurements", exact=True))
+        if not panel.evaluate("n=>(n.matches('details')?n:n.querySelector('details')).open"):
+            panel.locator("summary").click()
+        page.get_by_role("button", name="Review current inspection files", exact=True).click()
+        settled(page, "v=>v.decisions===0")
+        page.get_by_role("button", name="Review as separate readings", exact=True).click()
+        settled(page, "v=>v.decisions===1")  # The explicit separation marker.
+        for index, (location, reading) in enumerate((("A2:F2", "31"), ("A3:F3", "32")), 2):
+            select(page, "Reading to review", location)
+            expect(page.get_by_role("textbox", name="Reading", exact=True)).to_have_value(reading)
+            page.get_by_role("button", name="Mark reading ready", exact=True).click()
+            settled(page, f"v=>v.decisions==={index}")
+        page.get_by_role("button", name="Add reviewed inspection tables to Activity", exact=True).click()
+        included = settled(page, "v=>v.tables.length===1 && v.valid")
+        assert {row[3] for row in included["tables"][0]["rows"]} == {"31", "32"}
+        page.get_by_role("button", name="Save synthetic report", exact=True).click()
+        baseline = settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint")
+        page.reload(wait_until="domcontentloaded")
+        assert settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint") == baseline
+        page.get_by_role("button", name="Generate synthetic Word and PDF", exact=True).click()
+        output = {}
+        for kind in ("Word", "PDF"):
+            button = page.get_by_role("button", name="Download synthetic " + kind, exact=True)
+            expect(button).to_be_visible(timeout=120000)
+            with page.expect_download(timeout=120000) as event:
+                button.click()
+            path = out / ("inspection.docx" if kind == "Word" else "inspection.pdf")
+            event.value.save_as(path)
+            output[kind] = path.read_bytes()
+        doc = Document(BytesIO(output["Word"]))
+        cells = [cell.text for table in doc.tables for row in table.rows for cell in row.cells]
+        assert cells.count("DRIVE-4") == 2 and "31" in cells and "32" in cells
+        with pymupdf.open(stream=output["PDF"], filetype="pdf") as document:
+            text = "\n".join(page.get_text() for page in document)
+        assert text.count("DRIVE-4") == 2 and "31" in text and "32" in text
+        assert not errors and not external
+    except Exception:
+        page.screenshot(path=str(out / "first-failure.png"), full_page=True)
+        (out / "first-failure.html").write_text(page.content())
+        raise
+    finally:
+        context.tracing.stop(path=str(out / "trace.zip"))
+        context.close()
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     port = free_port()
@@ -283,6 +365,7 @@ def main():
                         try:
                             exercise(browser, name, url, originals)
                             exercise_named(browser, name, url, named_input())
+                            exercise_distinct(browser, name, url, distinct_input())
                             print(f"PASS {name} inspection review", flush=True)
                         except Exception as error:
                             failures.append(f"{name}: {error}")

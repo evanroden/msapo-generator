@@ -128,28 +128,62 @@ def render(draft, blocks, prefix, contents, selected):
                     st.session_state[prefix + "_period_editor_refresh"] = True
                 except (ValueError, OSError) as exc:
                     st.warning(str(exc))
-        entries = [(review.group_key(group), group.options[0][0], group)
-                   for group in proposal.groups]
-        entries.extend((review.unresolved_key(row), row, None) for row in proposal.needs_review)
+        separated = review.separated_groups(proposal, bundle)
+        entries = []
+        for group in proposal.groups:
+            identity = review.group_key(group)
+            if identity in separated:
+                entries.extend((review.split_row_key_for(identity, row), row, None, group)
+                               for row in separated[identity][1])
+            else:
+                entries.append((identity, group.options[0][0], group, None))
+        entries.extend((review.unresolved_key(row), row, None, None) for row in proposal.needs_review)
         if entries:
-            indexes = {identity: (row, group) for identity, row, group in entries}
-            selected_key = st.selectbox("Reading to review", tuple(indexes), key=key + "_selected",
-                format_func=lambda identity: (
-                    indexes[identity][0].equipment or "Unidentified equipment") + " · "
-                    + (indexes[identity][0].date or "Date needs review") + " · "
-                    + ((indexes[identity][0].parameter + " · ") if indexes[identity][0].parameter else "")
+            indexes = {identity: (row, group, original) for identity, row, group, original in entries}
+            labels = {}
+            for identity, (item, _, original) in indexes.items():
+                labels[identity] = ((item.equipment or "Unidentified equipment") + " · "
+                    + (item.date or "Date needs review") + " · "
+                    + ((item.parameter + " · ") if item.parameter else "")
+                    + ((names.get(item.source_id, "Source") + " · " + item.location + " · ") if original else "")
                     + ("Reviewed" if identity in decisions else "Needs review"))
-            row, group = indexes[selected_key]
+            selected_key = st.selectbox("Reading to review", tuple(indexes), key=key + "_selected",
+                                         format_func=lambda identity: labels[identity])
+            row, group, original = indexes[selected_key]
+            if group and group.conflict:
+                st.caption("Choose one original when these are alternate records of the same reading. "
+                           "If they are distinct observations, review each one separately.")
+                if st.button("Review as separate readings", key=key + "_separate_" + selected_key[:20]):
+                    try:
+                        updated = review.separate(draft, contents, bundle, group=selected_key, confirmed=True)
+                        draft = review.save(draft, contents, updated, expected_revision=review.revision(bundle))
+                        st.session_state[prefix + "_period_editor_refresh"] = True
+                        return draft, blocks
+                    except (ValueError, OSError) as exc:
+                        st.warning(str(exc))
+            if original:
+                st.caption("Review each original reading separately. Leave out duplicate evidence.")
+                if st.button("Review as one conflicting reading", key=key + "_combine_" + review.group_key(original)[:20]):
+                    try:
+                        updated = review.combine(draft, contents, bundle, group=review.group_key(original), confirmed=True)
+                        draft = review.save(draft, contents, updated, expected_revision=review.revision(bundle))
+                        st.session_state[prefix + "_period_editor_refresh"] = True
+                        return draft, blocks
+                    except (ValueError, OSError) as exc:
+                        st.warning(str(exc))
             options = tuple(candidate for option in group.options for candidate in option) if group else (row,)
             option_keys = tuple(candidate.key for candidate in options)
             current = decisions.get(selected_key)
             initial = option_keys.index(current["choice"]) if current and current["choice"] in option_keys else 0
-            chosen_key = st.selectbox("Original reading", option_keys, index=initial,
-                key=key + "_source_" + selected_key[:20],
-                format_func=lambda identity: next(
-                    names.get(candidate.source_id, "Source") + " · " + candidate.location
-                    + " · " + candidate.reading + " " + candidate.unit
-                    for candidate in options if candidate.key == identity))
+            if original:
+                chosen_key = option_keys[0]
+            else:
+                chosen_key = st.selectbox("Original reading", option_keys, index=initial,
+                    key=key + "_source_" + selected_key[:20],
+                    format_func=lambda identity: next(
+                        names.get(candidate.source_id, "Source") + " · " + candidate.location
+                        + " · " + candidate.reading + " " + candidate.unit
+                        for candidate in options if candidate.key == identity))
             chosen = next(candidate for candidate in options if candidate.key == chosen_key)
             with st.form(key + "_row_" + selected_key[:20] + "_" + chosen_key[:12]):
                 st.caption("Site: " + sites.get(chosen.site, chosen.site or "Needs review") + " · Source date: " + chosen.date)
@@ -179,7 +213,7 @@ def render(draft, blocks, prefix, contents, selected):
                     st.warning(str(exc))
         else:
             st.caption("No supported inspection rows were found in these files.")
-        pending = len(entries) - sum(identity in decisions for identity, _, _ in entries)
+        pending = len(entries) - sum(identity in decisions for identity, _, _, _ in entries)
         st.caption(f"{len(entries) - pending} of {len(entries)} readings reviewed.")
         if entries and not pending:
             if st.button("Add reviewed inspection tables to Activity", key=key + "_publish_" + review.revision(bundle)[:16]):

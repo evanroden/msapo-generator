@@ -129,6 +129,29 @@ def test_conflicting_original_choice_loads_its_own_values(monkeypatch, tmp_path)
     assert decision["choice"] == chosen.key and decision["values"]["reading"] == "25"
 
 
+def test_distinct_readings_can_be_separately_reviewed_and_included(monkeypatch, tmp_path):
+    rows = (("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "First reading"),
+            ("Demo North", "DRIVE-1", "2026-11-12", "25", "Hz", "Second reading"))
+    app = app_for(monkeypatch, tmp_path, rows)
+    button(app, "Review current inspection files").click().run()
+    button(app, "Review as separate readings").click().run()
+    app.run()  # The guided host reruns after committing this review state.
+    assert not app.exception
+    draft = app.session_state["test_draft"]
+    group, = prepare(draft, app.session_state["test_contents"]).groups
+    original_rows = sorted((row for option in group.options for row in option), key=lambda row: row.reading)
+    for row in original_rows:
+        next(item for item in app.selectbox if item.label == "Reading to review").set_value(
+            review.split_row_key(group, row)).run()
+        assert next(item for item in app.text_input if item.label == "Reading").value == row.reading
+        button(app, "Mark reading ready").click().run()
+    button(app, "Add reviewed inspection tables to Activity").click().run()
+    assert not app.exception
+    draft = app.session_state["test_draft"]
+    assert review.check_binding(draft) is None
+    assert {row[3] for row in draft.blocks[0].extra_tables[0].rows} == {"24", "25"}
+
+
 def test_removed_original_offers_safe_table_removal(monkeypatch, tmp_path):
     row = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
     app = app_for(monkeypatch, tmp_path, (row,))

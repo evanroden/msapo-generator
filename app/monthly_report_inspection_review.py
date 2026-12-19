@@ -37,7 +37,9 @@ def decoded(text):
                 or not isinstance(value["scope"], str) or not _HASH.fullmatch(value["scope"])
                 or not isinstance(value["source_fingerprint"], str) or not _HASH.fullmatch(value["source_fingerprint"])
                 or not isinstance(value["sources"], list) or len(value["sources"]) > 100
-                or not isinstance(value["decisions"], list) or len(value["decisions"]) > 5000
+                # A separated conflict has one marker in addition to its rows;
+                # the encoded receipt and original-row limits remain bounded.
+                or not isinstance(value["decisions"], list) or len(value["decisions"]) > 10000
                 or not isinstance(value["published"], list) or len(value["published"]) > 100
                 or not isinstance(value["published_decisions"], str)
                 or (value["published_decisions"] and not _HASH.fullmatch(value["published_decisions"]))
@@ -81,6 +83,35 @@ def group_key(group):
 
 def unresolved_key(row):
     return _hash(("unresolved", review_identity(row)))
+
+
+def split_marker(group):
+    return _hash(("separate-inspection-observations-v1", group_key(group)))
+
+
+def split_row_key(group, row):
+    return split_row_key_for(group_key(group), row)
+
+
+def split_row_key_for(identity, row):
+    return _hash(("separate-inspection-row-v1", identity, row.key))
+
+
+def separated_groups(proposal, value):
+    """Return only explicitly separated conflict groups from this exact proposal."""
+    decisions = {item["group"]: item for item in value["decisions"]}
+    result = {}
+    for group in proposal.groups:
+        identity = group_key(group)
+        marker = decisions.get(identity)
+        if marker is None or marker["choice"] != split_marker(group):
+            continue
+        rows = tuple(row for option in group.options for row in option)
+        if (not group.conflict or len(rows) < 2 or len({row.key for row in rows}) != len(rows)
+                or marker["included"] or any(marker["values"].values())):
+            raise ValueError("The inspection separation no longer matches its original rows.")
+        result[identity] = (group, rows)
+    return result
 
 
 def correctable(row):
@@ -130,9 +161,16 @@ def validate(draft, contents, value):
         raise ValueError("The report or inspection sources changed. The saved review remains unchanged; review current evidence.")
     groups = {group_key(group): group for group in proposal.groups}
     unresolved = {unresolved_key(row): row for row in proposal.needs_review}
+    separated = separated_groups(proposal, value)
+    separate_rows = {split_row_key_for(identity, row): row
+                     for identity, (_, rows) in separated.items() for row in rows}
     for item in value["decisions"]:
+        if item["group"] in separated:
+            continue  # The separation marker itself was validated above.
         group = groups.get(item["group"])
         candidates = [row for option in group.options for row in option] if group else []
+        if item["group"] in separate_rows:
+            candidates = [separate_rows[item["group"]]]
         if item["group"] in unresolved:
             candidates = [unresolved[item["group"]]]
             if item["included"] and not correctable(unresolved[item["group"]]):
@@ -175,6 +213,11 @@ def decide(draft, contents, value, *, group, choice, included, values, confirmed
         raise ValueError("Confirm the inspection row decision before saving it.")
     selected_group = next((item for item in proposal.groups if group_key(item) == group), None)
     candidates = [row for option in selected_group.options for row in option] if selected_group else []
+    separated = separated_groups(proposal, value)
+    for identity, (_, rows) in separated.items():
+        candidates.extend(row for row in rows if split_row_key_for(identity, row) == group)
+    if group in separated:
+        raise ValueError("Choose one of the separately reviewed readings.")
     unresolved = next((row for row in proposal.needs_review if unresolved_key(row) == group), None)
     if unresolved is not None:
         if included and not correctable(unresolved):
@@ -197,6 +240,49 @@ def decide(draft, contents, value, *, group, choice, included, values, confirmed
     result = json.loads(_encoded(value))
     result["decisions"] = [item for item in result["decisions"] if item["group"] != group]
     result["decisions"].append({"group": group, "choice": choice, "included": included, "values": values})
+    decoded(_encoded(result))
+    return result
+
+
+def separate(draft, contents, value, *, group, confirmed):
+    """Explicitly review physical rows separately; never assume they differ."""
+    proposal = validate(draft, tuple(contents), value)
+    selected = next((item for item in proposal.groups if group_key(item) == group), None)
+    if confirmed is not True or selected is None or not selected.conflict:
+        raise ValueError("Confirm a current conflicting group before separating its readings.")
+    if group in separated_groups(proposal, value):
+        raise ValueError("These readings are already being reviewed separately.")
+    rows = tuple(row for option in selected.options for row in option)
+    if len(rows) < 2 or len({row.key for row in rows}) != len(rows):
+        raise ValueError("The original readings are not distinct enough to separate safely.")
+    result = json.loads(_encoded(value))
+    prior = next((item for item in result["decisions"] if item["group"] == group), None)
+    result["decisions"] = [item for item in result["decisions"] if item["group"] != group]
+    result["decisions"].append({"group": group, "choice": split_marker(selected),
+                                "included": False, "values": {field: "" for field in _FIELDS}})
+    if prior and prior["included"]:
+        selected_row = next(row for row in rows if row.key == prior["choice"])
+        result["decisions"].append({**prior, "group": split_row_key(selected, selected_row)})
+    decoded(_encoded(result))
+    return result
+
+
+def combine(draft, contents, value, *, group, confirmed):
+    """Return to one conflict without silently discarding accepted readings."""
+    proposal = validate(draft, tuple(contents), value)
+    separated = separated_groups(proposal, value)
+    if confirmed is not True or group not in separated:
+        raise ValueError("Confirm a currently separated inspection group.")
+    _, rows = separated[group]
+    keys = {split_row_key_for(group, row) for row in rows}
+    included = [item for item in value["decisions"] if item["group"] in keys and item["included"]]
+    if len(included) > 1:
+        raise ValueError("Leave out all but one reading before reviewing these as one conflict.")
+    result = json.loads(_encoded(value))
+    result["decisions"] = [item for item in result["decisions"]
+                           if item["group"] != group and item["group"] not in keys]
+    if included:
+        result["decisions"].append({**included[0], "group": group})
     decoded(_encoded(result))
     return result
 
@@ -263,15 +349,27 @@ def project(draft, contents, value):
     decisions = {item["group"]: item for item in value["decisions"]}
     if any(unresolved_key(row) not in decisions for row in proposal.needs_review):
         raise ValueError("Some inspection rows need site, date, unit or financial review before these sources can be included.")
-    if any(group_key(group) not in decisions for group in proposal.groups):
-        raise ValueError("Decide each inspection group before preparing its report tables.")
+    separated = separated_groups(proposal, value)
+    for group in proposal.groups:
+        identity = group_key(group)
+        if identity not in decisions:
+            raise ValueError("Decide each inspection group before preparing its report tables.")
+        if identity in separated and any(split_row_key_for(identity, row) not in decisions
+                                         for row in separated[identity][1]):
+            raise ValueError("Decide each separate inspection reading before preparing its report tables.")
     from app.monthly_report_model import ReportTable
     from app.monthly_report_sources import source_reference
     sources = {source.id: source for source in draft.sources}
     facilities = {facility.key: facility.title for facility in draft.profile.facilities}
     tables = {}
-    selections = [(decisions[group_key(group)],
-                   tuple(row for option in group.options for row in option)) for group in proposal.groups]
+    selections = []
+    for group in proposal.groups:
+        identity = group_key(group)
+        if identity in separated:
+            selections.extend((decisions[split_row_key_for(identity, row)], (row,))
+                              for row in separated[identity][1])
+        else:
+            selections.append((decisions[identity], tuple(row for option in group.options for row in option)))
     selections.extend((decisions[unresolved_key(row)], (row,)) for row in proposal.needs_review)
     for decision, candidates in selections:
         if not decision["included"]:

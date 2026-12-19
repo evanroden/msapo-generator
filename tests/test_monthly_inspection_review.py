@@ -95,6 +95,70 @@ def test_conflicting_source_values_need_an_exact_choice(evidence):
     assert value["decisions"][0]["values"]["reading"] == chosen.reading
 
 
+def test_explicit_separation_preserves_distinct_readings_and_prior_correction(evidence):
+    draft, _ = evidence
+    rows = (("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "First reading"),
+            ("Demo North", "DRIVE-1", "2026-11-12", "25", "Hz", "Second reading"))
+    content, _ = sources.ingest(draft.profile, "synthetic-separate.xlsx", workbook(rows))
+    sections = tuple(replace(section, included=section.key == "activity") for section in default_sections())
+    draft = replace(draft, sources=(content.source,), sections=sections, synthetic=False,
+                    blocks=(ResolvedBlock("activity_summary", "This month", text="Synthetic activity."),))
+    contents = (content,)
+    group, = prepare(draft, contents).groups
+    assert group.conflict
+    original_rows = tuple(row for option in group.options for row in option)
+    first, second = sorted(original_rows, key=lambda row: row.reading)
+    identity = review.group_key(group)
+    initial = review.begin(draft, contents)
+    with pytest.raises(ValueError, match="Confirm"):
+        review.separate(draft, contents, initial, group=identity, confirmed=False)
+    corrected = row_values(first)
+    corrected["reading"] = "24.5"
+    initial = review.decide(draft, contents, initial, group=identity, choice=first.key,
+                            included=True, values=corrected, confirmed=True)
+    separated = review.separate(draft, contents, initial, group=identity, confirmed=True)
+    assert any(item["group"] == review.split_row_key(group, first) and item["values"]["reading"] == "24.5"
+               for item in separated["decisions"])
+    with pytest.raises(ValueError, match="each separate"):
+        review.project(draft, contents, separated)
+    separated = review.decide(draft, contents, separated, group=review.split_row_key(group, second),
+                              choice=second.key, included=True, values=row_values(second), confirmed=True)
+    table, = review.project(draft, contents, separated)
+    assert {row[3] for row in table.rows} == {"24.5", "25"}
+    with pytest.raises(ValueError, match="all but one"):
+        review.combine(draft, contents, separated, group=identity, confirmed=True)
+    saved = review.save(draft, contents, separated)
+    published = review.publish(saved, contents, separated, expected_revision=review.revision(separated),
+                               expected_block=saved.blocks[0].fingerprint, confirmed=True)
+    assert review.check_binding(library.draft_from_dict(asdict(published))) is None
+    assert {row[3] for row in published.blocks[0].extra_tables[0].rows} == {"24.5", "25"}
+    omitted = review.decide(draft, contents, separated, group=review.split_row_key(group, second),
+                            choice=second.key, included=False, values=row_values(second), confirmed=True)
+    combined = review.combine(draft, contents, omitted, group=identity, confirmed=True)
+    assert len(combined["decisions"]) == 1
+    assert combined["decisions"][0]["group"] == identity
+    assert combined["decisions"][0]["values"]["reading"] == "24.5"
+
+
+def test_separation_cannot_authorize_unrelated_or_nonconflicting_rows(evidence):
+    draft, contents = evidence
+    group, = prepare(draft, contents).groups
+    value = review.begin(draft, contents)
+    with pytest.raises(ValueError, match="conflicting"):
+        review.separate(draft, contents, value, group=review.group_key(group), confirmed=True)
+    marker = json.loads(json.dumps(value))
+    marker["decisions"].append({"group": review.group_key(group), "choice": review.split_marker(group),
+                                "included": False, "values": {field: "" for field in row_values(group.options[0][0])}})
+    with pytest.raises(ValueError, match="separation"):
+        review.validate(draft, contents, marker)
+    forged = json.loads(json.dumps(value))
+    forged["decisions"].append({"group": review.split_row_key(group, group.options[0][0]),
+                                "choice": group.options[0][0].key,
+                                "included": True, "values": row_values(group.options[0][0])})
+    with pytest.raises(ValueError, match="original row"):
+        review.validate(draft, contents, forged)
+
+
 def _named_measurements_report(evidence):
     draft, _ = evidence
     columns = ("Site", "Equipment ID", "Inspection date", "Measurement type", "Reading", "Unit", "Note")
