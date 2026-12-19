@@ -11,6 +11,7 @@ def test_one_primary_preview_state_with_real_page_count():
     assert _preview_status(pages=3) == "Current · 3 pages"
     assert _preview_status(pages=2, pending=True) == "Current · 2 pages"
     assert _preview_status(failed=True) == "Preview unavailable — retry"
+    assert _preview_status(pending=True, capacity_wait=True) == "Waiting for capacity — retrying automatically"
 
 
 def test_older_preview_explicitly_disclaims_new_edits():
@@ -21,6 +22,8 @@ def test_older_preview_explicitly_disclaims_new_edits():
     assert "latest changes not shown" in stopped and "Retry preview" in stopped
     assert "Current" not in waiting + stopped
     assert _preview_status(stale=True, failed=True) == "Preview unavailable — retry"
+    busy = _preview_status(stale=True, pending=True, capacity_wait=True)
+    assert "latest changes not shown" in busy and "Waiting for capacity" in busy
 
 
 def test_preview_headings_do_not_duplicate_shareable_chain_anchors():
