@@ -31,6 +31,7 @@ class ManifestItem:
     section: str
     status: str
     reason: str
+    location: str = ""
 
     def __post_init__(self):
         if self.status not in STATES:
@@ -179,9 +180,9 @@ def source_manifest(draft, source, content=None):
     actually reviewed and attached. This function never runs a paid reader.
     """
     items = []
-    def add(key, kind, page, section, status, reason):
+    def add(key, kind, page, section, status, reason, location=""):
         items.append(ManifestItem(source.id, source.sha256, key, kind, page,
-                                  section, status, reason))
+                                  section, status, reason, location))
 
     if source.id not in {item.id for item in draft.sources}:
         add("source:retired", "source", None, "", "blocked", "Source is no longer in this report.")
@@ -339,6 +340,7 @@ def source_manifest(draft, source, content=None):
                     "blocked", "Extracted table has incompatible row widths or types.")
                 continue
             row_states = []
+            locations = sources.worksheet_row_locations(table) if source.suffix == ".xlsx" else ()
             for index, row in enumerate(table.rows, 1):
                 identity = (number, tuple(row))
                 matched = accepted_rows[identity] > 0
@@ -349,7 +351,10 @@ def source_manifest(draft, source, content=None):
                 add(f"table:{number}:row:{index}", "row", number,
                     sections.get(section, section), state,
                     "Exact accepted table-row occurrence." if matched else
-                    "Parsed source row has no exact accepted editable destination.")
+                    "Parsed source row has no exact accepted editable destination.",
+                    locations[index - 1] if locations else
+                    "Worksheet row location unavailable in this saved extraction."
+                    if source.suffix == ".xlsx" else "")
                 row_states.append(state)
             if not table.rows:
                 state = "not_relevant"

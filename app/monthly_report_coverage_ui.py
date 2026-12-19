@@ -63,7 +63,8 @@ def render_coverage(draft, contents, prefix, blocks):
             " · " + choices[number][1].state),
         key=selection_key)
     ledger, item = choices[selected]
-    st.caption(item.reason + (" · Destination: " + item.destination if item.destination else ""))
+    st.caption(item.reason + (" · Destination: " + item.destination if item.destination else "")
+               + (" · Original: " + item.location if item.location else ""))
     st.caption(f"{ledger.pages} pages/items · {ledger.tables if ledger.tables is not None else 'unknown'} parsed tables · "
                f"{ledger.rows if ledger.rows is not None else 'unknown'} rows · {ledger.images} visual candidates · "
                f"{ledger.facts} classified facts · {ledger.bytes if ledger.bytes is not None else 'unknown'} bytes")

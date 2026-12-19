@@ -28,6 +28,7 @@ class CoverageItem:
     state: str
     reason: str
     destination: str = ""
+    location: str = ""
 
     def __post_init__(self):
         if self.state not in STATES:
@@ -214,9 +215,9 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
             continue
     items = []
 
-    def add(item_id, kind, page, value, *, state="review", reason="", destination=""):
+    def add(item_id, kind, page, value, *, state="review", reason="", destination="", location=""):
         item = CoverageItem(source.id, source.sha256, source_revision, item_id, kind,
-                            page, _digest(value), state, reason, destination)
+                            page, _digest(value), state, reason, destination, location)
         # Native page omission remains a current source-bound human decision.
         excluded_page = (0 < page <= len(source.page_texts)
             and dict(source.client_page_exclusions).get(page) == page_fingerprint(source, page))
@@ -300,6 +301,8 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
                 accepted_row_counts[key] += 1
                 accepted_row_destinations.setdefault(key, use[1])
     for table_number, table in enumerate(rows, 1):
+        from app.monthly_report_sources import worksheet_row_locations
+        locations = worksheet_row_locations(table) if source.suffix == ".xlsx" else ()
         for row_number, row in enumerate(table.rows, 1):
             key = (table_number, tuple(row))
             result = accepted_row_destinations.get(key, "") if accepted_row_counts[key] else ""
@@ -309,7 +312,10 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
                 (table.columns, row), state="applied" if result else "review",
                 reason=("Exact accepted row in destination." if result else
                         "Source row has no exact accepted destination."),
-                destination=result)
+                destination=result,
+                location=(locations[row_number - 1] if locations else
+                          "Worksheet row location unavailable in this saved extraction."
+                          if source.suffix == ".xlsx" else ""))
     deferred_review = deferred_excluded = 0
     excluded_ids = {identity for identity, _ in exclusions} | {identity for identity, _ in legacy_exclusions}
     for table in word_tables:
