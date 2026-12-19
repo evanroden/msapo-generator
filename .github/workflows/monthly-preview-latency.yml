@@ -220,7 +220,7 @@ jobs:
             printf '%s\n' "[historical-preview capped] cleanup-logs-done"
             docker inspect msapo-491-browser > test-artifacts/monthly-preview-latency/capped-container.json || true
             printf '%s\n' "[historical-preview capped] cleanup-inspect-done"
-            docker exec msapo-491-browser sh -c 'printf "current "; cat /sys/fs/cgroup/memory.current; printf "peak "; cat /sys/fs/cgroup/memory.peak; cat /sys/fs/cgroup/memory.events; grep -E "^(anon|file|slab) " /sys/fs/cgroup/memory.stat; cat /sys/fs/cgroup/cpu.stat' > test-artifacts/monthly-preview-latency/capped-resource-stats.txt 2>&1 || true
+            docker exec msapo-491-browser sh -c 'printf "current "; cat /sys/fs/cgroup/memory.current; printf "peak "; cat /sys/fs/cgroup/memory.peak; cat /sys/fs/cgroup/memory.events; printf "memory.stat\n"; cat /sys/fs/cgroup/memory.stat; printf "cpu.stat\n"; cat /sys/fs/cgroup/cpu.stat' > test-artifacts/monthly-preview-latency/capped-resource-stats.txt 2>&1 || true
             printf '%s\n' "[historical-preview capped] cleanup-stats-done"
             docker rm -f msapo-491-browser || true
             printf '%s\n' "[historical-preview capped] cleanup-container-remove-done"
@@ -264,7 +264,7 @@ jobs:
             printf '%s\n' "[historical-preview larger] cleanup-logs-done"
             docker inspect msapo-491-browser > test-artifacts/monthly-preview-latency/larger-container.json || true
             printf '%s\n' "[historical-preview larger] cleanup-inspect-done"
-            docker exec msapo-491-browser sh -c 'printf "current "; cat /sys/fs/cgroup/memory.current; printf "peak "; cat /sys/fs/cgroup/memory.peak; cat /sys/fs/cgroup/memory.events; grep -E "^(anon|file|slab) " /sys/fs/cgroup/memory.stat; cat /sys/fs/cgroup/cpu.stat' > test-artifacts/monthly-preview-latency/larger-resource-stats.txt 2>&1 || true
+            docker exec msapo-491-browser sh -c 'printf "current "; cat /sys/fs/cgroup/memory.current; printf "peak "; cat /sys/fs/cgroup/memory.peak; cat /sys/fs/cgroup/memory.events; printf "memory.stat\n"; cat /sys/fs/cgroup/memory.stat; printf "cpu.stat\n"; cat /sys/fs/cgroup/cpu.stat' > test-artifacts/monthly-preview-latency/larger-resource-stats.txt 2>&1 || true
             printf '%s\n' "[historical-preview larger] cleanup-stats-done"
             docker rm -f msapo-491-browser || true
             printf '%s\n' "[historical-preview larger] cleanup-container-remove-done"
