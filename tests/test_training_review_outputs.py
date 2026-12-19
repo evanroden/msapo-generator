@@ -65,13 +65,13 @@ def test_reviewed_current_and_historical_rows_render_once_with_truthful_labels(t
 
 
 @requires_libreoffice
-@pytest.mark.parametrize("source_status", ["Scheduled", "Completed"])
+@pytest.mark.parametrize("source_status", ["Scheduled", "", "Unknown", "Completed"])
 def test_only_source_supported_completion_reaches_word_and_pdf(tmp_path, monkeypatch, source_status):
     raw = ("Topic,Date,Method,Participants,Hours,Status\n"
            f"Synthetic safety drill,2026-09-13,Virtual,Alice,1.5,{source_status}\n").encode()
     draft, value = prepared(report(raw))
     row = restore_training_review(value["record"]).rows[0]
-    if source_status == "Scheduled":
+    if source_status != "Completed":
         changed = flow.change_row(draft, value, row.key, {"Completion status": "Completed"})
         draft = flow.store_review(draft, changed, flow.revision(value))
         with pytest.raises(ValueError, match="Review"):
@@ -90,3 +90,26 @@ def test_only_source_supported_completion_reaches_word_and_pdf(tmp_path, monkeyp
     expected = int(source_status == "Completed")
     assert cells.count("Synthetic safety drill") == expected
     assert text.count("Synthetic safety drill") == expected
+
+
+@requires_libreoffice
+def test_prior_training_cannot_be_moved_into_current_word_or_pdf(tmp_path, monkeypatch):
+    raw = (b"Topic,Date,Method,Participants,Hours,Status\n"
+           b"Synthetic prior drill,2026-08-13,Virtual,Alice,1.5,Completed\n")
+    draft, value = prepared(report(raw))
+    row = restore_training_review(value["record"]).rows[0]
+    changed = flow.change_row(draft, value, row.key, {"Date": "2026-09-13"})
+    draft = flow.store_review(draft, changed, flow.revision(value))
+    with pytest.raises(ValueError, match="Review"):
+        publish(draft, changed)
+    document = assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint)
+    word = tmp_path / "synthetic-training.docx"
+    word.write_bytes(document)
+    monkeypatch.setattr(pdf_converter, "OUTPUT_DIR", tmp_path)
+    pdf = pdf_converter.convert_to_pdf(word).read_bytes()
+    cells = "\n".join(cell.text for table in Document(BytesIO(document)).tables
+                      for row in table.rows for cell in row.cells)
+    with pymupdf.open(stream=pdf, filetype="pdf") as rendered:
+        text = "\n".join(page.get_text() for page in rendered)
+    assert "Synthetic prior drill" not in cells
+    assert "Synthetic prior drill" not in text

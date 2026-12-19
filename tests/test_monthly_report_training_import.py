@@ -198,6 +198,7 @@ def test_review_correction_uses_cas_and_original_cells_survive(storage):
     review = reviewed(data, "events")
     assert "Training date is missing" in " ".join(review.rows[0].issues)
     assert "Hours must be positive" in " ".join(review.rows[0].issues)
+    assert "differs from the original date" not in " ".join(review.rows[0].issues)
     before = review
     updated = correct_training_row(
         review, review.rows[0].key,
@@ -524,7 +525,7 @@ def test_accepted_current_event_renders_once_in_generic_word_training_section(st
 
 
 
-def test_missing_completion_status_needs_specific_human_confirmation(storage):
+def test_missing_completion_status_cannot_become_verified_by_relabeling(storage):
     content = ingest("unconfirmed.csv", (
         b"Topic,Date,Method,Participants,Hours\n"
         b"Safety drill,2026-09-13,Virtual,Alice,\n"))
@@ -535,16 +536,93 @@ def test_missing_completion_status_needs_specific_human_confirmation(storage):
         review, review.rows[0].key,
         {"Completion status": "Completed"},
         expected_revision=review.revision, profile=PROFILE, period=PERIOD)
-    assert corrected.ready_for_import
+    assert not corrected.ready_for_import
     assert corrected.rows[0].origin.cells == (
         "Safety drill", "2026-09-13", "Virtual", "Alice", "")
     assert ("Completion status", "Completed") in corrected.rows[0].corrections
-    assert accepted_training_block(
-        corrected, ResolvedBlock("training_summary", "This month"),
-        expected_block_fingerprint=ResolvedBlock("training_summary", "This month").fingerprint
-    ).extra_tables[0].rows == ((
-        "Safety drill", "2026-09-13", "Virtual", "Alice", ""),)
+    assert "completion evidence" in " ".join(corrected.rows[0].issues).lower()
+    with pytest.raises(ValueError, match="completion evidence"):
+        accepted_training_block(
+            corrected, ResolvedBlock("training_summary", "This month"),
+            expected_block_fingerprint=ResolvedBlock("training_summary", "This month").fingerprint)
     assert sources.source_bytes(PROFILE, content.source)
+
+
+@pytest.mark.parametrize("status", ["", "Unknown", "Incomplete", "Attendance unconfirmed"])
+def test_unverified_original_status_cannot_become_completion(storage, status):
+    raw = ("Topic,Date,Method,Participants,Hours,Status\n"
+           f"Safety drill,2026-09-13,Virtual,Alice,1.5,{status}\n").encode()
+    content = ingest("unverified_training.csv", raw)
+    review = reviewed(content, "events")
+    corrected = correct_training_row(review, review.rows[0].key, {"Completion status": "Completed"},
+                                     expected_revision=review.revision, profile=PROFILE, period=PERIOD)
+    assert not corrected.ready_for_import
+    assert "completion evidence" in " ".join(corrected.rows[0].issues).lower()
+    legacy = replace(corrected, rows=(replace(corrected.rows[0], issues=()),))
+    with pytest.raises(ValueError, match="completion evidence"):
+        accepted_training_block(legacy, ResolvedBlock("training_summary", "This month"),
+                                expected_block_fingerprint=ResolvedBlock("training_summary", "This month").fingerprint)
+    from app.monthly_report_training_import import review_training_event_source
+    assert not review_training_event_source(restore_training_review(training_review_record(legacy)), PROFILE).ready_for_import
+    assert sources.source_bytes(PROFILE, content.source) == raw
+
+
+@pytest.mark.parametrize("recorded_date", ["2026-09-13", "09/13/2026"])
+def test_explicit_original_completion_date_can_support_reviewed_completion(storage, recorded_date):
+    raw = ("Topic,Completion date,Method,Participants,Hours\n"
+           f"Safety drill,{recorded_date},Virtual,Alice,1.5\n").encode()
+    content = ingest("completed_training.csv", raw)
+    review = reviewed(content, "events")
+    assert not review.ready_for_import
+    corrected = correct_training_row(review, review.rows[0].key,
+                                     {"Completion status": "Completed", "Date": "2026-09-13"},
+                                     expected_revision=review.revision, profile=PROFILE, period=PERIOD)
+    assert corrected.ready_for_import
+    block = ResolvedBlock("training_summary", "This month")
+    result = accepted_training_block(corrected, block, expected_block_fingerprint=block.fingerprint)
+    assert result.extra_tables[0].rows == (("Safety drill", "2026-09-13", "Virtual", "Alice", "1.5"),)
+    assert sources.source_bytes(PROFILE, content.source) == raw
+
+
+@pytest.mark.parametrize("status", ["Unknown", "Pending", "Incomplete"])
+def test_completion_date_does_not_override_unverified_or_conflicting_status(storage, status):
+    raw = ("Topic,Completion date,Method,Participants,Hours,Status\n"
+           f"Safety drill,2026-09-13,Virtual,Alice,1.5,{status}\n").encode()
+    review = reviewed(ingest("ambiguous_training.csv", raw), "events")
+    corrected = correct_training_row(review, review.rows[0].key, {"Completion status": "Completed"},
+                                     expected_revision=review.revision, profile=PROFILE, period=PERIOD)
+    assert not corrected.ready_for_import
+
+
+def test_completed_prior_event_cannot_be_relabelled_as_current_month(storage):
+    raw = (b"Topic,Date,Method,Participants,Hours,Status\n"
+           b"Safety drill,2026-08-13,Virtual,Alice,1.5,Completed\n")
+    content = ingest("prior_training.csv", raw)
+    review = reviewed(content, "events")
+    corrected = correct_training_row(review, review.rows[0].key, {"Date": "2026-09-13"},
+                                     expected_revision=review.revision, profile=PROFILE, period=PERIOD)
+    assert not corrected.ready_for_import
+    assert "original date" in " ".join(corrected.rows[0].issues).lower()
+    legacy = replace(corrected, rows=(replace(corrected.rows[0], issues=()),))
+    block = ResolvedBlock("training_summary", "This month")
+    with pytest.raises(ValueError, match="original date"):
+        accepted_training_block(legacy, block, expected_block_fingerprint=block.fingerprint)
+    from app.monthly_report_training_import import review_training_event_source
+    assert not review_training_event_source(restore_training_review(training_review_record(legacy)), PROFILE).ready_for_import
+    assert sources.source_bytes(PROFILE, content.source) == raw
+
+
+@pytest.mark.parametrize(("original_date", "entered_date"), [
+    ("", "2026-09-13"), ("09/10/2026", "2026-09-10"),
+])
+def test_missing_or_ambiguous_original_training_date_needs_dated_evidence(storage, original_date, entered_date):
+    raw = ("Topic,Date,Method,Participants,Hours,Status\n"
+           f"Safety drill,{original_date},Virtual,Alice,1.5,Completed\n").encode()
+    review = reviewed(ingest("unverified_date.csv", raw), "events")
+    corrected = correct_training_row(review, review.rows[0].key, {"Date": entered_date},
+                                     expected_revision=review.revision, profile=PROFILE, period=PERIOD)
+    assert not corrected.ready_for_import
+    assert "original date" in " ".join(corrected.rows[0].issues).lower()
 
 
 @pytest.mark.parametrize("source_status", ["Scheduled", "Planned", "Pending", "Cancelled", "Not completed",
