@@ -628,6 +628,7 @@ def accepted_workbook_rows(draft, source, content):
         owned_references = {item["reference"] for item in owned}
         facilities = {facility.key: facility.title for facility in draft.profile.facilities}
         accepted, scanned = set(), 0
+        source_fingerprint = source.fingerprint
         for number, table in enumerate(content.tables, 1):
             reference = sources.source_reference(source, number)
             if reference not in owned_references:
@@ -643,6 +644,7 @@ def accepted_workbook_rows(draft, source, content):
             scanned += len(table.rows)
             if scanned > MAX_ROWS:
                 return frozenset()
+            scope_cache = {}
             for index, cells in enumerate(table.rows):
                 normalized = tuple(_text(cell) for cell in cells)
                 key = original_row_key(source.sha256, number, locations[index], normalized)
@@ -650,7 +652,8 @@ def accepted_workbook_rows(draft, source, content):
                 if not decision or key in duplicate_choices:
                     continue
                 candidate = _row(draft.profile, draft.period, source, number, locations[index],
-                                 table.columns, mapping, normalized)
+                                 table.columns, mapping, normalized,
+                                 source_fingerprint=source_fingerprint, scope_cache=scope_cache)
                 if candidate.issues and not correctable(candidate):
                     continue
                 values = decision["values"]

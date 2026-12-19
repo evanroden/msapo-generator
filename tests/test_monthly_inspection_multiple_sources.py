@@ -41,6 +41,48 @@ def test_two_pdf_tables_on_one_page_keep_distinct_original_coordinates(tmp_path,
     assert all(not row.issues for row in found.rows)
 
 
+def test_scope_analysis_is_shared_only_within_the_same_table_and_site(tmp_path, monkeypatch):
+    from app import monthly_report_inspection_measurements as measurements
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile, period = synthetic_profiles()[1], ReportPeriod(2026, 11)
+    book = Workbook()
+    first = book.active
+    first.title = "Inspection A"
+    second = book.create_sheet("Inspection B")
+    for sheet in (first, second):
+        sheet.append(HEADERS)
+        for number, site in enumerate(("Demo North", "Demo North", "Demo South")):
+            sheet.append((site, f"SYNTH-{number}", "2026-11-12", "24", "Hz", "Inspected"))
+    buffer = BytesIO()
+    book.save(buffer)
+    content, _ = sources.ingest(profile, "synthetic-inspections.xlsx", buffer.getvalue())
+    content = replace(content, source=replace(content.source, facility="", scope_review=""))
+    calls = []
+    actual = measurements._site_scope_issues
+
+    def observed(profile, source, page, site):
+        calls.append((page, site, source.facility))
+        return actual(profile, source, page, site)
+
+    monkeypatch.setattr(measurements, "_site_scope_issues", observed)
+    first_pass = extract(profile, period, content)
+    assert len(first_pass.rows) == 6 and all(not row.issues for row in first_pass.rows)
+    assert {row.source_fingerprint for row in first_pass.rows} == {content.source.fingerprint}
+    assert {(page, site) for page, site, _ in calls} == {
+        (1, "north"), (1, "south"), (2, "north"), (2, "south")}
+    assert len(calls) == 4
+
+    # A later source correction starts a fresh analysis; it cannot reuse the
+    # earlier table's approval for a now-contradictory site.
+    corrected = replace(content, source=replace(content.source, facility="Demonstration North Facility"))
+    second_pass = extract(profile, period, corrected)
+    assert len(calls) == 8
+    assert all(bool(row.issues) == (row.site == "south") for row in second_pass.rows)
+    assert {row.source_fingerprint for row in second_pass.rows} == {corrected.source.fingerprint}
+    assert corrected.source.fingerprint != content.source.fingerprint
+
+
 @pytest.mark.skipif(which("libreoffice") is None, reason="real PDF renderer unavailable")
 def test_multi_sheet_and_pdf_pages_require_one_choice_and_export_once(tmp_path, monkeypatch):
     from app.monthly_report_docx import generate_report

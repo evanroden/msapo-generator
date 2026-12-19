@@ -239,7 +239,8 @@ def _site_scope_issues(profile, source, page, site):
     return tuple(issues)
 
 
-def _row(profile, period, source, page, location, columns, mapping, cells):
+def _row(profile, period, source, page, location, columns, mapping, cells, *,
+         source_fingerprint=None, scope_cache=None):
     cells = tuple(_text(value) for value in cells)
     def cell(name):
         index = mapping[name]
@@ -249,7 +250,14 @@ def _row(profile, period, source, page, location, columns, mapping, cells):
     issues = []
     if not site:
         issues.append("Site is missing, ambiguous or outside the selected report.")
-    issues.extend(_site_scope_issues(profile, source, page, site))
+    # The scope check scans the page's full text. All rows of this physical
+    # table share that text, source and profile, so recheck only for each
+    # distinct resolved site. The caller's cache never crosses a table or read.
+    if scope_cache is None:
+        scope_cache = {}
+    if site not in scope_cache:
+        scope_cache[site] = _site_scope_issues(profile, source, page, site)
+    issues.extend(scope_cache[site])
     if not equipment:
         issues.append("Equipment identity is missing.")
     if not day or not period.start.isoformat() <= day <= period.end.isoformat():
@@ -266,7 +274,9 @@ def _row(profile, period, source, page, location, columns, mapping, cells):
     if (any(len(value) > 500 for value in cells) or contains_price("\n".join(cells))
             or clean_characters(parameter) != parameter or source_has_payment_instructions(parameter)):
         issues.append("The row needs content or financial review before inclusion.")
-    return InspectionCandidate(source.id, source.sha256, source.fingerprint, page, location,
+    return InspectionCandidate(source.id, source.sha256,
+                               source.fingerprint if source_fingerprint is None else source_fingerprint,
+                               page, location,
                                cells, site, equipment, day, reading, unit, note, tuple(issues), parameter)
 
 
@@ -278,10 +288,15 @@ def _rows(profile, period, source, page, location, columns, rows):
         raise ValueError("Inspection table exceeds the review budget.")
     financial = table_has_payment_instructions(columns, rows)
     result = []
+    scope_cache = {}
+    # The fingerprint includes all source pages and can be expensive for a
+    # large sheet. Bind every row to this exact immutable source revision once.
+    source_fingerprint = source.fingerprint
     for number, row in enumerate(rows):
         if not any(_text(value) for value in row):
             continue
-        candidate = _row(profile, period, source, page, location(number), columns, mapping, row)
+        candidate = _row(profile, period, source, page, location(number), columns, mapping, row,
+                         source_fingerprint=source_fingerprint, scope_cache=scope_cache)
         if financial:
             from dataclasses import replace
             candidate = replace(candidate, issues=(*candidate.issues,
