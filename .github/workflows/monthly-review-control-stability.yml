@@ -1,0 +1,77 @@
+name: Monthly Review control stability
+
+on:
+  pull_request:
+    paths:
+      - 'app/monthly_report_guided.py'
+      - 'app/monthly_report_review_preview_ui.py'
+      - 'app/monthly_report_review_activation.py'
+      - 'app/monthly_report_paged_editor.py'
+      - 'app/monthly_report_preview_view.py'
+      - 'app/monthly_report_section_preview_ui.py'
+      - 'tests/preview_view_lifecycle_test.cjs'
+      - 'tests/fixtures/workspaces/monthly_review_stability_app.py'
+      - 'tests/fixtures/workspaces/monthly_app.py'
+      - 'scripts/qa_review_control_stability.py'
+      - '.github/workflows/monthly-review-control-stability.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'app/monthly_report_guided.py'
+      - 'app/monthly_report_review_preview_ui.py'
+      - 'app/monthly_report_review_activation.py'
+      - 'app/monthly_report_paged_editor.py'
+      - 'app/monthly_report_preview_view.py'
+      - 'app/monthly_report_section_preview_ui.py'
+      - 'tests/preview_view_lifecycle_test.cjs'
+      - 'tests/fixtures/workspaces/monthly_review_stability_app.py'
+      - 'tests/fixtures/workspaces/monthly_app.py'
+      - 'scripts/qa_review_control_stability.py'
+      - '.github/workflows/monthly-review-control-stability.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  held-preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - name: Install locked app and browsers
+        timeout-minutes: 45
+        run: |
+          sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libreoffice-writer fonts-dejavu-core fonts-crosextra-carlito fonts-crosextra-caladea
+          python -m pip install -r requirements-dev.lock playwright==1.58.0
+          python scripts/patch_streamlit_frontend.py
+          python scripts/patch_streamlit_date_input.py
+          python -m playwright install --with-deps chromium webkit
+      - name: Hold a pointer press while a draft preview arrives
+        timeout-minutes: 14
+        run: |
+          python scripts/ci_native_test_budget.py --minutes 13 <<'NATIVE_TEST'
+          node --test tests/preview_view_lifecycle_test.cjs
+          EPC_REVIEW_STABILITY_PAGED=0 python scripts/qa_review_control_stability.py
+          EPC_REVIEW_STABILITY_PAGED=1 python scripts/qa_review_control_stability.py
+          EPC_REVIEW_STABILITY_PAGED=1 EPC_REVIEW_REQUIRE_ACTIVE=1 python scripts/qa_review_control_stability.py
+          NATIVE_TEST
+      - name: Retain the first synthetic failure
+        if: always()
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: review-control-stability-${{ github.run_attempt }}
+          path: test-artifacts/review-control-stability/
+          if-no-files-found: warn
+          retention-days: 7
