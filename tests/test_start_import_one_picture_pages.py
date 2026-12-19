@@ -50,56 +50,65 @@ def organization_plan(tmp_path, count, native_chart=False):
     return pictures, automatic_section_plans(inspection, analysis)["organization"]
 
 
-def test_two_charts_one_defaults_with_a_quiet_note(tmp_path):
+def test_two_unlabeled_pictures_require_a_role_choice(tmp_path):
     pictures, plan = organization_plan(tmp_path, 2)
     assert len(pictures) == 2
-    # Only the best match (document order, neither chart suggested) may
-    # default to the single-picture org chart page; the other stays
-    # unassigned, and the question names the actual conflict.
-    assert plan["destinations"].get(pictures[0]) == "org_chart"
-    assert pictures[1] not in plan["selected"]
-    assert "Two pictures are set as organization chart; the first is used. You can swap it in the picture choices." in plan["auto_notes"]
-    assert "A picture's purpose is not clear." not in plan["questions"]
-    assert plan["approved"] and not plan["questions"]
+    assert not set(pictures) & set(plan["selected"])
+    assert set(plan["ambiguous_workflow_pictures"]) == set(pictures)
+    assert not plan["approved"] and plan["questions"]
 
 
-def test_three_charts_still_default_exactly_one(tmp_path):
+def test_three_unlabeled_pictures_do_not_guess_a_chart(tmp_path):
     pictures, plan = organization_plan(tmp_path, 3)
     assert len(pictures) == 3
-    defaulted = [item_id for item_id in plan["selected"] if plan["destinations"].get(item_id) == "org_chart"]
-    assert defaulted == [pictures[0]]
-    assert not set(pictures[1:]) & set(plan["selected"])
-    assert "3 pictures are set as organization chart; the first is used. You can swap it in the picture choices." in plan["auto_notes"]
-    assert plan["approved"] and not plan["questions"]
+    assert not set(pictures) & set(plan["selected"])
+    assert set(plan["ambiguous_workflow_pictures"]) == set(pictures)
+    assert not plan["approved"] and plan["questions"]
 
 
-def test_one_chart_still_goes_to_the_org_chart_page(tmp_path):
+def test_one_unlabeled_picture_also_requires_a_role_choice(tmp_path):
     pictures, plan = organization_plan(tmp_path, 1)
     assert len(pictures) == 1
-    assert plan["destinations"][pictures[0]] == "org_chart"
-    assert plan["approved"]
+    assert pictures[0] not in plan["selected"]
+    assert plan["ambiguous_workflow_pictures"] == pictures
+    assert not plan["approved"] and plan["questions"]
 
 
-def test_native_team_chart_sends_two_unlabeled_pictures_to_the_outage_workflows(tmp_path):
+def test_picture_with_its_own_explicit_chart_caption_keeps_chart_role(tmp_path):
+    profile = synthetic_profiles()[0]
+    doc = Document()
+    doc.add_paragraph(profile.facilities[0].title)
+    doc.add_paragraph("November 2026")
+    doc.add_heading("Organizational Chart", 1)
+    caption = doc.add_paragraph("Organization chart")
+    caption.add_run().add_picture(BytesIO(chart(40)), width=Inches(6))
+    path = tmp_path / "labeled-chart.docx"
+    doc.save(path)
+    inspection = inspect_docx(path)
+    analysis = analyze_starting_report(inspection, profile, ReportPeriod(2026, 11))
+    picture, = (item for item in inspection.items if item.kind == "image")
+    plan = automatic_section_plans(inspection, analysis)["organization"]
+    assert plan["destinations"][picture.id] == "org_chart"
+    assert picture.id in plan["selected"]
+
+
+def test_native_team_chart_does_not_assign_unlabeled_workflows_by_order(tmp_path):
     pictures, plan = organization_plan(tmp_path, 2, native_chart=True)
     assert len(pictures) == 2
-    assert plan["destinations"][pictures[0]] == "business_hours_workflow"
-    assert plan["destinations"][pictures[1]] == "after_hours_workflow"
-    assert set(pictures) <= set(plan["selected"])
-    assert not any("organization chart" in q for q in plan["questions"])
-    assert plan["approved"]
+    assert not set(pictures) & set(plan["selected"])
+    assert set(plan["ambiguous_workflow_pictures"]) == set(pictures)
+    assert not plan["approved"] and plan["questions"]
 
 
-def test_native_team_chart_with_three_unlabeled_pictures_uses_first_with_a_note(tmp_path):
+def test_native_team_chart_with_three_unlabeled_pictures_needs_review(tmp_path):
     pictures, plan = organization_plan(tmp_path, 3, native_chart=True)
     assert len(pictures) == 3
-    assert "3 pictures are set as organization chart; the first is used. You can swap it in the picture choices." in plan["auto_notes"]
-    assert not any(plan["destinations"].get(p, "").endswith("_workflow") for p in pictures)
-    assert plan["approved"] and not plan["questions"]
+    assert not set(pictures) & set(plan["selected"])
+    assert set(plan["ambiguous_workflow_pictures"]) == set(pictures)
+    assert not plan["approved"] and plan["questions"]
 
 
 def test_two_unlabeled_pictures_without_a_native_chart_still_conflict(tmp_path):
     pictures, plan = organization_plan(tmp_path, 2, native_chart=False)
-    assert plan["destinations"].get(pictures[0]) == "org_chart"
-    assert pictures[1] not in plan["selected"]
-    assert "Two pictures are set as organization chart; the first is used. You can swap it in the picture choices." in plan["auto_notes"]
+    assert not set(pictures) & set(plan["selected"])
+    assert set(plan["ambiguous_workflow_pictures"]) == set(pictures)
