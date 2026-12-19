@@ -55,6 +55,10 @@ def reviewed_page(text=PAYMENT):
     'Synthetic service performed.\nRemittance instructions:\nAccount #: 000000000',
     'Synthetic service performed.\nRemittance\nInstructions:\nAccount #: 000000000',
     'Synthetic service performed.\nBank\nAccount:\n000000000',
+    'Synthetic service performed.\nBank\nAccount\nNumber\n000000000',
+    'Synthetic service performed.\nRouting\nNumber\n000000000',
+    'Synthetic service performed.\nPayment Instructions:\nAccount\nNumber\n000000000',
+    'Synthetic service performed.\r\nBank\r\nAccount\r\nNo.\r\n000000000',
 ])
 def test_readable_payment_details_are_a_hard_output_hold(text):
     assert page_status(text)[0] == 'pricing'
@@ -70,6 +74,8 @@ def test_readable_payment_details_are_a_hard_output_hold(text):
     'Payment details:\nNo bank details provided.\nAccount number: 000000000',
     'Payment information:\nWork order number: 000000000',
     'No payment instructions were included. Utility account number: 000000000.',
+    'Utility\nAccount\nNumber\n000000000\nPump tested at 80 psi.',
+    'Payment details:\nNo bank details provided.\nAccount\nnumber\n000000000',
 ])
 def test_ordinary_technical_identifiers_do_not_become_payment_details(text):
     assert page_status(text)[0] == 'technical'
@@ -77,7 +83,9 @@ def test_ordinary_technical_identifiers_do_not_become_payment_details(text):
 
 
 @pytest.mark.parametrize('text', [PAYMENT, PLAIN_PAYMENT,
-                                  'Work\tBank account number\nSynthetic service\t000000000'])
+                                  'Work\tBank account number\nSynthetic service\t000000000',
+                                  'Synthetic service performed.\nBank\nAccount\nNumber\n000000000',
+                                  'Synthetic service performed.\nPayment Instructions:\nAccount\nNumber\n000000000'])
 def test_reviewed_payment_page_cannot_reach_any_client_output(text):
     draft, source, image = reviewed_page(text)
     decision = financial_output_gate(source=source, page=1, profile=draft.profile,
@@ -95,6 +103,27 @@ def test_reviewed_payment_page_cannot_reach_any_client_output(text):
         assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
     with pytest.raises(ValueError):
         generate_report(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
+
+
+def test_uploaded_pdf_with_split_bank_label_is_held_after_exact_extraction(monkeypatch, tmp_path):
+    from app import monthly_report_sources as sources
+
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    profile = synthetic_profiles()[0]
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        for number, text in enumerate(('Synthetic service performed.', 'Bank', 'Account', 'Number', '000000000')):
+            page.insert_text((40, 70 + 18 * number), text)
+        raw = pdf.tobytes()
+    content, _ = sources.ingest(profile, 'synthetic-split-vendor.pdf', raw)
+    source = replace(content.source, facility=profile.facilities[0].title, selected_pages=(1,))
+    fingerprint = page_fingerprint(source, 1)
+    source = replace(source, client_page_reviews=((1, fingerprint),),
+                     client_page_include_overrides=((1, fingerprint),))
+    assert sources.source_bytes(profile, source) == raw
+    assert page_status(source.page_texts[0])[0] == 'pricing'
+    assert not financial_output_gate(source=source, page=1, profile=profile,
+                                     destination='improvements').allowed
 
 
 def test_direct_client_ar_exception_stays_confined_to_its_own_destination():
@@ -146,7 +175,7 @@ def test_payment_in_a_current_caption_revokes_an_otherwise_safe_page():
     draft, source, _ = reviewed_page('Synthetic service report. Pump tested.')
     assert financial_output_gate(source=source, page=1, profile=draft.profile,
                                  destination='improvements').allowed
-    for caption in (PAYMENT, PLAIN_PAYMENT):
+    for caption in (PAYMENT, PLAIN_PAYMENT, 'Bank\nAccount\nNumber\n000000000'):
         assert not financial_output_gate(source=source, page=1, profile=draft.profile,
                                          destination='improvements', output_captions=(caption,)).allowed
     altered = replace(source, captions=((1, PLAIN_PAYMENT),))

@@ -531,11 +531,14 @@ def numeric_only_page(text):
 # Ordinary job, PO, utility-account and equipment identifiers are not proof.
 # Horizontal whitespace plus, at most, the immediately following line. Do
 # not erase page/layout boundaries or sweep an unrelated identifier into a block.
+_PAYMENT_LABEL_GAP = r"(?:[ \t]+|[ \t]*\r?\n[ \t]*)"
 _PAYMENT_VALUE = r"[ \t]*(?:[#:=|][ \t]*){0,2}(?:\r?\n[ \t]*)?\d(?:[ -]?\d){5,}\b"
 _PAYMENT_ID = re.compile(
-    r"(?:\b(?:bank[ \t]+(?:account|acct\.?)|(?:ABA|ACH|wire|bank)[ \t]+(?:routing|RTN)|"
-    r"ABA[ \t]+(?:number|no\.?|#))|(?:^|[|;•*·])[ \t]*routing[ \t]+(?:number|no\.?|#))"
-    r"(?:[ \t]+(?:number|no\.?))?" + _PAYMENT_VALUE, re.I | re.M)
+    r"(?:\b(?:bank" + _PAYMENT_LABEL_GAP + r"(?:account|acct\.?)|(?:ABA|ACH|wire|bank)"
+    + _PAYMENT_LABEL_GAP + r"(?:routing|RTN)|ABA" + _PAYMENT_LABEL_GAP
+    + r"(?:number|no\.?|#))|(?:^|[|;•*·])[ \t]*routing" + _PAYMENT_LABEL_GAP
+    + r"(?:number|no\.?|#))(?:" + _PAYMENT_LABEL_GAP + r"(?:number|no\.?))?"
+    + _PAYMENT_VALUE, re.I | re.M)
 # Require a heading or labeled field. A sentence mentioning (or negating)
 # instructions is not a payment block, especially near a utility account.
 _PAYMENT_CONTEXT = re.compile(
@@ -549,7 +552,8 @@ _PAYMENT_CONTEXT = re.compile(
 _NEGATED_PAYMENT_CONTEXT = re.compile(
     r"^[ \t]*(?:none\b|n[ \t]*/[ \t]*a\b|not\b|no[ \t]+(?:bank|payment|remittance)\b)", re.I)
 _CONTEXTUAL_PAYMENT_ID = re.compile(
-    r"(?:^|[|;•*·])[ \t]*(?:(?:account|acct\.?)[ \t]*(?:#|no\.?|number)|(?:ABA|RTN)(?:[ \t]+Routing)?)"
+    r"(?:^|[|;•*·])[ \t]*(?:(?:account|acct\.?)[ \t]*(?:\r?\n[ \t]*)?(?:#|no\.?|number)"
+    r"|(?:ABA|RTN)(?:" + _PAYMENT_LABEL_GAP + r"Routing)?)"
     + _PAYMENT_VALUE, re.I | re.M)
 _SPLIT_PAYMENT_LABEL = re.compile(
     r"\b(remit(?:tance)?|banking|payment|eft|ach|wire|aba|bank)[ \t]*\r?\n[ \t]*"
