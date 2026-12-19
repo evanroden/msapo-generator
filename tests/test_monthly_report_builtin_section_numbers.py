@@ -130,6 +130,18 @@ def test_unproven_custom_structure_and_unpinned_layout_keep_legacy_numbers():
         assert display_sections(draft) == included_sections(draft.sections)
 
 
+def test_legacy_preview_renumbers_and_invalidates_after_an_earlier_omission():
+    before = _draft(())
+    after = _draft(("subcontractors",))
+    before = replace(before, profile=replace(before.profile, template="monthly_review_v1"))
+    after = replace(after, profile=replace(after.profile, template="monthly_review_v1"))
+    first = Document(BytesIO(section_preview_docx(before, "water", asset_loader=_image)))
+    second = Document(BytesIO(section_preview_docx(after, "water", asset_loader=_image)))
+    assert "7. Water Treatment Reports" in [p.text for p in first.paragraphs]
+    assert "6. Water Treatment Reports" in [p.text for p in second.paragraphs]
+    assert section_preview_fingerprint(before, "water") != section_preview_fingerprint(after, "water")
+
+
 @requires_libreoffice
 def test_resolved_vendor_activity_and_in_house_maintenance_keep_distinct_design_numbers(tmp_path, monkeypatch):
     monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path / 'runtime'))

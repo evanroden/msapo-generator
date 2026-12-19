@@ -2,8 +2,8 @@
 
 Each section carries its own Include checkbox where the operator scrolls
 to it. Unchecking excludes the section through the existing omission
-semantics (content kept, re-includable, persistent) and every following
-section renumbers in the editor and in the generated report.
+semantics (content kept, re-includable, persistent). The selected built-in
+design keeps its section numbers in the editor and generated report.
 """
 from io import BytesIO
 
@@ -12,7 +12,7 @@ from streamlit.testing.v1.element_tree import Block
 
 from app import monthly_report_library as library
 from app.monthly_report_docx import _build_docx
-from app.monthly_report_model import ReportPeriod, included_sections
+from app.monthly_report_model import ReportPeriod, display_sections
 from app.monthly_report_section_help import editor_section_title
 from test_cover_import_task_ui import current
 from test_monthly_report_ui import monthly
@@ -42,7 +42,7 @@ def _section_heading(app, draft, key):
     """The rendered heading element for one section, numbered as shown."""
     section = next(s for s in draft.sections if s.key == key)
     title = editor_section_title(section) or section.title
-    numbered = next((s for s in included_sections(draft.sections)
+    numbered = next((s for s in display_sections(draft)
                      if s.key == key), None)
     text = f"{numbered.number}. {title}" if numbered else title
     return next(h for h in app.subheader if h.value == text)
@@ -72,7 +72,7 @@ def test_include_control_renders_at_each_section(monkeypatch, tmp_path):
         _assert_box_at_section(app, draft, key, following)
 
 
-def test_excluding_subcontractors_at_the_section_renumbers_editor_and_output(monkeypatch, tmp_path):
+def test_excluding_subcontractors_keeps_builtin_numbers_in_editor_and_output(monkeypatch, tmp_path):
     app = monthly(monkeypatch, tmp_path)
     assert not app.exception
     before = current(app)
@@ -89,16 +89,16 @@ def test_excluding_subcontractors_at_the_section_renumbers_editor_and_output(mon
     headings = _heading_texts(app)
     assert "6. Sub-Contractor Status" not in headings
     assert "Sub-Contractor Status" in headings  # left out, unnumbered
-    assert "6. Water Treatment Reports" in headings
-    assert "7. Water Treatment Reports" not in headings
-    assert "10. Training Summary" in headings
-    assert "11. Training Summary" not in headings
+    assert "7. Water Treatment Reports" in headings
+    assert "6. Water Treatment Reports" not in headings
+    assert "11. Training Summary" in headings
+    assert "10. Training Summary" not in headings
 
     document = Document(BytesIO(_build_docx(omitted)))
     text = "\n".join(p.text for p in document.paragraphs)
-    assert "6. Water Treatment Reports" in text
-    assert "7. Water Treatment Reports" not in text
-    assert "10. Training Summary" in text
+    assert "7. Water Treatment Reports" in text
+    assert "6. Water Treatment Reports" not in text
+    assert "11. Training Summary" in text
     assert "Sub-Contractor Status" not in document._element.xml
 
     _include_box(app, "Sub-Contractor Status").check().run()
@@ -161,7 +161,7 @@ def test_exclusion_persists_across_save_and_reload(monkeypatch, tmp_path):
     saved = library.load_snapshot(
         before.profile.contract, before.profile.key, ReportPeriod(2026, 9))
     assert saved.draft.omitted_sections == ("subcontractors",)
-    numbers = {s.key: s.number for s in included_sections(saved.draft.sections)}
+    numbers = {s.key: s.number for s in display_sections(saved.draft)}
     assert "subcontractors" not in numbers
-    assert numbers["water"] == "6"
-    assert numbers["training"] == "10"
+    assert numbers["water"] == "7"
+    assert numbers["training"] == "11"
