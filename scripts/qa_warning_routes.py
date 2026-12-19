@@ -23,9 +23,24 @@ OUT=ROOT/'test-artifacts/warning-routes';PORT=8558;URL=f'http://127.0.0.1:{PORT}
 ENGINES=('chromium','playwright-webkit')
 MODES={'wide-pointer':{'width':1365,'height':900},'narrow-keyboard':{'width':390,'height':844}}
 REPORT={'synthetic_only':True,'physical_device':False,'cases':{},'failures':[]}
+_CHECKPOINTS = frozenset({
+    'case', 'unresolved-historical-report', 'native-cover-entry',
+    'pending-inputs-retained', 'explicit-corrections-complete', 'actual-saved-output',
+} | {'focused-' + code + suffix
+     for code in ('source_facility', 'source_date_unknown', 'client_source_page',
+                  'ai_evidence', 'ai_number', 'ai_date', 'financial_page')
+     for suffix in ('', '-source')})
 
 
 def required_cases():return {e+'/'+m+'/'+s for e in ENGINES for m in MODES for s in SCENARIOS}
+
+
+def progress(case, checkpoint, state):
+    """Emit only fixed synthetic case/stage labels, even if a job is killed."""
+    if case not in required_cases() or checkpoint not in _CHECKPOINTS or state not in {'start', 'done', 'failed'}:
+        raise ValueError('Invalid synthetic warning progress label.')
+    print('WARNING_ROUTE_PROGRESS ' + json.dumps(
+        {'case': case, 'checkpoint': checkpoint, 'state': state}, separators=(',', ':')), flush=True)
 
 
 def all_cases_passed(report):
@@ -350,9 +365,11 @@ def exercise(engine,name,mode,scenario,base):
         else:record['external_requests'].append(route.request.url);route.abort()
     context.route('**/*',network)
     def capture(label):
+        progress(key,label,'start')
         state=receipt(page);record['events'].append({'label':label,'receipt':state})
         assert not state['blocked_external_attempts'] and not record['browser_errors'] and not record['external_requests']
         page.screenshot(path=str(output/(str(len(record['events']))+'-'+label+'.png')))
+        progress(key,label,'done')
         return state
     def activate(control):
         expect(control).to_have_count(1);expect(control).to_be_visible();expect(control).to_be_enabled()
@@ -645,8 +662,14 @@ def main():
                     for engine,name in ((p.chromium,ENGINES[0]),(p.webkit,ENGINES[1])):
                         for mode in MODES:
                             for scenario in SCENARIOS:
+                                case=name+'/'+mode+'/'+scenario
+                                progress(case,'case','start')
                                 try:exercise(engine,name,mode,scenario,base)
-                                except Exception as exc:REPORT['failures'].append(name+'/'+mode+'/'+scenario+': '+str(exc)[:500])
+                                except Exception as exc:
+                                    REPORT['failures'].append(case+': '+str(exc)[:500])
+                                    progress(case,'case','failed')
+                                else:
+                                    progress(case,'case','done' if REPORT['cases'].get(case,{}).get('result')=='passed' else 'failed')
             finally:
                 process.terminate()
                 try:process.wait(timeout=20)

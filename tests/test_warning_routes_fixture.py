@@ -185,6 +185,34 @@ def test_gate_requires_all_engines_modes_cases_outputs_and_reopen():
             assert not all_cases_passed({'cases':{**cases,key:{**cases[key],flag:value}},'failures':[]})
 
 
+def test_warning_progress_uses_only_fixed_synthetic_labels(capsys):
+    import json
+    from scripts.qa_warning_routes import progress
+
+    case = 'chromium/wide-pointer/source'
+    progress(case, 'native-cover-entry', 'done')
+    prefix, raw = capsys.readouterr().out.strip().split(' ', 1)
+    assert prefix == 'WARNING_ROUTE_PROGRESS'
+    assert json.loads(raw) == {'case': case, 'checkpoint': 'native-cover-entry', 'state': 'done'}
+    for args in ((case, 'private marker value', 'done'),
+                 ('private marker value', 'case', 'start'),
+                 (case, 'case', 'private marker value')):
+        with pytest.raises(ValueError, match='progress label'):
+            progress(*args)
+    assert 'private marker value' not in capsys.readouterr().out
+
+
+def test_warning_progress_is_flushed_before_an_abrupt_stop():
+    import subprocess
+    import sys
+
+    code = ("from scripts.qa_warning_routes import progress; import os; "
+            "progress('chromium/wide-pointer/source', 'case', 'start'); os._exit(17)")
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 17
+    assert 'WARNING_ROUTE_PROGRESS' in result.stdout and 'chromium/wide-pointer/source' in result.stdout
+
+
 def test_native_driver_refuses_local_launch_before_importing_browser(monkeypatch):
     from scripts.qa_warning_routes import main
     monkeypatch.delenv('GITHUB_ACTIONS',raising=False)
