@@ -75,6 +75,63 @@ def test_review_requires_explicit_decision_and_survives_reopen(evidence):
     assert review.save(restored, contents, selected, expected_revision=review.revision(selected)) == restored
 
 
+def test_accepted_inspection_workbook_row_has_current_location_coverage(evidence):
+    from app.monthly_report_source_manifest import source_manifest
+
+    draft, contents = evidence
+    workbook_content = contents[0]
+    sections = tuple(replace(section, included=section.key == "activity") for section in default_sections())
+    draft = replace(draft, sections=sections, blocks=(ResolvedBlock("activity_summary", "This month"),))
+    group, = prepare(draft, contents).groups
+    candidate = next(row for row in group.options[0] if row.source_id == workbook_content.source.id)
+    value = review.begin(draft, contents)
+    value = review.decide(draft, contents, value, group=review.group_key(group),
+                          choice=candidate.key, included=True, values=row_values(candidate), confirmed=True)
+    saved = review.save(draft, contents, value)
+    published = review.publish(saved, contents, value, expected_revision=review.revision(value),
+                               expected_block=saved.blocks[0].fingerprint, confirmed=True)
+    record = next(item for item in source_manifest(published, workbook_content.source, workbook_content).items
+                  if item.key == "table:1:row:1")
+    assert record.status == "extracted" and record.section == "Monthly Activity Summary"
+    assert record.location == "'Synthetic inspections'!A2:F2"
+    restored = library.draft_from_dict(asdict(published))
+    assert source_manifest(restored, workbook_content.source, workbook_content) == source_manifest(
+        published, workbook_content.source, workbook_content)
+    hidden_section = replace(published, sections=tuple(replace(section, included=False)
+                                                       if section.key == "activity" else section
+                                                       for section in published.sections))
+    hidden_block = replace(published, blocks=(replace(published.blocks[0], source="Omit"),))
+    omitted_section = replace(published, omitted_sections=("activity",))
+    excluded_section = replace(published, profile=replace(published.profile, excluded_sections=("activity",)))
+    for hidden in (hidden_section, hidden_block, omitted_section, excluded_section):
+        assert next(item for item in source_manifest(hidden, workbook_content.source, workbook_content).items
+                    if item.key == "table:1:row:1").status != "extracted"
+
+    # Changed source cells and a changed published decision cannot reuse this
+    # source-row credit, even when a stale extraction object remains in memory.
+    table = workbook_content.tables[0]
+    changed_row = (*table.rows[0][:3], "99", *table.rows[0][4:])
+    changed_content = replace(workbook_content, tables=(replace(table, rows=(changed_row,)),))
+    changed = source_manifest(published, changed_content.source, changed_content)
+    assert next(item for item in changed.items if item.key == "table:1:row:1").status != "extracted"
+    old_cache = replace(workbook_content, tables=(replace(table, worksheet_row_numbers=()),))
+    assert next(item for item in source_manifest(published, old_cache.source, old_cache).items
+                if item.key == "table:1:row:1").status != "extracted"
+    published_value = review.saved(published)
+    revised = review.decide(published, contents, published_value, group=review.group_key(group),
+                            choice=candidate.key, included=True,
+                            values={**row_values(candidate), "reading": "25"}, confirmed=True)
+    changed_draft = review.save(published, contents, revised, expected_revision=review.revision(published_value))
+    assert review.check_binding(changed_draft)
+    assert next(item for item in source_manifest(changed_draft, workbook_content.source, workbook_content).items
+                if item.key == "table:1:row:1").status != "extracted"
+    updated = review.publish(changed_draft, contents, revised, expected_revision=review.revision(revised),
+                             expected_block=changed_draft.blocks[0].fingerprint, confirmed=True)
+    assert next(item for item in source_manifest(updated, workbook_content.source, workbook_content).items
+                if item.key == "table:1:row:1").status == "extracted"
+    assert updated.blocks[0].extra_tables[0].rows[0][3] == "25"
+
+
 def test_conflicting_source_values_need_an_exact_choice(evidence):
     draft, contents = evidence
     profile = draft.profile
@@ -132,6 +189,10 @@ def test_explicit_separation_preserves_distinct_readings_and_prior_correction(ev
                                expected_block=saved.blocks[0].fingerprint, confirmed=True)
     assert review.check_binding(library.draft_from_dict(asdict(published))) is None
     assert {row[3] for row in published.blocks[0].extra_tables[0].rows} == {"24.5", "25"}
+    from app.monthly_report_source_manifest import source_manifest
+    ledger = {item.key: item for item in source_manifest(published, content.source, content).items}
+    assert ledger["table:1:row:1"].status == ledger["table:1:row:2"].status == "extracted"
+    assert ledger["table:1:row:1"].location != ledger["table:1:row:2"].location
     omitted = review.decide(draft, contents, separated, group=review.split_row_key(group, second),
                             choice=second.key, included=False, values=row_values(second), confirmed=True)
     combined = review.combine(draft, contents, omitted, group=identity, confirmed=True)

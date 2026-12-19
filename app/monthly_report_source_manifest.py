@@ -296,6 +296,8 @@ def source_manifest(draft, source, content=None):
     if content is not None:
         accepted_rows = Counter()
         row_sections = {}
+        from app.monthly_report_inspection_review import accepted_workbook_rows
+        accepted_inspections = accepted_workbook_rows(draft, source, content)
         for use in accepted:
             if use[0] != "rows":
                 continue
@@ -346,10 +348,15 @@ def source_manifest(draft, source, content=None):
                 matched = accepted_rows[identity] > 0
                 if matched:
                     accepted_rows[identity] -= 1
+                inspection = (number, index) in accepted_inspections
+                if inspection:
+                    matched = True
+                    row_sections[identity] = "activity_summary"
                 state = "extracted" if matched else "included"
                 section = row_sections.get(identity, "") if matched else ""
                 add(f"table:{number}:row:{index}", "row", number,
                     sections.get(section, section), state,
+                    "Reviewed inspection row is bound to this original worksheet location." if inspection else
                     "Exact accepted table-row occurrence." if matched else
                     "Parsed source row has no exact accepted editable destination.",
                     locations[index - 1] if locations else

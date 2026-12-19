@@ -575,6 +575,103 @@ def check_binding(draft):
         return notice
 
 
+def accepted_workbook_rows(draft, source, content):
+    """Identify only published inspection decisions bound to exact XLSX rows.
+
+    The coverage view already has the bounded source extraction. Match its
+    physical coordinates and original cells to the accepted decision and the
+    exact published output row; never re-read the workbook or infer a match
+    merely from a similar value. Old caches without coordinates stay pending.
+    """
+    from collections import Counter
+    from app import monthly_report_sources as sources
+    from app.monthly_report_content_policy import table_has_payment_instructions
+    from app.monthly_report_inspection_measurements import (
+        MAX_CELLS, MAX_ROWS, MAX_TABLES, _INSPECTION_LABEL, _OTHER_FAMILY,
+        _columns, _row, _text, original_row_key,
+    )
+    from app.monthly_report_page_reference import page_identity
+    from app.monthly_report_model import used_block_keys
+
+    if source.suffix != ".xlsx" or len(content.tables) > MAX_TABLES:
+        return frozenset()
+    block = next((item for item in draft.blocks if item.key == "activity_summary"), None)
+    active_sections = (section for section in draft.sections
+                       if section.included and section.key not in draft.omitted_sections
+                       and section.key not in draft.profile.excluded_sections)
+    if ("activity_summary" not in used_block_keys(draft) or block is None or block.source == "Omit"
+            or not any(any(spec.key == "activity_summary" for spec in section.blocks)
+                       for section in active_sections)):
+        return frozenset()
+    current = [item for item in draft.sources if item.id == source.id]
+    if len(current) != 1 or current[0] != source:
+        return frozenset()
+    try:
+        value = saved(draft)
+        if not value or not value["published"]:
+            return frozenset()
+        owned = [item for item in value["published"]
+                 if (identity := page_identity(item["reference"])) and identity[0] == source.id]
+        if not owned or check_binding(draft):
+            return frozenset()
+        choices = {}
+        duplicate_choices = set()
+        for decision in value["decisions"]:
+            if not decision["included"]:
+                continue
+            choice = decision["choice"]
+            if choice in choices:
+                duplicate_choices.add(choice)
+            choices[choice] = decision
+        available = Counter((item["reference"], tuple(item["columns"]), tuple(row))
+                            for item in owned for row in item["rows"])
+        owned_references = {item["reference"] for item in owned}
+        facilities = {facility.key: facility.title for facility in draft.profile.facilities}
+        accepted, scanned = set(), 0
+        for number, table in enumerate(content.tables, 1):
+            reference = sources.source_reference(source, number)
+            if reference not in owned_references:
+                continue
+            mapping = _columns(table.columns)
+            locations = sources.worksheet_row_locations(table)
+            if (not _INSPECTION_LABEL.search(table.name) or _OTHER_FAMILY.search(table.name)
+                    or mapping is None or table.hidden or table.missing_formula_cache_count
+                    or len(locations) != len(table.rows) or len(table.rows) > MAX_ROWS
+                    or sum(len(row) for row in table.rows) > MAX_CELLS
+                    or table_has_payment_instructions(table.columns, table.rows)):
+                continue
+            scanned += len(table.rows)
+            if scanned > MAX_ROWS:
+                return frozenset()
+            for index, cells in enumerate(table.rows):
+                normalized = tuple(_text(cell) for cell in cells)
+                key = original_row_key(source.sha256, number, locations[index], normalized)
+                decision = choices.get(key)
+                if not decision or key in duplicate_choices:
+                    continue
+                candidate = _row(draft.profile, draft.period, source, number, locations[index],
+                                 table.columns, mapping, normalized)
+                if candidate.issues and not correctable(candidate):
+                    continue
+                values = decision["values"]
+                _valid_values(draft, values)
+                if values["date"] != candidate.date or candidate.site not in facilities:
+                    continue
+                base = (facilities[candidate.site], values["equipment"], values["date"])
+                tail = (values["reading"], values["unit"], values["note"])
+                for columns in (COLUMNS, NAMED_COLUMNS):
+                    output = (*base, *((candidate.parameter,) if columns == NAMED_COLUMNS else ()), *tail)
+                    claim = (reference, columns, output)
+                    if available[claim] > 0:
+                        available[claim] -= 1
+                        accepted.add((number, index + 1))
+                        break
+        return frozenset(accepted)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        # Coverage must never manufacture a success from a damaged receipt.
+        return frozenset()
+
+
 def verify_output_sources(draft):
     """Check original bytes only for a published, included inspection review.
 

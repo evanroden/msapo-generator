@@ -33,6 +33,12 @@ HEADERS = {
 }
 
 
+def original_row_key(source_sha256, page, location, cells):
+    """Identity of one original row, independent of its reviewed values."""
+    value = (source_sha256, page, location, tuple(cells))
+    return sha256(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
 @dataclass(frozen=True)
 class InspectionCandidate:
     source_id: str
@@ -52,8 +58,7 @@ class InspectionCandidate:
 
     @property
     def key(self):
-        value = (self.source_sha256, self.page, self.location, self.original_cells)
-        return sha256(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+        return original_row_key(self.source_sha256, self.page, self.location, self.original_cells)
 
 
 @dataclass(frozen=True)
