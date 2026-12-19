@@ -219,6 +219,7 @@ def test_legacy_draft_fingerprint_and_saved_source_stay_unchanged(monkeypatch,tm
         assert block.pop('client_asset_deferrals') == ()
         assert block.pop('automatic_workflow_reviews') == ()  # Not in the historical schema.
         assert block.pop('water_prose_references') == ()
+        assert block.pop('contact_layout_receipt') == ''  # Not in the historical schema.
     # Same immutable parent fixture independently produced this golden.
     assert draft.fingerprint == '5d05b281dd7371faa5be889a6bb73778e37a5174dbbf971623e71aaf6926e4c0'
     assert draft.fingerprint == sha256(json.dumps(old,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
