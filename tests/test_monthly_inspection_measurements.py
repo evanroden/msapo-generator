@@ -215,6 +215,123 @@ def test_incomplete_or_out_of_scope_rows_remain_for_review(case, row):
     assert len(result.rows) == 1 and result.rows[0].issues
 
 
+@pytest.mark.parametrize("kind", ["xlsx", "pdf"])
+def test_row_site_conflicting_with_identified_source_site_requires_review(case, kind):
+    from app import monthly_report_inspection_review as review
+
+    _, period = case
+    profile = synthetic_profiles()[1]  # Both sites are selected.
+    row = ("Demo South", "DRIVE-2", "2026-11-12", "24", "Hz", "Inspected")
+    raw = workbook((row,)) if kind == "xlsx" else pdf_table((row,))
+    content, _ = sources.ingest(profile, "synthetic." + kind, raw)
+    attributed = replace(content.source, facility="Demonstration North Facility")
+    content = replace(content, source=attributed)
+    draft = replace(synthetic_draft(profile, period), sources=(attributed,))
+
+    proposal = prepare(draft, (content,))
+    assert not proposal.groups and len(proposal.needs_review) == 1
+    candidate = proposal.needs_review[0]
+    assert candidate.site == "south" and "site" in " ".join(candidate.issues).casefold()
+    value = review.begin(draft, (content,))
+    with pytest.raises(ValueError, match="scope"):
+        review.decide(draft, (content,), value, group=review.unresolved_key(candidate),
+                      choice=candidate.key, included=True,
+                      values={"equipment": candidate.equipment, "date": candidate.date,
+                              "reading": candidate.reading, "unit": candidate.unit,
+                              "note": candidate.note}, confirmed=True)
+    assert sources.source_bytes(profile, attributed) == raw
+    # A deliberate source-site correction changes its receipt; the old
+    # inspection decision cannot be replayed against the corrected source.
+    from app.monthly_report_source_details import correct_source_details
+    corrected = correct_source_details(attributed, profile, None, "south")
+    corrected_content = replace(content, source=corrected)
+    corrected_draft = replace(draft, sources=(corrected,))
+    with pytest.raises(ValueError, match="changed"):
+        review.validate(corrected_draft, (corrected_content,), value)
+    updated = prepare(corrected_draft, (corrected_content,))
+    assert len(updated.groups) == 1 and not updated.needs_review
+    assert sources.source_bytes(profile, corrected) == raw
+
+
+def test_matching_selected_source_and_row_sites_remain_eligible(case):
+    _, period = case
+    profile = synthetic_profiles()[1]
+    row = ("Demo South", "DRIVE-2", "2026-11-12", "24", "Hz", "Inspected")
+    content, _ = sources.ingest(profile, "synthetic.xlsx", workbook((row,)))
+    source = replace(content.source, facility="Demonstration South Facility")
+    result = extract(profile, period, replace(content, source=source))
+    assert len(result.rows) == 1 and not result.rows[0].issues
+
+
+def test_combined_table_with_no_single_source_site_keeps_each_selected_row(case):
+    _, period = case
+    profile = synthetic_profiles()[1]
+    rows = (("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected"),
+            ("Demo South", "DRIVE-2", "2026-11-12", "25", "Hz", "Inspected"))
+    content, _ = sources.ingest(profile, "synthetic.xlsx", workbook(rows))
+    source = replace(content.source, facility="")
+    result = extract(profile, period, replace(content, source=source))
+    assert {row.site for row in result.rows} == {"north", "south"}
+    assert all(not row.issues for row in result.rows)
+
+
+def test_old_accepted_site_conflict_cannot_be_replayed(case, monkeypatch):
+    from app import monthly_report_inspection_review as review
+
+    _, period = case
+    profile = synthetic_profiles()[1]
+    row = ("Demo South", "DRIVE-2", "2026-11-12", "24", "Hz", "Inspected")
+    content, _ = sources.ingest(profile, "synthetic.xlsx", workbook((row,)))
+    source = replace(content.source, facility="Demonstration North Facility")
+    content = replace(content, source=source)
+    draft = replace(synthetic_draft(profile, period), sources=(source,))
+    current = prepare(draft, (content,))
+    candidate = replace(current.needs_review[0], issues=())
+    legacy = replace(current, groups=reconcile((candidate,)), needs_review=())
+    # Model the exact old behavior: this conflicting row was reviewable and
+    # could receive a valid, persisted decision before the additional check.
+    with monkeypatch.context() as old:
+        old.setattr(review, "prepare", lambda *_: legacy)
+        value = review.begin(draft, (content,))
+        value = review.decide(draft, (content,), value, group=review.group_key(legacy.groups[0]),
+                              choice=candidate.key, included=True,
+                              values={"equipment": candidate.equipment, "date": candidate.date,
+                                      "reading": candidate.reading, "unit": candidate.unit,
+                                      "note": candidate.note}, confirmed=True)
+    with pytest.raises(ValueError, match="changed"):
+        review.validate(draft, (content,), value)
+
+
+@pytest.mark.parametrize("site_scope, blocked", [(('north',), True), (('south',), False),
+                                                  (('north', 'south'), False)])
+def test_inspection_row_must_belong_to_reviewed_source_sites(case, site_scope, blocked):
+    from app.monthly_report_source_scope import correct_scope
+
+    _, period = case
+    profile = synthetic_profiles()[1]
+    row = ("Demo South", "DRIVE-2", "2026-11-12", "24", "Hz", "Inspected")
+    content, _ = sources.ingest(profile, "synthetic.xlsx", workbook((row,)))
+    source = correct_scope(replace(content.source, facility=""), profile, site_scope)
+    result = extract(profile, period, replace(content, source=source))
+    assert len(result.rows) == 1
+    assert bool(result.rows[0].issues) is blocked
+    if blocked:
+        assert "scope" in " ".join(result.rows[0].issues).casefold()
+
+
+def test_stale_source_site_receipt_holds_the_inspection_row(case):
+    from app.monthly_report_source_scope import correct_scope
+
+    _, period = case
+    profile = synthetic_profiles()[1]
+    row = ("Demo South", "DRIVE-2", "2026-11-12", "24", "Hz", "Inspected")
+    content, _ = sources.ingest(profile, "synthetic.xlsx", workbook((row,)))
+    source = correct_scope(replace(content.source, facility=""), profile, ("south",))
+    source = replace(source, service_date="2026-11-01")  # Invalidates the prior source receipt.
+    result = extract(profile, period, replace(content, source=source))
+    assert len(result.rows) == 1 and result.rows[0].issues
+
+
 def test_zero_is_a_real_reading_not_a_missing_value(case):
     profile, period = case
     row = ("Demo North", "DRIVE-1", "2026-11-12", 0, "Hz", "Inspected")
