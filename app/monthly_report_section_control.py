@@ -17,7 +17,7 @@ from typing import Mapping
 from app.monthly_report_content_policy import contains_price
 from app.monthly_report_model import (
     BlockSpec, ReportDraft, ReportProfile, ResolvedBlock, SectionSpec,
-    included_sections, profile_sections,
+    display_sections, profile_sections,
 )
 
 _PAGE_SLUG = re.compile(r"[a-z][a-z0-9_]{0,49}\Z")
@@ -39,7 +39,7 @@ def report_only_sections(draft: ReportDraft, changes: Mapping[str, bool]) -> Rep
     """Apply a report-only choice; do not rewrite the contract's saved defaults.
 
     Suppressed sections and blocks remain present in the draft and its history.
-    Renderers use included_sections() for display numbers and output ordering.
+    Renderers resolve display numbers and output ordering independently.
     """
     available = {section.key for section in draft.sections}
     decisions = _validated_decisions(available, changes)
@@ -69,9 +69,9 @@ def standing_sections(profile: ReportProfile, changes: Mapping[str, bool]) -> Re
 
 
 def visible_outline(draft: ReportDraft) -> tuple[tuple[str, str, str], ...]:
-    """The same included/renumbered model used by DOCX navigation and the TOC."""
+    """The same displayed section identities used by DOCX navigation and TOC."""
     return tuple((section.key, section.number, section.title)
-                 for section in included_sections(draft.sections))
+                 for section in display_sections(draft))
 
 
 def normalize_with_section_choices(draft: ReportDraft, normalizer) -> ReportDraft:

@@ -3,8 +3,8 @@ a second full script run.
 
 Synthetic site/month only. AppTest counts explicit st.rerun() calls by call
 site; the browser's own interaction rerun is the one pass each step already
-takes. Behavior pins: same-event edits survive a toggle, headings renumber
-in the toggle pass itself, and leaving Activity out keeps its one redraw
+takes. Behavior pins: same-event edits survive a toggle, built-in design
+numbers remain stable in the toggle pass, and leaving Activity out keeps its one redraw
 rerun (its editor mounts the shared source manager, which the fallback
 mounts again — a keyed widget cannot be instantiated twice in one pass).
 Refs #1322, #491.
@@ -69,7 +69,7 @@ def test_change_contract_and_back_needs_no_explicit_rerun(monkeypatch, tmp_path)
     assert sum(calls.values()) == 0, dict(calls)
 
 
-def test_section_toggle_renumbers_in_the_toggle_pass(monkeypatch, tmp_path):
+def test_section_toggle_keeps_builtin_numbers_in_the_toggle_pass(monkeypatch, tmp_path):
     calls = _rerun_counter(monkeypatch)
     app = monthly(monkeypatch, tmp_path)
     calls.clear()
@@ -77,7 +77,8 @@ def test_section_toggle_renumbers_in_the_toggle_pass(monkeypatch, tmp_path):
     _toggle(app, label).uncheck().run()
     assert not app.exception
     headings = _headings(app)
-    assert "6. Water Treatment Reports" in headings
+    assert "7. Water Treatment Reports" in headings
+    assert "6. Water Treatment Reports" not in headings
     assert not any("Sub-Contractor Status" in h and h[0].isdigit() for h in headings)
     assert any("Not included in this report" in c.value for c in app.caption)
     # The summary panel renders before the section bodies (so its expander
@@ -109,7 +110,7 @@ def test_same_event_edit_survives_section_toggle(monkeypatch, tmp_path):
     assert not app.exception
     assert next(w for w in app.text_area if w.label == "Activity summary").value == (
         "Synthetic same-event activity edit.")
-    assert "6. Water Treatment Reports" in _headings(app)
+    assert "7. Water Treatment Reports" in _headings(app)
     assert sum(calls.values()) == 0, dict(calls)
 
 
@@ -123,13 +124,10 @@ def _requested_number(state, section_key):
     return next(s.number for s in scope.sections if s.key == section_key)
 
 
-def test_section_toggle_reconciles_renumbered_preview_requests(monkeypatch, tmp_path):
-    # A toggle renumbers every following section without editing it. Those
-    # sections' preview requests were registered under the old numbering
-    # before the deferred apply, and preview fragments only consume stored
-    # requests — so the toggle pass itself must re-register them against
-    # the post-toggle draft, or the Water preview keeps showing section 7
-    # after Sub-Contractor Status is left out.
+def test_section_toggle_reconciles_builtin_preview_requests(monkeypatch, tmp_path):
+    # The built-in design keeps Water at section 7. The toggle must still
+    # remove and restore the omitted section's preview request in the same
+    # pass while retaining the correct Water number.
     from datetime import date
     from dataclasses import replace
     from pathlib import Path
@@ -166,10 +164,9 @@ def test_section_toggle_reconciles_renumbered_preview_requests(monkeypatch, tmp_
 
     _toggle(app, "Include Sub-Contractor Status in this report").uncheck().run()
     assert not app.exception
-    assert "6. Water Treatment Reports" in _headings(app)
+    assert "7. Water Treatment Reports" in _headings(app)
     state = _preview_state(app)
-    assert _requested_number(state, "water") == "6", (
-        "unchanged Water preview request still carries pre-toggle numbering")
+    assert _requested_number(state, "water") == "7"
     assert "subcontractors" not in state["preparation_order"]
     assert "subcontractors" not in state["requests"]
     assert sum(calls.values()) == 0, dict(calls)
