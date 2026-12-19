@@ -34,3 +34,63 @@ def keep_current_header_with_rows(table, *, keep_all_rows_intact=False):
             paragraph.paragraph_format.keep_with_next = index == 0
             if index == 0:
                 paragraph.paragraph_format.keep_together = True
+
+
+def keep_compact_final_rows_together(table, *, header_rows, usable_height_twips):
+    """Keep a small final pair together when its generated geometry is bounded.
+
+    This is for the generic report's freshly generated Capital tables. It does
+    not change the source master or force long, merged, multiline, or unusually
+    narrow rows together. A conservative height allowance includes the repeated
+    headers and allows only half the page for the group.
+    """
+    rows = table.rows
+    if header_rows < 1 or len(rows) < header_rows + 2 or usable_height_twips <= 0:
+        return False
+    grid = table._tbl.find(qn('w:tblGrid'))
+    try:
+        widths = tuple(int(col.get(qn('w:w'), '0')) for col in grid)
+    except (TypeError, ValueError):
+        return False
+    if not widths or any(width <= 480 for width in widths):
+        return False
+    total = 0
+    for row in (*rows[:header_rows], *rows[-2:]):
+        cells = row.cells
+        if len(cells) != len(widths) or len({cell._tc for cell in cells}) != len(cells):
+            return False
+        height = 0
+        for cell, width in zip(cells, widths):
+            if (cell._tc.find('./' + qn('w:tcPr') + '/' + qn('w:vMerge')) is not None
+                    or len(cell.paragraphs) != 1):
+                return False
+            paragraph = cell.paragraphs[0]
+            if (paragraph.paragraph_format.line_spacing is not None
+                    or any(space is not None and space.twips > 80 for space in
+                           (paragraph.paragraph_format.space_before, paragraph.paragraph_format.space_after))
+                    or any(next(paragraph._p.iter(qn('w:' + tag)), None) is not None
+                           for tag in ('drawing', 'pict', 'br', 'tab'))):
+                return False
+            value = paragraph.text
+            if '\n' in value or '\t' in value:
+                return False
+            sizes = [run.font.size for run in paragraph.runs if run.text]
+            if value and (not sizes or any(size is None or size.twips > 240 for size in sizes)):
+                return False
+            size = max((size.twips for size in sizes), default=200)
+            # Assume only half the grid width is available and one em per
+            # character; this overestimates ordinary wrapping at 7–12 pt.
+            width_available = (width - 480) // 2
+            if width_available <= 0:
+                return False
+            lines = max(1, (len(value) * size + width_available - 1) // width_available)
+            height = max(height, 2 * size * lines + 240)
+        if row.height is not None:
+            height = max(height, row.height.twips)
+        total += height
+    if 2 * total > usable_height_twips:
+        return False
+    for cell in rows[-2].cells:
+        for paragraph in cell.paragraphs:
+            paragraph.paragraph_format.keep_with_next = True
+    return True
