@@ -618,7 +618,8 @@ def _international_payment_matches(text):
         if "\n" in match.group():
             start = text.rfind("\n", 0, match.start()) + 1
             end = text.find("\n", match.start())
-            if end >= 0 and "\t" in text[start:end]:
+            cells = text[start:end].split("\t") if end >= 0 else ()
+            if sum(bool(cell.strip()) for cell in cells) > 1:
                 # The table parser above checks the actual column instead.
                 continue
         yield match

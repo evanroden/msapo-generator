@@ -21,9 +21,11 @@ BIC = "ABCDXY12XXX"
     ("IBAN: " + IBAN, IBAN),
     ("International Bank Account Number (IBAN): " + IBAN, IBAN),
     ("IBAN\n" + IBAN, IBAN),
+    ("IBAN:\t\n" + IBAN, IBAN),
     ("SWIFT code: " + BIC, BIC),
     ("SWIFT/BIC: " + BIC, BIC),
     ("BIC:\n" + BIC, BIC),
+    ("SWIFT/BIC:\t\n" + BIC, BIC),
 ])
 def test_labeled_bank_identifiers_are_held_from_output_and_reader(field, secret):
     text = TECH + "\n" + field
