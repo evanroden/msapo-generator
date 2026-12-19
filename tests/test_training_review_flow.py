@@ -1,5 +1,5 @@
 """Explicit Training decisions survive storage without altering their originals."""
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date
 from io import BytesIO
 
@@ -8,7 +8,7 @@ import pytest
 
 from app import monthly_report_library as library, monthly_report_sources as sources
 from app import monthly_report_training_review_flow as flow
-from app.monthly_report_training_import import restore_training_review
+from app.monthly_report_training_import import restore_training_review, training_review_record
 from app.monthly_report_model import (Facility, ReportProfile, ReportPeriod, ReportDraft,
     ResolvedBlock, SectionSpec, BlockSpec)
 from app.monthly_report_training import EVENT_REF, add_event, load_training
@@ -103,6 +103,41 @@ def test_unknown_and_false_completion_cannot_be_included_as_history():
     with pytest.raises(ValueError, match="historical dates, completion"):
         publish(draft, value)
     assert not draft.blocks[0].extra_tables
+
+
+@pytest.mark.parametrize(("day", "historical"), [("2026-09-13", False), ("2026-08-11", True)])
+def test_saved_planned_row_cannot_publish_as_completed(day, historical):
+    raw = ("Topic,Date,Method,Participants,Hours,Status\n"
+           f"Safety drill,{day},Virtual,Alice,1.5,Scheduled\n").encode()
+    draft, value = prepared(report(raw))
+    row = restore_training_review(value["record"]).rows[0]
+    changed = flow.change_row(draft, value, row.key, {"Completion status": "Completed"},
+                              historical=historical)
+    draft = flow.store_review(draft, changed, flow.revision(value))
+    reopened = library.draft_from_dict(asdict(draft))
+    saved = flow.saved_review(reopened, reopened.sources[0], 1)
+    with pytest.raises(ValueError, match="Review"):
+        publish(reopened, saved)
+    assert not reopened.blocks[0].extra_tables
+    assert sources.source_bytes(reopened.profile, reopened.sources[0]) == raw
+
+
+def test_old_saved_relabel_is_rechecked_before_publication():
+    raw = (b"Topic,Date,Method,Participants,Hours,Status\n"
+           b"Safety drill,2026-09-13,Virtual,Alice,1.5,Scheduled\n")
+    draft, value = prepared(report(raw))
+    row = restore_training_review(value["record"]).rows[0]
+    changed = flow.change_row(draft, value, row.key, {"Completion status": "Completed"})
+    # Simulate the older version's otherwise intact review receipt.
+    legacy = restore_training_review(changed["record"])
+    legacy = replace(legacy, rows=(replace(legacy.rows[0], issues=()),))
+    changed = {**changed, "record": training_review_record(legacy)}
+    draft = flow.store_review(draft, changed, flow.revision(value))
+    reopened = library.draft_from_dict(asdict(draft))
+    saved = flow.saved_review(reopened, reopened.sources[0], 1)
+    with pytest.raises(ValueError, match="Review"):
+        publish(reopened, saved)
+    assert not reopened.blocks[0].extra_tables
 
 
 def test_corrupt_or_replaced_original_blocks_acceptance(tmp_path):

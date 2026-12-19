@@ -197,6 +197,9 @@ def render_training_import(draft, blocks, prefix):
                     key=local + "_selected_row")
                 row = review.rows[chosen]
                 st.text("Original cells: " + " | ".join(row.origin.cells))
+                if not row.excluded:
+                    for issue in row.issues:
+                        st.caption(issue)
                 fields = (*review.normalized_columns, "Completion status") if review.kind == "events" else review.normalized_columns
                 with st.form(local + "_row_" + row.key + "_" + review.revision[:12]):
                     pairs = []

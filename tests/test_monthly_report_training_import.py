@@ -194,22 +194,21 @@ def test_review_then_explicitly_exclude_historical_and_incomplete_events(storage
 def test_review_correction_uses_cas_and_original_cells_survive(storage):
     data = ingest("correct_training.csv", (
         b"Topic,Training Date,Method,Attendees,Duration Hours,Completion Status,Note\n"
-        b"Pump safety,09/13/2026,Virtual,Alice,0,Scheduled,Missing signed attendance\n"))
+        b"Pump safety,09/13/2026,Virtual,Alice,0,Completed,Attendance recorded\n"))
     review = reviewed(data, "events")
     assert "Training date is missing" in " ".join(review.rows[0].issues)
     assert "Hours must be positive" in " ".join(review.rows[0].issues)
-    assert "Source status does not show completed" in " ".join(review.rows[0].issues)
     before = review
     updated = correct_training_row(
         review, review.rows[0].key,
-        {"Date": "2026-09-13", "Hours": "", "Completion status": "Completed"},
+        {"Date": "2026-09-13", "Hours": ""},
         expected_revision=review.revision, profile=PROFILE, period=PERIOD)
     assert updated.ready_for_import
     assert updated.rows[0].values == (
         "Pump safety", "2026-09-13", "Virtual", "Alice", "")
     assert updated.rows[0].origin.cells[1] == "09/13/2026"
     assert updated.rows[0].origin.cells[4] == "0"
-    assert updated.rows[0].origin.cells[5] == "Scheduled"
+    assert updated.rows[0].origin.cells[5] == "Completed"
     assert updated.rows[0].corrections
     assert reimport_training_review(updated, before) == updated
     with pytest.raises(ValueError, match="changed"):
@@ -546,6 +545,45 @@ def test_missing_completion_status_needs_specific_human_confirmation(storage):
     ).extra_tables[0].rows == ((
         "Safety drill", "2026-09-13", "Virtual", "Alice", ""),)
     assert sources.source_bytes(PROFILE, content.source)
+
+
+@pytest.mark.parametrize("source_status", ["Scheduled", "Planned", "Pending", "Cancelled", "Not completed",
+                                           "Scheduled - attendance unconfirmed", "In progress", "No-show"])
+@pytest.mark.parametrize("corrected_status", ["Completed", "Attended", "Done"])
+def test_planned_source_cannot_become_completed_by_relabeling(storage, source_status, corrected_status):
+    raw = ("Topic,Date,Method,Participants,Hours,Status\n"
+           f"Safety drill,2026-09-13,Virtual,Alice,1.5,{source_status}\n").encode()
+    content = ingest("synthetic_training.csv", raw)
+    review = reviewed(content, "events")
+    corrected = correct_training_row(
+        review, review.rows[0].key, {"Completion status": corrected_status},
+        expected_revision=review.revision, profile=PROFILE, period=PERIOD)
+    assert not corrected.ready_for_import
+    assert "original" in " ".join(corrected.rows[0].issues).lower()
+    block = ResolvedBlock("training_summary", "This month")
+    with pytest.raises(ValueError):
+        accepted_training_block(corrected, block, expected_block_fingerprint=block.fingerprint)
+    # A saved receipt made by an older version cannot bypass the current rule.
+    legacy = replace(corrected, rows=(replace(corrected.rows[0], issues=()),))
+    with pytest.raises(ValueError):
+        accepted_training_block(legacy, block, expected_block_fingerprint=block.fingerprint)
+    from app.monthly_report_training_import import review_training_event_source
+    restored = restore_training_review(training_review_record(legacy))
+    assert not review_training_event_source(restored, PROFILE).ready_for_import
+    assert sources.source_bytes(PROFILE, content.source) == raw
+
+
+def test_ambiguous_status_columns_do_not_hide_an_unfinished_source_row(storage):
+    content = ingest("two_statuses.csv", (
+        b"Topic,Date,Method,Participants,Hours,Status,Status\n"
+        b"Safety drill,2026-09-13,Virtual,Alice,1.5,Completed,Scheduled\n"))
+    review = reviewed(content, "events")
+    corrected = correct_training_row(review, review.rows[0].key, {"Completion status": "Completed"},
+                                     expected_revision=review.revision, profile=PROFILE, period=PERIOD)
+    legacy = replace(corrected, issues=(), rows=(replace(corrected.rows[0], issues=()),))
+    block = ResolvedBlock("training_summary", "This month")
+    with pytest.raises(ValueError, match="original Training source"):
+        accepted_training_block(legacy, block, expected_block_fingerprint=block.fingerprint)
 
 
 def test_already_mapped_native_source_table_cannot_be_added_twice(storage):

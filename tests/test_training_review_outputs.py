@@ -14,6 +14,8 @@ from app.monthly_report_docx import assemble_docx
 from app.monthly_report_native_layout import build_native_docx
 from tests.conftest import requires_libreoffice
 from test_training_review_flow import report, prepared, selected, publish, storage
+from app import monthly_report_training_review_flow as flow
+from app.monthly_report_training_import import restore_training_review
 
 
 @requires_libreoffice
@@ -60,3 +62,31 @@ def test_reviewed_current_and_historical_rows_render_once_with_truthful_labels(t
     (folder / "manifest.json").write_text(json.dumps({"synthetic": True, "native": native,
         "docx_sha256": sha256(raw).hexdigest(), "pdf_sha256": sha256(pdf).hexdigest()}, indent=2))
     assert path.read_bytes() == original
+
+
+@requires_libreoffice
+@pytest.mark.parametrize("source_status", ["Scheduled", "Completed"])
+def test_only_source_supported_completion_reaches_word_and_pdf(tmp_path, monkeypatch, source_status):
+    raw = ("Topic,Date,Method,Participants,Hours,Status\n"
+           f"Synthetic safety drill,2026-09-13,Virtual,Alice,1.5,{source_status}\n").encode()
+    draft, value = prepared(report(raw))
+    row = restore_training_review(value["record"]).rows[0]
+    if source_status == "Scheduled":
+        changed = flow.change_row(draft, value, row.key, {"Completion status": "Completed"})
+        draft = flow.store_review(draft, changed, flow.revision(value))
+        with pytest.raises(ValueError, match="Review"):
+            publish(draft, changed)
+    else:
+        draft = publish(draft, value)
+    document = assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint)
+    word = tmp_path / "synthetic-training.docx"
+    word.write_bytes(document)
+    monkeypatch.setattr(pdf_converter, "OUTPUT_DIR", tmp_path)
+    pdf = pdf_converter.convert_to_pdf(word).read_bytes()
+    cells = "\n".join(cell.text for table in Document(BytesIO(document)).tables
+                      for row in table.rows for cell in row.cells)
+    with pymupdf.open(stream=pdf, filetype="pdf") as rendered:
+        text = "\n".join(page.get_text() for page in rendered)
+    expected = int(source_status == "Completed")
+    assert cells.count("Synthetic safety drill") == expected
+    assert text.count("Synthetic safety drill") == expected

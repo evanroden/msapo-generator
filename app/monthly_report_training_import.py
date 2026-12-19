@@ -304,6 +304,30 @@ def _participant_scope_issue(row):
     return ""
 
 
+_COMPLETION_CONFLICT = (
+    "The original Training source says this session was not completed. "
+    "Omit this row and review a separate completion record before reporting attendance."
+)
+_UNFINISHED_SOURCE_STATUS = re.compile(
+    r"^\s*(?:scheduled|planned|pending|open|cancelled|canceled|postponed|deferred|"
+    r"in\s+progress|not\s+(?:completed|started|attended|done)|did\s+not\s+attend|no[ -]show)\b",
+    re.IGNORECASE,
+)
+
+
+def _completion_conflicts_with_original(row):
+    """A relabeled plan is not evidence that participants completed it."""
+    if _name(row.status) not in COMPLETE:
+        return False
+    headings = _source_header_bases(row.origin.columns)
+    positions = _column_positions(headings, EVENT_HEADERS["status"])
+    # Multiple source status columns are already ambiguous. An explicit
+    # unfinished value in any of them is still a contradiction, not approval.
+    return any(_name(original) in UNFINISHED or _UNFINISHED_SOURCE_STATUS.match(original)
+               for index in positions if index < len(row.origin.cells)
+               for original in (row.origin.cells[index],))
+
+
 def _event_issues(row, period):
     title, when, mode, people, hours = row.values
     errors = []
@@ -333,6 +357,8 @@ def _event_issues(row, period):
         errors.append("Completion was not verified in the source; confirm this event.")
     elif _name(row.status) not in COMPLETE:
         errors.append("Source status does not show completed training.")
+    if _completion_conflicts_with_original(row):
+        errors.append(_COMPLETION_CONFLICT)
     return tuple(errors)
 
 
@@ -368,9 +394,12 @@ def review_training_event_source(review, profile):
     # earlier unlabelled row must not grant permission to misclassify staff.
     checked = []
     for row in review.rows:
-        issue = _participant_scope_issue(row)
-        checked.append(replace(row, issues=(*row.issues, issue))
-                       if issue and issue not in row.issues else row)
+        issues = list(row.issues)
+        for issue in (_participant_scope_issue(row),
+                      _COMPLETION_CONFLICT if _completion_conflicts_with_original(row) else ""):
+            if issue and issue not in issues:
+                issues.append(issue)
+        checked.append(replace(row, issues=tuple(issues)))
     review = replace(review, rows=tuple(checked))
     headings = _source_header_bases(review.original_columns)
     questions = list(review.issues)
@@ -606,6 +635,9 @@ def accepted_training_block(review: TrainingImportReview, block: ResolvedBlock,
         raise ValueError("Include Training in this report before importing it.")
     if block.fingerprint != expected_block_fingerprint:
         raise ValueError("Training changed. Review the current saved edits before importing.")
+    if review.kind == "events" and any(not row.excluded and _completion_conflicts_with_original(row)
+                                       for row in review.rows):
+        raise ValueError(_COMPLETION_CONFLICT)
     if not review.ready_for_import:
         raise ValueError("Review unknown Training rows, dates, sites and source layout first.")
     selected = [row for row in review.rows if not row.excluded]
