@@ -202,6 +202,32 @@ def test_warning_progress_uses_only_fixed_synthetic_labels(capsys):
     assert 'private marker value' not in capsys.readouterr().out
 
 
+def test_warning_checkpoint_keeps_its_case_when_form_keys_change(monkeypatch, tmp_path, capsys):
+    import json
+    from scripts import qa_warning_routes as routes
+
+    class Page:
+        def __init__(self):
+            self.paths = []
+
+        def screenshot(self, *, path):
+            self.paths.append(path)
+
+    page = Page()
+    state = {'blocked_external_attempts': []}
+    record = {'events': [], 'browser_errors': [], 'external_requests': []}
+    monkeypatch.setattr(routes, 'receipt', lambda unused: state)
+    key = 'chromium/wide-pointer/ai'
+    capture = routes.checkpoint_capture(key, page, record, tmp_path)
+    # Form loops also use keys, but progress must retain the case identity.
+    for key in ('ai_fact_field', 'improvements'):
+        assert capture('focused-ai_date') is state
+    messages = [json.loads(line.split(' ', 1)[1]) for line in capsys.readouterr().out.splitlines()]
+    assert [entry['case'] for entry in messages] == ['chromium/wide-pointer/ai'] * 4
+    assert [entry['state'] for entry in messages] == ['start', 'done', 'start', 'done']
+    assert len(record['events']) == len(page.paths) == 2
+
+
 def test_warning_progress_is_flushed_before_an_abrupt_stop():
     import subprocess
     import sys
