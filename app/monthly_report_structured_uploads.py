@@ -239,6 +239,7 @@ _WORK_ORDER_HEADING = re.compile(
     r"(?P<identity>[A-Za-z]{0,6}[-/]?\d[A-Za-z0-9\-/]*))\b"
     r"(?:\s*(?:—|–|-|:|\|)\s*(?P<title>.+?))?\s*$", re.I)
 _WORK_ORDER_IDENTITY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9\-/]*$")
+_WORK_ORDER_BOUNDARY = re.compile(r"^\s*(?:wo(?:[-/]|\b)|work\s*order\b|workorder\b|w\.o\.)", re.I)
 
 
 def _qualified_work_order_identity(identity: str, title: str) -> bool:
@@ -437,6 +438,12 @@ def _work_order_passages(lines):
     for line in lines:
         heading = work_order_heading(line)
         if heading is None:
+            # A later work-order-like heading without a qualified ID still
+            # ends the preceding job. Keep it and following passages without
+            # an inferred identity until another qualified heading appears.
+            if current_wo and _WORK_ORDER_BOUNDARY.match(line):
+                flush()
+                current_wo, current_lines = "", []
             current_lines.append(line)
             continue
         flush()
@@ -1201,6 +1208,12 @@ def native_update(contents, destination, existing=None, *, table_columns=None):
             for number, text in _activity_source_pages(content):
                 if _payment_source_page(content, number):
                     continue  # Reader projection is not approval to publish an excerpt.
+                if content.source.suffix == ".pdf":
+                    from app.monthly_report_inspection_measurements import inspection_table_page
+                    if inspection_table_page(text):
+                        # Table fragments need the explicit inspection review;
+                        # they are not automatic Activity prose.
+                        continue
                 # A mixed water/MBCx/quote page never becomes vendor Activity
                 # merely because another page made the whole file look native.
                 # Only the page's own heading or table can exclude it: the

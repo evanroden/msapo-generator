@@ -44,6 +44,40 @@ def test_headings_split_events_and_carry_identity():
     )
 
 
+def test_unqualified_later_heading_does_not_inherit_previous_work_order():
+    text = ("WO-1234 — Inspect pump\n"
+            "Completed the pump inspection.\n"
+            "WO-ABC — Inspect chiller\n"
+            "Found a damaged chiller fan.\n"
+            "WO-5678 — Inspect valve\n"
+            "Verified the valve position.\n")
+    assert _activity_events(text, ".docx") == (
+        ("Inspect pump", "", "WO-1234"),
+        ("Completed the pump inspection.", "", "WO-1234"),
+        ("WO-ABC — Inspect chiller", "", ""),
+        ("Found a damaged chiller fan.", "", ""),
+        ("Inspect valve", "", "WO-5678"),
+        ("Verified the valve position.", "", "WO-5678"),
+    )
+
+
+def test_unqualified_heading_is_not_published_under_previous_job(monkeypatch, tmp_path):
+    from app import monthly_report_sources as sources, monthly_report_structured_uploads as structured
+    from app.monthly_report_model import synthetic_profiles
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    text = ("WO-1234 — Inspect pump\n"
+            "Completed the pump inspection.\n"
+            "WO-ABC — Inspect chiller\n"
+            "Found a damaged chiller fan.\n"
+            "WO-5678 — Inspect valve\n")
+    content, _ = sources.ingest(synthetic_profiles()[0], "synthetic-maintenance.txt", text.encode())
+    paragraphs = structured.native_update((content,), "activity_summary").text.split("\n\n")
+    assert "WO-1234 — Completed the pump inspection." in paragraphs
+    assert "WO-ABC — Inspect chiller" in paragraphs
+    assert "WO-5678 — Inspect valve" in paragraphs
+
+
 def test_pipe_events_keep_their_work_order_identity():
     text = ("2026-09-03 | WO-TEST-1001 | PUMP-TEST-02 | In-house preventive maintenance\n"
             "Completed strainer cleaning and leak inspection.\n\n"
