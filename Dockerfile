@@ -91,6 +91,11 @@ RUN mkdir -p output
 ARG APP_GIT_COMMIT=""
 ENV APP_GIT_COMMIT=$APP_GIT_COMMIT
 
+# Deployed images are immutable. Watching Python modules for development
+# reloads can block the Streamlit event loop on CPU-limited containers.
+# A new image/restart applies code, configuration and file-based secrets.
+ENV STREAMLIT_SERVER_FILE_WATCHER_TYPE=none
+
 EXPOSE 8501
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s \
