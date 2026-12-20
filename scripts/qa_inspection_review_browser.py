@@ -4,6 +4,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import subprocess
@@ -90,9 +91,33 @@ def settled(page, predicate):
 
 def select(page, label, text):
     control = page.get_by_role("combobox", name=label, exact=True)
+    picker = page.get_by_test_id("stSelectbox").filter(has=control)
+    button = picker.get_by_role("button", name="Open", exact=True)
+    # Finish bringing the control into view before opening its scroll-dismissed popup.
     control.scroll_into_view_if_needed()
-    control.press("ArrowDown")
-    page.get_by_role("option").filter(has_text=text).click()
+    expect(button).to_be_in_viewport(ratio=1)
+    button.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    button.click()
+    expect(control).to_have_attribute("aria-expanded", "true")
+    page.get_by_role("listbox").get_by_role("option").filter(has_text=text).click()
+
+
+def select_next_by_keyboard(page, control, previous, target):
+    control.focus()
+    expect(control).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    expect(control).to_have_attribute("aria-expanded", "true")
+    options = page.get_by_role("listbox").get_by_role("option")
+    prior = options.filter(has_text=previous)
+    expect(prior).to_have_attribute("aria-selected", "true")
+    option = options.filter(has_text=target)
+    target_id = option.get_attribute("id")
+    if control.get_attribute("aria-activedescendant") != target_id:
+        page.keyboard.press("ArrowDown")
+    expect(control).to_have_attribute("aria-activedescendant", target_id)
+    page.keyboard.press("Enter")
+    expect(control).to_have_attribute("aria-expanded", "false")
+    expect(control).to_have_value(re.compile(re.escape(target)))
 
 
 def validate(word, pdf):
@@ -272,8 +297,8 @@ def exercise_named(browser, name, url, original):
         context.close()
 
 
-def exercise_distinct(browser, name, url, original):
-    out = OUT / (name + "-distinct")
+def exercise_distinct(browser, name, url, original, *, keyboard=False):
+    out = OUT / (name + ("-distinct-keyboard" if keyboard else "-distinct"))
     out.mkdir(parents=True, exist_ok=True)
     context = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
     context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": url}])
@@ -304,11 +329,19 @@ def exercise_distinct(browser, name, url, original):
         settled(page, "v=>v.decisions===0")
         page.get_by_role("button", name="Review as separate readings", exact=True).click()
         settled(page, "v=>v.decisions===1")  # The explicit separation marker.
+        picker = page.get_by_role("combobox", name="Reading to review", exact=True)
+        expect(picker).to_have_value(re.compile(r"A2:F2\s+·\s+Needs review$"))
+        picker_id = picker.get_attribute("id")
         for index, (location, reading) in enumerate((("A2:F2", "31"), ("A3:F3", "32")), 2):
-            select(page, "Reading to review", location)
+            if index == 3 and keyboard:
+                select_next_by_keyboard(page, picker, "A2:F2", location)
+            else:
+                select(page, "Reading to review", location)
             expect(page.get_by_role("textbox", name="Reading", exact=True)).to_have_value(reading)
             page.get_by_role("button", name="Mark reading ready", exact=True).click()
             settled(page, f"v=>v.decisions==={index}")
+            expect(picker).to_have_value(re.compile(rf"{re.escape(location)}\s+·\s+Reviewed$"))
+            expect(picker).to_have_attribute("id", picker_id)
         page.get_by_role("button", name="Add reviewed inspection tables to Activity", exact=True).click()
         included = settled(page, "v=>v.tables.length===1 && v.valid")
         assert {row[3] for row in included["tables"][0]["rows"]} == {"31", "32"}
@@ -378,7 +411,8 @@ def main():
                             exercise(browser, name, url, originals)
                             exercise_named(browser, name, url, named_input())
                             exercise_distinct(browser, name, url, distinct_input())
-                            print(f"PASS {name} inspection review", flush=True)
+                            exercise_distinct(browser, name, url, distinct_input(), keyboard=True)
+                            print(f"PASS {name} inspection review and post-save pointer/keyboard", flush=True)
                         except Exception as error:
                             failures.append(f"{name}: {error}")
                         finally:
