@@ -103,6 +103,16 @@ def test_blocked_page_never_silently_disappears(monkeypatch, tmp_path, text):
     profile = synthetic_profiles()[0]
     content, _ = sources.ingest(profile, "synthetic-blocked.pdf", pdf_bytes(bad_page=text))
     before = asdict(content)
+    if text.startswith("Invoice"):
+        # #450: a priced page stays out by recorded decision while the
+        # readable pages include in order; it never silently disappears.
+        revised, additions = prepare_whole_pdf(profile, content, {})
+        assert revised.source.selected_pages == (1, 3)
+        assert dict(revised.source.client_page_exclusions) == {
+            2: page_fingerprint(revised.source, 2)}
+        assert len(additions["mbcx_report"].asset_hashes) == 2
+        assert asdict(content) == before
+        return
     with pytest.raises(ValueError, match="complete PDF cannot be added: page 2"):
         prepare_whole_pdf(profile, content, {})
     assert asdict(content) == before

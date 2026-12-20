@@ -229,6 +229,56 @@ def mapped_row_origins(content, destination, table_columns=None):
 
 
 _EVENT_START = re.compile(r"^\s*(\d{4}-\d{2}-\d{2})\s*\|")
+# A qualified work-order heading (#450): an explicit work-order marker plus
+# an identifier carrying a digit. Bare prose mentioning work orders, and
+# identifiers without a digit, never qualify; recognition stays narrow so
+# narrative keeps its existing treatment.
+_WORK_ORDER_HEADING = re.compile(
+    r"^\s*(?:(?P<wo>wo[-/]?\d[A-Za-z0-9\-/]*)"
+    r"|(?:work\s*order|workorder|w\.o\.)\s*(?:#|no\.?|number)?\s*[:\-]?\s*"
+    r"(?P<identity>[A-Za-z]{0,6}[-/]?\d[A-Za-z0-9\-/]*))\b"
+    r"(?:\s*(?:—|–|-|:|\|)\s*(?P<title>.+?))?\s*$", re.I)
+_WORK_ORDER_IDENTITY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9\-/]*$")
+_WORK_ORDER_BOUNDARY = re.compile(r"^\s*(?:wo(?:[-/]|\b)|work\s*order\b|workorder\b|w\.o\.)", re.I)
+
+
+def _qualified_work_order_identity(identity: str, title: str) -> bool:
+    """Reject identifiers too weak to structure an entry around."""
+    if not any(ch.isdigit() for ch in identity):
+        return False
+    if identity.isdigit():
+        # A bare number needs length or a titled heading; a year alone is a
+        # date, not a work-order identity.
+        if len(identity) < 4:
+            return False
+        if 1900 <= int(identity) <= 2099 and not title:
+            return False
+    return True
+
+
+def work_order_heading(line: str) -> tuple[str, str] | None:
+    """Return (identity, title) for a qualified work-order heading line."""
+    match = _WORK_ORDER_HEADING.match(line.strip())
+    if not match:
+        return None
+    identity = match.group("wo") or match.group("identity")
+    title = (match.group("title") or "").strip()
+    if not _qualified_work_order_identity(identity, title):
+        return None
+    return identity, title
+
+
+def _pipe_work_order_identity(line: str) -> str:
+    """The work-order identity in a `date | WO-… | …` event header, if any."""
+    fields = [field.strip() for field in line.split("|")]
+    for field in fields[1:]:
+        if (_WORK_ORDER_IDENTITY.match(field) and any(ch.isdigit() for ch in field)
+                and re.search(r"(?i)^wo\b|^wo[-/]", field)):
+            return field
+        heading = work_order_heading(field)
+        if heading:
+            return heading[0]
+    return ""
 _ACTIVITY_BULLET = re.compile(r"^\s*(?:[-*•‣▪]|\d+[.)])\s+")
 _ACTIVITY_LABEL = re.compile(
     r"(?i)^\s*(?:vendor|contractor|service company|client|customer|technician|"
@@ -319,37 +369,37 @@ def _txt_site_activity_table(content):
             and all(line.count("\t") == len(headings) - 1 for line in lines[1:]))
 
 
-def _activity_lines(text, suffix, *, with_dates=False):
-    """Select Activity passages; optionally retain their exact event header date.
+def _activity_events(text, suffix):
+    """Select Activity passages as (passage, event date, work-order identity).
 
-    The default string-only result remains compatible with existing callers.
-    Source dates are evidence, not proof that work is complete or current.
+    A qualified work-order heading (#450) starts a new event and lends its
+    identity to the event's passages, so work-order items stay structured
+    instead of dissolving into narrative. Unqualified text keeps the exact
+    previous passage/date behavior with an empty identity.
     """
     if suffix == ".docx" and _docx_site_table(text):
         return ()
     if suffix != ".txt" or not any(_EVENT_START.match(line) for line in text.splitlines()):
-        lines = _logical_activity_lines(text.splitlines())
-        if not with_dates:
-            return lines
         if suffix != ".txt":
-            return tuple((line, "") for line in lines)
+            return tuple((line, "", wo) for line, wo in _work_order_passages(text.splitlines()))
         # A TXT with its own labeled section dates keeps each passage on that
         # section's date even when no file-level date can be verified. An
         # undated or multiply dated section stays unresolved and never
         # borrows a neighboring section's date.
         sections = re.split(r"\n[ \t]*\n", text)
         if not any(_VENDOR_DATE_LABEL.search(section) for section in sections):
-            return tuple((line, "") for line in lines)
+            return tuple((line, "", wo) for line, wo in _work_order_passages(text.splitlines()))
         result = []
         for section in sections:
             dated = _section_labeled_dates(section)
             section_date = dated.pop() if len(dated) == 1 else ""
-            result.extend((passage, section_date)
-                          for passage in _logical_activity_lines(section.splitlines()))
+            result.extend((passage, section_date, wo)
+                          for passage, wo in _work_order_passages(section.splitlines()))
         return tuple(result)
     from datetime import date
     current_is_activity = False
     event_date = ""
+    event_wo = ""
     result, event_lines = [], []
     excluded = ("training summary", "water treatment", "rfi matrix",
                 "monthly scorecards", "equipment performance issues")
@@ -357,22 +407,62 @@ def _activity_lines(text, suffix, *, with_dates=False):
         match = _EVENT_START.match(line)
         if match:
             if current_is_activity:
-                result.extend((passage, event_date) if with_dates else passage
+                result.extend((passage, event_date, event_wo)
                               for passage in _logical_activity_lines(event_lines))
             event_lines = []
             try:
                 event_date = date.fromisoformat(match.group(1)).isoformat()
             except ValueError:
                 event_date = ""  # Invalid dates stay unresolved.
+            event_wo = _pipe_work_order_identity(line)
             label = line.rsplit("|", 1)[-1].casefold().strip()
             current_is_activity = not any(term in label for term in excluded)
             continue
         if current_is_activity:
             event_lines.append(line)
     if current_is_activity:
-        result.extend((passage, event_date) if with_dates else passage
+        result.extend((passage, event_date, event_wo)
                       for passage in _logical_activity_lines(event_lines))
     return tuple(result)
+
+
+def _work_order_passages(lines):
+    """Logical passages with their qualified work-order identity, if any."""
+    events, current_wo, current_lines = [], "", []
+
+    def flush():
+        if current_lines:
+            events.extend((passage, current_wo)
+                          for passage in _logical_activity_lines(current_lines))
+
+    for line in lines:
+        heading = work_order_heading(line)
+        if heading is None:
+            # A later work-order-like heading without a qualified ID still
+            # ends the preceding job. Keep it and following passages without
+            # an inferred identity until another qualified heading appears.
+            if current_wo and _WORK_ORDER_BOUNDARY.match(line):
+                flush()
+                current_wo, current_lines = "", []
+            current_lines.append(line)
+            continue
+        flush()
+        current_wo, title = heading
+        current_lines = [title] if title else []
+    flush()
+    return tuple(events)
+
+
+def _activity_lines(text, suffix, *, with_dates=False):
+    """Select Activity passages; optionally retain their exact event header date.
+
+    The default string-only result remains compatible with existing callers.
+    Source dates are evidence, not proof that work is complete or current.
+    """
+    events = _activity_events(text, suffix)
+    if with_dates:
+        return tuple((line, dated) for line, dated, _wo in events)
+    return tuple(line for line, _dated, _wo in events)
 
 
 
@@ -393,10 +483,16 @@ def _section_labeled_dates(section):
                 continue
     return dated
 
-def _activity_identity(line, source, event_date):
-    """Prefix only verified source-authored vendor/date, never file/report dates."""
+def _activity_identity(line, source, event_date, work_order=""):
+    """Prefix only verified source-authored vendor/date, never file/report dates.
+
+    A qualified work-order identity from the event's own heading leads the
+    prefix, so each passage stays attached to its work order (#450).
+    """
     from datetime import date
     parts = []
+    if work_order and work_order.casefold() not in line.casefold():
+        parts.append(work_order)
     try:
         dated = date.fromisoformat(event_date).isoformat() if event_date else ""
     except ValueError:
@@ -1119,9 +1215,8 @@ def native_update(contents, destination, existing=None, *, table_columns=None):
                 if content.source.suffix == ".pdf":
                     from app.monthly_report_inspection_measurements import inspection_table_page
                     if inspection_table_page(text):
-                        # Table headings and isolated cell fragments are not
-                        # Activity prose. Keep the entire page in its source;
-                        # supported rows use the explicit inspection review.
+                        # Table fragments need the explicit inspection review;
+                        # they are not automatic Activity prose.
                         continue
                 # A mixed water/MBCx/quote page never becomes vendor Activity
                 # merely because another page made the whole file look native.
@@ -1154,7 +1249,7 @@ def native_update(contents, destination, existing=None, *, table_columns=None):
                 # Preserve qualifiers, dates and tense: this is grounded extractive writing.
                 if number in passage_pages:
                     confirmed, pending = passage_pages[number]
-                    activity_lines = tuple((p.text, "") for p in confirmed)
+                    activity_lines = tuple((p.text, "", "") for p in confirmed)
                     if (not activity_lines and pending
                             and content.source.classification == "Vendor service"
                             and (contains_price(content.source.page_texts[number - 1])
@@ -1175,12 +1270,12 @@ def native_update(contents, destination, existing=None, *, table_columns=None):
                         if (not unsupported_fields(text)
                                 and not _STATUS.search(raw_page)
                                 and not negative_qualifier):
-                            activity_lines = _activity_lines(
-                                text, content.source.suffix, with_dates=True)
+                            activity_lines = _activity_events(
+                                text, content.source.suffix)
                 else:
-                    activity_lines = _activity_lines(
-                        text, content.source.suffix, with_dates=True)
-                for line, header_date in activity_lines:
+                    activity_lines = _activity_events(
+                        text, content.source.suffix)
+                for line, header_date, work_order in activity_lines:
                     line = _native_activity_text(line)
                     if contains_price(line):
                         line = technical_source_text(line, allow_contact=True)
@@ -1193,7 +1288,7 @@ def native_update(contents, destination, existing=None, *, table_columns=None):
                             has_vendor_labels=printed_page_vendors)
                         dated = (header_date if tagged_txt
                                  else header_date or identity.service_date)
-                        grounded = _activity_identity(line, identity, dated)
+                        grounded = _activity_identity(line, identity, dated, work_order)
                         if not contains_price(grounded):
                             paragraphs.append(grounded)
                             references.append(reference)

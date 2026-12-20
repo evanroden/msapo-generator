@@ -188,9 +188,16 @@ def test_unchanged_carried_source_is_reused_once_without_reentry(source):
 def test_cleared_notes_cannot_be_restored_by_repeated_source(source):
     path, _, initial = source
     current = change(new_month_draft(initial, NEXT), KEYS[0], text="")
-    with pytest.raises(ValueError, match="Capital.*already contains"):
-        merge_starting_drafts(current, import_source(path, initial.profile, NEXT))
+    incoming = import_source(path, initial.profile, NEXT)
+    # A previous-month source now contributes its standing table without its
+    # old narrative. There is no conflicting note to reject or restore.
+    assert block(incoming, KEYS[0]).text == ""
+    first = merge_starting_drafts(current, incoming)
+    second = merge_starting_drafts(first, incoming)
     assert block(current, KEYS[0]).text == ""
+    assert block(first, KEYS[0]).text == block(second, KEYS[0]).text == ""
+    assert block(first, KEYS[0]).extra_tables == block(current, KEYS[0]).extra_tables
+    assert block(second, KEYS[0]) == block(first, KEYS[0])
 
 
 def test_existing_ambiguous_copies_require_review_instead_of_another_append(source):

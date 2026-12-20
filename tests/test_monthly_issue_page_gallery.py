@@ -222,3 +222,150 @@ def test_unavailable_inline_preview_keeps_the_original_selection(tmp_path, monke
     assert sources.source_bytes(before.profile, alpha) == originals[0]
     assert sources.source_bytes(before.profile, beta) == originals[1]
 
+
+def test_cached_gallery_checks_each_page_group_with_one_bounded_original_read(tmp_path, monkeypatch):
+    app, (alpha, _), _ = setup_app(tmp_path, monkeypatch)
+    # The first render prepared all four visible pages. A later rerun should
+    # stream-verify each gallery's source once, without loading the complete
+    # original once per page (or into a separate preliminary bytes object).
+    calls = {"bytes": 0, "stream": 0}
+    real_bytes, real_stream = sources.source_bytes, sources._stream_verified_original
+
+    def read_bytes(profile, source, **kwargs):
+        if source.sha256 == alpha.sha256:
+            calls["bytes"] += 1
+        return real_bytes(profile, source, **kwargs)
+
+    def verify(profile, source):
+        if source.sha256 == alpha.sha256:
+            calls["stream"] += 1
+        return real_stream(profile, source)
+
+    monkeypatch.setattr(sources, "source_bytes", read_bytes)
+    monkeypatch.setattr(sources, "_stream_verified_original", verify)
+    app.run()
+    assert not app.exception
+    groups = len([control for control in app.selectbox if control.label == "Source file to inspect"])
+    assert groups > 0
+    assert calls == {"bytes": 0, "stream": groups}
+
+
+def test_original_changed_during_gallery_group_never_publishes_any_of_its_images(tmp_path, monkeypatch):
+    from app import monthly_report_issue_page_gallery as gallery
+
+    app, (alpha, _), _ = setup_app(tmp_path, monkeypatch)
+    before = app.session_state["draft"]
+    real_page, real_image = sources.page_image, gallery.st.image
+    rendered = []
+    changed = False
+
+    def page_then_change(profile, content, number, **kwargs):
+        import os
+
+        nonlocal changed
+        image = real_page(profile, content, number, **kwargs)
+        if content.source.sha256 == alpha.sha256 and not changed:
+            path = sources._path(profile, alpha.sha256, alpha.suffix)
+            replacement = path.with_suffix(".changed")
+            replacement.write_bytes(path.read_bytes() + b"synthetic change")
+            os.replace(replacement, path)
+            changed = True
+        return image
+
+    def record_image(image, *args, **kwargs):
+        rendered.append(kwargs.get("caption", ""))
+        return real_image(image, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "page_image", page_then_change)
+    monkeypatch.setattr(gallery.st, "image", record_image)
+    app.run()
+    assert changed and not app.exception
+    assert not any("alpha-equipment.pdf" in caption for caption in rendered)
+    assert any("Restore the saved original" in warning.value for warning in app.warning)
+    assert app.session_state["draft"] == before
+
+
+def test_large_pdf_gallery_uses_file_backed_verification_for_cold_and_cached_groups(tmp_path, monkeypatch):
+    from app import monthly_report_issue_page_gallery as gallery
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile = synthetic_profiles()[0]
+    raw = synthetic_pdf("large path", pages=5)
+    content, _ = sources.ingest(profile, "synthetic-large.pdf", raw)
+    source = content.source
+    # Exercise the actual large-file branch with a small synthetic original.
+    monkeypatch.setattr(sources, "MAX_PAGE_READ_CACHE_BYTES", 1)
+    calls = {"bytes": 0, "stream": 0}
+    real_bytes, real_stream = sources.source_bytes, sources._stream_verified_original
+
+    def read_bytes(profile, source, **kwargs):
+        calls["bytes"] += 1
+        return real_bytes(profile, source, **kwargs)
+
+    def verify(profile, source):
+        calls["stream"] += 1
+        return real_stream(profile, source)
+
+    monkeypatch.setattr(sources, "source_bytes", read_bytes)
+    monkeypatch.setattr(sources, "_stream_verified_original", verify)
+    pages = tuple((n, sources.source_reference(source, n)) for n in range(1, 5))
+    available, cold = gallery._verified_thumbnails(profile, source, pages)
+    assert available and all(cold[n].startswith("data:image/") for n in range(1, 5))
+    assert calls == {"bytes": 0, "stream": 2}  # before decode and before publication
+    calls.update(bytes=0, stream=0)
+    available, warm = gallery._verified_thumbnails(profile, source, pages)
+    assert available and warm == cold
+    assert calls == {"bytes": 0, "stream": 1}
+    assert real_bytes(profile, source) == raw
+
+
+def test_one_unreadable_thumbnail_does_not_hide_other_verified_pages(tmp_path, monkeypatch):
+    from app import monthly_report_issue_page_gallery as gallery
+
+    app, (alpha, _), _ = setup_app(tmp_path, monkeypatch)
+    before = app.session_state["draft"]
+    real_page, real_image = sources.page_image, gallery.st.image
+    rendered = []
+
+    def one_bad_page(profile, content, number, **kwargs):
+        if content.source.sha256 == alpha.sha256 and number == 2:
+            raise ValueError("Synthetic unreadable page")
+        return real_page(profile, content, number, **kwargs)
+
+    def record_image(image, *args, **kwargs):
+        rendered.append(kwargs.get("caption", ""))
+        return real_image(image, *args, **kwargs)
+
+    monkeypatch.setattr(sources, "page_image", one_bad_page)
+    monkeypatch.setattr(gallery.st, "image", record_image)
+    app.run()
+    assert not app.exception
+    assert any("alpha-equipment.pdf · page 1" in caption for caption in rendered)
+    assert not any("alpha-equipment.pdf · page 2" in caption for caption in rendered)
+    assert any("Preview unavailable for alpha-equipment.pdf · page 2" in w.value for w in app.warning)
+    assert app.session_state["draft"] == before
+
+
+def test_gallery_mounts_page_controls_before_preparing_thumbnails(tmp_path, monkeypatch):
+    from app import monthly_report_issue_page_gallery as gallery
+
+    app, (alpha, _), _ = setup_app(tmp_path, monkeypatch)
+    events = []
+    real_checkbox, real_page = gallery.st.checkbox, sources.page_image
+
+    def checkbox(label, *args, **kwargs):
+        if label.startswith("Include alpha-equipment.pdf · page "):
+            events.append(label)
+        return real_checkbox(label, *args, **kwargs)
+
+    def page(profile, content, number, **kwargs):
+        if content.source.sha256 == alpha.sha256:
+            events.append("prepare")
+        return real_page(profile, content, number, **kwargs)
+
+    monkeypatch.setattr(gallery.st, "checkbox", checkbox)
+    monkeypatch.setattr(sources, "page_image", page)
+    app.run()
+    assert not app.exception
+    assert len([item for item in events[:events.index("prepare")] if item.startswith("Include ")]) == 4
+

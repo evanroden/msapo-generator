@@ -185,8 +185,18 @@ def render(draft, blocks, prefix, contents, selected):
                     + ((item.parameter + " · ") if item.parameter else "")
                     + ((names.get(item.source_id, "Source") + " · " + item.location + " · ") if original else "")
                     + ("Reviewed" if identity in decisions else "Needs review"))
-            selected_key = st.selectbox("Reading to review", tuple(indexes), key=key + "_selected",
+            selection_key = key + "_selected"
+            displayed_key = key + "_displayed_selection"
+            identity = st.session_state.get(selection_key)
+            displayed = st.session_state.get(displayed_key)
+            if (identity in labels and displayed and displayed[0] == identity
+                    and displayed[1] != labels[identity]):
+                # The selectbox sends its formatted string to the browser. Refresh
+                # that value while keeping the same widget key and reading identity.
+                st.session_state[selection_key] = identity
+            selected_key = st.selectbox("Reading to review", tuple(indexes), key=selection_key,
                                          format_func=lambda identity: labels[identity])
+            st.session_state[displayed_key] = (selected_key, labels[selected_key])
             row, group, original = indexes[selected_key]
             if group and group.conflict:
                 st.caption("Choose one original when these are alternate records of the same reading. "
