@@ -20,6 +20,31 @@ def _key(reference):
     return hashlib.sha256(reference.encode("utf-8")).hexdigest()[:20]
 
 
+def _verified_thumbnails(profile, source, pages):
+    """Prepare one visible group before publishing any of its images.
+
+    A cached raster is not evidence that its original still exists. The page
+    read scope verifies that original at the end of the group, while reusing
+    bounded source bytes (or the file-backed large-PDF path) across pages.
+    Nothing from the group is returned if that final verification fails.
+    """
+    if source.suffix not in PREVIEWABLE:
+        return True, {}
+    images = {}
+    try:
+        with sources._page_read_scope():
+            for number, _ in pages:
+                try:
+                    picture = sources.page_image(
+                        profile, sources.SourceContent(source), number, preview=True)
+                    images[number] = source_thumbnail_uri(picture)
+                except (ValueError, OSError, IndexError, RuntimeError):
+                    images[number] = None
+    except (ValueError, OSError, IndexError, RuntimeError):
+        return False, {}
+    return True, images
+
+
 def _choose_page(widget_key, checkbox_key, reference, options, identity, token):
     """Capture a delivered checkbox as the existing multiselect's one edit.
 
@@ -102,19 +127,11 @@ def render_page_gallery(draft, options, selected, p, widget_key, identity, field
             format_func=lambda n: f"Pages {n + 1}–{min(n + PAGE_SIZE, len(pages))} of {len(pages)}")
             if len(ranges) > 1 else 0)
         shown = pages[start:start + PAGE_SIZE]
-        # A cached derivative is not proof that the immutable saved original
-        # is still present. Check it once per visible file/page group before
-        # displaying thumbnail bytes; never change the selection on failure.
-        original_available = True
-        if source.suffix in PREVIEWABLE:
-            try:
-                sources.source_bytes(draft.profile, source)
-            except (OSError, ValueError):
-                original_available = False
         preview_key = p + "_gallery_preview"
         preview_ref = st.session_state.get(preview_key)
         selected = set(selected)
         duplicate_name = sum(candidate.filename == source.filename for candidate in files) > 1
+        cards = []
         for number, reference in shown:
             label = f"{source.filename} · page {number}"
             if duplicate_name:
@@ -131,16 +148,23 @@ def render_page_gallery(draft, options, selected, p, widget_key, identity, field
                     args=(widget_key, checkbox_key, reference, tuple(options),
                           identity, registration["token"]),
                 )
-                picture = None
-                picture_uri = None
+                # Mount controls before potentially slow source decoding. The
+                # placeholders retain their position inside this exact card.
+                thumbnail = st.empty()
+                if st.button("Preview " + label, key=p + "_gallery_show_" + _key(reference)):
+                    st.session_state[preview_key] = reference
+                    preview_ref = reference
+                enlarged = st.empty()
+                cards.append((number, reference, label, thumbnail, enlarged))
+
+        # Verify the original for this entire page group before displaying
+        # any derivative. A changed or missing original never alters choices.
+        original_available, images = _verified_thumbnails(draft.profile, source, shown)
+        for number, reference, label, thumbnail, enlarged in cards:
+            picture_uri = images.get(number)
+            with thumbnail.container():
                 if source.suffix in PREVIEWABLE and original_available:
-                    try:
-                        picture = sources.page_image(
-                            draft.profile, sources.SourceContent(source), number,
-                            preview=True)
-                        picture_uri = source_thumbnail_uri(picture)
-                    except (ValueError, OSError, IndexError, RuntimeError):
-                        picture = None
+                    if picture_uri is None:
                         st.warning("Preview unavailable for " + label +
                                    ". Restore the original or reopen Manage source files. "
                                    "Your evidence selection was not changed.")
@@ -151,18 +175,15 @@ def render_page_gallery(draft, options, selected, p, widget_key, identity, field
                 else:
                     st.caption("No raster thumbnail for " + label +
                                ". Inspect the original in Manage source files.")
-                if picture is not None:
+                if picture_uri is not None:
                     st.image(picture_uri, width=160,
                              caption=label + (" · Selected" if reference in selected else " · Not selected"))
-                if st.button("Preview " + label, key=p + "_gallery_show_" + _key(reference)):
-                    st.session_state[preview_key] = reference
-                    preview_ref = reference
-                if preview_ref != reference:
-                    continue
-                if picture is None:
-                    st.caption("Large preview unavailable. Reopen Manage source files; selection is unchanged.")
-                    continue
-                st.image(picture_uri, width="stretch",
-                         caption=label + " · Preview only; use fullscreen to examine small details.")
-                st.caption(label + " · Preview only; original and issue links are unchanged.")
+            if preview_ref == reference:
+                with enlarged.container():
+                    if picture_uri is None:
+                        st.caption("Large preview unavailable. Reopen Manage source files; selection is unchanged.")
+                    else:
+                        st.image(picture_uri, width="stretch",
+                                 caption=label + " · Preview only; use fullscreen to examine small details.")
+                        st.caption(label + " · Preview only; original and issue links are unchanged.")
 
