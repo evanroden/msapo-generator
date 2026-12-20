@@ -828,9 +828,14 @@ def test_the_flatten_matches_the_one_in_ocr():
     import inspect
 
     from app import ocr
+    from app.expense_report import _normalized_receipt_frame, _receipt_reading_frame
 
+    # The compact attachment and tiled reader now share the same flattening
+    # code. Preserve the original cross-path policy check on its new home.
+    assert "_normalized_receipt_frame(source)" in inspect.getsource(_compact_receipt_image)
+    assert "_normalized_receipt_frame(source)" in inspect.getsource(_receipt_reading_frame)
     for source in (
-        inspect.getsource(_compact_receipt_image),
+        inspect.getsource(_normalized_receipt_frame),
         inspect.getsource(ocr.image_blocks_for_vision),
     ):
         assert '"RGBA", "LA", "PA"' in source
