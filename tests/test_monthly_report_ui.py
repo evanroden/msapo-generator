@@ -245,6 +245,15 @@ def test_upload_setup_reviews_sections_and_preserves_partial_work(monkeypatch, t
         app.run()
         assert not any(w.key.startswith(prefix + "_section_" + section.key + "_ready_") for w in app.checkbox)
         assert not app.exception
+        if section.key == "organization":
+            # A picture under an organization heading may be a chart, a
+            # workflow or a contact page. Its role must be chosen explicitly.
+            pictures = [w for w in app.radio if w.label == "Use this picture"]
+            assert len(pictures) == 1 and pictures[0].value == "pending_review"
+            assert not app.session_state[prefix + "_section_plans"][section.key]["approved"]
+            assert any("Choose where picture 1 belongs" in w.value for w in app.error)
+            pictures[0].set_value("org_chart").run()
+            assert not app.exception
         assert app.session_state[prefix + "_section_plans"][section.key]["approved"], (section.key, [w.value for w in app.error])
         app.session_state[prefix + "_section_" + section.key + "_open"] = False
         app.run()
@@ -259,6 +268,7 @@ def test_upload_setup_reviews_sections_and_preserves_partial_work(monkeypatch, t
     draft = library.load_imported_draft(RRH_CONTRACT, profile.key)
     assert draft.period == ReportPeriod(2026, 9)
     assert draft.address_line == "100 Example Way | example.invalid"
+    assert next(b for b in draft.blocks if b.key == "org_chart").asset_hashes
     # Monthly work starts fresh; standing design/address content populates.
     assert not any("September 2026 repair" in b.text for b in draft.blocks)
     assert not any(b.key == "vendor_reports" and b.asset_hashes for b in draft.blocks)

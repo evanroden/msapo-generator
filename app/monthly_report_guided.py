@@ -29,7 +29,7 @@ STEPS = ("1 · Report", "2 · This month’s work", "3 · Site information", "4 
 
 
 def _retain_reviewed_workflows(draft, assets):
-    """After a successful save, reviewed outage diagrams become contract defaults."""
+    """After a successful save, reviewed diagrams may fill missing defaults."""
     try:
         from app.monthly_report_workflow_standards import publish_reviewed_workflows
         publish_reviewed_workflows(draft, assets)
@@ -1264,13 +1264,18 @@ def _render_section_editor_body_timed(draft, section, blocks, specs, state, pref
 
 def _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines):
     """Apply one delivered source acceptance to the exact Activity revision."""
-    request = st.session_state.pop(prefix + "_pending_accepted_workorders", None)
-    if request:
+    for suffix, description in (("_pending_accepted_workorders", "work-order totals"),
+                                ("_pending_accepted_vendor_excerpt", "technical passage")):
+        request = st.session_state.pop(prefix + suffix, None)
+        if not request:
+            continue
         current = blocks.get("activity_summary", ResolvedBlock("activity_summary", "This month"))
         matches = (request["contract"] == draft.profile.contract
                    and request["profile"] == draft.profile.key
                    and request["month"] == draft.period.key
                    and request.get("scope") == _rich_text_scope(prefix)
+                   and ("site_scope" not in request or request["site_scope"] ==
+                        tuple((site.key, site.title, site.aliases) for site in draft.profile.facilities))
                    and any(source.id == request["source_id"]
                            and request["reference"].split(":")[-1] == source.fingerprint
                            for source in draft.sources))
@@ -1290,7 +1295,7 @@ def _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines):
                 _advance_rich_text_receipt(prefix, current, updated)
                 _forget_block_widgets(prefix, {"activity_summary"})
         else:
-            st.warning("The report changed after you reviewed the work-order totals. "
+            st.warning(f"The report changed after you reviewed the {description}. "
                        "Your edits are unchanged. Review the file and select Add again.")
 
 
@@ -2332,13 +2337,12 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             section.key: bool(st.session_state.get(
                 prefix + "_section_included_" + section.key, section.included))
             for section in draft.sections}
-        predicted_numbered = {
-            section.key: section for section in included_sections(tuple(
-                replace(section, included=predicted_included[section.key])
-                for section in draft.sections))}
-        render_section_summary(replace(draft, sections=tuple(
+        from app.monthly_report_model import display_sections
+        predicted = replace(draft, sections=tuple(
             replace(section, included=predicted_included[section.key])
-            for section in draft.sections)), prefix)
+            for section in draft.sections))
+        predicted_numbered = {section.key: section for section in display_sections(predicted)}
+        render_section_summary(predicted, prefix)
         section_choices = {}
         if paged and page != paged_editor.COVER:
             with st.sidebar.expander("Report design and artwork"):
@@ -2481,10 +2485,9 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                         draft, section, blocks, specs, state, prefix, assets, field,
                         capture_baselines=capture_baselines, prepared=prepared)
                     st.session_state[draft_key] = draft
-        # The toggle renumbered every following section. Unchanged bodies
-        # registered their preview requests under the old numbering before
-        # the apply, and preview fragments only consume stored requests,
-        # so reconcile every request against the post-toggle draft here.
+        # A toggle may change legacy numbering and preview availability.
+        # Reconcile stored requests against the post-toggle draft before
+        # preview fragments consume them.
         from app.monthly_report_section_preview_ui import reconcile_preview_requests
         reconcile_preview_requests(replace(draft, blocks=tuple(blocks.values())), assets, prefix)
     # This manager is report-wide, not part of Activity output. If Activity is

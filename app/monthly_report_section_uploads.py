@@ -104,7 +104,7 @@ def automatic_water_upload(profile, period, content, blocks):
     pages. The caller prepares only the returned source/page identities.
     """
     from app.monthly_report_content_policy import (
-        contains_price, page_fingerprint, source_page_status,
+        contains_price, page_fingerprint, source_page_status, water_measurement_needs_review,
     )
     from app.monthly_report_source_details import facility_choice, source_date
     from app.monthly_report_source_scope import reviewed_scope
@@ -150,6 +150,9 @@ def automatic_water_upload(profile, period, content, blocks):
             if dict(source.client_page_exclusions).get(number) == page_fingerprint(source, number):
                 continue
             kind, reason = source_page_status(source, number)
+            if kind not in {"pricing", "legal"} and water_measurement_needs_review(source, number):
+                exceptions.append(label + "Signed Water measurement needs visual review before inclusion.")
+                continue
             caption = dict(source.captions).get(
                 number, f"{source.filename} · page/item {number}")
             from app.monthly_report_content_policy import page_include_overridden
@@ -325,6 +328,26 @@ def prepare_section_pages(profile, contents, destination, blocks, assets=None, *
             raise ValueError(f"{content.source.filename} already has pages in another section. Use its existing section to update it; no duplicate pages were added.")
     if not pending:
         return {}
+    if destination == "improvements":
+        from app.monthly_report_source_details import date_in_period
+        from app.monthly_report_source_scope import visual_source_scope_valid
+        from app.ocr import SUPPORTED_IMAGE_SUFFIXES
+        pending_sources = {identity for identity, _ in pending}
+        for content in contents:
+            source = content.source
+            if source.id not in pending_sources or source.suffix not in SUPPORTED_IMAGE_SUFFIXES:
+                continue
+            # A visual receipt says what the original looks like, not when
+            # or where the work happened. Editable classification does not
+            # change a raster original. A native camera file has no text
+            # for the per-page date/site checks farther down to inspect.
+            if not visual_source_scope_valid(source, profile):
+                raise ValueError(f"In source details, confirm the photo site for {source.filename} before adding it.")
+            in_period = date_in_period(source, period) if period is not None else None
+            if in_period is False:
+                raise ValueError(f"{source.filename} is outside this report month. Leave it out or use the correct report.")
+            if in_period is not True:
+                raise ValueError(f"In source details, confirm the photo date for {source.filename} before adding it.")
     if report_page_count(blocks) + len(pending) > sources.MAX_EMBED_PAGES:
         raise ValueError("Embedding limit is 150 selected image/PDF pages per report. Remove pages before adding more.")
     used_bytes = report_page_bytes(profile, blocks, assets)

@@ -44,6 +44,15 @@ def test_page_text_names_its_organization_slot(text, slot):
     assert visuals.organization_page_slot(text.replace("\\\\n", "\\n")) == slot
 
 
+@pytest.mark.parametrize('text,slot', [
+    ('Organizational Chart\nContact Matrix\nSynthetic contacts', 'contact_matrix'),
+    ('Facility Contacts\nAfter-hours escalation contacts', 'contact_matrix'),
+    ('Contact Matrix\nAfter-hours outage procedure', ''),
+])
+def test_contact_headings_are_distinct_from_workflow_roles(text, slot):
+    assert visuals.organization_page_slot(text) == slot
+
+
 def test_outage_canvas_page_is_imported_into_the_workflow_block(monkeypatch):
     chart = ImportItem("chart-canvas", "unsupported", "word/document.xml", 8, 2, "organization",
                        note="Native Word drawing: preserve and review its complete page layout")
@@ -80,6 +89,25 @@ def test_outage_canvas_page_is_imported_into_the_workflow_block(monkeypatch):
         assert not blocks[key].client_reviewed_fingerprint, "Still needs the ordinary picture review."
 
 
+def test_contact_matrix_canvas_stays_in_its_own_slot(monkeypatch):
+    canvas = ImportItem("contact-canvas", "unsupported", "word/document.xml", 8, 2, "organization",
+                        note="Native Word drawing: preserve and review its complete page layout")
+    inspection = DocxInspection(SOURCE, (canvas,), (), (), 2)
+    section = ImportSection("organization", "Organization", (canvas,))
+    page = WordPage(1, _png("teal"), 640, 480, "Contact Matrix\nSynthetic roles and contacts", False)
+    monkeypatch.setattr(visuals, "preserve_word_pages", lambda _path, numbers: (page,))
+    preserved = visuals.preserve_section_diagrams(Path("not-opened.docx"), inspection, section)
+    assert [slot for slot, _ in preserved["preserved_assets"]] == ["contact_matrix"]
+    plan = automatic_section_plans(inspection, StartingReportAnalysis((), "same", (), (), ()))["organization"]
+    plan.update(preserved)
+    plan.update(unsupported_reviewed=True, approved=True, questions=())
+    mapped, _ = build_starting_import(Path("not-opened.docx"), inspection, (plan,))
+    blocks = {block.key: block for block in mapped.blocks}
+    assert len(blocks["contact_matrix"].asset_hashes) == 1
+    assert "org_chart" not in blocks or not blocks["org_chart"].asset_hashes
+    assert not blocks["contact_matrix"].client_reviewed_fingerprint
+
+
 def test_automatic_page_cannot_be_routed_against_its_text(monkeypatch):
     chart = ImportItem("chart-canvas", "unsupported", "word/document.xml", 8, 2, "organization",
                        note="Native Word drawing: preserve and review its complete page layout")
@@ -110,7 +138,7 @@ def test_combined_procedure_page_is_never_assigned_automatically(monkeypatch):
                  "Critical Events Protocol\nOutage (Shut-Down) Plan"):
         page = WordPage(1, _png("olive"), 640, 480, text, False)
         monkeypatch.setattr(visuals, "preserve_word_pages", lambda _path, numbers: (page,))
-        with pytest.raises(visuals.DiagramPreservationError, match="names both"):
+        with pytest.raises(visuals.DiagramPreservationError, match="names multiple organization roles"):
             visuals.preserve_section_diagrams(Path("not-opened.docx"), inspection, section)
 
 
@@ -178,8 +206,20 @@ def test_real_rendered_combined_procedure_page_needs_a_choice(tmp_path, monkeypa
     ))
     before = path.read_bytes()
     inspection, section = _organization_section(path)
-    with pytest.raises(visuals.DiagramPreservationError, match="names both"):
+    with pytest.raises(visuals.DiagramPreservationError, match="names multiple organization roles"):
         visuals.preserve_section_diagrams(path, inspection, section)
+    assert path.read_bytes() == before
+
+
+@requires_libreoffice
+def test_real_rendered_contact_canvas_keeps_contact_role(tmp_path, monkeypatch):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
+    path = _procedure_drawing_report(tmp_path, (("Contact Matrix", "Synthetic site contacts"),))
+    before = path.read_bytes()
+    inspection, section = _organization_section(path)
+    preserved = visuals.preserve_section_diagrams(path, inspection, section)
+    assert [record["slot"] for record in preserved["word_page_records"]] == ["contact_matrix"]
+    assert not preserved["word_page_records"][0]["reviewed"]
     assert path.read_bytes() == before
 
 

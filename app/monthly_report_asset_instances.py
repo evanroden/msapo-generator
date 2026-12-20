@@ -119,15 +119,56 @@ def source_page_identity(instance):
     return next(iter(pairs)) if len(pairs) == 1 else None
 
 
-def merge_picture_occurrences(existing, incoming):
+def has_custom_source_page_order(block):
+    """Recognize an already saved nonascending packet before a page is removed."""
+    last = {}
+    for instance in asset_instances(block):
+        identity = source_page_identity(instance)
+        if identity is None:
+            continue
+        source, number = identity
+        if source in last and number < last[source]:
+            return True
+        last[source] = number
+    return False
+
+
+def ordered_source_pages(instances):
+    """Capture only unambiguous physical pages from an explicit arrangement."""
+    pages = tuple(source_page_identity(item) for item in instances)
+    return tuple(page for page in pages if page is not None and page[0] and len(page[0]) <= 300
+                 and ":" not in page[0] and page[1] <= 999999 and pages.count(page) == 1)
+
+
+def merge_picture_occurrences(existing, incoming, *, preserve_source_page_order=False,
+                              manual_page_order=()):
     """Merge a source page by origin; keep equal independent occurrences apart."""
     records = list(asset_instances(existing))
     images = list(existing.asset_hashes)
     captions = list(existing.asset_captions) + [""] * (len(images) - len(existing.asset_captions))
+    incoming_items = asset_instances(incoming)
+    ordered_sources = set()
+    if preserve_source_page_order:
+        # Only extend a packet already in original page order. An existing
+        # custom order, or a deliberately reordered incoming batch, remains
+        # untouched. Pages from other sources keep their relative position.
+        def page_groups(items):
+            groups = {}
+            for item in items:
+                identity = source_page_identity(item)
+                if identity is not None:
+                    groups.setdefault(identity[0], []).append(identity[1])
+            return groups
+
+        existing_pages, incoming_pages = page_groups(records), page_groups(incoming_items)
+        for source in existing_pages.keys() & incoming_pages.keys():
+            sequences = (existing_pages[source], incoming_pages[source])
+            if all(all(a < b for a, b in zip(seq, seq[1:])) for seq in sequences):
+                ordered_sources.add(source)
     # Match each incoming legacy occurrence at most once against a picture
     # already in the report, never against another new item in this batch.
     legacy_indexes = set(range(len(records)))
-    for index, item in enumerate(asset_instances(incoming)):
+    for index, item in enumerate(incoming_items):
         caption = incoming.asset_captions[index] if index < len(incoming.asset_captions) else ""
         page = source_page_identity(item)
         legacy_reimport = item.key.startswith("legacy:") and page is None
@@ -165,7 +206,29 @@ def merge_picture_occurrences(existing, incoming):
             images[n] = item.asset
             records[n] = replace(item, key=prior.key)
         else:
-            images.append(item.asset)
-            captions.append(caption)
-            records.append(item)
+            position = len(records)
+            if page is not None and page in manual_page_order:
+                # Do not rearrange current pages if a stale/ambiguous receipt
+                # disagrees with them. Otherwise restore a previously removed
+                # page between its surviving neighbors, including other files.
+                ranks = {identity: n for n, identity in enumerate(manual_page_order)}
+                anchors = [(n, ranks[identity]) for n, record in enumerate(records)
+                           if (identity := source_page_identity(record)) in ranks]
+                if all(a[1] < b[1] for a, b in zip(anchors, anchors[1:])):
+                    later = [n for n, rank in anchors if rank > ranks[page]]
+                    earlier = [n for n, rank in anchors if rank < ranks[page]]
+                    if later:
+                        position = later[0]
+                    elif earlier:
+                        position = earlier[-1] + 1
+            elif page is not None and page[0] in ordered_sources:
+                neighbors = [(n, identity[1]) for n, record in enumerate(records)
+                             if (identity := source_page_identity(record)) is not None
+                             and identity[0] == page[0]]
+                later = [n for n, number in neighbors if number > page[1]]
+                position = later[0] if later else neighbors[-1][0] + 1
+            images.insert(position, item.asset)
+            captions.insert(position, caption)
+            records.insert(position, item)
+            legacy_indexes = {n + 1 if n >= position else n for n in legacy_indexes}
     return tuple(images), tuple(captions), tuple(records)

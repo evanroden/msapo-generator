@@ -72,6 +72,31 @@
     width:min(210px,calc(100vw - 172px)) !important; min-width:0; flex:0 1 auto;
   }
 }
+/* Expense receipt and packet previews must fit before the adapter measures
+   and in the resize frame that still carries the old wide mode. Otherwise
+   the 320px wide editor track leaves the preview just a few pixels. Below
+   600px a continuous viewport cannot admit wide mode; keep real tabletop
+   placement, and leave the adapter in charge of the compact preview toggle. */
+@media (width < 600px) {
+    .st-key-epc_workspace_expense:not([data-epc-mode="tabletop"])
+      :is([class*="st-key-epc_pair_expense_receipt_"], .st-key-epc_pair_expense_packet)
+      [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] :is([class*="st-key-epc_reference_expense_receipt_"], .st-key-epc_reference_expense_packet)) {
+        display:grid !important;
+        grid-template-columns:minmax(0,1fr);
+    }
+    .st-key-epc_workspace_expense:not([data-epc-mode="tabletop"])
+      :is([class*="st-key-epc_pair_expense_receipt_"], .st-key-epc_pair_expense_packet)
+      [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] :is([class*="st-key-epc_reference_expense_receipt_"], .st-key-epc_reference_expense_packet)) > [data-testid="stColumn"] {
+        width:100% !important;
+        min-width:0 !important;
+    }
+    .st-key-epc_workspace_expense:not([data-epc-mode="tabletop"])
+      :is([class*="st-key-epc_reference_expense_receipt_"], .st-key-epc_reference_expense_packet) {
+        position:relative;
+        top:auto;
+    }
+}
+
 /* First-paint Cover must never show two sub-phone-width columns. The
    ready workspace adapter subsequently owns the normal compact toggle. */
 @media (max-width: 729px) {

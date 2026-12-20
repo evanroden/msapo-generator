@@ -180,7 +180,11 @@ def test_saved_reopened_public_builder_uses_real_ownership(tmp_path,monkeypatch)
     doc.sections[2].header.paragraphs[0].add_run().add_picture(BytesIO(raster('blue')),width=Inches(1))
     doc.save(path);sample=setup(path)
     path,view,profile,period,inventory,review=sample
-    saved,loader=save_sample(sample)
+    chart, = (item for item in view.original_inspection.items
+              if item.kind == 'image' and item.section == 'organization'
+              and item.part == 'word/document.xml' and item.word_section == 3)
+    # Keep the source page genuinely picture-only for the pruning proof.
+    saved,loader=save_sample(sample, reviewed_chart_id=chart.id)
     draft=library.load_imported_draft(profile.contract,profile.key,source_view=view)
     assert draft==saved
     draft=replace(draft,blocks=tuple(b for b in draft.blocks if b.key not in ('org_chart','business_hours_workflow','after_hours_workflow','contact_matrix')))

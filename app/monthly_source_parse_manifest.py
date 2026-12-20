@@ -63,6 +63,12 @@ def make(content, source_size: int) -> dict:
         from dataclasses import asdict
         result["docx_table_inventory_sha256"] = _digest(
             [asdict(table) for table in content.docx_tables])
+    if source.suffix == ".xlsx" and any(table.worksheet_header_row for table in content.tables):
+        # Bind original sheet positions separately from cell values. Legacy
+        # caches with no positions remain readable and explicitly unknown.
+        result["xlsx_row_coordinates_sha256"] = _digest([
+            (table.name, table.worksheet_header_row, table.worksheet_row_numbers)
+            for table in content.tables])
     return result
 
 

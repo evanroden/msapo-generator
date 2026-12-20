@@ -93,6 +93,64 @@ def test_entertainment_is_suggested_with_reason_but_not_a_new_section(state):
     assert state["expense_section_edited_synthetic"] is True
 
 
+def test_missing_required_control_value_restores_only_the_same_receipts_last_choice(state):
+    analysis = _analysis(total_amount="10.00")
+    expense_ui._seed_receipt_fields("first", analysis)
+    expense_ui._seed_receipt_fields("second", analysis)
+    state["expense_section_first"] = EXPENSE_SECTION_ENTERTAINMENT
+    expense_ui._mark_receipt_section_edited("first")
+    assert state["expense_section_last_valid_first"] == EXPENSE_SECTION_ENTERTAINMENT
+    state["expense_section_first"] = None
+    state["expense_section_second"] = None
+    expense_ui._mark_receipt_section_edited("first")
+    expense_ui._mark_receipt_section_edited("second")
+    assert state["expense_section_first"] == EXPENSE_SECTION_ENTERTAINMENT
+    assert state["expense_section_second"] == EXPENSE_SECTION_MISC
+    assert state["expense_section_edited_first"] is True
+    assert "expense_section_edited_second" not in state
+    expense_ui.preserve_expense_draft_state()
+    for key in ("expense_section_first", "expense_section_last_valid_first"):
+        state.pop(key)
+    expense_ui.restore_expense_draft_state()
+    assert state["expense_section_first"] == state["expense_section_last_valid_first"] == EXPENSE_SECTION_ENTERTAINMENT
+
+
+def test_invalid_section_is_not_guessed_without_a_prior_valid_choice(state):
+    state["expense_section_first"] = None
+    expense_ui._mark_receipt_section_edited("first")
+    assert state["expense_section_first"] is None
+    assert "expense_section_edited_first" not in state
+    state["expense_section_first"] = "unexpected"
+    expense_ui._mark_receipt_section_edited("first")
+    assert state["expense_section_first"] == "unexpected"
+    assert "expense_section_last_valid_first" not in state
+
+
+def test_existing_draft_mirror_can_restore_a_pre_upgrade_choice(state):
+    state["expense_section_first"] = None
+    state["expense_draft_snapshot"] = {"expense_section_first": EXPENSE_SECTION_ENTERTAINMENT}
+    expense_ui._mark_receipt_section_edited("first")
+    assert state["expense_section_first"] == EXPENSE_SECTION_ENTERTAINMENT
+    assert state["expense_section_last_valid_first"] == EXPENSE_SECTION_ENTERTAINMENT
+    assert "expense_section_edited_first" not in state
+
+
+def test_split_lines_and_suggestions_remember_their_own_valid_section(state):
+    analysis = _analysis(total_amount="10.00", expense_section_guess=EXPENSE_SECTION_ENTERTAINMENT)
+    expense_ui._seed_receipt_fields("first", analysis)
+    expense_ui._seed_additional_receipt_line_fields("first_line_2")
+    assert state["expense_section_last_valid_first"] == EXPENSE_SECTION_ENTERTAINMENT
+    assert state["expense_section_last_valid_first_line_2"] == EXPENSE_SECTION_MISC
+    state["expense_section_first_line_2"] = EXPENSE_SECTION_ENTERTAINMENT
+    expense_ui._mark_receipt_section_edited("first_line_2")
+    state["expense_section_first_line_2"] = EXPENSE_SECTION_MISC
+    expense_ui._mark_receipt_section_edited("first_line_2")
+    state["expense_section_first_line_2"] = None
+    expense_ui._mark_receipt_section_edited("first_line_2")
+    assert state["expense_section_first_line_2"] == EXPENSE_SECTION_MISC
+    assert state["expense_section_first"] == EXPENSE_SECTION_ENTERTAINMENT
+
+
 @pytest.mark.parametrize("kind", ["Lodging", "Meal", "Parking", "Fuel", "Other"])
 def test_recognised_type_does_not_change_official_section(kind):
     analysis = _analysis(

@@ -15,7 +15,7 @@ from app.monthly_report_start_import import (analyze_starting_report, automatic_
                                              automatic_workflow_selection, build_starting_import)
 from app.monthly_report_workflow_auto_policy import load, set_enabled
 from app.monthly_report_workflow_standards import (apply_defaults, load_standards, persist_reference_workflows,
-                                                   publish_reviewed_workflows)
+                                                   publish_reviewed_workflows, save_standard)
 
 
 PERIOD = ReportPeriod(2026, 9)
@@ -280,10 +280,16 @@ _section_card(st.session_state['section'], st.session_state['path'], st.session_
                                        source_period=source_period, automatic_slots=revoked_slots) == ()
     assert publish_reviewed_workflows(reloaded, dict(mapped.assets)) == ()
     assert load_standards(profile.contract) == standards
-    # A fresh explicit picture approval may intentionally replace a default.
+    # A picture approval alone doesn't replace a newer default on report save.
+    # The explicit contract-default action can intentionally replace it.
     manual = replace(reloaded, blocks=tuple(
         approve_asset(block, 0) if block.key in slots else block for block in reloaded.blocks))
-    assert set(publish_reviewed_workflows(manual, dict(mapped.assets))) == slots
+    assert publish_reviewed_workflows(manual, dict(mapped.assets)) == ()
+    for block in (block for block in manual.blocks if block.key in slots):
+        state = load_standards(profile.contract)
+        updated = save_standard(manual, block, dict(mapped.assets), expected_revision=state.revision,
+                                expected_fingerprint=block.fingerprint, confirmed=True)
+        assert updated.revision == state.revision + 1
     fresh = ReportDraft(other, PERIOD, 'Synthetic Operator', default_sections(),
                         (ResolvedBlock('business_hours_workflow', 'This month'),
                          ResolvedBlock('after_hours_workflow', 'This month')))

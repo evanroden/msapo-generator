@@ -224,7 +224,8 @@ def _selected_review(draft, value):
                     or any(not issue.startswith("Historical/other-month session:") for issue in row.issues)):
                 raise ValueError("Review historical dates, completion, people and hours before including them.")
             history.append(row.values)
-            review = exclude_training_row(review, row.key, expected_revision=review.revision)
+            review = exclude_training_row(review, row.key, expected_revision=review.revision,
+                                          profile=draft.profile)
     if keys - {row.key for row in review.rows}:
         raise ValueError("A historical Training row is no longer in this review.")
     return review, tuple(history)

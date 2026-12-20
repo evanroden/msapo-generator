@@ -316,6 +316,7 @@ def packet_journey(page, first, name):
           app_runs==page.get_by_text(re.compile(r'^Synthetic full app runs:')).text_content()
           and page.get_by_text('Synthetic expense generation count: 1',exact=True).count()==1)
     page.screenshot(path=str(OUT/f'{name}-actual-packet-wide.png'))
+    phone_resize_before_adapter(page, packet, name+'-packet')
     # A real content correction still invalidates the old generated files.
     edited=first.get_by_label('Reimbursable amount *',exact=True).first
     edited.fill('12.25');edited.press('Tab')
@@ -324,6 +325,60 @@ def packet_journey(page, first, name):
     check(name+' substantive edit withholds obsolete packet without regenerating',
           page.get_by_text('Synthetic expense generation count: 1',exact=True).count()==1)
 
+
+
+def phone_resize_before_adapter(page, pair, name):
+    """Hold one real layout transition so both engines probe the pre-measure frame."""
+    original = dict(page.viewport_size)
+    reference = pair.locator('.epc-workspace-reference')
+    expect(reference).to_be_visible()
+    page.evaluate("""() => new Promise(resolve => {
+        const frame = window.requestAnimationFrame;
+        const cancel = window.cancelAnimationFrame;
+        const held = new Map();
+        let released = false;
+        window.requestAnimationFrame = callback => {
+            const id = frame.call(window, stamp => {
+                if (released) callback(stamp);
+                else held.set(id, callback);
+            });
+            return id;
+        };
+        window.cancelAnimationFrame = id => {held.delete(id); cancel.call(window, id);};
+        window.__qaReleaseExpenseFrames = () => {
+            released = true;
+            window.requestAnimationFrame = frame;
+            window.cancelAnimationFrame = cancel;
+            for (const callback of held.values()) frame.call(window, callback);
+            delete window.__qaReleaseExpenseFrames;
+        };
+        // Drain callbacks queued before the hook at the original desktop
+        // size. Any new measurement they enqueue runs through the hook.
+        frame.call(window, () => frame.call(window, resolve));
+    })""")
+    try:
+        page.set_viewport_size({'width':390,'height':844})
+        observed = pair.evaluate("""pair => {
+            const box = selector => pair.querySelector(selector).getBoundingClientRect().toJSON();
+            return {mode:pair.closest('.epc-workspace').dataset.epcMode,
+                row:box('.epc-workspace-row'), editor:box('.epc-editor-column'),
+                preview:box('.epc-workspace-reference')};
+        }""")
+        reference.evaluate("node=>node.scrollIntoView({block:'start',inline:'nearest'})")
+        page.screenshot(path=str(OUT/f'{name}-phone-before-adapter.png'))
+        row, editor, preview = (observed[key] for key in ('row','editor','preview'))
+        check(name+' native phone resize wins while adapter still reports wide',
+              observed['mode']=='wide' and row['width']>240
+              and all(abs(box['left']-row['left'])<=1 and abs(box['width']-row['width'])<=1
+                      for box in (editor,preview))
+              and preview['top']>=editor['bottom']-1, observed)
+    finally:
+        page.evaluate('() => window.__qaReleaseExpenseFrames?.()')
+        try:
+            mode(page,'compact')
+        finally:
+            page.set_viewport_size(original)
+            mode(page,'wide')
 
 
 def portrait_continuity(page, first, name):
@@ -500,6 +555,7 @@ def run(browser_type,name):
         expect(amount).to_have_value('13.25')
         check(name+' split preserved',first.get_by_label('Split this receipt into multiple reimbursement lines',exact=True).is_checked())
         portrait_continuity(page,first,name)
+        phone_resize_before_adapter(page,first,name+'-receipt')
         packet_journey(page,first,name)
         mileage=browser.new_page(viewport={'width':1180,'height':820})
         wire.attach(mileage)

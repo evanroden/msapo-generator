@@ -12,7 +12,7 @@ from app.monthly_report_asset_instances import new_asset_instance, with_asset_in
 from app.monthly_report_asset_review import approve_asset
 from app.monthly_report_checks import preflight
 from app.monthly_report_contact_layout import available, bind
-from app.monthly_report_library import draft_from_dict
+from app.monthly_report_library import block_from_dict, draft_from_dict
 from app.monthly_report_model import (
     BlockSpec, Facility, ReportDraft, ReportPeriod, ResolvedBlock, default_sections,
     synthetic_profiles,
@@ -94,6 +94,17 @@ def test_old_saved_draft_without_a_receipt_keeps_its_fingerprint(report):
     restored = draft_from_dict(old)
     assert restored.fingerprint == draft.fingerprint
     assert required_chart(restored)
+
+
+def test_contact_receipt_and_page_order_survive_independent_round_trips():
+    # The two decisions occupy separate report blocks and must each stay bound
+    # to their own content after the schemas are combined.
+    contact = ResolvedBlock("contact_matrix", "This month", contact_layout_receipt="a" * 64)
+    water = ResolvedBlock("water_reports", "This month", manual_page_order=(("source", 2), ("source", 1)))
+    assert block_from_dict(asdict(contact)) == contact
+    assert block_from_dict(asdict(water)) == water
+    assert replace(contact, contact_layout_receipt="").fingerprint != contact.fingerprint
+    assert replace(water, manual_page_order=()).fingerprint != water.fingerprint
 
 
 @pytest.mark.parametrize("bad", [12, "not-a-receipt", "a" * 63])
