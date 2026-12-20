@@ -127,13 +127,11 @@ def render_page_gallery(draft, options, selected, p, widget_key, identity, field
             format_func=lambda n: f"Pages {n + 1}–{min(n + PAGE_SIZE, len(pages))} of {len(pages)}")
             if len(ranges) > 1 else 0)
         shown = pages[start:start + PAGE_SIZE]
-        # Verify the original for this entire page group before displaying
-        # any derivative. A changed or missing original never alters choices.
-        original_available, images = _verified_thumbnails(draft.profile, source, shown)
         preview_key = p + "_gallery_preview"
         preview_ref = st.session_state.get(preview_key)
         selected = set(selected)
         duplicate_name = sum(candidate.filename == source.filename for candidate in files) > 1
+        cards = []
         for number, reference in shown:
             label = f"{source.filename} · page {number}"
             if duplicate_name:
@@ -150,7 +148,21 @@ def render_page_gallery(draft, options, selected, p, widget_key, identity, field
                     args=(widget_key, checkbox_key, reference, tuple(options),
                           identity, registration["token"]),
                 )
-                picture_uri = images.get(number)
+                # Mount controls before potentially slow source decoding. The
+                # placeholders retain their position inside this exact card.
+                thumbnail = st.empty()
+                if st.button("Preview " + label, key=p + "_gallery_show_" + _key(reference)):
+                    st.session_state[preview_key] = reference
+                    preview_ref = reference
+                enlarged = st.empty()
+                cards.append((number, reference, label, thumbnail, enlarged))
+
+        # Verify the original for this entire page group before displaying
+        # any derivative. A changed or missing original never alters choices.
+        original_available, images = _verified_thumbnails(draft.profile, source, shown)
+        for number, reference, label, thumbnail, enlarged in cards:
+            picture_uri = images.get(number)
+            with thumbnail.container():
                 if source.suffix in PREVIEWABLE and original_available:
                     if picture_uri is None:
                         st.warning("Preview unavailable for " + label +
@@ -166,15 +178,12 @@ def render_page_gallery(draft, options, selected, p, widget_key, identity, field
                 if picture_uri is not None:
                     st.image(picture_uri, width=160,
                              caption=label + (" · Selected" if reference in selected else " · Not selected"))
-                if st.button("Preview " + label, key=p + "_gallery_show_" + _key(reference)):
-                    st.session_state[preview_key] = reference
-                    preview_ref = reference
-                if preview_ref != reference:
-                    continue
-                if picture_uri is None:
-                    st.caption("Large preview unavailable. Reopen Manage source files; selection is unchanged.")
-                    continue
-                st.image(picture_uri, width="stretch",
-                         caption=label + " · Preview only; use fullscreen to examine small details.")
-                st.caption(label + " · Preview only; original and issue links are unchanged.")
+            if preview_ref == reference:
+                with enlarged.container():
+                    if picture_uri is None:
+                        st.caption("Large preview unavailable. Reopen Manage source files; selection is unchanged.")
+                    else:
+                        st.image(picture_uri, width="stretch",
+                                 caption=label + " · Preview only; use fullscreen to examine small details.")
+                        st.caption(label + " · Preview only; original and issue links are unchanged.")
 

@@ -345,3 +345,27 @@ def test_one_unreadable_thumbnail_does_not_hide_other_verified_pages(tmp_path, m
     assert any("Preview unavailable for alpha-equipment.pdf · page 2" in w.value for w in app.warning)
     assert app.session_state["draft"] == before
 
+
+def test_gallery_mounts_page_controls_before_preparing_thumbnails(tmp_path, monkeypatch):
+    from app import monthly_report_issue_page_gallery as gallery
+
+    app, (alpha, _), _ = setup_app(tmp_path, monkeypatch)
+    events = []
+    real_checkbox, real_page = gallery.st.checkbox, sources.page_image
+
+    def checkbox(label, *args, **kwargs):
+        if label.startswith("Include alpha-equipment.pdf · page "):
+            events.append(label)
+        return real_checkbox(label, *args, **kwargs)
+
+    def page(profile, content, number, **kwargs):
+        if content.source.sha256 == alpha.sha256:
+            events.append("prepare")
+        return real_page(profile, content, number, **kwargs)
+
+    monkeypatch.setattr(gallery.st, "checkbox", checkbox)
+    monkeypatch.setattr(sources, "page_image", page)
+    app.run()
+    assert not app.exception
+    assert len([item for item in events[:events.index("prepare")] if item.startswith("Include ")]) == 4
+
