@@ -37,6 +37,8 @@ class StartingReportAnalysis:
     uncertain_items: tuple[str, ...]
     source_period: tuple[int, int] | None = None
     period_review_items: tuple[str, ...] = ()
+    prior_capital_notes: tuple[str, ...] = ()
+    prior_capital_captions: tuple[tuple[str, str], ...] = ()
 
 
 def _words(value):
@@ -259,7 +261,7 @@ def analyze_starting_report(inspection, profile, period, known_sites=(), *, conf
         relation = "other"
     else:
         relation = "unknown"
-    current, older, uncertain, prospective = [], [], [], []
+    current, older, uncertain, prospective, prior_capital_notes = [], [], [], [], []
     requested = (period.year, period.month)
     report_periods = cover_report_periods(inspection)
     if confirmed_period is not None:
@@ -277,6 +279,8 @@ def analyze_starting_report(inspection, profile, period, known_sites=(), *, conf
     known_slots = {b.key for section in known_sections() for b in section.blocks} | {
         b.key for b in layout_blocks()}
     known_section_keys = {section.key for section in known_sections()}
+    capital_captions = (_capital_picture_captions(inspection.items)
+                        if source_period and source_period < requested else {})
     for item in inspection.items:
         if is_formatting(item):
             continue
@@ -288,6 +292,14 @@ def analyze_starting_report(inspection, profile, period, known_sites=(), *, conf
         if (item.kind == "text" and slot not in known_slots
                 and item.section in known_section_keys):
             slot = default_slot(item.section)
+        if item.id in capital_captions:
+            continue  # Not monthly narrative or undated work.
+        if (item.section == "capital" and item.kind == "text"
+                and source_period and source_period < requested and not source_text_role(item)):
+            # The prior report can supply standing Capital tables. Its prose
+            # is not fresh monthly work, even when it mentions the new month.
+            prior_capital_notes.append(item.id)
+            continue
         if (item.section == "subcontractors" and item.kind in ("text", "image")
                 and source_period and source_period < requested
                 and not (slot or "").startswith("divider_")
@@ -348,7 +360,8 @@ def analyze_starting_report(inspection, profile, period, known_sites=(), *, conf
         ((i.kind == "text" and i.id in uncertain and not current
           and not source_text_role(i))
          or (i.kind in ("text", "table") and i.id in prospective))))
-    return StartingReportAnalysis(sites, relation, tuple(current), tuple(older), tuple(uncertain), source_period, period_review)
+    return StartingReportAnalysis(sites, relation, tuple(current), tuple(older), tuple(uncertain),
+                                  source_period, period_review, tuple(prior_capital_notes), tuple(capital_captions.items()))
 
 
 def _cover_photo_window(items):
@@ -581,6 +594,49 @@ def _older_picture_titles(items, older_items):
             continue
         titles[text.id] = picture.id
     return titles
+
+
+# Limited standing diagram identifier, not natural-language claim detection.
+# A free-form title, dates, article-led fragments and all sentences remain in
+# the original even when Word styled them as captions. Extend the naming
+# convention by explicit review, not a list of verbs presumed to be stale.
+_STANDING_ART_IDENTIFIER = re.compile(
+    r"(?:figure|photo(?:graph)?|diagram|schematic)\s+[1-9]\d{0,2}[a-z]?\s*[:.\-–]\s*"
+    r"(?:(?:standing|existing|reference|original)\s+)?"
+    r"(?:(?:blue|orange|green|red|electrical|mechanical|piping|controls|plant|"
+    r"chiller|boiler|pump|panel|motor|equipment|asset)\s+){0,3}"
+    r"(?:diagram|schematic|layout|elevation|detail|photo|photograph)"
+    r"(?:\s+(?:id|tag)\s+[a-z]{1,6}-[0-9]{1,8})?", re.IGNORECASE)
+
+
+def _capital_picture_captions(items):
+    """Bind short, price-free labels to a single exact artwork occurrence.
+
+    Shared paragraph is direct location evidence. A separate paragraph must
+    explicitly use Word's Caption style and be immediately adjacent; anonymous
+    prose beside a drawing does not qualify.
+    """
+    locations = {}
+    for item in items:
+        if item.part == "word/document.xml" and item.section == "capital":
+            locations.setdefault((item.word_section, item.position), []).append(item)
+    result = {}
+    for location, group in locations.items():
+        for item in group:
+            line = item.text.strip()
+            if (item.kind != "text" or len(line) > 160 or not _STANDING_ART_IDENTIFIER.fullmatch(line)
+                    or source_text_role(item)):
+                continue
+            same = [part for part in group if part.kind == "image"]
+            if len(group) == 2 and len(same) == 1:
+                result[item.id] = same[0].id
+            elif len(group) == 1 and item.note == "Native Capital artwork caption":
+                word, row = location
+                neighbors = [part for delta in (-1, 1) for part in locations.get((word, row + delta), ())
+                             if part.kind == "image"]
+                if len(neighbors) == 1:
+                    result[item.id] = neighbors[0].id
+    return result
 
 
 _SINGLE_PICTURE_LABELS = {
@@ -826,6 +882,8 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
         # itself is kept, so the writer updates a date rather than retyping
         # the whole caption. The period check still flags the old month.
         older_titles = _older_picture_titles(section.items, analysis.older_items)
+        if section.key == "capital":
+            older_titles.update(analysis.prior_capital_captions)
         deferred_titles = {}
         for item in section.items:
             slot = item.suggested_slot
@@ -864,6 +922,13 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
             if source_table_role(item):
                 plan.setdefault("table_role_required", []).append(item.id)
                 questions.append("Review source table instructions or examples.")
+                continue
+            if item.id in analysis.prior_capital_notes:
+                # Do not stage it for edit or selection under standing table roles.
+                plan.setdefault("prior_capital_notes", []).append(item.id)
+                plan["prior_capital_source_period"] = analysis.source_period
+                auto_notes.append("Capital renewal notes from the earlier starting report are not carried forward. "
+                                  "The notes remain in the original; enter this month's updates in the report.")
                 continue
             if item.id in older_titles:
                 deferred_titles[item.id] = item
@@ -1081,6 +1146,8 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 plan.setdefault("monthly_not_carried", []).append(item.id)
             else:
                 plan["selected"].append(item.id)
+        if section.key == "capital" and analysis.prior_capital_captions:
+            plan["prior_capital_captions"] = analysis.prior_capital_captions
         for title_id, picture_id in older_titles.items():
             title = deferred_titles.get(title_id)
             if title is None:
@@ -1095,7 +1162,8 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 plan["monthly_not_carried"].insert(at, title_id)
             else:
                 continue
-            plan["destinations"][title_id] = plan["destinations"].get(picture_id) or default_slot(section.key)
+            plan["destinations"][title_id] = ("capital_renewal" if section.key == "capital"
+                else plan["destinations"].get(picture_id) or default_slot(section.key))
             plan["texts"][title_id] = title.text
         plan["questions"] = tuple(dict.fromkeys(questions))
         plan["auto_notes"] = tuple(dict.fromkeys(auto_notes))
@@ -1191,6 +1259,11 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
     # only an import those checks accept then stops for the photo decision.
     if photo_choice_pending:
         raise photo_choice_refusal()
+    # Forward only the exact source paragraphs this automatic prior-month
+    # plan suppressed. Native output otherwise cannot distinguish those from
+    # the author's intentional spacing or a currently reviewed historical note.
+    from app.monthly_report_native_capital_rollover import omission_references
+    suppressed_capital = omission_references(inspection, active, profile, period)
     automatic_refs = {f"docx:{inspection.sha256}:{identity}" for p in active if p.get("automatic")
                       for identity in p.get("selected", ())}
     # A source-bound Word diagram screenshot was rendered, not human-certified
@@ -1215,6 +1288,8 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
     )
     blocks = []
     for block in mapped.blocks:
+        if suppressed_capital and block.key in {"capital_renewal", "end_of_life"}:
+            block = replace(block, references=(*block.references, *suppressed_capital))
         if profile is not None and block.key == "thermal_capacity":
             from app.monthly_report_capacity import emphasize_imported_reference
             block = emphasize_imported_reference(profile, block, source_sha=inspection.sha256)
