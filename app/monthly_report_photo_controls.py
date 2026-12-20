@@ -93,6 +93,9 @@ def move_photo(draft, block, request, captions, photos_per_page, *, scope, cycle
         asset_hashes=tuple(block.asset_hashes[n] for n in indexes),
         asset_captions=tuple(captions[n] for n in indexes), photos_per_page=photos_per_page,
     )
+    if block.key == "water_reports":
+        from app.monthly_report_asset_instances import ordered_source_pages
+        updated = replace(updated, manual_page_order=ordered_source_pages(_reindex_photo_instances(block, indexes)))
     if not block.asset_instances and len(set(block.asset_hashes)) == len(block.asset_hashes):
         return preserve_asset_reviews(block, updated)
     from app.monthly_report_asset_instances import with_asset_instances
