@@ -22,6 +22,8 @@ FACT = "The pump was repaired in October 2026."
 FALSE_FACT = "The pump was repaired in November 2026."
 HEADING = "Report for October 2026."
 NEW_HEADING = "Report for November 2026."
+STANDING = "Synthetic standing pump register row"
+SOURCE_NOTE = "Keep the approved planning scope."
 
 
 WORKSPACE = """
@@ -35,8 +37,13 @@ def capital_report(tmp_path, cover, text, *, activity=()):
     path = report_file(tmp_path, month=cover, activity=activity)
     document = Document(path)
     document.add_heading("9 Priority Capital Renewal List", 1)
-    for paragraph in (*text, "Keep the approved planning scope."):
+    for paragraph in (*text, SOURCE_NOTE):
         document.add_paragraph(paragraph)
+    table = document.add_table(rows=2, cols=3)
+    facility = synthetic_profiles()[0].facilities[0].title
+    for row, values in zip(table.rows, (("Facility", "Priority", "Recommendation"), (facility, "2", STANDING))):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
     document.save(path)
     return path
 
@@ -60,8 +67,8 @@ def continue_review(app):
 def test_october_activity_is_excluded_before_continue_and_reopened_word_pdf_are_current(monkeypatch, tmp_path):
     period = ReportPeriod(2026, 11)
     profile = synthetic_profiles()[0]
-    # Activity is discarded during selection. A second copy in accepted
-    # standing text also exercises the period guard inside Continue.
+    # The same old update in Activity and Capital must stay in the original;
+    # only the standing Capital table should reach Continue or the output.
     path = capital_report(tmp_path, "October 2026", (HEADING, FACT), activity=(FACT,))
     raw = path.read_bytes()
     inspection = inspect_docx(path)
@@ -71,7 +78,11 @@ def test_october_activity_is_excluded_before_continue_and_reopened_word_pdf_are_
     activity_fact, capital_fact = (i for i in inspection.items if i.text == FACT)
     assert activity_fact.id in analysis.older_items
     assert activity_fact.id not in plans["activity"]["selected"]
-    assert capital_fact.id in plans["capital"]["selected"]
+    assert capital_fact.id in plans["capital"]["prior_capital_notes"]
+    assert capital_fact.id not in plans["capital"]["selected"]
+    assert capital_fact.id not in plans["capital"]["texts"]
+    capital_table = next(i for i in inspection.items if i.section == "capital" and i.kind == "table")
+    assert capital_table.id in plans["capital"]["selected"]
 
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
     monkeypatch.setattr(pdf_converter, "OUTPUT_DIR", tmp_path)
@@ -90,11 +101,14 @@ def test_october_activity_is_excluded_before_continue_and_reopened_word_pdf_are_
     assert saved.period == period
     assert verified
     assert not any(b.key == "activity_summary" and b.text for b in incoming.blocks)
-    assert FACT in next(b.text for b in incoming.blocks if b.key == "capital_renewal")
-    assert library.imported_original(profile.contract, profile.key).read_bytes() == raw
-    capital = next(b for b in saved.blocks if b.key == "capital_renewal")
-    assert HEADING not in capital.text and capital.text.count(NEW_HEADING) == 1
-    assert FACT not in capital.text and FALSE_FACT not in capital.text
+    for draft in (incoming, saved):
+        capital = next(b for b in draft.blocks if b.key == "capital_renewal")
+        assert not capital.text
+        assert [row[-1] for table in capital.extra_tables for row in table.rows] == [STANDING]
+    retained = library.imported_original(profile.contract, profile.key)
+    assert retained.read_bytes() == raw
+    retained_text = "\n".join(p.text for p in Document(retained).paragraphs)
+    assert all(text in retained_text for text in (HEADING, FACT, SOURCE_NOTE))
 
     # Start a fresh Streamlit session for the same device. The application
     # reads its remembered scope and the actual report committed by Continue.
@@ -122,17 +136,18 @@ def test_october_activity_is_excluded_before_continue_and_reopened_word_pdf_are_
         pdf_text = "\n".join(page.get_text() for page in pdf)
     for rendered in (word_text, pdf_text):
         text = " ".join(rendered.split())
-        assert text.count(NEW_HEADING) == 1
-        assert "A new filter was inspected this month." in text
-        assert "Keep the approved planning scope." in text
-        assert HEADING not in text and FACT not in text and FALSE_FACT not in text
+        assert "November 2026" in text and "A new filter was inspected this month." in text
+        assert text.count(STANDING) == 1
+        assert not any(prose in text for prose in (HEADING, NEW_HEADING, FACT, FALSE_FACT, SOURCE_NOTE))
     assert path.read_bytes() == raw == library.imported_original(profile.contract, profile.key).read_bytes()
 
 
-def test_rechoosing_ambiguous_cover_reprojects_the_same_source_heading(monkeypatch, tmp_path):
+def test_rechoosing_ambiguous_cover_reprojects_same_source_capital_narrative(monkeypatch, tmp_path):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "runtime"))
     profile = synthetic_profiles()[0]
-    path = capital_report(tmp_path, "September 2026 / October 2026", (HEADING,))
+    from app.monthly_report_period_roll import read_cover_period
+    current_note = "November 2026: the synthetic inspection is current."
+    path = capital_report(tmp_path, "October 2026 / November 2026", (HEADING, current_note))
     raw = path.read_bytes()
     # Each review runs in a fresh session with no previous widget values;
     # Continue reads the actual last contribution from the saved source.
@@ -145,14 +160,28 @@ p = synthetic_profiles()[0]
 state = library.load_profile(p.contract, p.key) if library.list_profiles(p.contract) else None
 render_section_setup(p.contract, ReportPeriod(2026, 11), "Synthetic Editor", _field, identity=p, state=state)
 """
-    for month, expected_headings in ((9, 0), (10, 1), (10, 1)):
+    target = ReportPeriod(2026, 11)
+    for month in (10, 11, 11, 10):
         app = AppTest.from_string(review, default_timeout=45).run()
         upload_start(app, path, raw)
         selector = next(w for w in app.selectbox if w.label == "Reporting month shown by the uploaded source cover")
         selector.set_value((2026, month)).run()
         continue_review(app)
         saved = library.load_imported_draft(profile.contract, profile.key)
-        text = next(b.text for b in saved.blocks if b.key == "capital_renewal")
-        assert text.count(NEW_HEADING) == expected_headings
-        assert HEADING not in text and text.count("Keep the approved planning scope.") == 1
-        assert library.imported_original(profile.contract, profile.key).read_bytes() == raw
+        incoming, verified = library.starting_contribution(profile.contract, profile.key, target, sha256(raw).hexdigest())
+        assert verified
+        source_draft, remembered_cover = read_cover_period(incoming, sha256(raw).hexdigest())
+        if month == target.month:
+            assert remembered_cover == target
+        for draft in (source_draft, saved):
+            capital = next(b for b in draft.blocks if b.key == "capital_renewal")
+            assert [row[-1] for table in capital.extra_tables for row in table.rows] == [STANDING]
+            if month == target.month:
+                assert capital.text.count(current_note) == capital.text.count(SOURCE_NOTE) == 1
+            else:
+                assert not capital.text
+            assert HEADING not in capital.text or (draft is source_draft and month == target.month)
+        retained = library.imported_original(profile.contract, profile.key)
+        assert retained.read_bytes() == raw
+        assert all(text in "\n".join(p.text for p in Document(retained).paragraphs)
+                   for text in (HEADING, current_note, SOURCE_NOTE))
