@@ -2337,13 +2337,12 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             section.key: bool(st.session_state.get(
                 prefix + "_section_included_" + section.key, section.included))
             for section in draft.sections}
-        predicted_numbered = {
-            section.key: section for section in included_sections(tuple(
-                replace(section, included=predicted_included[section.key])
-                for section in draft.sections))}
-        render_section_summary(replace(draft, sections=tuple(
+        from app.monthly_report_model import display_sections
+        predicted = replace(draft, sections=tuple(
             replace(section, included=predicted_included[section.key])
-            for section in draft.sections)), prefix)
+            for section in draft.sections))
+        predicted_numbered = {section.key: section for section in display_sections(predicted)}
+        render_section_summary(predicted, prefix)
         section_choices = {}
         if paged and page != paged_editor.COVER:
             with st.sidebar.expander("Report design and artwork"):
@@ -2486,10 +2485,9 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                         draft, section, blocks, specs, state, prefix, assets, field,
                         capture_baselines=capture_baselines, prepared=prepared)
                     st.session_state[draft_key] = draft
-        # The toggle renumbered every following section. Unchanged bodies
-        # registered their preview requests under the old numbering before
-        # the apply, and preview fragments only consume stored requests,
-        # so reconcile every request against the post-toggle draft here.
+        # A toggle may change legacy numbering and preview availability.
+        # Reconcile stored requests against the post-toggle draft before
+        # preview fragments consume them.
         from app.monthly_report_section_preview_ui import reconcile_preview_requests
         reconcile_preview_requests(replace(draft, blocks=tuple(blocks.values())), assets, prefix)
     # This manager is report-wide, not part of Activity output. If Activity is

@@ -21,7 +21,7 @@ from app import monthly_report_library as library, pdf_converter
 from app import monthly_report_render_jobs as monthly_render_jobs
 from app.monthly_report_checks import preflight
 from app.monthly_report_docx import _build_docx, _save, normalize_report_image
-from app.monthly_report_model import COVER_ASSET_KEYS, included_sections
+from app.monthly_report_model import COVER_ASSET_KEYS, display_sections
 from app.monthly_report_size_limits import limit_bytes
 
 
@@ -236,7 +236,7 @@ def preview_page(preview, index, *, dpi=150):
 
 def _section_scope(draft, section_key):
     """Keep numbering, but resolve assets/content only for the visible section."""
-    sections = included_sections(draft.sections)
+    sections = display_sections(draft)
     if section_key == "cover":
         keys = set(COVER_ASSET_KEYS)
         selected = None

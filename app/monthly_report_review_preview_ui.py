@@ -12,7 +12,7 @@ from uuid import uuid4
 import streamlit as st
 
 from app import monthly_report_library as library
-from app.monthly_report_model import included_sections
+from app.monthly_report_model import display_sections
 from app.monthly_report_preview import preview_report
 from app.monthly_report_render_jobs import RenderBusy
 from app.monthly_report_preview_store import STORE, PreviewTicket
@@ -157,7 +157,7 @@ def _render_review_preview(draft, assets, prefix, *, auto_activate=True):
     state_key = prefix + "_review_draft_preview"
     attempted_key = prefix + "_review_preview_attempted"
     current = st.session_state.get(state_key)
-    sections = included_sections(draft.sections)
+    sections = display_sections(draft)
     profile = (draft.profile.contract, draft.profile.key, draft.period.key)
 
     try:
@@ -194,9 +194,9 @@ def _render_review_preview(draft, assets, prefix, *, auto_activate=True):
 
     from app.monthly_report_section_help import editor_section_title
     with st.expander(f"Included sections ({len(sections)})", expanded=False):
-        for index, section in enumerate(sections, 1):
+        for section in sections:
             title = editor_section_title(section) or section.key.replace("_", " ").capitalize()
-            st.write(f"{index}. {title}")
+            st.write(f"{section.number}. {title}")
 
     widget_key = prefix + "_review_visibility"
     attempted = st.session_state.get(attempted_key) == identity
