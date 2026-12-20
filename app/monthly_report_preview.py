@@ -268,6 +268,8 @@ def section_preview_fingerprint(draft, section_key):
     """
     from app.monthly_report_source_view_runtime import cache_identity, source_revision_identity
     scope, section = _section_scope(draft, section_key)
+    from app.monthly_report_source_scope import verify_incident_originals
+    verify_incident_originals(scope)
     source_identity = cache_identity(draft, allow_legacy_hint=True)
     # Ordered (id, filename, SHA-256) tuples: an immutable part of the key, so a
     # same-name replacement upload never hits a stale memoized fingerprint.
@@ -521,7 +523,12 @@ def render_preview(draft, assets, prefix, field):
 
     with st.expander("Preview the report at any time"):
         from app.monthly_report_source_view_runtime import preview_fingerprint
-        current_fingerprint = preview_fingerprint(draft)
+        try:
+            current_fingerprint = preview_fingerprint(draft)
+        except (ValueError, OSError) as exc:
+            st.session_state.pop(prefix + "_preview_pdf", None)
+            st.warning(str(exc))
+            return
         st.caption(
             "A low-resolution, watermarked PDF helps you check the whole layout while work is unfinished. It does not approve content or replace the final review."
         )
