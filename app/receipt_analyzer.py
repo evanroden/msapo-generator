@@ -45,6 +45,7 @@ from app.expense_report import (
     EXPENSE_SECTION_MISC,
     ExpenseReportError,
     parse_expense_amount,
+    receipt_attachment_pages,
     receipt_reading_frames,
     receipt_preview_bytes,
 )
@@ -296,6 +297,7 @@ def prepare_receipt_content(file_bytes: bytes, filename: str) -> list[dict[str, 
         except ExpenseReportError as exc:
             raise ReceiptAnalysisError(str(exc)) from exc
         content = []
+        tiled = any(len(crops) > 1 for crops in frames)
         for page, crops in enumerate(frames, 1):
             if len(crops) == 1:
                 content.extend(image_blocks_for_vision(crops[0], ".jpg"))
@@ -306,8 +308,39 @@ def prepare_receipt_content(file_bytes: bytes, filename: str) -> list[dict[str, 
                     "Keep distinct purchases that repeat on different physical lines."
                 )})
                 content.extend(_image_block(crop, "image/jpeg") for crop in crops)
-            _enforce_vision_payload_budget(content, label="receipt")
+            try:
+                _enforce_vision_payload_budget(content, label="receipt")
+            except ValueError as exc:
+                if not tiled:
+                    raise ReceiptAnalysisError(_RECEIPT_IMAGE_BUDGET_MESSAGE) from exc
+                # Detail views are optional. Retry preparation once with the
+                # original compact path for every physical frame, never a mix
+                # of duplicate or incomplete views and never a second API call.
+                content.clear()
+                del frames, crops
+                content = _compact_receipt_reader_payload(file_bytes, filename)
+                break
     content.append({"type": "text", "text": RECEIPT_PROMPT})
+    return content
+
+
+_RECEIPT_IMAGE_BUDGET_MESSAGE = (
+    "These receipt images are too large to read together. Split the file into smaller uploads."
+)
+
+
+def _compact_receipt_reader_payload(file_bytes: bytes, filename: str) -> list[dict[str, Any]]:
+    try:
+        images = receipt_attachment_pages(file_bytes, filename)
+    except ExpenseReportError as exc:
+        raise ReceiptAnalysisError(str(exc)) from exc
+    content: list[dict[str, Any]] = []
+    try:
+        for image in images:
+            content.extend(image_blocks_for_vision(image, ".jpg"))
+            _enforce_vision_payload_budget(content, label="receipt")
+    except ValueError as exc:
+        raise ReceiptAnalysisError(_RECEIPT_IMAGE_BUDGET_MESSAGE) from exc
     return content
 
 
