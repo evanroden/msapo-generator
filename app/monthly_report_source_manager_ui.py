@@ -460,6 +460,9 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
             if selected_content:
                 from app.monthly_report_work_order_review_ui import render_reviewed_rows
                 draft, blocks = render_reviewed_rows(draft, blocks, prefix, selected_content)
+        from app.monthly_report_inspection_review_ui import render as render_inspection_review
+        draft, blocks = render_inspection_review(draft, blocks, prefix,
+            st.session_state.get(prefix + "_evidence", ()), selected)
         if requested != selected:
             # The old source's ordinary inputs were delivered with this select
             # event. Commit them before switching its page controls; all native

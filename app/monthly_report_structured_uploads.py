@@ -1112,6 +1112,13 @@ def native_update(contents, destination, existing=None, *, table_columns=None):
             for number, text in _activity_source_pages(content):
                 if _payment_source_page(content, number):
                     continue  # Reader projection is not approval to publish an excerpt.
+                if content.source.suffix == ".pdf":
+                    from app.monthly_report_inspection_measurements import inspection_table_page
+                    if inspection_table_page(text):
+                        # Table headings and isolated cell fragments are not
+                        # Activity prose. Keep the entire page in its source;
+                        # supported rows use the explicit inspection review.
+                        continue
                 # A mixed water/MBCx/quote page never becomes vendor Activity
                 # merely because another page made the whole file look native.
                 # Only the page's own heading or table can exclude it: the

@@ -1,0 +1,270 @@
+"""Explicit inspection-source review in the existing source manager."""
+from dataclasses import replace
+
+import streamlit as st
+
+from app.monthly_report_inspection_measurements import offers_review
+from app import monthly_report_inspection_review as review
+
+
+def _candidates(draft, contents):
+    current = {source.id: source.fingerprint for source in draft.sources}
+    return tuple(content for content in contents if content.source.id in current
+                 and current[content.source.id] == content.source.fingerprint and offers_review(content))
+
+
+def _restart_review(draft, contents, bundle):
+    fresh = review.begin(draft, contents)
+    if bundle:
+        # Existing included tables remain until the new review is published.
+        fresh["published"] = bundle["published"]
+        fresh["published_decisions"] = bundle["published_decisions"]
+    draft = review.save(draft, contents, fresh,
+                        expected_revision=review.revision(bundle) if bundle else "")
+    return draft, fresh
+
+
+def render(draft, blocks, prefix, contents, selected):
+    """Keep original evidence and explicit decisions in the current report."""
+    contents = _candidates(draft, contents)
+    draft = replace(draft, blocks=tuple(blocks.values()))
+    try:
+        bundle = review.saved(draft)
+    except (ValueError, TypeError) as exc:
+        st.warning(str(exc))
+        return draft, blocks
+    if selected not in {content.source.id for content in contents}:
+        # Still offer a safe way to remove an old table if its last eligible
+        # original was removed. Other selected files do not acquire this UI.
+        if contents or not bundle or not bundle["published"]:
+            return draft, blocks
+    names = {content.source.id: content.source.filename for content in contents}
+    sites = {facility.key: facility.title for facility in draft.profile.facilities}
+    key = prefix + "_inspection_review"
+    with st.expander("Inspection measurements", expanded=bool(bundle), key=key + "_panel"):
+        st.caption("Compare readings from the original files. Nothing is added until you review and include it.")
+        if any(content.source.suffix == ".pdf" for content in contents):
+            st.caption("Inspection-table pages remain in the original; review any separate page narrative there.")
+        if bundle and bundle["published"]:
+            if st.button("Remove included inspection tables", key=key + "_remove_" + review.revision(bundle)[:16]):
+                try:
+                    block = blocks.get("activity_summary")
+                    from app.monthly_report_model import ResolvedBlock
+                    block = block or ResolvedBlock("activity_summary", "This month")
+                    draft = review.remove_published(draft, bundle, expected_revision=review.revision(bundle),
+                                                    expected_block=block.fingerprint, confirmed=True)
+                    blocks = {item.key: item for item in draft.blocks}
+                    from app.monthly_report_guided import _forget_block_widgets
+                    _forget_block_widgets(prefix, {"activity_summary"})
+                    st.session_state[prefix + "_period_editor_refresh"] = True
+                    return draft, blocks
+                except (ValueError, OSError) as exc:
+                    st.warning(str(exc))
+        if not contents:
+            st.warning("The inspection originals are no longer available in this report. Remove the included tables or add their current source files again.")
+            return draft, blocks
+        stale = False
+        if bundle:
+            current = sorted([[item.source.id, item.source.sha256, item.source.fingerprint] for item in contents])
+            stale = bundle["scope"] != review.scope(draft) or bundle["sources"] != current
+        if not bundle or stale:
+            if stale:
+                st.warning("The report or source files changed. The earlier review and any included table are retained until you review the current files.")
+            if st.button("Review current inspection files", key=key + "_start"):
+                try:
+                    draft, bundle = _restart_review(draft, contents, bundle)
+                    st.session_state[prefix + "_period_editor_refresh"] = True
+                except (ValueError, OSError) as exc:
+                    st.warning(str(exc))
+                    return draft, blocks
+            else:
+                return draft, blocks
+        try:
+            # Cache only display candidates for this browser session. Every
+            # Save/Include action independently rechecks the original bytes,
+            # scope and exact receipt through the review service.
+            stamp = (bundle["scope"], tuple(tuple(row) for row in bundle["sources"]),
+                     bundle["source_fingerprint"])
+            cached = st.session_state.get(key + "_display_cache")
+            if not isinstance(cached, tuple) or len(cached) != 2 or cached[0] != stamp:
+                proposal = review.validate(draft, contents, bundle)
+                st.session_state[key + "_display_cache"] = (stamp, proposal)
+            else:
+                proposal = cached[1]
+        except (ValueError, OSError) as exc:
+            st.warning(str(exc))
+            if (isinstance(exc, ValueError) and str(exc) ==
+                    "The report or inspection sources changed. The saved review remains unchanged; review current evidence."):
+                if st.button("Review current inspection files", key=key + "_recheck"):
+                    try:
+                        draft, bundle = _restart_review(draft, contents, bundle)
+                        st.session_state[prefix + "_period_editor_refresh"] = True
+                    except (ValueError, OSError) as retry_exc:
+                        st.warning(str(retry_exc))
+            return draft, blocks
+        if bundle.get("published"):
+            from app.monthly_report_model import ReportTable, ResolvedBlock
+            block = blocks.get("activity_summary") or ResolvedBlock("activity_summary", "This month")
+            altered = any(
+                [table for table in block.extra_tables if table.reference == saved["reference"]] != [
+                    ReportTable(tuple(saved["columns"]), tuple(tuple(row) for row in saved["rows"]), saved["reference"])]
+                for saved in bundle["published"])
+            if altered:
+                stamp = review.revision(bundle) + "_" + block.fingerprint
+                plan_key = key + "_edited_plan"
+                st.warning("An included inspection table was edited. Review its changes before creating the report.")
+                if st.button("Review inspection table changes", key=key + "_edit_review_" + stamp):
+                    try:
+                        changes = review.edited_table_changes(draft, contents, bundle,
+                            expected_revision=review.revision(bundle), expected_block=block.fingerprint)
+                        st.session_state[plan_key] = (stamp, changes)
+                    except (ValueError, OSError) as exc:
+                        st.session_state.pop(plan_key, None)
+                        st.warning(str(exc))
+                plan = st.session_state.get(plan_key)
+                if isinstance(plan, tuple) and len(plan) == 2 and plan[0] == stamp:
+                    st.dataframe(plan[1], hide_index=True, width="stretch")
+                    checked = st.checkbox("I checked these changes against the original inspection evidence",
+                                          key=key + "_edit_confirm_" + stamp)
+                    if st.button("Keep reviewed inspection changes", key=key + "_edit_accept_" + stamp,
+                                 disabled=not checked):
+                        try:
+                            draft = review.accept_edited_tables(draft, contents, bundle,
+                                expected_revision=review.revision(bundle), expected_block=block.fingerprint,
+                                confirmed=checked)
+                            blocks = {item.key: item for item in draft.blocks}
+                            from app.monthly_report_guided import _forget_block_widgets
+                            _forget_block_widgets(prefix, {"activity_summary"})
+                            st.session_state.pop(plan_key, None)
+                            st.session_state[prefix + "_period_editor_refresh"] = True
+                            return draft, blocks
+                        except (ValueError, OSError) as exc:
+                            st.warning(str(exc))
+        for notice in proposal.notices:
+            st.warning(notice)
+        decisions = {item["group"]: item for item in bundle["decisions"]}
+        ready = [group for group in proposal.groups
+                 if not group.conflict and review.group_key(group) not in decisions][:50]
+        if ready:
+            show_parameter = any(group.options[0][0].parameter for group in ready)
+            st.caption("These readings have no detected conflicts. Check them before accepting them together.")
+            st.dataframe([{"Site": sites.get(group.identity[0], group.identity[0]), "Equipment": group.identity[1],
+                           "Date": group.identity[2],
+                           **({"Measurement": group.options[0][0].parameter} if show_parameter else {}),
+                           "Reading": group.options[0][0].reading,
+                           "Unit": group.options[0][0].unit, "Note": group.options[0][0].note,
+                           "Sources": "; ".join(names.get(row.source_id, "Source") + " · " + row.location
+                                                for row in group.options[0])}
+                          for group in ready], hide_index=True, width="stretch")
+            if st.button(f"Accept these {len(ready)} readings", key=key + "_accept_" + review.revision(bundle)[:16]):
+                try:
+                    updated = review.accept_matching(draft, contents, bundle,
+                        groups=tuple(review.group_key(group) for group in ready), confirmed=True)
+                    draft = review.save(draft, contents, updated, expected_revision=review.revision(bundle))
+                    bundle = updated
+                    decisions = {item["group"]: item for item in bundle["decisions"]}
+                    st.session_state[prefix + "_period_editor_refresh"] = True
+                except (ValueError, OSError) as exc:
+                    st.warning(str(exc))
+        separated = review.separated_groups(proposal, bundle)
+        entries = []
+        for group in proposal.groups:
+            identity = review.group_key(group)
+            if identity in separated:
+                entries.extend((review.split_row_key_for(identity, row), row, None, group)
+                               for row in separated[identity][1])
+            else:
+                entries.append((identity, group.options[0][0], group, None))
+        entries.extend((review.unresolved_key(row), row, None, None) for row in proposal.needs_review)
+        if entries:
+            indexes = {identity: (row, group, original) for identity, row, group, original in entries}
+            labels = {}
+            for identity, (item, _, original) in indexes.items():
+                labels[identity] = ((item.equipment or "Unidentified equipment") + " · "
+                    + (item.date or "Date needs review") + " · "
+                    + ((item.parameter + " · ") if item.parameter else "")
+                    + ((names.get(item.source_id, "Source") + " · " + item.location + " · ") if original else "")
+                    + ("Reviewed" if identity in decisions else "Needs review"))
+            selected_key = st.selectbox("Reading to review", tuple(indexes), key=key + "_selected",
+                                         format_func=lambda identity: labels[identity])
+            row, group, original = indexes[selected_key]
+            if group and group.conflict:
+                st.caption("Choose one original when these are alternate records of the same reading. "
+                           "If they are distinct observations, review each one separately.")
+                if st.button("Review as separate readings", key=key + "_separate_" + selected_key[:20]):
+                    try:
+                        updated = review.separate(draft, contents, bundle, group=selected_key, confirmed=True)
+                        draft = review.save(draft, contents, updated, expected_revision=review.revision(bundle))
+                        st.session_state[prefix + "_period_editor_refresh"] = True
+                        return draft, blocks
+                    except (ValueError, OSError) as exc:
+                        st.warning(str(exc))
+            if original:
+                st.caption("Review each original reading separately. Leave out duplicate evidence.")
+                if st.button("Review as one conflicting reading", key=key + "_combine_" + review.group_key(original)[:20]):
+                    try:
+                        updated = review.combine(draft, contents, bundle, group=review.group_key(original), confirmed=True)
+                        draft = review.save(draft, contents, updated, expected_revision=review.revision(bundle))
+                        st.session_state[prefix + "_period_editor_refresh"] = True
+                        return draft, blocks
+                    except (ValueError, OSError) as exc:
+                        st.warning(str(exc))
+            options = tuple(candidate for option in group.options for candidate in option) if group else (row,)
+            option_keys = tuple(candidate.key for candidate in options)
+            current = decisions.get(selected_key)
+            initial = option_keys.index(current["choice"]) if current and current["choice"] in option_keys else 0
+            if original:
+                chosen_key = option_keys[0]
+            else:
+                chosen_key = st.selectbox("Original reading", option_keys, index=initial,
+                    key=key + "_source_" + selected_key[:20],
+                    format_func=lambda identity: next(
+                        names.get(candidate.source_id, "Source") + " · " + candidate.location
+                        + " · " + candidate.reading + " " + candidate.unit
+                        for candidate in options if candidate.key == identity))
+            chosen = next(candidate for candidate in options if candidate.key == chosen_key)
+            with st.form(key + "_row_" + selected_key[:20] + "_" + chosen_key[:12]):
+                st.caption("Site: " + sites.get(chosen.site, chosen.site or "Needs review") + " · Source date: " + chosen.date)
+                if chosen.parameter:
+                    st.caption("Measurement in original: " + chosen.parameter)
+                for issue in chosen.issues:
+                    st.warning(issue)
+                editable = not chosen.issues or review.correctable(chosen)
+                prior = current["values"] if current and current["included"] and current["choice"] == chosen_key else None
+                values = {}
+                for field, label in (("equipment", "Equipment"), ("reading", "Reading"),
+                                     ("unit", "Unit"), ("note", "Note")):
+                    values[field] = st.text_input(label, value=prior[field] if prior else getattr(chosen, field),
+                                                  disabled=not editable, max_chars=500)
+                values["date"] = chosen.date
+                include = st.form_submit_button("Mark reading ready", disabled=not editable)
+                omit = st.form_submit_button("Leave reading out")
+            if include or omit:
+                try:
+                    updated = review.decide(draft, contents, bundle, group=selected_key, choice=chosen_key,
+                                            included=include, values=values, confirmed=True)
+                    draft = review.save(draft, contents, updated, expected_revision=review.revision(bundle))
+                    bundle = updated
+                    decisions = {item["group"]: item for item in bundle["decisions"]}
+                    st.session_state[prefix + "_period_editor_refresh"] = True
+                except (ValueError, OSError) as exc:
+                    st.warning(str(exc))
+        else:
+            st.caption("No supported inspection rows were found in these files.")
+        pending = len(entries) - sum(identity in decisions for identity, _, _, _ in entries)
+        st.caption(f"{len(entries) - pending} of {len(entries)} readings reviewed.")
+        if entries and not pending:
+            if st.button("Add reviewed inspection tables to Activity", key=key + "_publish_" + review.revision(bundle)[:16]):
+                try:
+                    block = blocks.get("activity_summary")
+                    from app.monthly_report_model import ResolvedBlock
+                    block = block or ResolvedBlock("activity_summary", "This month")
+                    draft = review.publish(draft, contents, bundle, expected_revision=review.revision(bundle),
+                                           expected_block=block.fingerprint, confirmed=True)
+                    blocks = {item.key: item for item in draft.blocks}
+                    from app.monthly_report_guided import _forget_block_widgets
+                    _forget_block_widgets(prefix, {"activity_summary"})
+                    st.session_state[prefix + "_period_editor_refresh"] = True
+                except (ValueError, OSError) as exc:
+                    st.warning(str(exc))
+    return draft, blocks
