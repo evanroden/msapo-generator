@@ -1193,7 +1193,12 @@ def inspect_docx(path: Path) -> DocxInspection:
                                     add("text", part, position, text=prompt_text,
                                         note=_PLACEHOLDER_NOTE, suggested_slot="")
                                 elif ordinary_text:
-                                    add("text", part, position, text=ordinary_text, note=source_note,
+                                    caption_style = element.find("./" + W + "pPr/" + W + "pStyle")
+                                    role_note = ("Native Capital artwork caption" if not source_note
+                                        and part == "word/document.xml" and section == "capital"
+                                        and caption_style is not None
+                                        and caption_style.get(W + "val") == "Caption" else source_note)
+                                    add("text", part, position, text=ordinary_text, note=role_note,
                                         suggested_slot=(content_slot if content_slot and not detected else
                                                         _suggest("text", ordinary_text, section,
                                                                  heading=bool(detected), part=part)))

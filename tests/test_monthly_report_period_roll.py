@@ -178,6 +178,12 @@ def test_starting_upload_saves_only_current_facts_and_retains_the_original(monke
         "Retain the planning scope.",
     ):
         doc.add_paragraph(text)
+    capital_rows = (("Facility", "Priority", "Recommendation"),
+                    (profile.facilities[0].title, "2", "Synthetic standing pump register row"))
+    table = doc.add_table(rows=2, cols=3)
+    for row, values in zip(table.rows, capital_rows):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
     path = tmp_path / "dated-source.docx"
     doc.save(path)
     original = path.read_bytes()
@@ -189,15 +195,21 @@ def test_starting_upload_saves_only_current_facts_and_retains_the_original(monke
     assert not button.disabled, ([m.value for m in (*app.info, *app.warning, *app.error)],
                                  [b.label for b in app.checkbox])
     saved = save_start(app)
-    notes = next(block.text for block in saved.blocks if block.key == "capital_renewal")
-    assert "Report for September 2026." in notes
-    assert "Retain the planning scope." in notes
-    assert "pump was serviced" not in notes and "100 MWh" not in notes
+    capital = next(block for block in saved.blocks if block.key == "capital_renewal")
+    assert not capital.text  # The standing table is not permission to import the old narrative.
+    table, = capital.extra_tables
+    assert (table.columns, *table.rows) == capital_rows
     preview = Document(BytesIO(section_preview_docx(saved, "capital")))
     rendered = "\n".join(p.text for p in preview.paragraphs)
-    assert "Report for September 2026." in rendered and "Retain the planning scope." in rendered
-    assert "pump was serviced" not in rendered and "100 MWh" not in rendered
-    assert library.imported_original(profile.contract, profile.key).read_bytes() == original
+    assert not any(text in rendered for text in ("Report for July 2026.", "Report for September 2026.",
+        "Retain the planning scope.", "pump was serviced", "100 MWh"))
+    assert any(tuple(tuple(cell.text for cell in row.cells) for row in grid.rows) == capital_rows
+               for grid in preview.tables)
+    retained = library.imported_original(profile.contract, profile.key)
+    assert retained.read_bytes() == original
+    retained_text = "\n".join(p.text for p in Document(retained).paragraphs)
+    assert all(text in retained_text for text in ("Report for July 2026.", "Retain the planning scope.",
+                                                   "pump was serviced", "100 MWh"))
 
 
 def test_earlier_source_month_facts_are_excluded_across_new_year_and_undo_is_exact():
