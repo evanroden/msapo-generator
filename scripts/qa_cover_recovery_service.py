@@ -299,23 +299,18 @@ _STABLE_VISIBLE_COVER_POINT = r"""() => {
 }"""
 
 
-_STABLE_PAGER_SELECTION = r"""() => {
-    const inputs = [...document.querySelectorAll('.st-key-monthly_page_navigation_top input[role=combobox]')]
-        .filter(n => n.offsetParent !== null && !n.closest('[inert],[data-stale=true],[data-epc-retired-monthly]'));
+_STABLE_PAGER_MENU = r"""() => {
     const boxes = [...document.querySelectorAll('[role=listbox]')].filter(n => n.getClientRects().length);
-    if (inputs.length !== 1 || boxes.length !== 1) { delete window.qaPagerSelection; return false; }
-    const box=boxes[0], bounds=box.getBoundingClientRect();
-    const matches=[...box.querySelectorAll('[role=option]')].filter(n => n.textContent.trim()===inputs[0].value);
-    if(matches.length!==1) { delete window.qaPagerSelection; return false; }
-    const row=matches[0], rect=row.getBoundingClientRect(), x=rect.left+rect.width/2, y=rect.top+rect.height/2;
-    if(x<bounds.left||x>=bounds.right||y<bounds.top||y>=bounds.bottom||!row.contains(document.elementFromPoint(x,y))) {
-        delete window.qaPagerSelection; return false;
+    if (boxes.length !== 1) { delete window.qaPagerMenu; return false; }
+    const box=boxes[0], rows=[...box.querySelectorAll('[role=option]')];
+    if (!rows.length) { delete window.qaPagerMenu; return false; }
+    const bounds=box.getBoundingClientRect(), first=rows[0].getBoundingClientRect();
+    const state=[box.scrollTop,bounds.x,bounds.y,bounds.width,bounds.height,first.x,first.y,rows.length].join(',');
+    const now=performance.now(), prior=window.qaPagerMenu;
+    if(!prior||prior.box!==box||prior.state!==state) {
+        window.qaPagerMenu={box,state,since:now}; return false;
     }
-    const now=performance.now(), prior=window.qaPagerSelection;
-    if(!prior||prior.box!==box||prior.row!==row||prior.top!==box.scrollTop||prior.x!==x||prior.y!==y) {
-        window.qaPagerSelection={box,row,top:box.scrollTop,x,y,since:now}; return false;
-    }
-    return now-prior.since>=150;
+    return now-prior.since>=300;
 }"""
 
 
@@ -336,10 +331,11 @@ def select_visible_cover(page):
     # The virtual list initially renders from the top, then positions the
     # currently selected row. Checking for Cover before that position lands
     # can skip the wheel and leave the test waiting at the opposite end.
-    # Wait for the actual selected row to settle, then make the same native
-    # scroll and single trusted pointer selection as before.
-    page.evaluate('delete window.qaPagerSelection')
-    page.wait_for_function(_STABLE_PAGER_SELECTION, timeout=5000)
+    # Some virtual lists initially position the selected row; others open at
+    # the top without rendering it at all. Wait for the menu geometry to
+    # settle without requiring the selected row to exist in the DOM.
+    page.evaluate('delete window.qaPagerMenu')
+    page.wait_for_function(_STABLE_PAGER_MENU, timeout=5000)
     if page.evaluate(_VISIBLE_COVER_POINT) is None:
         box = menu.bounding_box()
         assert box, 'Opened pager listbox has no bounds'

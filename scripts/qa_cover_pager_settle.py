@@ -35,11 +35,23 @@ def main():
     with sync_playwright() as playwright:
         for name in engines:
             browser = getattr(playwright, name).launch()
+            cases = (
+                ('delayed positioning', HTML),
+                ('later positioning', HTML.replace('},75);', '},200);')),
+                # The actual service can open at the top with the selected
+                # Review row absent from the list's rendered options.
+                ('selected option absent', HTML.replace(
+                    "'Review and download'];", "'Unrelated last option'];").replace(
+                    'setTimeout(()=>{list.scrollTop=list.scrollHeight;},75);', '')),
+            )
+            for label, content in cases:
+                page = browser.new_page(viewport={'width': 1024, 'height': 800})
+                page.set_content(content)
+                hits = select_visible_cover(page)
+                assert page.locator('#selected').inner_text() == '1 of 13 · Cover', label
+                assert hits == [['pointerdown', True, '1 of 13 · Cover'], ['click', True, '1 of 13 · Cover']], label
+                page.close()
             page = browser.new_page(viewport={'width': 1024, 'height': 800})
-            page.set_content(HTML)
-            hits = select_visible_cover(page)
-            assert page.locator('#selected').inner_text() == '1 of 13 · Cover'
-            assert hits == [['pointerdown', True, '1 of 13 · Cover'], ['click', True, '1 of 13 · Cover']]
             page.set_content(HTML.replace('1 of 13 · Cover', '1 of 13 · Other'))
             try:
                 select_visible_cover(page)
@@ -47,7 +59,8 @@ def main():
                 assert page.locator('#selected').inner_text() == ''
             else:
                 raise AssertionError('A missing Cover option must not select another page')
-            print('PASS', name, 'selected Cover after delayed list positioning', flush=True)
+            page.close()
+            print('PASS', name, 'selected Cover for all menu states', flush=True)
             browser.close()
 
 
