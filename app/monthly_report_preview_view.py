@@ -92,13 +92,22 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
         // native change/click triggering a full Streamlit rerun blocks ALL.
         const guarded = editGate?.pending && (editGate.blockAll ||
             !editGate.scopePair || editGate.scopePair === pair);
-        return Boolean(guarded || (run && run !== 'notRunning'));
+        return Boolean(guarded || !ownsPagedSurface() || (run && run !== 'notRunning'));
     }
     // The preview can mount before the layout adapter's first animation
     // frame adds its classes. Bind stable app-owned container keys now so
     // later active-section changes reach even an initially offscreen viewer.
     const workspace = host.closest('[class*="st-key-epc_workspace_"]') || host.closest('.epc-workspace');
     const pair = host.closest('[class*="st-key-epc_pair_"]') || host.closest('.epc-workspace-pair');
+    function ownsPagedSurface() {
+        if (!data.pagedOwner) return true;
+        if (!workspace) return false;
+        // Streamlit may briefly retain the previous page's preview component
+        // after navigation. Never send its old fragment ID to the new page.
+        const markers = Array.from(workspace.querySelectorAll('[data-epc-monthly-surface]'))
+            .filter(marker => !marker.closest('[data-stale="true"]'));
+        return markers.length === 1 && markers[0].dataset.epcMonthlySurface === data.pagedOwner;
+    }
     // Browser native changes can queue a complete Streamlit editor rerun before
     // data-test-script-state becomes 'running'. A preview fragment sent in this
     // interval can overtake that edit; an interleaved full/fragment response
@@ -480,7 +489,7 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
             bounds.left < right && bounds.bottom > top && bounds.top < bottom;
     }
     function pollWhenPending() {
-        if (!active || document.hidden || !(data.pending || data.backgroundPending) ||
+        if (!active || !ownsPagedSurface() || document.hidden || !(data.pending || data.backgroundPending) ||
             !(visibleNow() || data.activeForPreparation)) {
             if (pollTimer !== null) clearTimeout(pollTimer);
             pollTimer = null;
@@ -504,7 +513,7 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
         }, data.pending ? 750 : 2000);
     }
     function send() {
-        if (!active) return;
+        if (!active || !ownsPagedSurface()) return;
         timer = null;
         if (frameworkBusy()) { pollWhenPending(); return; }
         const bounds = scroll.getBoundingClientRect();
@@ -664,7 +673,7 @@ def _preview_component(_runtime):
     return st.components.v2.component('report_preview_surface', html=HTML, css=CSS, js=JS)
 
 
-def render_view(*, key, generation, title, ticket=None, images=(), links=(), status='', stale=False, on_change, view_scope=None, pending=False, on_poll=None, acknowledged_viewport=None, focus_on_open=False, background_pending=False, preload_all=True, active_for_preparation=False):
+def render_view(*, key, generation, title, ticket=None, images=(), links=(), status='', stale=False, on_change, view_scope=None, pending=False, on_poll=None, acknowledged_viewport=None, focus_on_open=False, background_pending=False, preload_all=True, active_for_preparation=False, paged_owner=None):
     view = _preview_component(Runtime.instance())
     applied = acknowledged_viewport or {'visible': False, 'pages': (0,), 'dpi': 96}
     # The native container arrives before the asynchronous browser component.
@@ -678,6 +687,7 @@ def render_view(*, key, generation, title, ticket=None, images=(), links=(), sta
             'sizes': ticket.sizes if ticket else (), 'status': status, 'pending': bool(pending),
             'backgroundPending': bool(background_pending),
             'activeForPreparation': bool(active_for_preparation),
+            'pagedOwner': str(paged_owner or ''),
             'initialPage': ticket.initial_page if ticket else 0,
             'ticketKey': ticket.key if ticket else None,
             'acknowledgedViewport': {'visible': bool(applied['visible']), 'pages': list(applied['pages']),

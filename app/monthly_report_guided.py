@@ -2744,11 +2744,6 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 paged_editor.finish(draft, prefix)
             paged_editor.prepare_next(draft, assets, prefix, page)
         if show_review:
-            # Every native editor, picture decision and recovery-save attempt has
-            # now reached the authoritative draft. A preview must not race an
-            # uncommitted image caption or a source-review choice in this render.
-            from app.monthly_report_review_preview_ui import render_review_preview
-            render_review_preview(draft, assets, prefix, auto_activate=not paged)
             if package and package.fingerprint != draft.fingerprint:
                 from app.monthly_report_output_ui import discard_current_session_pdf_preview
                 discard_current_session_pdf_preview(prefix, _rich_text_scope(prefix))
@@ -2918,7 +2913,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 st.warning("No new monthly updates were entered. "
                            "This report may contain saved details and dividers only. "
                            "Review it before sharing.")
-                st.caption("Before generating: Review the empty report preview above, then confirm this creation.")
+                st.caption("Before generating: Review the empty draft preview, then confirm this creation.")
                 generate_anyway = st.button("Create anyway", key=prefix + "_empty_generate_anyway")
             if (pressed and bool(monthly_entry_sections)) or generate_anyway:
                 st.session_state.pop(empty_confirmation_key, None)
@@ -3026,6 +3021,12 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                                                        session_scope=_rich_text_scope(prefix))
                 if package.pdf_error:
                     st.warning(package.pdf_error)
+            # Keep creation and download controls ahead of the asynchronously
+            # populated preview. A late gallery must not move a control between
+            # pointer down and pointer up. All editors and recovery saves have
+            # already reached this authoritative draft before previewing it.
+            from app.monthly_report_review_preview_ui import render_review_preview
+            render_review_preview(draft, assets, prefix, auto_activate=not paged)
             _finish_review_section(prefix)
 
     from app.monthly_report_followup_navigation import NOTICE as FOLLOWUP_NOTICE

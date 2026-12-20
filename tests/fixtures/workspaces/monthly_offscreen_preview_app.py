@@ -10,7 +10,7 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from app.monthly_report_model import ReportPeriod, ResolvedBlock, default_sections, synthetic_draft, synthetic_profiles
-from app.monthly_report_paged_editor import prepare_next
+from app.monthly_report_paged_editor import prepare_next, render_page_surface
 from app.monthly_report_section_preview_ui import STORE, render_section_preview, set_paged_preview_page
 
 root = Path(os.environ.get('EPC_DATA_DIR', '')).resolve()
@@ -67,8 +67,13 @@ def diagnostics():
                 unsafe_allow_html=True)
 
 
-diagnostics()
-st.markdown('<div style="height:2200px">Synthetic editor content; preview is below the fold.</div>',
-            unsafe_allow_html=True)
-render_section_preview(draft, page, {}, 'offscreen_browser')
-prepare_next(draft, {}, 'offscreen_browser', page)
+with st.container(key='epc_workspace_monthly'):
+    # The real paged editor owns previews inside this workspace and publishes
+    # the active page marker. Model that ownership in the synthetic fixture so
+    # the stale-fragment guard can admit only this page's polling requests.
+    render_page_surface(draft, page)
+    diagnostics()
+    st.markdown('<div style="height:2200px">Synthetic editor content; preview is below the fold.</div>',
+                unsafe_allow_html=True)
+    render_section_preview(draft, page, {}, 'offscreen_browser')
+    prepare_next(draft, {}, 'offscreen_browser', page)
