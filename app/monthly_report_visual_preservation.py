@@ -7,6 +7,7 @@ clients' report records; failure leaves the exact source available for a
 section-specific replacement instead of silently excluding its art.
 """
 from hashlib import sha256
+import re
 
 from app.monthly_report_checks import placeholder_matches
 from app.monthly_report_content_policy import page_status
@@ -39,15 +40,23 @@ def organization_page_slot(text):
     "Outage (Shut-Down) Plan" or "Critical Events Protocol". Explicit
     business-hours or after-hours wording wins; an organizational chart page
     keeps the chart slot even under an "Organization and Outage Procedures"
-    heading. Anything else stays the chart, as before. A page naming both
-    hour labels, or both procedure titles, returns "": it belongs to neither
-    contract standard until someone chooses (the same rule #1382 applies to
-    Starting Report pictures). This is only the default; the page review
-    still shows and confirms it.
+    heading. A separately titled contact matrix stays in its own slot.
+    Competing explicit roles remain unresolved for review. This is only the
+    default; the page review still shows and confirms it.
     """
     compact = "".join(ch for ch in str(text).casefold() if "a" <= ch <= "z")
     day = "businesshours" in compact or "daytime" in compact
     night = "afterhours" in compact
+    lines = tuple(" ".join(line.casefold().split()) for line in str(text).splitlines())
+    contact = any(re.fullmatch(r"(?:facility |regional |site )?(?:contact (?:matrix|directory|list)|contacts)",
+                               line) for line in lines)
+    if contact:
+        # A contact roster may mention after-hours escalation without being a
+        # workflow. Two actual titled roles on one page need a human choice.
+        workflow_title = any(re.search(r"\b(?:business[ -]?hours|after[ -]?hours|daytime)\b", line)
+                             and re.search(r"\b(?:workflow|procedure|outage|protocol)\b", line)
+                             for line in lines)
+        return "" if workflow_title else "contact_matrix"
     if day and night:
         return ""
     if night:
@@ -145,8 +154,8 @@ def preserve_section_diagrams(path, inspection, section):
                 else VISUAL_SLOTS[section.key])
         if not slot:
             raise DiagramPreservationError(
-                f"Page {page.number} of the original {section.title} drawing names both "
-                "business-hours and after-hours procedures. Prepare its complete pages and "
+                f"Page {page.number} of the original {section.title} drawing names multiple "
+                "organization roles. Prepare its complete pages and "
                 "choose where it goes; the original is retained. It was not dropped or assigned.")
         assets.append((slot, ReportImage(page.data, "png", page.width, page.height)))
         records.append({

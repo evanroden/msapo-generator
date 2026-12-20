@@ -357,21 +357,35 @@ def test_independent_expected_data_manifest_including_price_irrelevance():
             assert ledger.limited and ledger.needs_review == 2
 
 
-def test_bulk_receipts_are_parsed_once_for_large_sheet(monkeypatch):
-    from app import monthly_report_extraction_coverage as coverage
+def test_bulk_receipts_are_parsed_once_for_large_sheet(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app import monthly_report_extraction_coverage as coverage, monthly_report_library as library
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    index = library._root() / "originals" / "index"
+    index.mkdir(parents=True)
+    for marker in ("a", "b"):
+        (index / f"{marker}.json").write_text(coverage.json.dumps({
+            "original": f"synthetic-unrelated-{marker}.orig", "compressed_to": f"{marker}.png",
+        }))
     table = SourceTable("Synthetic", ("ID",), tuple((str(i),) for i in range(200)))
     draft, content = fixture(pages=("One worksheet text",), suffix=".csv", tables=(table,))
     item = source_coverage(draft, content.source, content).items[0]
     updated = exclude_from_coverage(draft, item, "Standalone synthetic worksheet.")
-    original_loads = coverage.json.loads
-    count = []
+    codec = coverage.json
+    parsed = []
+
     def counted(value, *args, **kwargs):
-        count.append(1)
-        return original_loads(value, *args, **kwargs)
-    monkeypatch.setattr(coverage.json, "loads", counted)
+        if value in updated.source_coverage_receipts:
+            parsed.append(value)
+        return codec.loads(value, *args, **kwargs)
+
+    # Spy on this module's receipt parsing, not the shared stdlib module.
+    monkeypatch.setattr(coverage, "json", SimpleNamespace(loads=counted, dumps=codec.dumps))
     ledger = coverage.source_coverage(updated, content.source, content)
-    assert ledger.rows == 200
-    assert len(count) <= len(updated.source_coverage_receipts) + 1
+    assert ledger.rows == 200 and ledger.compressed_images == 0
+    assert len(updated.source_coverage_receipts) == 1
+    assert tuple(parsed) == updated.source_coverage_receipts
 
 
 def test_duplicate_rows_require_separate_accepted_occurrences():

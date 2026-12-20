@@ -4,11 +4,14 @@ on:
   pull_request:
     paths:
       - 'app/monthly_report_native_loading.py'
+      - 'app/monthly_report_training_ui.py'
       - 'app/monthly_report_setup.py'
       - 'app/workspace_layout.js'
       - 'app/workspace_navigation.js'
       - 'scripts/qa_monthly_period_first_paint.py'
+      - 'scripts/qa_training_date_first_paint.py'
       - 'tests/fixtures/workspaces/period_mount_app.py'
+      - 'tests/fixtures/workspaces/training_date_mount_app.py'
       - 'tests/test_monthly_report_native_loading.py'
       - 'requirements*.lock'
       - '.github/workflows/monthly-period-first-paint.yml'
@@ -16,11 +19,14 @@ on:
     branches: [main]
     paths:
       - 'app/monthly_report_native_loading.py'
+      - 'app/monthly_report_training_ui.py'
       - 'app/monthly_report_setup.py'
       - 'app/workspace_layout.js'
       - 'app/workspace_navigation.js'
       - 'scripts/qa_monthly_period_first_paint.py'
+      - 'scripts/qa_training_date_first_paint.py'
       - 'tests/fixtures/workspaces/period_mount_app.py'
+      - 'tests/fixtures/workspaces/training_date_mount_app.py'
       - 'tests/test_monthly_report_native_loading.py'
       - 'requirements*.lock'
       - '.github/workflows/monthly-period-first-paint.yml'
@@ -75,12 +81,20 @@ jobs:
           python scripts/ci_native_test_budget.py --minutes 5 <<'NATIVE_TEST'
           python scripts/qa_monthly_period_first_paint.py
           NATIVE_TEST
+      - name: Native Training date arrival during cold and reloaded presses
+        timeout-minutes: 6
+        run: |
+          python scripts/ci_native_test_budget.py --minutes 5 <<'NATIVE_TEST'
+          python scripts/qa_training_date_first_paint.py
+          NATIVE_TEST
       - name: Retain geometry and first failures
         if: always()
         timeout-minutes: 3
         uses: actions/upload-artifact@v4
         with:
           name: monthly-period-first-paint-${{ github.run_attempt }}
-          path: test-artifacts/monthly-period-first-paint/
+          path: |
+            test-artifacts/monthly-period-first-paint/
+            test-artifacts/training-date-first-paint/
           retention-days: 7
           if-no-files-found: error

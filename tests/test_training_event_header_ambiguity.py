@@ -12,7 +12,7 @@ from app import monthly_report_sources as sources
 from app import monthly_report_training_review_flow as flow
 from app.monthly_report_native_layout import _build_native_docx, build_native_docx
 from app.monthly_report_source_scope import correct_scope
-from app.monthly_report_training import add_event
+from app.monthly_report_training import add_event, apply_tables
 from app.monthly_report_training_import import (
     accepted_training_block, restore_training_review, training_review_record,
 )
@@ -144,7 +144,15 @@ def test_prior_published_rows_and_later_edits_are_never_rewritten(monkeypatch):
     draft, value, request = prepare(parsed_draft(monkeypatch, conflict_bytes(".csv")))
     current = restore_training_review(value["record"])
     old = replace(current, issues=())
-    block = accepted_training_block(old, draft.blocks[0], expected_block_fingerprint=draft.blocks[0].fingerprint)
+    # Model an already-published legacy result directly.  Creating it with the
+    # current importer would incorrectly require today's safeguards to allow a
+    # new import from the conflicting source.
+    event = add_event(None, title=EVENT[0], when=date.fromisoformat(EVENT[1]),
+        mode=EVENT[2], participants=(EVENT[3],), hours=EVENT[4], period=PERIOD)
+    block = apply_tables(draft.blocks[0], None, event)
+    block = replace(block, references=(*block.references, old.source.reference))
+    with pytest.raises(ValueError):
+        accepted_training_block(old, draft.blocks[0], expected_block_fingerprint=draft.blocks[0].fingerprint)
     legacy = {**value, "record": training_review_record(old)}
     legacy = {**legacy, "published": {"decision": flow.revision((legacy["record"], [], False)),
         "block": block.fingerprint, "before": asdict(draft.blocks[0]),

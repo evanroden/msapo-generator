@@ -138,8 +138,9 @@ def test_separate_workflow_captions_do_not_displace_chart_or_contacts(tmp_path):
     analysis = analyze_starting_report(inspection, profile, ReportPeriod(2026, 12),
                                        confirmed_sites=profile.facilities)
     plan = automatic_section_plans(inspection, analysis)["organization"]
-    assert tuple(plan["destinations"].get(image.id) for image in images) == expected
-    assert all(image.id in plan["selected"] for image in images)
+    assert tuple(plan["destinations"].get(image.id) for image in images) == (None, *expected[1:])
+    assert images[0].id in plan["ambiguous_workflow_pictures"]
+    assert all(image.id in plan["selected"] for image in images[1:])
     assert path.read_bytes() == before
 
 

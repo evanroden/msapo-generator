@@ -150,5 +150,47 @@ def test_compact_empty_upload_reservation_matches_enlarged_native_dropzone():
     app = AppTest.from_string(APP).run()
     css = app.get("html")[1].proto.body
     assert '@media(max-width:900px),(pointer:coarse)' in css
-    assert 'height:4.5rem' in css and 'height:7.65rem' in css
+    assert 'height:4.25rem' in css and 'height:6.4rem' in css
+    assert 'line-height:1.6;min-height:1.5rem' in css
     assert 'button' not in css and 'input' not in css
+
+
+def test_date_reservation_preserves_the_native_form_widget_and_submitted_value(monkeypatch):
+    from datetime import date
+    reserve = loading.reserve_date_input
+    monkeypatch.setattr(loading, 'reserve_date_input', lambda *args: None)
+    app = AppTest.from_string('''
+import streamlit as st
+from app.monthly_report_native_loading import reserve_date_input
+with st.form('training'):
+    reserve_date_input('training_date', 'Training date')
+    selected = st.date_input('Training date', value=None, key='training_date')
+    if st.form_submit_button('Save'):
+        st.session_state['received'] = selected
+''').run()
+    assert not app.exception and not app.get('html')
+    original = app.date_input[0].proto.id
+    monkeypatch.setattr(loading, 'reserve_date_input', reserve)
+    app.date_input[0].set_value(date(2026, 9, 2))
+    app.button[0].click().run()
+    assert not app.exception and app.session_state['received'] == date(2026, 9, 2)
+    assert app.date_input[0].proto.id == original
+    css = app.get('html')[0].proto.body
+    assert '.st-key-training_date > [data-testid="stSkeleton"]' in css
+    assert 'Training date' in css and 'visibility:hidden' in css
+    assert 'height:max(2.5rem,48px)' in css
+
+
+def test_date_reservation_escapes_labels_and_requires_the_reviewed_version(monkeypatch):
+    source = '''
+from app.monthly_report_native_loading import reserve_date_input
+reserve_date_input(' bad</style> key ', '</style><script>synthetic</script>')
+'''
+    app = AppTest.from_string(source).run()
+    assert not app.exception
+    css = app.get('html')[0].proto.body
+    assert '.st-key-bad--style--key > [data-testid="stSkeleton"]' in css
+    assert len(re.findall(r'</style>', css)) == 1 and '<script>' not in css
+    monkeypatch.setattr(loading.st, '__version__', 'future-unreviewed')
+    app.run()
+    assert not app.exception and not app.get('html')
