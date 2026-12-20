@@ -3,6 +3,8 @@ name: Monthly preview latency evidence
 on:
   pull_request:
     paths:
+      - 'Dockerfile'
+      - 'tests/test_production_streamlit_config.py'
       - 'scripts/qa_monthly_preview_latency_e2e.py'
       - 'scripts/qa_monthly_host_deterministic.py'
       - 'scripts/qa_monthly_host_comparison.py'
@@ -44,6 +46,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'Dockerfile'
+      - 'tests/test_production_streamlit_config.py'
       - 'scripts/qa_monthly_preview_latency_e2e.py'
       - 'scripts/qa_monthly_host_deterministic.py'
       - 'scripts/qa_monthly_host_comparison.py'
@@ -190,7 +194,7 @@ jobs:
       - name: Focused owner/revision, store and stale-worker correctness
         timeout-minutes: 6
         run: |
-          python -m pytest -q             tests/test_monthly_latency_stage_receipt.py             tests/test_monthly_preview_latency_lifecycle.py             tests/test_monthly_report_preview_resources.py             tests/test_monthly_report_preview_store.py             tests/test_monthly_report_section_assembly_cache.py             tests/test_workspace_browser_observations.py
+          python -m pytest -q             tests/test_monthly_latency_stage_receipt.py             tests/test_monthly_preview_latency_lifecycle.py             tests/test_monthly_report_preview_resources.py             tests/test_monthly_report_preview_store.py             tests/test_monthly_report_section_assembly_cache.py             tests/test_workspace_browser_observations.py             tests/test_production_streamlit_config.py
           python scripts/qa_preview_stall_observer.py
       # Keep this historical Activity benchmark comparable; paged navigation needs a separate journey.
       - name: Measure actual source upload/gallery and real section first decoded image
@@ -241,6 +245,9 @@ jobs:
             sleep 0.5
           done
           test "$healthy" = 1
+          # Check the built image's actual Streamlit configuration, not just
+          # the Dockerfile text or the unconstrained host process.
+          docker exec msapo-491-browser python -m streamlit config show | grep -Eq '^fileWatcherType = "none"$'
           printf '%s\n' "[historical-preview capped] health-ok-python-start"
           QA491_EXTERNAL_SERVER=1 python scripts/qa_monthly_preview_browser_latency.py
           printf '%s\n' "[historical-preview capped] python-done-copy-start"
