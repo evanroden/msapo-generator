@@ -296,6 +296,12 @@ class ResolvedBlock:
     # Exact references added by successful Water Use actions, not refs already
     # present for other content. A later Replace may retire only these.
     water_prose_references: tuple[str, ...] = ()
+    # An explicit, report-local decision to use this exact contact picture for
+    # the built-in organization layout. It does not approve the picture itself.
+    contact_layout_receipt: str = ""
+    # Source-page positions recorded by an explicit arrangement. Retain these
+    # when a page is excluded so a later inclusion can restore its position.
+    manual_page_order: tuple[tuple[str, int], ...] = ()
 
     @property
     def fingerprint(self) -> str:
@@ -310,8 +316,12 @@ class ResolvedBlock:
         value.pop("client_asset_deferrals")
         value.pop("asset_provenance")
         value.pop("water_prose_references")
+        if not self.manual_page_order:
+            value.pop("manual_page_order")
         if self.cover_original is None:
             value.pop("cover_original")
+        if not self.contact_layout_receipt:
+            value.pop("contact_layout_receipt")
         # A new occurrence is a structural edit even when bytes/caption match a
         # removed image. Bind native callbacks to its incarnation while keeping
         # unchanged pre-occurrence historical fingerprints exactly compatible.
@@ -544,10 +554,14 @@ def _digest(value: object) -> str:
         if not record.get("source_coverage_receipts"):
             record.pop("source_coverage_receipts", None)
         for block in record["blocks"]:
+            if not block.get("contact_layout_receipt"):
+                block.pop("contact_layout_receipt", None)
             if not block.get("automatic_workflow_reviews"):
                 block.pop("automatic_workflow_reviews", None)
             if not block.get("water_prose_references"):
                 block.pop("water_prose_references", None)
+            if not block.get("manual_page_order"):
+                block.pop("manual_page_order", None)
             if block.get("cover_original") is None:
                 block.pop("cover_original", None)
             if not block.get("asset_instances"):
@@ -696,6 +710,30 @@ def profile_sections(profile: ReportProfile) -> tuple[SectionSpec, ...]:
                                         included=section.key not in profile.excluded_sections,
                                         blocks=tuple(blocks[k] for k in order))
     return tuple(sections[k] for k in profile.section_order or tuple(sections))
+
+
+def display_sections(draft: ReportDraft) -> tuple[SectionSpec, ...]:
+    """Keep design numbers for the recognized, pinned built-in skeleton only.
+
+    Native and legacy drafts keep their existing contiguous numbering. For a
+    built-in pin, count the full design order before applying monthly omissions.
+    If the draft uses an unrecognized order or custom section structure, keep
+    legacy numbering instead of inferring what its design intended.
+    """
+    if draft.profile.template == "enfra_builtin:monthly_review_v1":
+        standard = default_sections()
+        known = {section.key: section for section in (*standard, *optional_sections())}
+        order = draft.profile.section_order or tuple(section.key for section in standard)
+        keys = tuple(section.key for section in draft.sections)
+        present = set(keys)
+        if (len(set(order)) == len(order) and set(order) <= known.keys()
+                and keys == tuple(key for key in order if key in present)
+                and all(section.appendix == known[section.key].appendix for section in draft.sections)):
+            planned = included_sections(tuple(known[key] for key in order))
+            numbers = {section.key: section.number for section in planned}
+            return tuple(replace(section, number=numbers[section.key]) if not section.appendix else section
+                         for section in draft.sections if section.included)
+    return included_sections(draft.sections)
 
 
 def picture_replacement_references(block: ResolvedBlock) -> tuple[str, ...]:

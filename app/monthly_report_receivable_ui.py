@@ -14,7 +14,7 @@ from app.monthly_report_receivable_intake import (
     editable_rows, inspect_content, prepare_review,
 )
 from app.monthly_report_receivable_schema import MAPPABLE_ROLES
-from app.monthly_report_model import included_sections
+from app.monthly_report_model import display_sections
 
 
 def render_receivable_statement_upload(draft, blocks, prefix):
@@ -57,7 +57,7 @@ def receivable_section_heading(draft):
     designs can omit preceding sections. Missing/duplicate AR keys must not
     assert any specific section number.
     """
-    selected = tuple(section for section in included_sections(draft.sections)
+    selected = tuple(section for section in display_sections(draft)
                      if section.key == "accounts_receivable")
     if len(selected) != 1:
         return "Accounts Receivable (not uniquely included)"

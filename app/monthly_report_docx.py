@@ -35,7 +35,7 @@ from app.ocr import SUPPORTED_IMAGE_SUFFIXES, _MAX_PIXELS_PER_FRAME
 from app.monthly_report_image_upload import image_upload_limit
 from app.monthly_report_cover_images import image_byte_limit, image_size_error, check_cover_headroom, cover_codec_header
 from app.monthly_report_checks import preflight
-from app.monthly_report_model import ReportDraft, fold_continuation_tables, included_sections, report_filename, used_block_keys, used_asset_references
+from app.monthly_report_model import ReportDraft, display_sections, fold_continuation_tables, included_sections, report_filename, used_block_keys, used_asset_references
 
 
 SHELL_PATH = Path(__file__).resolve().parents[1] / "templates" / "monthly_report" / "shell.docx"
@@ -703,24 +703,15 @@ def _proposal_has_printable_content(draft, section):
 
 
 def _builtin_semantic_sections(draft):
-    blocks = {block.key: block for block in draft.blocks}
     # Keep the section's design number even when its empty page is omitted.
-    sections = tuple(section for section in included_sections(draft.sections)
+    sections = tuple(section for section in display_sections(draft)
                      if section.key != "proposals" or _proposal_has_printable_content(draft, section))
     # Built-in organization combines charts, contacts and outage procedures.
     # Its contents, divider and page title must describe the actual blocks,
     # rather than presenting outage diagrams as an organizational chart.
-    def has_content(key):
-        block = blocks.get(key)
-        return bool(block and block.source != "Omit" and (
-            block.text.strip() or block.org_nodes or block.rows or block.asset_hashes
-            or any(table.rows for table in block.extra_tables)))
-    workflows_present = any(has_content(key) for key in (
-        "business_hours_workflow", "after_hours_workflow"))
-    if workflows_present:
-        organization_title = ("Organization and outage procedures" if has_content("org_chart")
-                              or has_content("contact_matrix") else "Outage procedures")
-        sections = tuple(replace(section, title=organization_title)
+    from app.monthly_report_organization_titles import organization_title
+    if title := organization_title(draft):
+        sections = tuple(replace(section, title=title)
                          if section.key == "organization" and section.title == "Organizational Chart"
                          else section for section in sections)
     return sections

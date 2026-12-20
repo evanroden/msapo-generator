@@ -432,6 +432,20 @@ def click_native_checkbox_label(scope, name):
     label.click()
 
 
+def wait_for_durable_change(page, previous):
+    """Wait for a new working fingerprint and that exact durable revision."""
+    if not re.fullmatch(r"[0-9a-f]{64}", previous):
+        raise ValueError("The previous synthetic report fingerprint is invalid.")
+    working = page.get_by_text(re.compile(
+        r"^QA working report SHA256: (?!" + previous + r"$)[0-9a-f]{64}$")).last
+    working.wait_for(timeout=25000)
+    current = (working.text_content() or "").split(": ")[-1]
+    if not re.fullmatch(r"[0-9a-f]{64}", current) or current == previous:
+        raise AssertionError("The working report did not advance to a valid new fingerprint.")
+    page.get_by_text("QA durable report SHA256: " + current, exact=True).wait_for(timeout=25000)
+    return current
+
+
 def correct_replay_source_scope(page):
     """An explicit synthetic reviewer choice, never an extraction assertion."""
     review = page.locator('#report-review:not([data-stale="true"] *)')
@@ -539,16 +553,18 @@ def correct_replay_source_scope(page):
     expect(page.get_by_role("listbox")).to_have_count(0)
     expect(selected_page).to_have_count(1, timeout=25000)
     expect(selected_page).to_be_visible()
+    # Selection and stale-link removal are two separate edits. Wait for the
+    # first edit to reach durable storage before using it as the baseline for
+    # the second. Otherwise a delayed caption can make the later assertion
+    # wait for an already superseded intermediate fingerprint.
+    selected_fingerprint = wait_for_durable_change(page, after)
     # Streamlit's React-Aria input is intentionally clipped to 1 x 1 px. The
     # native label is the human pointer target; do not force-click that input.
     click_native_checkbox_label(evidence, "Remove unavailable source links")
     expect(stale).to_have_count(0, timeout=25000)
     expect(selected_page).to_have_count(1, timeout=25000)
     expect(selected_page).to_be_visible()
-    final = page.get_by_text(re.compile(r"^QA working report SHA256: (?!" + after + r"$)[0-9a-f]{64}$")).last
-    final.wait_for(timeout=25000)
-    fingerprint = (final.text_content() or "").split(": ")[-1]
-    page.get_by_text("QA durable report SHA256: " + fingerprint, exact=True).wait_for(timeout=25000)
+    fingerprint = wait_for_durable_change(page, selected_fingerprint)
     checkpoint("replay current issue evidence persisted", True, fingerprint[:12])
 
 

@@ -25,6 +25,9 @@ SOURCE_TITLE = 'Riverside General'
 NARROW_LONG = 'Illinois Lilies Illinois Lilies'          # 32 narrow chars
 LONG_TITLE = 'Synthetic Hospital With A Long Facility Name'  # 44 chars
 WIDE_SHORT = 'WWWW MMMM WWWW MMMM'                      # 19 wide chars
+# Exercise the deployed face's baseline metrics without letting LibreOffice
+# choose a different Arial Narrow substitute on hosts with extra fonts.
+BASELINE_FONT = 'TeX Gyre Heros Cn'
 
 
 def cover_source(tmp_path, new_title, *, size=27, font='Arial Narrow', bold=True,
@@ -154,7 +157,7 @@ def baseline_of(lines, text):
 ])
 def test_rendered_title_and_following_baselines_match_source(tmp_path, monkeypatch,
                                                              new_title, margin):
-    path, draft = cover_source(tmp_path, new_title, margin=margin)
+    path, draft = cover_source(tmp_path, new_title, margin=margin, font=BASELINE_FONT)
     source_lines = rendered_lines(tmp_path, monkeypatch, path.read_bytes(), 'source')
     output_lines = rendered_lines(tmp_path, monkeypatch,
                                   build_native_docx(draft, path), 'output')
@@ -188,7 +191,7 @@ def test_rendered_two_line_source_budget_is_preserved(tmp_path, monkeypatch):
                - baseline_of(source_lines, 'September 2026')) <= 0.5
 
 
-def textbox_cover_source(tmp_path, new_title):
+def textbox_cover_source(tmp_path, new_title, *, font='Arial Narrow'):
     from docx.oxml import parse_xml
 
     document = Document()
@@ -211,9 +214,9 @@ def textbox_cover_source(tmp_path, new_title):
         '<a:ext cx="3657600" cy="1600200"/></a:xfrm>'
         '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>'
         '<wps:txbx><w:txbxContent>'
-        '<w:p><w:r><w:rPr><w:rFonts w:ascii="Arial Narrow" w:hAnsi="Arial Narrow"/>'
+        f'<w:p><w:r><w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}"/>'
         '<w:b/><w:sz w:val="54"/></w:rPr><w:t>Riverside General</w:t></w:r></w:p>'
-        '<w:p><w:r><w:rPr><w:rFonts w:ascii="Arial Narrow" w:hAnsi="Arial Narrow"/>'
+        f'<w:p><w:r><w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}"/>'
         '<w:sz w:val="24"/></w:rPr><w:t>September 2026</w:t></w:r></w:p>'
         '</w:txbxContent></wps:txbx>'
         '<wps:bodyPr lIns="0" tIns="0" rIns="0" bIns="0" anchor="t"><a:noAutofit/></wps:bodyPr>'
@@ -240,7 +243,7 @@ def textbox_cover_source(tmp_path, new_title):
 def test_rendered_textbox_title_fit_preserves_baselines(tmp_path, monkeypatch):
     # The wide 19-character title is ~333pt at 27pt against the 288pt box:
     # character count leaves it to wrap inside the anchored cover box.
-    path, draft = textbox_cover_source(tmp_path, WIDE_SHORT)
+    path, draft = textbox_cover_source(tmp_path, WIDE_SHORT, font=BASELINE_FONT)
     source_lines = rendered_lines(tmp_path, monkeypatch, path.read_bytes(), 'source')
     output_lines = rendered_lines(tmp_path, monkeypatch,
                                   build_native_docx(draft, path), 'output')

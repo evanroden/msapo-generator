@@ -16,7 +16,8 @@ def test_different_view_import_never_silently_replaces_saved_design(sample, monk
     path = sample[0]
     doc = Document(path)
     doc.add_heading('1 Organizational Chart', 1)
-    doc.add_picture(BytesIO(raster('navy')), width=Inches(2))
+    chart = doc.add_paragraph('Organization chart')
+    chart.add_run().add_picture(BytesIO(raster('navy')), width=Inches(2))
     image_part = str(doc.part.related_parts[doc.inline_shapes[-1]._inline.graphic.graphicData.pic.blipFill.blip.embed].partname).lstrip('/')
     doc.save(path)
     initial_sample = setup(path)
@@ -54,7 +55,8 @@ def test_same_view_preflight_preserves_report_only_page_and_replays(sample, monk
     path = sample[0]
     doc = Document(path)
     doc.add_heading('1 Organizational Chart', 1)
-    doc.add_picture(BytesIO(raster('navy')), width=Inches(2))
+    chart = doc.add_paragraph('Organization chart')
+    chart.add_run().add_picture(BytesIO(raster('navy')), width=Inches(2))
     doc.save(path)
     initial_sample = setup(path)
     initial, _ = save_sample(initial_sample)

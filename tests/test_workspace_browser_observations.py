@@ -32,6 +32,32 @@ def test_safe_snapshot_has_counts_and_hashes_without_report_or_input_values():
     assert 'PRIVATE' not in json.dumps(observed)
 
 
+def test_activity_stall_snapshot_reports_queue_without_retaining_payload(monkeypatch):
+    from concurrent.futures import Future
+    import json
+    from scripts import workspace_browser_observations as observations
+
+    monkeypatch.setattr(observations, 'monotonic', lambda: 10)
+    future = Future()
+    state = {'x_ordered_previews': {
+        'wanted': {'activity': 'a' * 64},
+        'queue': {'activity': ('PRIVATE SOURCE',)},
+        'running': ('activity', 'PRIVATE FINGERPRINT', future),
+        'cache': {'activity': {'fingerprint': 'a' * 64, 'error': 'PRIVATE ERROR'}},
+        'last_good': {'activity': {'ticket': 'PRIVATE TICKET'}},
+        'visible': {'activity': True}, 'retry_after': 11.25,
+    }}
+    observed = safe_snapshot(state, {})
+    assert observed['activity_preview'] == {
+        'visible': True, 'queued': True, 'running': True, 'worker_done': False,
+        'cache_current': True, 'cache_error': True, 'has_last_good': True,
+        'retry_wait_ms': 1250,
+    }
+    assert 'PRIVATE' not in json.dumps(observed)
+    future.set_result('PRIVATE RESULT')
+    assert safe_snapshot(state, {})['activity_preview']['worker_done'] is True
+
+
 def test_real_preview_fragment_observer_emits_only_safe_test_metadata(monkeypatch, tmp_path):
     import json
     import re
@@ -68,6 +94,7 @@ with isolated('a'*32):
     assert observed['preview_fragment_runs'] == observed['pending_jobs'] == 0
     assert observed['running_jobs'] == 0
     assert observed['assembly_lease_active'] is False
+    assert observed['memory']['state'] in ('finite', 'unlimited', 'unsupported', 'unavailable')
     app.run()
     assert not app.exception
     observed = latest()

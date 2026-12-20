@@ -23,9 +23,36 @@ OUT=ROOT/'test-artifacts/warning-routes';PORT=8558;URL=f'http://127.0.0.1:{PORT}
 ENGINES=('chromium','playwright-webkit')
 MODES={'wide-pointer':{'width':1365,'height':900},'narrow-keyboard':{'width':390,'height':844}}
 REPORT={'synthetic_only':True,'physical_device':False,'cases':{},'failures':[]}
+_CHECKPOINTS = frozenset({
+    'case', 'unresolved-historical-report', 'native-cover-entry',
+    'pending-inputs-retained', 'explicit-corrections-complete', 'actual-saved-output',
+} | {'focused-' + code + suffix
+     for code in ('source_facility', 'source_date_unknown', 'client_source_page',
+                  'ai_evidence', 'ai_number', 'ai_date', 'financial_page')
+     for suffix in ('', '-source')})
 
 
 def required_cases():return {e+'/'+m+'/'+s for e in ENGINES for m in MODES for s in SCENARIOS}
+
+
+def progress(case, checkpoint, state):
+    """Emit only fixed synthetic case/stage labels, even if a job is killed."""
+    if case not in required_cases() or checkpoint not in _CHECKPOINTS or state not in {'start', 'done', 'failed'}:
+        raise ValueError('Invalid synthetic warning progress label.')
+    print('WARNING_ROUTE_PROGRESS ' + json.dumps(
+        {'case': case, 'checkpoint': checkpoint, 'state': state}, separators=(',', ':')), flush=True)
+
+
+def checkpoint_capture(case, page, record, output):
+    """Bind progress to this browser case, independent of later form-field keys."""
+    def capture(label):
+        progress(case,label,'start')
+        state=receipt(page);record['events'].append({'label':label,'receipt':state})
+        assert not state['blocked_external_attempts'] and not record['browser_errors'] and not record['external_requests']
+        page.screenshot(path=str(output/(str(len(record['events']))+'-'+label+'.png')))
+        progress(case,label,'done')
+        return state
+    return capture
 
 
 def all_cases_passed(report):
@@ -335,10 +362,10 @@ def verify_outputs(directory,scenario,state,*,original,baseline_images=()):
 
 def exercise(engine,name,mode,scenario,base):
     from playwright.sync_api import expect
-    key=name+'/'+mode+'/'+scenario;output=OUT/name/mode/scenario;output.mkdir(parents=True,exist_ok=True)
+    case_key=name+'/'+mode+'/'+scenario;output=OUT/name/mode/scenario;output.mkdir(parents=True,exist_ok=True)
     record={'result':'running','events':[],'browser_errors':[],'external_requests':[],
             'outputs_verified':False,'reopen_verified':False,'mode':mode}
-    REPORT['cases'][key]=record;keyboard=mode=='narrow-keyboard';token=secrets.token_hex(16)
+    REPORT['cases'][case_key]=record;keyboard=mode=='narrow-keyboard';token=secrets.token_hex(16)
     browser=engine.launch(headless=True);context=browser.new_context(viewport=MODES[mode])
     context.add_cookies([{'name':'epc_device_id','value':token,'url':URL}])
     context.tracing.start(screenshots=True,snapshots=True,sources=True)
@@ -349,11 +376,7 @@ def exercise(engine,name,mode,scenario,base):
         if parsed.scheme in {'data','blob'} or parsed.hostname=='127.0.0.1' and parsed.port==PORT:route.continue_()
         else:record['external_requests'].append(route.request.url);route.abort()
     context.route('**/*',network)
-    def capture(label):
-        state=receipt(page);record['events'].append({'label':label,'receipt':state})
-        assert not state['blocked_external_attempts'] and not record['browser_errors'] and not record['external_requests']
-        page.screenshot(path=str(output/(str(len(record['events']))+'-'+label+'.png')))
-        return state
+    capture=checkpoint_capture(case_key,page,record,output)
     def activate(control):
         expect(control).to_have_count(1);expect(control).to_be_visible();expect(control).to_be_enabled()
         if keyboard:control.focus();expect(control).to_be_focused();control.press('Enter')
@@ -601,12 +624,12 @@ def exercise(engine,name,mode,scenario,base):
         # Log bounded synthetic focus state when the large trace artifact cannot be retrieved.
         try:
             focus=page.evaluate('''() => {const e=document.activeElement; return {tag:e?.tagName || null, role:e?.getAttribute('role') || null, id:e?.id || null, label:e?.getAttribute('aria-label') || null};}''')
-            print('WARNING_ROUTE_FAILURE_FOCUS '+json.dumps({'case':key,'focus':focus}),flush=True)
-            print('WARNING_ROUTE_FOCUS_CALLS '+json.dumps({'case':key,'calls':page.evaluate('window.__warningFocusCalls || []')}),flush=True)
+            print('WARNING_ROUTE_FAILURE_FOCUS '+json.dumps({'case':case_key,'focus':focus}),flush=True)
+            print('WARNING_ROUTE_FOCUS_CALLS '+json.dumps({'case':case_key,'calls':page.evaluate('window.__warningFocusCalls || []')}),flush=True)
         except Exception as focus_error:
             print('WARNING_ROUTE_FAILURE_FOCUS_UNAVAILABLE '+str(focus_error)[:300],flush=True)
         try:
-            print('WARNING_ROUTE_GEOMETRY '+json.dumps({'case':key,'samples':page.evaluate('window.__warningGeometry || []')}),flush=True)
+            print('WARNING_ROUTE_GEOMETRY '+json.dumps({'case':case_key,'samples':page.evaluate('window.__warningGeometry || []')}),flush=True)
         except Exception as geometry_error:
             print('WARNING_ROUTE_GEOMETRY_UNAVAILABLE '+str(geometry_error)[:300],flush=True)
         raise
@@ -645,8 +668,14 @@ def main():
                     for engine,name in ((p.chromium,ENGINES[0]),(p.webkit,ENGINES[1])):
                         for mode in MODES:
                             for scenario in SCENARIOS:
+                                case=name+'/'+mode+'/'+scenario
+                                progress(case,'case','start')
                                 try:exercise(engine,name,mode,scenario,base)
-                                except Exception as exc:REPORT['failures'].append(name+'/'+mode+'/'+scenario+': '+str(exc)[:500])
+                                except Exception as exc:
+                                    REPORT['failures'].append(case+': '+str(exc)[:500])
+                                    progress(case,'case','failed')
+                                else:
+                                    progress(case,'case','done' if REPORT['cases'].get(case,{}).get('result')=='passed' else 'failed')
             finally:
                 process.terminate()
                 try:process.wait(timeout=20)

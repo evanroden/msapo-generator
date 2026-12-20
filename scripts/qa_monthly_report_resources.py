@@ -181,7 +181,8 @@ def _starting_import_fixture(directory, *, monthly_photos=12, photo_size=(4800, 
     for row, values in zip(grid.rows, (("Role", "Name"), ("Site lead", "Synthetic Contact"))):
         for cell, value in zip(row.cells, values):
             cell.text = value
-    document.add_picture(BytesIO(_starting_import_photo(9101, photo_size)), width=_Inches(5))
+    document.add_paragraph('Organization chart').add_run().add_picture(
+        BytesIO(_starting_import_photo(9101, photo_size)), width=_Inches(5))
     for caption, seed in (("Outage (Shut-Down) Plan", 9102), ("After-Hours Critical Events Protocol", 9103)):
         paragraph = document.add_paragraph(caption)
         paragraph.add_run().add_picture(BytesIO(_starting_import_photo(seed, photo_size)), width=_Inches(5))

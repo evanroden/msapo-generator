@@ -143,10 +143,18 @@ def _hash_generation_part(value):
         # Keep older synthetic diagnostics comparable when no automatic
         # workflow decision is present; populated decisions remain bound.
         structured.pop("automatic_workflow_reviews")
+    if isinstance(value, ResolvedBlock) and not value.manual_page_order:
+        # The old synthetic diagnostic predates manual page-order receipts;
+        # retain its digest only while no explicit ordering is recorded.
+        structured.pop("manual_page_order", None)
     if isinstance(value, ResolvedBlock) and not getattr(value, "water_prose_references", ()):
         # Empty ownership metadata added by newer Water reviews did not exist
         # in the recorded synthetic result. Populated ownership stays bound.
         structured.pop("water_prose_references", None)
+    if isinstance(value, ResolvedBlock) and not value.contact_layout_receipt:
+        # Preserve historical synthetic diagnostics when no contact-layout
+        # decision exists; an actual choice remains bound to the digest.
+        structured.pop("contact_layout_receipt", None)
 
     def text(item):
         # Likewise for follow-ups recorded before their month stamp existed.

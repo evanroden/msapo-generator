@@ -151,11 +151,14 @@ def revise_included_page(block, source, number, action, *, caption=None, all_sou
             return block, source
         order = list(range(len(block.asset_hashes)))
         order[index], order[other] = order[other], order[index]
+        from app.monthly_report_asset_instances import ordered_source_pages, reindex_asset_instances, with_asset_instances
+        instances = reindex_asset_instances(block, order)
         updated = replace(block, asset_hashes=tuple(block.asset_hashes[n] for n in order),
                           asset_captions=tuple(block.asset_captions[n] if n < len(block.asset_captions) else "" for n in order),
+                          manual_page_order=(ordered_source_pages(instances)
+                                             if block.key == "water_reports" else block.manual_page_order),
                           reviewed_fingerprint="", client_reviewed_fingerprint="")
-        from app.monthly_report_asset_instances import reindex_asset_instances, with_asset_instances
-        updated = with_asset_instances(updated, reindex_asset_instances(block, order))
+        updated = with_asset_instances(updated, instances)
         return preserve_asset_reviews(block, updated), source
     if action not in {"caption", "review"}:
         raise ValueError("Unknown report-page action. No pages were changed.")

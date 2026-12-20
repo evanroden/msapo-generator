@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 import streamlit as st
 
+from app.monthly_report_model import ResolvedBlock
 from app.monthly_report_water_update import (
     WATER_UPDATE_KEY, apply_water_draft, draft_review_for, matching_water_citation_repairs,
     propose_water_update, retire_matching_water_citation,
@@ -58,7 +59,11 @@ def render_water_draft(draft, blocks, prefix, field):
 
     current = blocks.get(WATER_UPDATE_KEY)
     if current is None:
-        return draft, blocks
+        # Eligible evidence alone offers the draft; a report whose update
+        # block has not materialized yet still gets the review editor. The
+        # synthesized empty block prints nothing until an explicit Use.
+        current = ResolvedBlock(WATER_UPDATE_KEY, "This month")
+        blocks[WATER_UPDATE_KEY] = current
     working = replace(draft, blocks=tuple(blocks.values()))
     scope = review_scope(working, "guided-monthly")
     proposal = propose_water_update(working)
@@ -67,8 +72,11 @@ def render_water_draft(draft, blocks, prefix, field):
         if corrected is not None:
             return corrected
     candidate = working.water_draft_review
-    if candidate is None or candidate.scope != scope:
+    if candidate is None:
         candidate = draft_review_for(proposal, current, scope) if proposal else None
+    # A scope change (strategy/project/month/sites) keeps the candidate
+    # wording but invalidates its approval below; only the explicit
+    # refresh replaces the kept text with a current-evidence draft.
     if candidate is None:
         return replace(draft, water_draft_review=None), blocks
     if candidate.dismissed and proposal is None:

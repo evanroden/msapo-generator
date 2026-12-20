@@ -299,6 +299,21 @@ _STABLE_VISIBLE_COVER_POINT = r"""() => {
 }"""
 
 
+_STABLE_PAGER_MENU = r"""() => {
+    const boxes = [...document.querySelectorAll('[role=listbox]')].filter(n => n.getClientRects().length);
+    if (boxes.length !== 1) { delete window.qaPagerMenu; return false; }
+    const box=boxes[0], rows=[...box.querySelectorAll('[role=option]')];
+    if (!rows.length) { delete window.qaPagerMenu; return false; }
+    const bounds=box.getBoundingClientRect(), first=rows[0].getBoundingClientRect();
+    const state=[box.scrollTop,bounds.x,bounds.y,bounds.width,bounds.height,first.x,first.y,rows.length].join(',');
+    const now=performance.now(), prior=window.qaPagerMenu;
+    if(!prior||prior.box!==box||prior.state!==state) {
+        window.qaPagerMenu={box,state,since:now}; return false;
+    }
+    return now-prior.since>=300;
+}"""
+
+
 def select_visible_cover(page):
     """No locator auto-scroll on a virtualized option and no selection retry."""
     point = page.evaluate(_VISIBLE_PAGER_POINT)
@@ -313,6 +328,14 @@ def select_visible_cover(page):
     page.mouse.click(point['x'], point['y'])
     menu = page.get_by_role('listbox')
     menu.wait_for(timeout=3000)
+    # The virtual list initially renders from the top, then positions the
+    # currently selected row. Checking for Cover before that position lands
+    # can skip the wheel and leave the test waiting at the opposite end.
+    # Some virtual lists initially position the selected row; others open at
+    # the top without rendering it at all. Wait for the menu geometry to
+    # settle without requiring the selected row to exist in the DOM.
+    page.evaluate('delete window.qaPagerMenu')
+    page.wait_for_function(_STABLE_PAGER_MENU, timeout=5000)
     if page.evaluate(_VISIBLE_COVER_POINT) is None:
         box = menu.bounding_box()
         assert box, 'Opened pager listbox has no bounds'

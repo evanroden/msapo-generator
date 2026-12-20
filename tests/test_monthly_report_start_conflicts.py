@@ -184,7 +184,9 @@ def source_file(tmp_path, color):
     doc.add_paragraph("September 2026")
     doc.add_heading("1 Organizational Chart", 1)
     image = BytesIO(); Image.new("RGB", (240, 160), color).save(image, "PNG")
-    doc.add_picture(image, width=Inches(3))
+    # These replacement tests exercise an explicitly identified team chart;
+    # an unlabeled image now correctly waits for its own role review.
+    doc.add_paragraph("Organization chart").add_run().add_picture(image, width=Inches(3))
     path = tmp_path / (color + ".docx"); doc.save(path)
     return path
 

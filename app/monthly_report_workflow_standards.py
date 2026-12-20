@@ -148,7 +148,8 @@ def _pinned(block, contract):
 
 
 def _publish(contract, block, assets, *, origin_profile, origin_fingerprint,
-             expected_revision, actor, confirmed, source_period="", automatic=False):
+             expected_revision, actor, confirmed, source_period="", automatic=False,
+             first_fill_only=False):
     actor = library._confirmation(actor, confirmed)
     if type(expected_revision) is not int or expected_revision < 0:
         raise library.LibraryError("Review the current contract procedure version before saving.")
@@ -164,6 +165,12 @@ def _publish(contract, block, assets, *, origin_profile, origin_fingerprint,
         if current.revision != expected_revision:
             raise library.RevisionConflict("Contract procedures changed. Review the current version before saving again.")
         previous = next((item for item in current.workflows if item.key == block.key), None)
+        # An old report may contain a valid, manually reviewed picture. Its
+        # later save or re-import is not a new decision to replace a contract
+        # default. Make this check under the same lock as publication so two
+        # concurrent first fills cannot silently replace one another.
+        if first_fill_only and previous is not None:
+            return current
         if automatic:
             from app.monthly_report_workflow_auto_policy import load as load_auto_policy
             policy = load_auto_policy(contract)
@@ -241,26 +248,28 @@ def save_standard(draft, block, assets, *, expected_revision, expected_fingerpri
 
 
 def persist_reference_workflows(draft, assets, *, source_sha, source_period="", automatic_slots=()):
-    """Publish an accepted reference report's reviewed workflow diagrams.
+    """Retain reviewed reference diagrams in unfilled contract slots.
 
     Call only at the accepted reference-import boundary, on the original
     imported draft. A diagram is published only when its pictures are
     already reviewed and bound to this exact source; pending pictures keep
     their review state and are skipped, never published unreviewed.
-    Returns the workflow keys published.
+    An enabled automatic-update policy may advance its recognized slots;
+    other existing defaults require an explicit replacement. Returns the
+    workflow keys published.
     """
     return _publish_reviewed_workflows(draft, assets, source_sha=source_sha,
                                        source_period=source_period, automatic_slots=automatic_slots)
 
 
 def publish_reviewed_workflows(draft, assets):
-    """Retain this report's reviewed workflow diagrams as contract defaults.
+    """Retain reviewed workflow diagrams in unfilled contract slots.
 
     Called after a successful report save: a diagram whose pictures the
-    operator has reviewed becomes the contract standard without a second
-    approval, mirroring reference-import capital persistence. Pending
-    pictures are skipped with their review state intact; unchanged
-    standards are not rewritten. Returns the workflow keys published.
+    operator has reviewed can fill a missing contract standard without a
+    second approval. Existing defaults require an explicit replacement;
+    a saved historical review is not a new decision. Pending pictures are
+    skipped with their review state intact. Returns the workflow keys published.
     """
     return _publish_reviewed_workflows(draft, assets, source_sha=None)
 
@@ -318,7 +327,8 @@ def _publish_reviewed_workflows(draft, assets, *, source_sha, source_period="", 
                           origin_profile=draft.profile.key, origin_fingerprint=checked.fingerprint,
                           expected_revision=current.revision, actor=draft.prepared_by, confirmed=True,
                           source_period=(source_period if key in automatic_slots else source_period or draft.period.key),
-                          automatic=key in automatic_slots)
+                          automatic=key in automatic_slots,
+                          first_fill_only=key not in automatic_slots)
         if result.revision != current.revision:
             published.append(key)
     if failure is not None:

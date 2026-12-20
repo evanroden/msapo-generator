@@ -348,3 +348,19 @@ def test_synthetic_diagnostic_records_an_automatic_workflow_decision():
     block = ResolvedBlock('business_hours_workflow', 'This month')
     approved = replace(block, automatic_workflow_reviews=(('a' * 64 + '.png', 'b' * 64),))
     assert _hash_generation_part(approved) != _hash_generation_part(block)
+
+
+def test_synthetic_diagnostic_binds_an_explicit_contact_layout_decision():
+    from app.monthly_report_model import ResolvedBlock
+    from app.monthly_report_testing_ui import _hash_generation_part
+    block = ResolvedBlock('contact_matrix', 'This month')
+    chosen = replace(block, contact_layout_receipt='a' * 64)
+    assert _hash_generation_part(chosen) != _hash_generation_part(block)
+    assert _hash_generation_part(replace(chosen, contact_layout_receipt='b' * 64)) != _hash_generation_part(chosen)
+def test_synthetic_diagnostic_binds_an_explicit_page_order():
+    from app.monthly_report_model import ResolvedBlock
+    from app.monthly_report_testing_ui import _hash_generation_part
+    block = ResolvedBlock('water_reports', 'This month')
+    ordered = replace(block, manual_page_order=(('synthetic-source', 2), ('synthetic-source', 1)))
+    assert _hash_generation_part(ordered) != _hash_generation_part(block)
+    assert _hash_generation_part(replace(ordered, manual_page_order=tuple(reversed(ordered.manual_page_order)))) != _hash_generation_part(ordered)
