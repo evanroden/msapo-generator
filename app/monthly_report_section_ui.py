@@ -325,8 +325,9 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 # itself stays reachable after approval.
                 "monthly_not_carried": list(old.get("monthly_not_carried", ())),
                 "review_required": bool(old.get("review_required"))}
-        if (section.key == "capital" and old.get("prior_capital_notes")
-                and old.get("source_sha256") == inspection.sha256):
+        same_capital_source = (section.key == "capital" and inspection is not None
+                               and old.get("source_sha256") == inspection.sha256)
+        if same_capital_source and old.get("prior_capital_notes"):
             # Opening the card (or editing its standing table) rebuilds the
             # plan, not the source analysis. Keep this seed evidence dormant
             # while omitted; the import builder checks the active source and
@@ -335,7 +336,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
             plan["prior_capital_source_period"] = old.get("prior_capital_source_period")
             plan["auto_notes"] = tuple(old.get("auto_notes", ()))
         capital_captions = (dict(old.get("prior_capital_captions", ()))
-                            if section.key == "capital" and old.get("source_sha256") == inspection.sha256 else {})
+                            if same_capital_source else {})
         if capital_captions:
             plan["prior_capital_captions"] = tuple(capital_captions.items())
         from app.monthly_report_native_art_review import native_cover_furniture_ids
