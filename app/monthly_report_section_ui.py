@@ -325,6 +325,20 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 # itself stays reachable after approval.
                 "monthly_not_carried": list(old.get("monthly_not_carried", ())),
                 "review_required": bool(old.get("review_required"))}
+        same_capital_source = (section.key == "capital" and inspection is not None
+                               and old.get("source_sha256") == inspection.sha256)
+        if same_capital_source and old.get("prior_capital_notes"):
+            # Opening the card (or editing its standing table) rebuilds the
+            # plan, not the source analysis. Keep this seed evidence dormant
+            # while omitted; the import builder checks the active source and
+            # revalidates the exact cover month and excluded item IDs.
+            plan["prior_capital_notes"] = tuple(old["prior_capital_notes"])
+            plan["prior_capital_source_period"] = old.get("prior_capital_source_period")
+            plan["auto_notes"] = tuple(old.get("auto_notes", ()))
+        capital_captions = (dict(old.get("prior_capital_captions", ()))
+                            if same_capital_source else {})
+        if capital_captions:
+            plan["prior_capital_captions"] = tuple(capital_captions.items())
         from app.monthly_report_native_art_review import native_cover_furniture_ids
         furniture_ids = native_cover_furniture_ids(inspection.items) if source_view is not None else ()
         kept_native = set()
@@ -407,7 +421,7 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 elif default_slot(target) in MONTHLY_CARRYOVER_BLOCKS:
                     st.caption("Monthly sections start fresh, so starting-report content routed here will not populate this section's monthly parts.")
             from app.monthly_report_source_content_roles import render_role_texts, source_text_role
-            texts = [i for i in items if i.kind == "text"]
+            texts = [i for i in items if i.kind == "text" and i.id not in capital_captions]
             if section.key != "other" and (old.get("period_review_items") or old.get("automatic")):
                 # Period review may not bring explicitly old prose back merely
                 # because it shares a section with unfinished, undated work.
@@ -694,6 +708,16 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                 else:
                     st.caption("Source drawings are retained in this section, "
                                "either as safe original-page images or named replacements.")
+        if capital_captions and not plan["omit"]:
+            for caption in section.items:
+                owner = capital_captions.get(caption.id)
+                if owner not in plan["selected"]:
+                    continue
+                # Standalone label is a native Capital occurrence, not prose
+                # amalgamated into the standing geometry or an unrelated page.
+                plan["selected"].append(caption.id)
+                plan["texts"][caption.id] = caption.text
+                plan["destinations"][caption.id] = "capital_renewal"
         _approve_plan(plan, p, field, old, plans, blocking,
                       quote_price_risk=_explicit_quote_price_risk(section, inspection),
                       status_slot=status_slot)

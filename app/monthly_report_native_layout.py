@@ -2759,6 +2759,12 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                    if section_by_pos[position] != "cover" and position not in headings
                    and e.tag == qn("w:p") and e not in narrative_exclusions
                    and (prototype := narrative_prototype(e, narrative_styles, _STATIC, scopes=narrative_scopes)) is not None]
+    from app.monthly_report_native_capital_rollover import disposable_paragraph, omission_prefix
+    capital_prefix = omission_prefix(source_digest, draft.period)
+    capital_omissions = {ref[len(capital_prefix):] for block in draft.blocks
+                         if block.key in {"capital_renewal", "end_of_life"} and block.source != "Omit"
+                         for ref in block.references if ref.startswith(capital_prefix)} if not master else set()
+    cleared_capital = set()
     for position, element in enumerate(original, 1):
         sec = section_by_pos[position]
         if element.tag == qn('w:sectPr'):
@@ -2768,6 +2774,10 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             body.remove(element)
             continue
         group = items[position]
+        ordinary_suppressed_capital = (capital_omissions and sec == "capital" and position not in headings
+            and len(group) == 1 and group[0].kind == "text" and group[0].id not in unchanged_items
+            and source_ref(group[0]).removeprefix(f"docx:{source_digest}:") in capital_omissions
+            and disposable_paragraph(element, document))
         current_payload = [item for item in group if item.kind in ("text", "table", "image")]
         if not (current_payload and all(item.id in unchanged_items for item in current_payload)
                 and not any(item.note.startswith("Unmapped native SmartArt") for item in group)):
@@ -2886,6 +2896,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     cleared_activity_paragraphs.add(element)
                 elif sec == "scorecards":
                     cleared_scorecard_paragraphs.add(element)
+                elif ordinary_suppressed_capital:
+                    cleared_capital.add(element)
                 if label:
                     region = page_plan.owner.get(element)
                     properties = page_plan.regions[region].properties if region is not None else document.sections[-1]._sectPr
@@ -3622,6 +3634,9 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     for plan in unused_rate_label_plan:
         plan.apply(body, page_plan)
     empty_scorecard_plan.apply(body, page_plan, cleared_scorecard_paragraphs)
+    for node in cleared_capital - page_plan.live - page_plan.support - page_plan.headings:
+        if node.getparent() is body and not _text(node):
+            body.remove(node)
     page_plan.finish(document=document)
     for plan in unused_photo_tail_plan:
         plan.apply(body, page_plan, cleared_activity_paragraphs)
