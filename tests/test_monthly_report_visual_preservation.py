@@ -260,9 +260,10 @@ def test_unnamed_ummc_style_contact_matrix_routes_to_contacts_not_org_chart():
         inspection, StartingReportAnalysis((), "same", (), (), ())
     )["organization"]
     assert matching["destinations"][contact.id] == "contact_matrix"
-    assert matching["destinations"][workflow.id] == "org_chart"
-    assert matching["selected"] == [workflow.id, contact.id]
-    assert matching["approved"]
+    assert workflow.id not in matching["selected"]
+    assert matching["ambiguous_workflow_pictures"] == [workflow.id]
+    assert matching["selected"] == [contact.id]
+    assert not matching["approved"]
     foreign = source.automatic_section_plans(
         inspection, StartingReportAnalysis((), "other", (), (), ())
     )["organization"]

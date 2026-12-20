@@ -21,6 +21,12 @@ def test_received_date_is_accepted_without_using_closed_date(tmp_path, monkeypat
     assert normalized.rows[0].completed_date == "2026-10-03"
     evidence, = work_order_evidence(content, PERIOD, PROFILE)
     assert evidence.total == 1
+    assert evidence.completed == 1  # the recorded status, not a September closure
+    assert "according to the statuses recorded in the file" in evidence.text
+    assert "Rows are selected using Received Date" in evidence.text
+    assert "does not establish when the work was completed" in evidence.text
+    assert "matching uploaded rows only" in evidence.text
+    assert evidence.legacy_text not in evidence.text
 
 
 def test_completed_date_alone_is_not_a_work_date(tmp_path, monkeypatch):

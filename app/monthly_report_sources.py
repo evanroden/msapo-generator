@@ -83,6 +83,10 @@ class SourceTable:
     hidden: bool = False
     missing_formula_cache_count: int = 0
     missing_formula_cache_cells: tuple[str, ...] = ()
+    # Original XLSX worksheet coordinates. Empty defaults keep older caches
+    # readable without inventing physical row numbers from parsed indexes.
+    worksheet_header_row: int = 0
+    worksheet_row_numbers: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -108,6 +112,21 @@ class SourceContent:
     ocr_spans: tuple[tuple[int, int, int, float, tuple[float, float, float, float]], ...] = ()
     # Word item numbers are extraction coordinates, not physical page numbers.
     docx_tables: tuple[DocxTableInventory, ...] = ()
+
+
+def worksheet_row_locations(table: SourceTable) -> tuple[str, ...]:
+    """Return exact XLSX cell ranges, or no locations for an old/invalid cache."""
+    from openpyxl.utils import get_column_letter
+    header, rows = table.worksheet_header_row, table.worksheet_row_numbers
+    if (type(header) is not int or not 1 <= header <= MAX_TABLE_ROWS
+            or not isinstance(rows, tuple) or not isinstance(table.name, str)
+            or len(rows) != len(table.rows) or not table.columns or len(table.columns) > 200
+            or any(type(n) is not int or not 1 <= n <= MAX_TABLE_ROWS for n in rows)
+            or any(a >= b for a, b in zip((header, *rows), rows))):
+        return ()
+    sheet = table.name.replace("'", "''")
+    last = get_column_letter(len(table.columns))
+    return tuple(f"'{sheet}'!A{number}:{last}{number}" for number in rows)
 
 
 def _path(profile: ReportProfile, digest: str, suffix: str) -> Path:
@@ -646,9 +665,10 @@ def _cell(value) -> str:
     return str(value)
 
 
-def _table(name, records, *, strict_columns=False, csv_headerless=False) -> SourceTable:
-    rows, cells = [], 0
-    for record in records:
+def _table(name, records, *, strict_columns=False, csv_headerless=False,
+           preserve_worksheet_rows=False) -> SourceTable:
+    rows, positions, cells = [], [], 0
+    for physical_row, record in enumerate(records, 1):
         row = tuple(_cell(v) for v in record)
         cells += len(row)
         filled = any(c != "" for c in row)
@@ -666,6 +686,8 @@ def _table(name, records, *, strict_columns=False, csv_headerless=False) -> Sour
             raise ValueError("Spreadsheet exceeds the row/column review budget; export a smaller date range.")
         if filled:
             rows.append(row)
+            if preserve_worksheet_rows:
+                positions.append(physical_row)
     if not rows:
         raise ValueError("Spreadsheet has no nonempty rows.")
     width = max(map(len, rows))
@@ -685,7 +707,9 @@ def _table(name, records, *, strict_columns=False, csv_headerless=False) -> Sour
             title = f"{base} ({count})"
             count += 1
         columns.append(title)
-    return SourceTable(name, tuple(columns), tuple(r + ("",) * (width - len(r)) for r in rows[1:]))
+    return SourceTable(name, tuple(columns), tuple(r + ("",) * (width - len(r)) for r in rows[1:]),
+                       worksheet_header_row=positions[0] if positions else 0,
+                       worksheet_row_numbers=tuple(positions[1:]))
 
 
 _CSV_DATA_STATES = {
@@ -907,7 +931,7 @@ def _spreadsheet(raw: bytes, suffix: str) -> tuple[SourceTable, ...]:
                     yield tuple(converted)
 
             try:
-                table = _table(sheet.title, records())
+                table = _table(sheet.title, records(), preserve_worksheet_rows=True)
             except ValueError as exc:
                 if str(exc) == "Spreadsheet has no nonempty rows.":
                     if missing_count:
@@ -986,14 +1010,22 @@ def _cached_extraction(data, digest, suffix):
         hidden = table.get("hidden", False)
         missing_count = table.get("missing_formula_cache_count", 0)
         missing_cells = table.get("missing_formula_cache_cells", [])
+        header_row = table.get("worksheet_header_row", 0)
+        worksheet_rows = table.get("worksheet_row_numbers", [])
         if (type(hidden) is not bool or type(missing_count) is not int
                 or not 0 <= missing_count <= MAX_TABLE_CELLS
                 or not isinstance(missing_cells, list) or len(missing_cells) > 16
                 or any(not isinstance(cell, str) or not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,6}", cell)
-                       for cell in missing_cells)):
+                       for cell in missing_cells)
+                or type(header_row) is not int or not 0 <= header_row <= MAX_TABLE_ROWS
+                or not isinstance(worksheet_rows, list)
+                or any(type(n) is not int or not 1 <= n <= MAX_TABLE_ROWS for n in worksheet_rows)
+                or (not header_row and bool(worksheet_rows))
+                or (header_row and (suffix != ".xlsx" or len(worksheet_rows) != len(rows)
+                    or any(a >= b for a, b in zip((header_row, *worksheet_rows), worksheet_rows))))):
             raise ValueError("Invalid source extraction cache workbook provenance.")
         tables.append(SourceTable(table["name"], tuple(columns), tuple(tuple(row) for row in rows),
-                                  hidden, missing_count, tuple(missing_cells)))
+                                  hidden, missing_count, tuple(missing_cells), header_row, tuple(worksheet_rows)))
     if suffix in (".csv", ".xlsx") and (not tables or any(not table.columns for table in tables)):
         raise ValueError("Invalid source extraction cache table.")
     images = sequence(data.get("image_items", []))
@@ -1193,7 +1225,8 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
             **({"docx_inventory_policy": 1} if suffix == ".docx" else {}),
             **({"pdf_scan_policy": 1, "pdf_reader_policy": 1} if suffix == ".pdf" else {}),
             **({"jpeg_frame_policy": 1} if suffix in (".jpg", ".jpeg") else {}),
-            **({"xlsx_currency_policy": 1, "xlsx_provenance_policy": 2} if suffix == ".xlsx" else {}),
+            **({"xlsx_currency_policy": 1, "xlsx_provenance_policy": 2,
+                "xlsx_row_coordinates_policy": 1} if suffix == ".xlsx" else {}),
             **({"csv_unicode_policy": 1} if unicode_csv else {}),
             **({"csv_dialect_policy": 1, "csv_headerless_policy": 1} if suffix == ".csv" else {})}
         cache_expired = cache.exists() and not parse_manifest.fresh(cache)
@@ -1277,6 +1310,9 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                     if suggestion.classification == "Vendor service":
                         source = replace(source, classification=suggestion.classification,
                                          confidence=suggestion.confidence)
+                if suffix == ".pdf" and source.classification == "Water treatment":
+                    # This is a disposable intake suggestion, never saved page decisions.
+                    source = replace(source, selected_pages=suggested_pages(source))
                 parse_manifest.qa_stage("extraction", cache_started, "hit", artifact=cache)
                 return replace(content, source=replace(source, filename=filename)), ()
             rebuild_cache = True
@@ -1486,6 +1522,8 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                                                       else suggested_pages(source)))
         with measure_span("source_mapping"):
             source = suggest_facts(source, profile, tables=tables)
+            if suffix == ".pdf" and source.classification == "Water treatment":
+                source = replace(source, selected_pages=suggested_pages(source))
         content = SourceContent(source, tables, tuple(image_items), tuple(pdf_ocr_spans), tuple(docx_tables))
         if staged is not None:
             # Publish only after extraction and aggregate-text validation.

@@ -779,6 +779,33 @@ def page_status(text, *, unreadable=False):
     return ("review", "Image content needs a visual check") if unreadable else ("technical", "Check relevance and confirm that no pricing is visible")
 
 
+_WATER_MEASUREMENT_SHAPE = re.compile(
+    r"\b(?:pH|(?:specific )?conductivity|colony count|heterotrophic plate count|HPC|total bacteria)"
+    r"(?=[ \t]*[:=]|[ \t]+[0-9]|[ \t]*$)", re.I | re.M,
+)
+_WRAPPED_NUMBER = re.compile(r"^[ \t]*[+(.\-]?[ \t]*[0-9][0-9 .()\-]{1,}")
+_PH_VALUE_ROW = re.compile(r"^[ \t]*(?:pH[ \t]*[:=]?[ \t]*)?[0-9]{1,2}(?:\.[0-9]{1,3})?[ \t]*$", re.I)
+
+
+def water_measurement_needs_review(source, page):
+    """A broad automatic-inclusion veto, deliberately wider than the suggestion."""
+    if source.suffix != ".pdf" or source.classification != "Water treatment":
+        return False
+    text = source.page_texts[page - 1]
+    return bool(_SIGNOFF.search(text) and _WATER_MEASUREMENT_SHAPE.search(text))
+
+
+def _water_measurement_suggestible(text):
+    from app.monthly_report_water_signed_measurement import signed_water_measurement
+    lines = text.splitlines()
+    if any(_PH_VALUE_ROW.fullmatch(a) and _WRAPPED_NUMBER.match(b)
+           for a, b in zip(lines, lines[1:])):
+        # Native extraction can wrap a phone after its first short chunk.
+        # Do not infer whether these adjacent digits are separate readings.
+        return False
+    return signed_water_measurement(text)
+
+
 def source_page_status(source, page):
     """Label an uploaded source item without altering output approval policy."""
     if type(page) is not int or not 1 <= page <= len(source.page_texts):
@@ -789,6 +816,8 @@ def source_page_status(source, page):
     kind, reason = page_status(text, unreadable=page in source.needs_vision)
     if kind not in {"pricing", "legal"} and numeric_only_page(text):
         return "review", "Only numbers were extracted — inspect the original page before including it"
+    if kind == "technical" and water_measurement_needs_review(source, page):
+        return "review", "Signed Water measurement needs visual review of the original page"
     return kind, reason
 
 
@@ -858,6 +887,11 @@ def suggested_pages(source):
     suggested = []
     for number, text in enumerate(source.page_texts, 1):
         kind, _ = source_page_status(source, number)
+        if water_measurement_needs_review(source, number):
+            if (kind in {"review", "signature"} and number not in source.needs_vision
+                    and _water_measurement_suggestible(text) and not is_near_blank(text)):
+                suggested.append(number)
+            continue
         if (kind == "technical" or kind == "review" and _signed_ph_result(text)) and not is_near_blank(text):
             suggested.append(number)
     return tuple(suggested)

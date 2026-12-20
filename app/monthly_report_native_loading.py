@@ -46,6 +46,28 @@ def reserve_photo_count_slider(key):
     reserve_period_selector(key, "Photos per page")
 
 
+def reserve_date_input(key, label):
+    """Reserve the date label and native field while its lazy module loads.
+
+    Streamlit's pinned placeholder has only the input's height. A later
+    editor can otherwise move under a pointer when the label appears. The
+    live widget keeps its own layout, focus, values and accessibility.
+    """
+    if st.__version__ != "1.61.1":
+        return
+    skeleton = _selector(key) + ' > [data-testid="stSkeleton"]'
+    caption = json.dumps(label, ensure_ascii=False)
+    for char, escaped in (("<", r"\3c "), (">", r"\3e "), ("&", r"\26 ")):
+        caption = caption.replace(char, escaped)
+    st.html('<style>' + skeleton + '{height:auto;}'
+            + skeleton + '::before{content:' + caption + ';display:block;visibility:hidden;'
+            'font-size:.875rem;line-height:1.5;min-height:1.35rem;margin-bottom:.25rem;'
+            'white-space:normal;word-break:break-word;overflow-wrap:break-word;}'
+            + skeleton + '::after{content:"";display:block;height:2.5rem;}'
+            + '@media(max-width:900px),(pointer:coarse){'
+            + skeleton + '::after{height:max(2.5rem,48px);}}</style>')
+
+
 def reserve_empty_uploader(key, label, *, label_visibility="visible"):
     if (st.__version__ != "1.61.1" or st.session_state.get(key)
             or label_visibility not in {"visible", "collapsed"}):
@@ -58,10 +80,11 @@ def reserve_empty_uploader(key, label, *, label_visibility="visible"):
     caption = json.dumps(label, ensure_ascii=False)
     for char, escaped in (("<", r"\3c "), (">", r"\3e "), ("&", r"\26 ")):
         caption = caption.replace(char, escaped)
-    # A collapsed native label occupies no space. Preserve the existing visible
-    # label rule verbatim; only the empty photo intake requests this variant.
+    # Match the native label's line height and minimum height. A collapsed
+    # native label occupies no space; photo intake uses that variant.
     label_rule = (skeleton + '::before{content:' + caption + ';display:block;visibility:hidden;'
-                  'font-size:.875rem;line-height:1.5rem;margin-bottom:.25rem;white-space:normal;}'
+                  'font-size:.875rem;line-height:1.6;min-height:1.5rem;'
+                  'margin-bottom:.25rem;white-space:normal;}'
                   if label_visibility == "visible" else "")
     st.html(
         '<style>' + selector + ':has(> [data-testid="stSkeleton"])'
@@ -73,8 +96,9 @@ def reserve_empty_uploader(key, label, *, label_visibility="visible"):
         # padding1.5rem + button2.5rem + gap.75rem + hint1.4rem.
         + '@container ' + container + ' (width < 23rem){'
         + skeleton + '::after{height:6.15rem;}}'
+        # The 44px compact button still fits within the native 4.25rem
+        # horizontal dropzone. Only the narrow, stacked dropzone grows.
         + '@media(max-width:900px),(pointer:coarse){'
-        + skeleton + '::after{height:4.5rem;}'
         + '@container ' + container + ' (width < 23rem){'
-        + skeleton + '::after{height:' + ('6.4rem' if label_visibility == 'collapsed' else '7.65rem') + ';}}}</style>'
+        + skeleton + '::after{height:6.4rem;}}}</style>'
     )

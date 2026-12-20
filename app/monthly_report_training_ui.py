@@ -265,6 +265,8 @@ def _render_monthly_sessions(events, matrix, period, key, scope):
             st.text_input("Training topic", value=seed[0], key=fields["title"])
             if errors.get("title"):
                 st.error(errors["title"])
+            from app.monthly_report_native_loading import reserve_date_input
+            reserve_date_input(fields["when"], "Training date")
             st.date_input("Training date", value=date.fromisoformat(seed[1]) if seed[1] else None,
                           min_value=period.start, max_value=period.end, key=fields["when"])
             if errors.get("when"):
