@@ -350,6 +350,13 @@ def test_synthetic_diagnostic_records_an_automatic_workflow_decision():
     assert _hash_generation_part(approved) != _hash_generation_part(block)
 
 
+def test_synthetic_diagnostic_binds_an_explicit_contact_layout_decision():
+    from app.monthly_report_model import ResolvedBlock
+    from app.monthly_report_testing_ui import _hash_generation_part
+    block = ResolvedBlock('contact_matrix', 'This month')
+    chosen = replace(block, contact_layout_receipt='a' * 64)
+    assert _hash_generation_part(chosen) != _hash_generation_part(block)
+    assert _hash_generation_part(replace(chosen, contact_layout_receipt='b' * 64)) != _hash_generation_part(chosen)
 def test_synthetic_diagnostic_binds_an_explicit_page_order():
     from app.monthly_report_model import ResolvedBlock
     from app.monthly_report_testing_ui import _hash_generation_part

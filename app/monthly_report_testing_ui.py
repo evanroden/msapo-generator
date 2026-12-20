@@ -151,6 +151,10 @@ def _hash_generation_part(value):
         # Empty ownership metadata added by newer Water reviews did not exist
         # in the recorded synthetic result. Populated ownership stays bound.
         structured.pop("water_prose_references", None)
+    if isinstance(value, ResolvedBlock) and not value.contact_layout_receipt:
+        # Preserve historical synthetic diagnostics when no contact-layout
+        # decision exists; an actual choice remains bound to the digest.
+        structured.pop("contact_layout_receipt", None)
 
     def text(item):
         # Likewise for follow-ups recorded before their month stamp existed.

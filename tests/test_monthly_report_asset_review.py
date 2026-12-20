@@ -47,6 +47,7 @@ def test_historical_fingerprint_and_snapshot_are_preserved_during_migration():
     value.pop("cover_original")  # Absent from the historical serialized schema.
     value.pop("client_asset_deferrals")  # Likewise absent historically.
     assert value.pop("water_prose_references") == ()  # Added after this snapshot.
+    assert value.pop("contact_layout_receipt") == ""  # Also absent historically.
     assert value.pop("manual_page_order") == ()
     historical = hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     value["client_reviewed_fingerprint"] = historical

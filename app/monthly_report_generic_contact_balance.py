@@ -83,7 +83,7 @@ def center_contact_table(document, heading, table):
             return
     heading_height = _heading_budget(document, root, body_width)
     if (heading_height is None and heading.style.style_id == 'Heading1'
-            and re.fullmatch(r'[0-9]{1,2}\. Organizational Chart', heading.text)):
+            and re.fullmatch(r'[0-9]{1,2}\. (?:Organizational Chart|Organization contacts)', heading.text)):
         # The standard section heading is larger than a facility subheading.
         # Budget two complete lines, even though it normally occupies one.
         metrics = _paragraph_budget(document, title, body_width, max_font=480, max_lines=2)

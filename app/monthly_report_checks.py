@@ -417,7 +417,9 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
             # Native ENFRA pages remain included when this month has no data.
             # Empty or explicit pending content must not force fabricated facts.
             if spec.required and not present and not native_master:
-                checks.append(ReportCheck("required", f"Resolve required block: {spec.key}.", True, spec.key))
+                from app.monthly_report_contact_layout import satisfies as contact_layout_satisfies
+                if not contact_layout_satisfies(draft, section, spec):
+                    checks.append(ReportCheck("required", f"Resolve required block: {spec.key}.", True, spec.key))
             if block and block.source not in spec.allowed_sources:
                 checks.append(ReportCheck("source", f"Unsupported source for {spec.key}.", True, spec.key))
             if block and block.pending_library_save:
