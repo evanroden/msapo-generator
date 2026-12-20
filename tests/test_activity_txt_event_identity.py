@@ -82,15 +82,15 @@ def test_plain_txt_suppresses_only_ambiguous_global_fields(ingest_txt, body, exp
 def test_tagged_txt_keeps_each_event_date_without_false_vendor(ingest_txt):
     content, raw = ingest_txt(TAGGED)
     result = extract_unchanged(content, raw)
-    assert result.text == "2026-09-04 — Inspected pump P-1.\n\n2026-09-18 — Calibrated panel C-2."
+    assert result.text == "WO-01 · 2026-09-04 — Inspected pump P-1.\n\nWO-02 · 2026-09-18 — Calibrated panel C-2."
     assert content.source.vendor == "Alpha Mechanical" and content.source.service_date == ""
 
 
 def test_tagged_single_vendor_still_keeps_both_event_dates(ingest_txt):
     content, raw = ingest_txt(TAGGED.replace("Beta Controls", "Alpha Mechanical"))
     assert extract_unchanged(content, raw).text == (
-        "2026-09-04 · Alpha Mechanical — Inspected pump P-1.\n\n"
-        "2026-09-18 · Alpha Mechanical — Calibrated panel C-2.")
+        "WO-01 · 2026-09-04 · Alpha Mechanical — Inspected pump P-1.\n\n"
+        "WO-02 · 2026-09-18 · Alpha Mechanical — Calibrated panel C-2.")
 
 
 @pytest.mark.parametrize("extra", ["", "Vendor: alpha   mechanical\nCompleted date: 09/04/2026\n",
