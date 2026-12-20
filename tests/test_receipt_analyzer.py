@@ -250,6 +250,21 @@ def test_tiled_reader_keeps_a_second_original_frame_and_request_budget(monkeypat
     assert len(images) == 4
     assert images[-1].size == (240, 420) and images[-1].getpixel((12, 12))[2] >= 190
     assert content[-1]["text"] == RECEIPT_PROMPT
+    from app.expense_report import receipt_attachment_pages
+    from app.ocr import image_blocks_for_vision
+
+    raw, name = out.getvalue(), "synthetic-two-page.tiff"
+    compact = [view for page in receipt_attachment_pages(raw, name)
+               for view in image_blocks_for_vision(page, ".jpg")]
+    assert len(compact) == 2
+    compact_budget = sum(len(view["source"]["data"]) for view in compact)
+    detail_budget = sum(len(view["source"]["data"]) for view in content if view["type"] == "image")
+    assert compact_budget < detail_budget
+    monkeypatch.setattr("app.ocr._MAX_TOTAL_ENCODED_BYTES", compact_budget)
+    fallback = prepare_receipt_content(raw, name)
+    # All original frames are present exactly once, in their original order.
+    assert fallback[:-1] == compact
+    assert fallback[-1]["text"] == RECEIPT_PROMPT
     monkeypatch.setattr("app.ocr._MAX_TOTAL_ENCODED_BYTES", 1024)
-    with pytest.raises(ValueError, match="receipt"):
-        prepare_receipt_content(out.getvalue(), "synthetic-two-page.tiff")
+    with pytest.raises(ReceiptAnalysisError, match="receipt images are too large"):
+        prepare_receipt_content(raw, name)
