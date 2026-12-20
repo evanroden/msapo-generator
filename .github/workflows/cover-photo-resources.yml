@@ -12,6 +12,7 @@ on:
       - 'scripts/qa_cover_photo_resources.py'
       - 'scripts/qa_cover_recovery_resources.py'
       - 'scripts/qa_cover_recovery_service.py'
+      - 'scripts/qa_cover_pager_settle.py'
       - 'scripts/streamlit_cover_upload_copy.py'
       - 'scripts/patch_streamlit_frontend.py'
       - 'tests/test_cover_recovery_native_copy.py'
@@ -41,6 +42,7 @@ on:
       - 'scripts/qa_cover_photo_resources.py'
       - 'scripts/qa_cover_recovery_resources.py'
       - 'scripts/qa_cover_recovery_service.py'
+      - 'scripts/qa_cover_pager_settle.py'
       - 'scripts/streamlit_cover_upload_copy.py'
       - 'scripts/patch_streamlit_frontend.py'
       - 'tests/test_cover_recovery_native_copy.py'
@@ -182,6 +184,8 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Build production dependency image
         run: docker build --tag msapo-cover-service-check .
+      - name: Check Cover selection after virtual-list positioning
+        run: python scripts/qa_cover_pager_settle.py --browser chromium
       - name: Prepare only invented codec files outside service budget
         run: |
           mkdir -p test-artifacts/cover-service-fixtures test-artifacts/cover-service-data test-artifacts/cover-service
