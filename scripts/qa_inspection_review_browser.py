@@ -99,12 +99,12 @@ def validate(word, pdf):
     doc = Document(BytesIO(word))
     cells = [cell.text for table in doc.tables for row in table.rows for cell in row.cells]
     assert cells.count("DRIVE-1") == cells.count("DRIVE-2") == 1
-    assert "26" in cells and "7" in cells and "24" not in cells and "25" not in cells
+    assert "27" in cells and "7" in cells and not {"24", "25", "26"} & set(cells)
     with pymupdf.open(stream=pdf, filetype="pdf") as document:
         text = "\n".join(page.get_text() for page in document)
     assert text.count("DRIVE-1") == text.count("DRIVE-2") == 1
     lines = {line.strip() for line in text.splitlines()}
-    assert {"26", "7"} <= lines and not {"24", "25"} & lines
+    assert {"27", "7"} <= lines and not {"24", "25", "26"} & lines
     return {"word_sha256": sha256(word).hexdigest(), "pdf_sha256": sha256(pdf).hexdigest()}
 
 
@@ -162,6 +162,18 @@ def exercise(browser, name, url, originals):
         corrected = settled(page, "v=>v.tables.length===2 && v.valid && "
                             "v.tables.some(t=>t.rows.some(r=>r[1]==='DRIVE-1' && r[3]==='26'))")
         assert corrected["text"] == included["text"]
+        # The fixture makes a controlled synthetic table edit to represent a
+        # legacy/manual edit; the review and confirmation use the real UI.
+        page.get_by_role("button", name="QA simulate a manual inspection edit", exact=True).click()
+        settled(page, "v=>!v.valid && v.tables.some(t=>t.rows.some(r=>r[1]==='DRIVE-1' && r[3]==='27'))")
+        page.get_by_role("button", name="Review inspection table changes", exact=True).click()
+        keep = page.get_by_role("button", name="Keep reviewed inspection changes", exact=True)
+        expect(keep).to_be_disabled()
+        label = "I checked these changes against the original inspection evidence"
+        page.get_by_text(label, exact=True).click()
+        expect(page.get_by_role("checkbox", name=label, exact=True)).to_be_checked()
+        keep.click()
+        settled(page, "v=>v.valid && v.tables.some(t=>t.rows.some(r=>r[1]==='DRIVE-1' && r[3]==='27'))")
         page.get_by_role("button", name="Save synthetic report", exact=True).click()
         baseline = settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint")
         page.set_viewport_size({"width": 545, "height": 757})

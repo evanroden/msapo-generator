@@ -180,11 +180,19 @@ def source_manifest(draft, source, content=None):
     actually reviewed and attached. This function never runs a paid reader.
     """
     items = []
+    canonical_sources = tuple(item for item in draft.sources if item.id == source.id)
+    canonical_revision = len(canonical_sources) == 1 and canonical_sources[0] == source
+
     def add(key, kind, page, section, status, reason, location=""):
+        if canonical_sources and not canonical_revision:
+            # No item from an old or nonunique source object proves the
+            # current report's coverage, including pages, rows and photos.
+            status, section = "blocked", ""
+            reason = "The current report has a conflicting or duplicate source revision; reopen the original."
         items.append(ManifestItem(source.id, source.sha256, key, kind, page,
                                   section, status, reason, location))
 
-    if source.id not in {item.id for item in draft.sources}:
+    if not canonical_sources:
         add("source:retired", "source", None, "", "blocked", "Source is no longer in this report.")
         return SourceManifest(source.id, source.sha256, source.fingerprint,
                               source.filename, draft.period.key, tuple(items))
@@ -228,7 +236,12 @@ def source_manifest(draft, source, content=None):
         if excluded:
             return "blocked", "Page exclusion belongs to an older source revision."
         if status in {"pricing", "legal", "signature"}:
-            return "excluded", "Client-output policy exclusion: " + reason
+            # Exact, unique, currently approved image occurrences have
+            # already passed the deliberate-include gate. Report what is
+            # attached rather than treating a detector label as disposition.
+            # Pricing exceptions keep their independent accounting policy.
+            if status == "pricing" or number not in approved_images:
+                return "excluded", "Client-output policy exclusion: " + reason
         if content is None and (status == "blank" or (
                 status == "review" and number not in source.needs_vision
                 and numeric_only_page(source.page_texts[number - 1]))):
@@ -278,14 +291,14 @@ def source_manifest(draft, source, content=None):
                 "Original image item has no current page identity.")
             continue
         forced, reason = decision(number)
-        if forced == "excluded":
+        if forced in {"excluded", "blocked"}:
+            # A Word image and its text can share this exact item identity.
+            # Neither view can credit an attachment after a source-level hold.
             add(f"photo:{number}", "photo", number, "", forced, reason)
         elif number in approved_images:
             section = approved_images[number]
             add(f"photo:{number}", "photo", number, sections.get(section, section),
                 "extracted", "Reviewed original image is attached once.")
-        elif forced == "blocked":
-            add(f"photo:{number}", "photo", number, "", forced, reason)
         elif number in source.needs_vision:
             add(f"photo:{number}", "photo", number, "", "unreadable",
                 "Scanned or image-only content has not been reviewed and attached.")

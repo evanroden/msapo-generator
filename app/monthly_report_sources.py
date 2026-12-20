@@ -1310,6 +1310,9 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                     if suggestion.classification == "Vendor service":
                         source = replace(source, classification=suggestion.classification,
                                          confidence=suggestion.confidence)
+                if suffix == ".pdf" and source.classification == "Water treatment":
+                    # This is a disposable intake suggestion, never saved page decisions.
+                    source = replace(source, selected_pages=suggested_pages(source))
                 parse_manifest.qa_stage("extraction", cache_started, "hit", artifact=cache)
                 return replace(content, source=replace(source, filename=filename)), ()
             rebuild_cache = True
@@ -1519,6 +1522,8 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                                                       else suggested_pages(source)))
         with measure_span("source_mapping"):
             source = suggest_facts(source, profile, tables=tables)
+            if suffix == ".pdf" and source.classification == "Water treatment":
+                source = replace(source, selected_pages=suggested_pages(source))
         content = SourceContent(source, tables, tuple(image_items), tuple(pdf_ocr_spans), tuple(docx_tables))
         if staged is not None:
             # Publish only after extraction and aggregate-text validation.

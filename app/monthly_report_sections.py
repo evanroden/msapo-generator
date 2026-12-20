@@ -281,8 +281,8 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                        else {"org_chart", "business_hours_workflow", "after_hours_workflow", "contact_matrix"})
             if auto and plan["key"] == "organization":
                 # An automatic organization page goes only where its own text
-                # routes it: the chart or an outage procedure (#1260).
-                allowed = {"org_chart", "business_hours_workflow", "after_hours_workflow"}
+                # routes it: chart, contacts, or an outage procedure (#1260).
+                allowed = {"org_chart", "contact_matrix", "business_hours_workflow", "after_hours_workflow"}
             if (not preserved or len(preserved) != len(records)
                     or (auto and (not plan.get("automatic") or plan.get("page_layout")
                                   or plan["key"] not in VISUAL_SLOTS))

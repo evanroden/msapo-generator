@@ -720,6 +720,7 @@ def _render_ordered_preview(section_key, prefix, title):
                 pending=pending,
                 background_pending=_background_preparation_pending(state, section_key),
                 active_for_preparation=state.get('paged_active') == section_key,
+                paged_owner=section_key if state.get('paged_mode') else None,
                 on_poll=_scoped_callback(_poll_changed, prefix, section_key, widget_key),
                 on_change=_scoped_callback(_viewport_changed, prefix, section_key, widget_key))
 

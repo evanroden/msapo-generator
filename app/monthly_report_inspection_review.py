@@ -337,13 +337,8 @@ def save(draft, contents, value, *, expected_revision=""):
     return replace(draft, source_row_reviews=tuple(records))
 
 
-def project(draft, contents, value):
-    """Build source-linked tables only after every candidate has a decision.
-
-    This is a read-only projection. The caller must separately validate and
-    publish it into the current report; merely reviewing a row changes no
-    output or contract-wide defaults.
-    """
+def _projection_rows(draft, contents, value):
+    """Return source-bound selections in the same order as published rows."""
     contents = tuple(contents)
     proposal = validate(draft, contents, value)
     decisions = {item["group"]: item for item in value["decisions"]}
@@ -357,7 +352,6 @@ def project(draft, contents, value):
         if identity in separated and any(split_row_key_for(identity, row) not in decisions
                                          for row in separated[identity][1]):
             raise ValueError("Decide each separate inspection reading before preparing its report tables.")
-    from app.monthly_report_model import ReportTable
     from app.monthly_report_sources import source_reference
     sources = {source.id: source for source in draft.sources}
     facilities = {facility.key: facility.title for facility in draft.profile.facilities}
@@ -378,15 +372,27 @@ def project(draft, contents, value):
         if row.site not in facilities or row.source_id not in sources:
             raise ValueError("An inspection row no longer belongs to this report.")
         reference = source_reference(sources[row.source_id], row.page)
-        tables.setdefault(reference, []).append((facilities[row.site], row.parameter, decision["values"]))
+        tables.setdefault(reference, []).append((facilities[row.site], row.parameter, decision))
+    return tables
+
+
+def project(draft, contents, value):
+    """Build source-linked tables only after every candidate has a decision.
+
+    This is a read-only projection. The caller must separately validate and
+    publish it into the current report; merely reviewing a row changes no
+    output or contract-wide defaults.
+    """
+    from app.monthly_report_model import ReportTable
+    tables = _projection_rows(draft, contents, value)
     result = []
     for reference, rows in tables.items():
         named = any(parameter for _, parameter, _ in rows)
         columns = NAMED_COLUMNS if named else COLUMNS
-        values = tuple((facility, entry["equipment"], entry["date"],
+        values = tuple((facility, decision["values"]["equipment"], decision["values"]["date"],
                         *((parameter,) if named else ()),
-                        entry["reading"], entry["unit"], entry["note"])
-                       for facility, parameter, entry in rows)
+                        decision["values"]["reading"], decision["values"]["unit"], decision["values"]["note"])
+                       for facility, parameter, decision in rows)
         result.append(ReportTable(columns, values, reference))
     return tuple(result)
 
@@ -503,6 +509,98 @@ def publish(draft, contents, value, *, expected_revision, expected_block, confir
     if not any(block.key == current.key for block in draft.blocks):
         blocks += (changed,)
     return replace(draft, blocks=blocks, source_row_reviews=tuple(records))
+
+
+def _edited_table_plan(draft, contents, value, *, expected_revision, expected_block):
+    """Propose only unambiguous edits to already-reviewed, source-bound rows."""
+    from app.monthly_report_model import ReportTable
+
+    contents = tuple(contents)
+    current, _, _ = _current_publication(draft, value, expected_revision, expected_block, True)
+    if (current.source == "Omit" or not value["published"]
+            or value["published_decisions"] != _hash(value["decisions"])):
+        raise ValueError("Include Activity and finish the current inspection review before reconciling table edits.")
+    rows_by_source = _projection_rows(draft, contents, value)
+    projected = project(draft, contents, value)
+    by_reference = {table.reference: table for table in projected}
+    if len(by_reference) != len(projected) or len(projected) != len(value["published"]):
+        raise ValueError("Inspection sources are ambiguous. Existing table edits remain unchanged.")
+    replacements, updates, changes = {}, {}, []
+    for saved in value["published"]:
+        old = ReportTable(tuple(saved["columns"]), tuple(tuple(row) for row in saved["rows"]), saved["reference"])
+        matching = [table for table in current.extra_tables if table.reference == old.reference]
+        if (by_reference.get(old.reference) != old or len(matching) != 1
+                or matching[0].columns != old.columns or len(matching[0].rows) != len(old.rows)):
+            raise ValueError("The edited inspection table's source, columns or row count changed. Existing edits remain unchanged.")
+        edited = matching[0]
+        rows = rows_by_source[old.reference]
+        identity_length = 4 if old.columns == NAMED_COLUMNS else 3
+        old_keys = [row[:identity_length] for row in old.rows]
+        new_keys = [row[:identity_length] for row in edited.rows]
+        if len(set(old_keys)) != len(old_keys) or old_keys != new_keys:
+            raise ValueError("Site, equipment, date, measurement, row order or row identity changed. Review these edits separately; nothing was replaced.")
+        if any(len(row) != len(old.columns) or any(not isinstance(cell, str) or len(cell) > 500 for cell in row)
+               for row in edited.rows):
+            raise ValueError("The edited inspection values are invalid. Existing edits remain unchanged.")
+        for before, after, (_, _, decision) in zip(old.rows, edited.rows, rows):
+            if before == after:
+                continue
+            fields = dict(decision["values"])
+            fields.update(reading=after[-3], unit=after[-2], note=after[-1])
+            _valid_values(draft, fields)
+            if decision["group"] in updates:
+                raise ValueError("The edited inspection rows are ambiguous. Existing edits remain unchanged.")
+            updates[decision["group"]] = fields
+            changes.append({"Site": before[0], "Equipment": before[1], "Date": before[2],
+                "Measurement": before[3] if identity_length == 4 else "",
+                "Before reading": before[-3], "After reading": after[-3],
+                "Before unit": before[-2], "After unit": after[-2],
+                "Before note": before[-1], "After note": after[-1]})
+        replacements[old.reference] = old
+    if not changes:
+        raise ValueError("No supported inspection table edits were found to review.")
+    original = replace(current, extra_tables=tuple(replacements.get(t.reference, t) for t in current.extra_tables))
+    original_draft = replace(draft, blocks=tuple(original if b.key == current.key else b for b in draft.blocks))
+    # Verify the untouched published receipts and current source/site scope
+    # before offering any changed values for explicit review.
+    _remove_owned_tables(original, value)
+    if check_binding(original_draft):
+        raise ValueError("The original inspection review or source changed. Existing edits remain unchanged.")
+    return current, original_draft, updates, changes
+
+
+def edited_table_changes(draft, contents, value, *, expected_revision, expected_block):
+    """Display candidate corrections without accepting or changing anything."""
+    return _edited_table_plan(draft, contents, value, expected_revision=expected_revision,
+                              expected_block=expected_block)[3]
+
+
+def accept_edited_tables(draft, contents, value, *, expected_revision, expected_block, confirmed):
+    """Explicitly rebind supported manual edits to their original reviewed rows."""
+    from collections import Counter
+
+    if confirmed is not True:
+        raise ValueError("Confirm the displayed inspection changes before including them.")
+    contents = tuple(contents)
+    current, original_draft, updates, _ = _edited_table_plan(
+        draft, contents, value, expected_revision=expected_revision, expected_block=expected_block)
+    changed_value = json.loads(_encoded(value))
+    for decision in changed_value["decisions"]:
+        if decision["group"] in updates:
+            decision["values"] = updates[decision["group"]]
+    staged = save(original_draft, contents, changed_value, expected_revision=expected_revision)
+    original_block = next(b for b in staged.blocks if b.key == current.key)
+    result = publish(staged, contents, changed_value, expected_revision=revision(changed_value),
+                     expected_block=original_block.fingerprint, confirmed=True)
+    published_block = next(b for b in result.blocks if b.key == current.key)
+    if Counter(published_block.extra_tables) != Counter(current.extra_tables):
+        raise ValueError("The reviewed tables do not match the edits. Nothing was replaced.")
+    # Publish appends owned tables; retain the exact pre-action table order.
+    reordered = replace(published_block, extra_tables=current.extra_tables)
+    result = replace(result, blocks=tuple(reordered if b.key == current.key else b for b in result.blocks))
+    if check_binding(result):
+        raise ValueError("The reviewed inspection source changed. Nothing was replaced.")
+    return result
 
 
 def check_binding(draft):

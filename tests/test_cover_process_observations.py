@@ -287,6 +287,9 @@ _SERVICE_STEP = '      - name: Run actual marked Streamlit service at 512 MiB an
 _BROWSER_STEP = (
     '      - name: Native two-visitor upload, automatic preparation, explicit Use, recovery and real output\n'
 )
+_PAGER_PATH = "      - 'scripts/qa_cover_pager_settle.py'\n"
+_PAGER_STEP = ('      - name: Check Cover selection after virtual-list positioning\n'
+               '        run: python scripts/qa_cover_pager_settle.py --browser chromium\n')
 
 
 def _assert_bounded_cover_workflow(text):
@@ -310,8 +313,13 @@ def _assert_bounded_cover_workflow(text):
     browser_end = text.index('      - name:', browser_start)
     assert _BROWSER_OPT_IN in text[browser_start:browser_end]
 
+    # These exact additions run the bounded, synthetic pager regression for
+    # both pull requests and main. Other workflow changes remain pinned.
+    assert text.count(_PAGER_PATH) == 2
+    assert text.count(_PAGER_STEP) == 1
     original = text.replace(line, '').replace(concurrency, '')
     original = original.replace(_SERVICE_OPT_IN, '').replace(_BROWSER_OPT_IN, '')
+    original = original.replace(_PAGER_PATH, '').replace(_PAGER_STEP, '')
     assert hashlib.sha256(original.encode()).hexdigest() == (
         'ac3a7d457adefb6f675f3a53d85bea0b0d3a9ffc835deaf01c0330f7818b9dfd'
     ), 'pinned Cover workflow changed outside the approved blocks'
@@ -338,6 +346,14 @@ def test_workflow_guard_rejects_unapproved_edits(old, new):
     assert text.count(old) == 1
     with pytest.raises(AssertionError, match='pinned Cover workflow changed'):
         _assert_bounded_cover_workflow(text.replace(old, new, 1))
+
+
+def test_workflow_guard_rejects_a_changed_pager_regression_command():
+    text = _COVER_WORKFLOW.read_text()
+    assert text.count(_PAGER_STEP) == 1
+    with pytest.raises(AssertionError):
+        _assert_bounded_cover_workflow(text.replace(
+            _PAGER_STEP, _PAGER_STEP.replace('--browser chromium', '--browser webkit'), 1))
 
 
 @pytest.mark.parametrize('opt_in', [_SERVICE_OPT_IN, _BROWSER_OPT_IN], ids=['service', 'browser'])

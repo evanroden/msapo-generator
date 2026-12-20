@@ -72,6 +72,32 @@ def test_matching_sources_require_one_explicit_review_then_include(monkeypatch, 
     assert draft.blocks[0].extra_tables[0].rows[0][1:] == ("DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
 
 
+def test_edited_inspection_table_requires_explicit_review_before_rebinding(monkeypatch, tmp_path):
+    row = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
+    app = app_for(monkeypatch, tmp_path, (row,))
+    button(app, "Review current inspection files").click().run()
+    button(app, "Accept these 1 readings").click().run()
+    button(app, "Add reviewed inspection tables to Activity").click().run()
+    draft = app.session_state["test_draft"]
+    block = draft.blocks[0]
+    table, = block.extra_tables
+    edited = replace(table, rows=((*table.rows[0][:-3], "25", "Hz", "Checked"),))
+    app.session_state["test_draft"] = replace(draft, blocks=(replace(block, extra_tables=(edited,)),))
+    app.run()
+    assert not app.exception and review.check_binding(app.session_state["test_draft"])
+    button(app, "Review inspection table changes").click().run()
+    assert not app.exception
+    assert button(app, "Keep reviewed inspection changes").disabled
+    assert any(frame.value.to_dict("records")[0].get("After reading") == "25" for frame in app.dataframe)
+    assert review.check_binding(app.session_state["test_draft"])
+    next(item for item in app.checkbox if item.label.startswith("I checked these changes")).check().run()
+    button(app, "Keep reviewed inspection changes").click().run()
+    assert not app.exception
+    result = app.session_state["test_draft"]
+    assert result.blocks[0].extra_tables == (edited,)
+    assert review.check_binding(result) is None
+
+
 def test_named_measurements_are_visible_and_included_separately(monkeypatch, tmp_path):
     columns = ("Site", "Equipment ID", "Inspection date", "Measurement type", "Reading", "Unit", "Note")
     rows = (("Demo North", "DRIVE-1", "2026-11-12", "Voltage", "24", "V", "Inspected"),

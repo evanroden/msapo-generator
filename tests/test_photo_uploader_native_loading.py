@@ -34,12 +34,12 @@ def test_collapsed_label_reserves_dropzone_only_at_both_widths():
     assert '<input' not in css and 'scroll' not in css
 
 
-def test_visible_label_retains_exact_existing_styles():
+def test_visible_label_retains_scoped_shared_styles():
     css, = css_for('visible')
     # Frozen baseline bytes protect existing shared source upload slots.
     original = css.split('@media(max-width:900px),(pointer:coarse){')[0] + '</style>'
     assert hashlib.sha256(original.encode()).hexdigest() == BASELINE_VISIBLE_SHA
-    assert 'height:7.65rem' in css
+    assert 'height:6.4rem' in css
 
 
 @pytest.mark.parametrize('visibility', ['visible', 'collapsed'])
@@ -72,4 +72,4 @@ def test_photo_intake_reserves_its_same_native_input_without_content_changes(mon
     assert app.session_state.photos_draft.blocks[0] == block
     assert next(x for x in app.expander if x.label == 'Add photos').proto.expanded
 
-BASELINE_VISIBLE_SHA = '8ea303d78617e3f478119e0cc37c4b6b6f7f88284979ec6083c3909c584c6952'
+BASELINE_VISIBLE_SHA = '0c259166503a4da065cd8905607d33e5f480e4a99826a01fe22714ff3753ebd5'

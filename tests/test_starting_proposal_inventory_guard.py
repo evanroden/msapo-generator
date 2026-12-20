@@ -48,15 +48,17 @@ def test_proposal_with_equipment_details_remains_a_candidate(tmp_path):
     assert 'Replace seal' in updated.follow_ups[0].text
 
 
-def test_ambiguous_scoped_work_with_a_decision_still_gets_reviewed(tmp_path):
+def test_ambiguous_scoped_work_with_a_decision_is_an_excluded_suggestion(tmp_path):
     site = synthetic_profiles()[0].facilities[0].title
     columns = ('Facility', 'Asset ID', 'Equipment', 'Model', 'Scope', 'Status')
     rows = ((site, 'ASSET-1', 'Synthetic pump', 'M-1', 'Replace seal', 'Pending'),)
     path, _ = _report(tmp_path, columns, rows)
     draft, inspection, analysis, plans = _candidate(path)
     updated = carry_starting_proposals(draft, inspection, analysis, plans.values(), filename=path.name)
+    # No proposal/quote id: kept only as an excluded, untyped suggestion a person can promote.
     assert len(updated.follow_ups) == 1
-    assert updated.follow_ups[0].status == 'pending'
+    assert updated.follow_ups[0].status == 'not_confirmed'
+    assert not updated.follow_ups[0].included
     assert not updated.follow_ups[0].reviewed_fingerprint
 
 

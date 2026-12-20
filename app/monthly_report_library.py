@@ -347,10 +347,19 @@ def block_from_dict(value: dict) -> ResolvedBlock:
                 or any(not isinstance(ref, str) or len(ref) > 300 for ref in water_refs)
                 or (water_refs and value["key"] != "water_monthly_update")):
             raise ValueError("Invalid saved Water prose references.")
+        manual_page_order = value.get("manual_page_order", ())
+        if (not isinstance(manual_page_order, (tuple, list)) or len(manual_page_order) > 1000
+                or any(not isinstance(item, (tuple, list)) or len(item) != 2
+                       or not isinstance(item[0], str) or not item[0] or len(item[0]) > 300
+                       or ":" in item[0] or type(item[1]) is not int or not 1 <= item[1] <= 999999
+                       for item in manual_page_order)
+                or len({tuple(item) for item in manual_page_order}) != len(manual_page_order)):
+            raise ValueError("Invalid saved page order decision.")
         block = ResolvedBlock(
             key=value["key"], source=value["source"], text=value.get("text", ""),
             cover_original=occurrence_from_dict(value),
             water_prose_references=tuple(water_refs),
+            manual_page_order=tuple(tuple(item) for item in manual_page_order),
             rows=tuple(tuple(str(cell) for cell in row) for row in value.get("rows", ())),
             asset_hashes=tuple(value.get("asset_hashes", ())), references=tuple(value.get("references", ())),
             ai_written=value.get("ai_written", False), reviewed_fingerprint=value.get("reviewed_fingerprint", ""),

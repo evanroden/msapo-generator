@@ -38,6 +38,7 @@ def test_paged_navigation_waits_for_failed_save_and_does_not_replay(monkeypatch,
         "Synthetic unsaved wording stays visible.")
     assert any("Still on this page" in warning.value for warning in app.warning)
     assert prefix + "_editor_page_request" not in app.session_state.filtered_state
+    assert any("data-epc-monthly-page-rejected=" in h.proto.body for h in app.get("html"))
 
     # A later successful save does not perform the earlier rejected Next.
     monkeypatch.setattr(recovery, "save", original_save)

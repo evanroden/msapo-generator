@@ -89,7 +89,11 @@ def _request(prefix, target):
 
 def cancel_request(prefix):
     """Retire this navigation attempt without hiding a failed save."""
-    return st.session_state.pop(_request_key(prefix), None) is not None
+    if st.session_state.pop(_request_key(prefix), None) is None:
+        return False
+    from uuid import uuid4
+    st.html(f'<span hidden data-epc-monthly-page-rejected="{uuid4().hex}"></span>')
+    return True
 
 
 def open_correction(draft, prefix):
@@ -154,32 +158,13 @@ def _picker_label(draft, key, keys):
     return title if key in (SOURCES, REVIEW) else f"{keys.index(key) + 1} of {len(keys)} · {title}"
 
 
-def _css_string(value):
-    # Encode every code point, including quotes and angle brackets, so custom
-    # section titles remain plain match values inside the style element.
-    return '"' + "".join(f"\\{ord(char):x} " for char in value) + '"'
-
-
 def render_page_surface(draft, page):
-    """Keep the departing page visible but inactive during a picker change.
-
-    The native picker can update before the server finishes saving the outgoing
-    page. Bind the body to the label of the page this server render owns. The
-    visual snapshot stays in place. A temporarily empty picker does not gate
-    the body. The adapter also applies inert so keyboard input cannot reach it.
-    """
+    """Identify the painted surface for the client-side native picker guard."""
     from html import escape
 
     label = _picker_label(draft, page, page_keys(draft))
-    committed = _css_string(label)
-    marker = _css_string(page)
-    wrapper = '[data-testid="stLayoutWrapper"]'
-    pager = '.st-key-monthly_page_navigation_top'
-    nav = wrapper + ':has(> ' + pager + ')'
-    different = ('input[aria-label="Report page"][value]'
-                 ':not([value=""]):not([value=' + committed + '])')
-    root = ('.st-key-epc_workspace_monthly:has([data-epc-monthly-surface=' + marker + '])'
-            ':has(> ' + wrapper + ' > ' + pager + ' ' + different + ')')
+    root = '.st-key-epc_workspace_monthly[data-epc-monthly-page-pending]'
+    nav = '[data-testid="stLayoutWrapper"]:has(> .st-key-monthly_page_navigation_top)'
     body = root + ' > ' + nav + ' ~ *'
     st.html('<span hidden data-epc-monthly-surface="' + escape(page, quote=True) + '"'
             ' data-epc-monthly-label="' + escape(label, quote=True) + '"></span>'

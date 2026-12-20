@@ -115,8 +115,8 @@ def render_contract_procedure(draft, block, assets, prefix):
                    + literal(item.origin_profile) + " · " + literal(item.saved_at.split("T")[0]))
     else:
         st.caption("No approved default for this contract. Upload and review its procedure above.")
-    st.caption("Reviewed procedure pictures are also saved as contract defaults when you save a shared report. "
-               "You can save a default now for future reports.")
+    st.caption("Saving a shared report can fill a missing default with reviewed pictures. "
+               "Use Replace contract default to change an existing one for future reports.")
     receipt = {"scope": scope, "key": block.key, "fingerprint": block.fingerprint,
                "revision": state.revision}
     identity = _signature(receipt)

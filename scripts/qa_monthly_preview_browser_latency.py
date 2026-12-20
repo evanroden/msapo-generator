@@ -31,7 +31,7 @@ from scripts import click_retry
 from scripts import image_decode
 from scripts import qa_stage_receipts
 from scripts.monthly_sequential_navigation import navigate_sections, section_order, settled_section
-from scripts.workspace_browser_observations import CLIENT_INIT, CLIENT_SNAPSHOT
+from scripts.workspace_browser_observations import CLIENT_INIT, CLIENT_PREVIEW_STALL_SNAPSHOT, CLIENT_SNAPSHOT
 from scripts.qa_large_source_pdf import _large_source_pdf
 
 URL = "http://127.0.0.1:8534"
@@ -465,6 +465,18 @@ def _exercise(browser_type, engine, emit=lambda *args, **kwargs: None):
                 # Keep what the browser saw; a failed run writes no browser.json.
                 failure = dict(diagnostics, error=str(exc)[:2000], url=page.url,
                                app_root_mounted=page.locator(blank_start.APP_ROOT).count() > 0)
+                try:
+                    # Synthetic-only observer: counts, bounded memory and
+                    # gate state, never input values or report/source text.
+                    failure['runtime_observations'] = page.evaluate(CLIENT_SNAPSHOT)
+                except Exception:
+                    # An inaccessible page must not replace the real failure.
+                    failure['runtime_observations'] = None
+                try:
+                    failure['preview_failure_state'] = page.evaluate(CLIENT_PREVIEW_STALL_SNAPSHOT)
+                except Exception:
+                    failure['preview_failure_state'] = None
+                failure['traffic_counts'] = dict(traffic)
                 (OUT / f"{engine}-{sequence + 1}-failure.json").write_text(
                     json.dumps(failure, indent=2, sort_keys=True) + "\n")
                 raise

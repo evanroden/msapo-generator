@@ -16,29 +16,30 @@ WP = '{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}'
 A = '{http://schemas.openxmlformats.org/drawingml/2006/main}'
 
 
+def _numeral_run(paragraph, text):
+    run = etree.SubElement(paragraph, W + 'r')
+    props = etree.SubElement(run, W + 'rPr')
+    # The paired reference uses Arial. Theme inheritance can substitute a
+    # wider font and make the measured 20-point allowance insufficient.
+    etree.SubElement(props, W + 'rFonts', attrib={W + 'ascii': 'Arial', W + 'hAnsi': 'Arial'})
+    etree.SubElement(props, W + 'b')
+    etree.SubElement(props, W + 'color', attrib={W + 'val': 'D6EF4B'})
+    etree.SubElement(props, W + 'spacing', attrib={W + 'val': '-400'})
+    etree.SubElement(props, W + 'sz', attrib={W + 'val': '420'})
+    etree.SubElement(run, W + 't').text = text
+
+
 def _paragraph(parent):
     paragraph = etree.SubElement(parent, W + 'p')
     for digit in '10':
-        run = etree.SubElement(paragraph, W + 'r')
-        props = etree.SubElement(run, W + 'rPr')
-        etree.SubElement(props, W + 'b')
-        etree.SubElement(props, W + 'color', attrib={W + 'val': 'D6EF4B'})
-        etree.SubElement(props, W + 'spacing', attrib={W + 'val': '-400'})
-        etree.SubElement(props, W + 'sz', attrib={W + 'val': '420'})
-        etree.SubElement(run, W + 't').text = digit
+        _numeral_run(paragraph, digit)
     return paragraph
 
 
 def _paragraph_single_run(parent):
     """RRH-master variant: the same measured numeral as one run ('10')."""
     paragraph = etree.SubElement(parent, W + 'p')
-    run = etree.SubElement(paragraph, W + 'r')
-    props = etree.SubElement(run, W + 'rPr')
-    etree.SubElement(props, W + 'b')
-    etree.SubElement(props, W + 'color', attrib={W + 'val': 'D6EF4B'})
-    etree.SubElement(props, W + 'spacing', attrib={W + 'val': '-400'})
-    etree.SubElement(props, W + 'sz', attrib={W + 'val': '420'})
-    etree.SubElement(run, W + 't').text = '10'
+    _numeral_run(paragraph, '10')
     return paragraph
 
 
@@ -214,20 +215,22 @@ def test_no_regular_text_or_unrelated_header_is_altered():
 
 
 @requires_libreoffice
-def test_measured_divider_has_both_digits_in_real_pdf(tmp_path, monkeypatch):
+@pytest.mark.parametrize('build', [_synthetic_doc, _synthetic_doc_single_run])
+def test_measured_divider_has_both_digits_in_real_pdf(tmp_path, monkeypatch, build):
     from app import pdf_converter
     import pymupdf
     monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path / 'runtime'))
     monkeypatch.setattr(pdf_converter, 'OUTPUT_DIR', tmp_path)
-    doc = _synthetic_doc()
-    assert fit_proposals_numeral(doc, section_key='proposals')
-    path = tmp_path / 'synthetic-num.docx'; doc.save(path)
-    result = pdf_converter.convert_to_pdf(path)
-    try:
-        with pymupdf.open(result) as pdf:
-            assert len(pdf) == 1
-            text = pdf[0].get_text()
-            assert '10' in text and 'SYNTHETIC PROPOSALS' in text
-            assert len(pdf[0].search_for('10')) == 1
-    finally:
-        result.unlink(missing_ok=True)
+    doc = build()
+    for label, numeral in [('tight', '1'), ('fitted', '10')]:
+        if label == 'fitted':
+            assert fit_proposals_numeral(doc, section_key='proposals')
+        path = tmp_path / f'synthetic-num-{label}.docx'; doc.save(path)
+        result = pdf_converter.convert_to_pdf(path)
+        try:
+            with pymupdf.open(result) as pdf:
+                assert len(pdf) == 1
+                assert pdf[0].get_text().splitlines() == ['SYNTHETIC PROPOSALS DIVIDER', numeral]
+                assert len(pdf[0].search_for('10')) == int(label == 'fitted')
+        finally:
+            result.unlink(missing_ok=True)

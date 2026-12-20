@@ -102,6 +102,44 @@ def render(draft, blocks, prefix, contents, selected):
                     except (ValueError, OSError) as retry_exc:
                         st.warning(str(retry_exc))
             return draft, blocks
+        if bundle.get("published"):
+            from app.monthly_report_model import ReportTable, ResolvedBlock
+            block = blocks.get("activity_summary") or ResolvedBlock("activity_summary", "This month")
+            altered = any(
+                [table for table in block.extra_tables if table.reference == saved["reference"]] != [
+                    ReportTable(tuple(saved["columns"]), tuple(tuple(row) for row in saved["rows"]), saved["reference"])]
+                for saved in bundle["published"])
+            if altered:
+                stamp = review.revision(bundle) + "_" + block.fingerprint
+                plan_key = key + "_edited_plan"
+                st.warning("An included inspection table was edited. Review its changes before creating the report.")
+                if st.button("Review inspection table changes", key=key + "_edit_review_" + stamp):
+                    try:
+                        changes = review.edited_table_changes(draft, contents, bundle,
+                            expected_revision=review.revision(bundle), expected_block=block.fingerprint)
+                        st.session_state[plan_key] = (stamp, changes)
+                    except (ValueError, OSError) as exc:
+                        st.session_state.pop(plan_key, None)
+                        st.warning(str(exc))
+                plan = st.session_state.get(plan_key)
+                if isinstance(plan, tuple) and len(plan) == 2 and plan[0] == stamp:
+                    st.dataframe(plan[1], hide_index=True, width="stretch")
+                    checked = st.checkbox("I checked these changes against the original inspection evidence",
+                                          key=key + "_edit_confirm_" + stamp)
+                    if st.button("Keep reviewed inspection changes", key=key + "_edit_accept_" + stamp,
+                                 disabled=not checked):
+                        try:
+                            draft = review.accept_edited_tables(draft, contents, bundle,
+                                expected_revision=review.revision(bundle), expected_block=block.fingerprint,
+                                confirmed=checked)
+                            blocks = {item.key: item for item in draft.blocks}
+                            from app.monthly_report_guided import _forget_block_widgets
+                            _forget_block_widgets(prefix, {"activity_summary"})
+                            st.session_state.pop(plan_key, None)
+                            st.session_state[prefix + "_period_editor_refresh"] = True
+                            return draft, blocks
+                        except (ValueError, OSError) as exc:
+                            st.warning(str(exc))
         for notice in proposal.notices:
             st.warning(notice)
         decisions = {item["group"]: item for item in bundle["decisions"]}

@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+from time import monotonic
 
 LABEL = "Synthetic workspace observations: "
 _KEY = "_synthetic_workspace_observations"
@@ -64,6 +65,7 @@ def safe_snapshot(state, counts):
     """Allowlist numeric job counts and content hashes; reject arbitrary text."""
     drafts, requested = [], {}
     pending = running = visible = 0
+    activity = None
     for key, value in state.items():
         if key.endswith("_draft"):
             digest = getattr(value, "fingerprint", "")
@@ -73,6 +75,28 @@ def safe_snapshot(state, counts):
             pending += len(value.get("queue", {}))
             running += int(bool(value.get("running")))
             visible += sum(v is True for v in value.get("visible", {}).values())
+            # Fixed section name and booleans only: never copy draft, source,
+            # owner, widget, ticket or exception content into a QA receipt.
+            if 'activity' in value.get('wanted', {}):
+                job = value.get('running')
+                running_activity = isinstance(job, tuple) and len(job) >= 3 and job[0] == 'activity'
+                try:
+                    worker_done = bool(job[2].done()) if running_activity else None
+                except Exception:
+                    worker_done = None
+                entry = value.get('cache', {}).get('activity') or {}
+                retry_after = value.get('retry_after', 0)
+                activity = {
+                    'visible': value.get('visible', {}).get('activity') is True,
+                    'queued': 'activity' in value.get('queue', {}),
+                    'running': running_activity,
+                    'worker_done': worker_done,
+                    'cache_current': bool(entry) and entry.get('fingerprint') == value['wanted']['activity'],
+                    'cache_error': bool(entry.get('error')),
+                    'has_last_good': bool(value.get('last_good', {}).get('activity')),
+                    'retry_wait_ms': max(0, min(120000, int((retry_after - monotonic()) * 1000)))
+                        if isinstance(retry_after, (int, float)) else None,
+                }
             for section, digest in value.get("wanted", {}).items():
                 if (isinstance(section, str) and re.fullmatch(r"[a-z_]{1,40}", section)
                         and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
@@ -81,7 +105,7 @@ def safe_snapshot(state, counts):
         "full_runs", "preview_fragment_runs", "preview_mounts", "sequence")},
         "draft_hashes": sorted(set(drafts))[:4], "requested_hashes": dict(sorted(requested.items())[:16]),
         "pending_jobs": min(pending, 100), "running_jobs": min(running, 100),
-        "visible_previews": min(visible, 100)}
+        "visible_previews": min(visible, 100), "activity_preview": activity}
 
 
 def emit_snapshot():
@@ -97,6 +121,8 @@ def emit_snapshot():
         observed["foreground_waiters"] = jobs._FOREGROUND_WAITING
     observed["cache"] = {key: value for key, value in STORE.stats().items()
                          if isinstance(value, (int, float))}
+    memory_state, headroom = jobs._memory_status()
+    observed["memory"] = {"state": memory_state, "headroom_bytes": headroom}
     # Diagnostics must not add hundreds of visible pixels to each preview's
     # sticky boundary. Keep the bounded synthetic snapshot in an inert node.
     value = escape(json.dumps(observed, separators=(",", ":"), sort_keys=True), quote=True)
@@ -135,4 +161,30 @@ CLIENT_SNAPSHOT = r"""() => {
   focus:{tag:focus?.tagName||null,type:focus?.getAttribute?.('type')||null,
    pair:pair?.querySelector('[data-epc-pair]')?.dataset.epcPair||null},
   visibility:document.visibilityState};
+}"""
+
+# Invoked only on a failed synthetic browser journey, outside timed samples.
+# This inspects app-owned control state and geometry counts, never field values.
+CLIENT_PREVIEW_STALL_SNAPSHOT = r"""() => {
+ const app=document.querySelector('[data-testid="stApp"]');
+ const workspace=document.querySelector('.epc-workspace');
+ const activityPair=document.querySelector('.st-key-epc_pair_monthly_activity');
+ function deep(root, selector) {
+  const found=[...root.querySelectorAll(selector)];
+  for(const node of root.querySelectorAll('*')) if(node.shadowRoot) found.push(...deep(node.shadowRoot,selector));
+  return found;
+ }
+ const panel=activityPair ? deep(activityPair,'.report-preview')[0] : null;
+ const gate=app && window.__enfraPreviewNativeEditGates?.get(app);
+ let layout=null;
+ try {layout=JSON.parse(panel?._previewState?.layout || 'null');} catch(_) {}
+ const scriptState=app?.getAttribute('data-test-script-state');
+ return {mounted:!!panel,ready:layout?.[3] === true,stale:layout?.[4] === true,
+  page_count:Array.isArray(layout?.[2]) ? layout[2].length : 0,
+  image_count:panel?.querySelectorAll('img').length || 0,
+  poll_sequence:Number.isSafeInteger(panel?._previewState?.pollSequence) ? panel._previewState.pollSequence : 0,
+  request_failed:panel?._previewState?.requestFailed === true,
+  edit_gate_pending:gate?.pending === true,edit_gate_blocks_all:gate?.blockAll === true,
+  gate_waiting_for_new_render:!!gate?.pending && !!workspace && gate.before === workspace.dataset.epcFullRender,
+  script_state:['notRunning','running','compilationError'].includes(scriptState) ? scriptState : 'unknown'};
 }"""

@@ -445,6 +445,157 @@ def test_explicit_publication_is_source_scoped_and_never_overwrites_manual_edits
     assert review.check_binding(replace(replaced, blocks=(unlinked,)))
 
 
+def test_manual_reading_edit_can_be_explicitly_reviewed_without_losing_it(evidence):
+    draft, contents, value, _, _ = _ready_report(evidence)
+    published = review.publish(draft, contents, value, expected_revision=review.revision(value),
+                               expected_block=draft.blocks[0].fingerprint, confirmed=True)
+    saved = review.saved(published)
+    block = published.blocks[0]
+    table, = block.extra_tables
+    changed_row = (*table.rows[0][:-3], "25", "Hz", "Reviewed correction")
+    edited_table = replace(table, rows=(changed_row,))
+    edited = replace(block, extra_tables=(edited_table,))
+    pending = replace(published, blocks=(edited,))
+    before = asdict(pending)
+    assert review.check_binding(pending)
+    changes = review.edited_table_changes(pending, contents, saved,
+        expected_revision=review.revision(saved), expected_block=edited.fingerprint)
+    assert len(changes) == 1 and changes[0]["Before reading"] == "24" and changes[0]["After reading"] == "25"
+    assert asdict(pending) == before  # Previewing the comparison cannot approve it.
+    with pytest.raises(ValueError, match="Confirm"):
+        review.accept_edited_tables(pending, contents, saved, expected_revision=review.revision(saved),
+                                   expected_block=edited.fingerprint, confirmed=False)
+    result = review.accept_edited_tables(pending, contents, saved, expected_revision=review.revision(saved),
+                                        expected_block=edited.fingerprint, confirmed=True)
+    assert result.blocks[0].extra_tables == pending.blocks[0].extra_tables
+    assert result.blocks[0].text == pending.blocks[0].text
+    assert review.check_binding(result) is None
+    assert review.saved(result)["decisions"][0]["values"]["reading"] == "25"
+    assert library.draft_from_dict(asdict(result)) == result
+    review.verify_output_sources(result)
+    from docx import Document
+    from app.monthly_report_docx import assemble_docx
+    word = Document(BytesIO(assemble_docx(result, acknowledged_fingerprint=result.fingerprint)))
+    cells = [cell.text for table in word.tables for row in table.rows for cell in row.cells]
+    assert cells.count("25") == 1 and cells.count("Reviewed correction") == 1
+
+
+def test_manual_recovery_preserves_other_source_tables_and_their_order(tmp_path, monkeypatch):
+    from app.monthly_report_model import ReportTable
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile, period = synthetic_profiles()[0], ReportPeriod(2026, 11)
+    first, _ = sources.ingest(profile, "one.xlsx", workbook((("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "First"),)))
+    second, _ = sources.ingest(profile, "two.xlsx", workbook((("Demo North", "DRIVE-2", "2026-11-12", "30", "Hz", "Second"),)))
+    contents = (first, second)
+    sections = tuple(replace(section, included=section.key == "activity") for section in default_sections())
+    unrelated = ReportTable(("Other",), (("Keep this table",),), "manual:other")
+    draft = replace(synthetic_draft(profile, period), sections=sections, sources=(first.source, second.source),
+                    blocks=(ResolvedBlock("activity_summary", "This month", extra_tables=(unrelated,)),))
+    value = review.begin(draft, contents)
+    for group in prepare(draft, contents).groups:
+        row = group.options[0][0]
+        value = review.decide(draft, contents, value, group=review.group_key(group), choice=row.key,
+                              included=True, values=row_values(row), confirmed=True)
+    draft = review.save(draft, contents, value)
+    published = review.publish(draft, contents, value, expected_revision=review.revision(value),
+                               expected_block=draft.blocks[0].fingerprint, confirmed=True)
+    saved = review.saved(published)
+    block = published.blocks[0]
+    assert len(block.extra_tables) == 3
+    old = block.extra_tables[1]
+    changed = replace(old, rows=((*old.rows[0][:-3], "26", old.rows[0][-2], old.rows[0][-1]),))
+    # A manual table interleaved among source tables must stay in position.
+    edited = replace(block, extra_tables=(changed, unrelated, block.extra_tables[2]))
+    pending = replace(published, blocks=(edited,))
+    result = review.accept_edited_tables(pending, contents, saved, expected_revision=review.revision(saved),
+                                        expected_block=edited.fingerprint, confirmed=True)
+    assert result.blocks[0].extra_tables == edited.extra_tables
+    assert review.check_binding(result) is None
+
+
+def test_manual_recovery_keeps_named_measurements_distinct(tmp_path, monkeypatch):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile, period = synthetic_profiles()[0], ReportPeriod(2026, 11)
+    columns = ("Site", "Equipment ID", "Inspection date", "Measurement type", "Reading", "Unit", "Note")
+    rows = (("Demo North", "DRIVE-1", "2026-11-12", "Voltage", "24", "V", "First"),
+            ("Demo North", "DRIVE-1", "2026-11-12", "Current", "2", "A", "Second"))
+    content, _ = sources.ingest(profile, "named.xlsx", workbook(rows, columns=columns))
+    sections = tuple(replace(section, included=section.key == "activity") for section in default_sections())
+    draft = replace(synthetic_draft(profile, period), sections=sections, sources=(content.source,),
+                    blocks=(ResolvedBlock("activity_summary", "This month"),))
+    value = review.begin(draft, (content,))
+    for group in prepare(draft, (content,)).groups:
+        row = group.options[0][0]
+        value = review.decide(draft, (content,), value, group=review.group_key(group), choice=row.key,
+                              included=True, values=row_values(row), confirmed=True)
+    draft = review.save(draft, (content,), value)
+    published = review.publish(draft, (content,), value, expected_revision=review.revision(value),
+                               expected_block=draft.blocks[0].fingerprint, confirmed=True)
+    saved, block = review.saved(published), published.blocks[0]
+    table, = block.extra_tables
+    rows = list(table.rows)
+    rows[0] = (*rows[0][:-3], "25", rows[0][-2], rows[0][-1])
+    edited = replace(block, extra_tables=(replace(table, rows=tuple(rows)),))
+    pending = replace(published, blocks=(edited,))
+    result = review.accept_edited_tables(pending, (content,), saved, expected_revision=review.revision(saved),
+                                        expected_block=edited.fingerprint, confirmed=True)
+    assert result.blocks[0].extra_tables == edited.extra_tables and review.check_binding(result) is None
+    changed_measurement = list(rows[0]); changed_measurement[3] = "Another measurement"
+    unsafe = replace(block, extra_tables=(replace(table, rows=(tuple(changed_measurement), rows[1])),))
+    with pytest.raises(ValueError, match="measurement"):
+        review.accept_edited_tables(replace(published, blocks=(unsafe,)), (content,), saved,
+            expected_revision=review.revision(saved), expected_block=unsafe.fingerprint, confirmed=True)
+
+
+@pytest.mark.parametrize("change", ["site", "equipment", "date", "added", "removed", "duplicate", "nonnumeric", "payment"])
+def test_manual_table_recovery_refuses_unbound_or_unsafe_edits(evidence, change):
+    draft, contents, value, _, _ = _ready_report(evidence)
+    published = review.publish(draft, contents, value, expected_revision=review.revision(value),
+                               expected_block=draft.blocks[0].fingerprint, confirmed=True)
+    saved = review.saved(published)
+    block = published.blocks[0]
+    table, = block.extra_tables
+    row = list(table.rows[0])
+    if change in ("site", "equipment", "date"):
+        row[{"site": 0, "equipment": 1, "date": 2}[change]] = "changed"
+    elif change == "nonnumeric":
+        row[-3] = "not a number"
+    elif change == "payment":
+        row[-1] = "Bank account number 123456789"
+    rows = () if change == "removed" else (tuple(row),)
+    if change == "added":
+        rows += (tuple(row),)
+    changed_table = replace(table, rows=rows)
+    tables = (changed_table, changed_table) if change == "duplicate" else (changed_table,)
+    edited = replace(block, extra_tables=tables)
+    pending = replace(published, blocks=(edited,))
+    before = asdict(pending)
+    with pytest.raises(ValueError):
+        review.accept_edited_tables(pending, contents, saved, expected_revision=review.revision(saved),
+                                   expected_block=edited.fingerprint, confirmed=True)
+    assert asdict(pending) == before
+
+
+def test_manual_table_recovery_refuses_stale_review_block_or_source(evidence):
+    draft, contents, value, _, _ = _ready_report(evidence)
+    published = review.publish(draft, contents, value, expected_revision=review.revision(value),
+                               expected_block=draft.blocks[0].fingerprint, confirmed=True)
+    saved, block = review.saved(published), published.blocks[0]
+    table, = block.extra_tables
+    edited = replace(block, extra_tables=(replace(table, rows=((*table.rows[0][:-3], "25", "Hz", "Checked"),)),))
+    pending = replace(published, blocks=(edited,))
+    for revision, fingerprint in (("stale", edited.fingerprint), (review.revision(saved), "stale")):
+        with pytest.raises(ValueError, match="changed"):
+            review.accept_edited_tables(pending, contents, saved, expected_revision=revision,
+                                       expected_block=fingerprint, confirmed=True)
+    changed_source = replace(pending.sources[0], sha256="f" * 64)
+    stale = replace(pending, sources=(changed_source, *pending.sources[1:]))
+    with pytest.raises(ValueError):
+        review.accept_edited_tables(stale, contents, saved, expected_revision=review.revision(saved),
+                                   expected_block=edited.fingerprint, confirmed=True)
+    assert pending.blocks[0] == edited
+
+
 def test_existing_broad_citations_do_not_get_attributed_to_new_rows(evidence):
     draft, contents, value, _, row = _ready_report(evidence)
     block, = draft.blocks

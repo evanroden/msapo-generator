@@ -61,6 +61,20 @@ draft, blocks = render_guided_source_manager(draft, {b.key: b for b in draft.blo
     _field, _apply_prepared, _keep_missing_sources, assets={})
 draft = replace(draft, blocks=tuple(blocks.values()))
 st.session_state.draft = draft
+# Exercise recovery of an already manually edited table. This test-only seam
+# is inside the disposable synthetic host, not the production editor.
+block = next(item for item in draft.blocks if item.key == "activity_summary")
+matches = [(i, j) for i, table in enumerate(block.extra_tables) for j, row in enumerate(table.rows)
+           if len(row) == 6 and row[1] == "DRIVE-1" and row[3] == "26"]
+if st.button("QA simulate a manual inspection edit", disabled=len(matches) != 1):
+    i, j = matches[0]
+    tables = list(block.extra_tables)
+    rows = list(tables[i].rows)
+    rows[j] = (*rows[j][:3], "27", *rows[j][4:])
+    tables[i] = replace(tables[i], rows=tuple(rows))
+    updated = replace(block, extra_tables=tuple(tables))
+    st.session_state.draft = replace(draft, blocks=tuple(updated if b.key == block.key else b for b in draft.blocks))
+    st.rerun()
 if st.button("Save synthetic report"):
     saved = library.save_snapshot(draft, expected_revision=st.session_state.saved_revision)
     st.session_state.saved_revision = saved.revision

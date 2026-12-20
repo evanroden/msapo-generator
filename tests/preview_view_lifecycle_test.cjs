@@ -493,6 +493,49 @@ test('preview requests and pending polls yield to full editing reruns until fram
     panel._previewCleanup();assert.equal(timers.size,0);
 });
 
+test('a retained preview cannot send a fragment after its paged section is replaced',()=>{
+    const {root,panel}=dom(), app=new Element(), workspace=new Element(), pair=new Element();
+    const timers=new Map(), sent=[], observers={intersection:[],resize:[],mutation:[]};
+    let sequence=0, current='cover', extra=[];
+    app.setAttribute('data-test-script-state','notRunning');
+    workspace.dataset.epcFullRender='synthetic-render'; workspace.dataset.epcMode='wide';
+    workspace.querySelectorAll=selector=>selector==='[data-epc-monthly-surface]' ?
+        [...(current ? [{dataset:{epcMonthlySurface:current},closest:()=>null}] : []), ...extra] : [];
+    root.closest=selector=>selector==='[data-testid="stApp"]'?app:
+        selector==='[class*="st-key-epc_workspace_"]'?workspace:
+        selector==='[class*="st-key-epc_pair_"]'?pair:null;
+    class Intersection {constructor(callback){this.callback=callback;observers.intersection.push(this);}observe(){}disconnect(){}}
+    class Resize {constructor(callback){this.callback=callback;observers.resize.push(this);}observe(){}disconnect(){}}
+    class Mutation {constructor(callback){this.callback=callback;observers.mutation.push(this);}observe(){}disconnect(){}}
+    const document=new Element();document.createElement=tag=>new Element(tag);
+    const context={window:{devicePixelRatio:1},document,Map,JSON,Array,Number,Math,String,Boolean,
+        IntersectionObserver:Intersection,ResizeObserver:Resize,MutationObserver:Mutation,
+        setTimeout:(callback,delay)=>{timers.set(++sequence,{callback,delay});return sequence;},clearTimeout:id=>timers.delete(id)};
+    const source=fs.readFileSync('app/monthly_report_preview_view.py','utf8').split('JS = r"""\n')[1].split('\n"""')[0];
+    const render=vm.runInNewContext('('+source.replace('export default function','function')+')',context);
+    const cleanup=render({parentElement:root,data:{generation:'one',viewScope:'monthly|cover',pagedOwner:'cover',
+        pages:[],sizes:[],ready:false,pending:true,activeForPreparation:true},
+        setStateValue:(name,value)=>sent.push({name,value})});
+    const fire=delay=>{for(const [id,item] of [...timers])if(item.delay===delay){timers.delete(id);item.callback();}};
+    observers.intersection[0].callback([{isIntersecting:true}]);fire(120);fire(750);
+    assert.ok(sent.some(item=>item.name==='viewport') && sent.some(item=>item.name==='poll'),
+        'the current page still receives its viewport and preparation polls');
+    const before=sent.length;
+    current='report_review';
+    panel.querySelector('.report-preview-scroll').clientWidth=1200;
+    observers.resize[0].callback();fire(120);fire(750);fire(2000);
+    assert.equal(sent.length,before,'the retained old component cannot address its retired fragment');
+    current=null;observers.resize[0].callback();fire(120);
+    assert.equal(sent.length,before,'an ambiguous or missing page marker fails closed');
+    current='cover';extra=[{dataset:{epcMonthlySurface:'report_review'},closest:()=>null}];
+    observers.resize[0].callback();fire(120);
+    assert.equal(sent.length,before,'two current page markers also fail closed');
+    extra=[{dataset:{epcMonthlySurface:'report_review'},closest:()=>({})}];
+    observers.resize[0].callback();fire(120);
+    assert.ok(sent.length>before,'the current page can request its own changed viewport again');
+    cleanup();
+});
+
 test('late hidden response retains only the current decoded page during a visible layout return',()=>{
     const {root,panel}=dom(),timers=new Map(),observers=[];let sequence=0;
     class Observer {constructor(callback){this.callback=callback;observers.push(this);}observe(){}disconnect(){}}

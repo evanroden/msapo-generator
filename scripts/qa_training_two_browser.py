@@ -279,6 +279,10 @@ def journey():
             evidence["stages"].append({"stage": "B blocked", "standing": first_revision,
                                        "pending_input_retained": True})
             b.get_by_role("button", name="Reload saved training matrix", exact=True).click()
+            # A just-clicked Streamlit action may not have started its rerun
+            # when the generic notRunning check first polls. Wait for the
+            # actual reload acknowledgement before retrying the retained edit.
+            expect(b.get_by_text("Latest saved training matrix loaded.", exact=True)).to_be_visible(timeout=30000)
             settled(b)
             # Reload legitimately re-renders the Add requirement expander
             # collapsed. Reopen it with a real pointer action BEFORE checking

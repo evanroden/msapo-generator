@@ -2038,9 +2038,15 @@ def render_workorder_metrics(profile, period, prefix, contents, blocks, *, addit
         if original is not None and report.text in original.text:
             st.caption("Work-order totals from " + report.filename + " are already in the Activity summary.")
             continue
+        if original is not None and report.legacy_text and report.legacy_text in original.text:
+            st.caption("Previously added totals from " + report.filename +
+                       " describe recorded statuses, not verified completion dates. Review their wording in the Activity summary.")
+            continue
         st.info(f"{period.label} · {report.filename}: {report.total} work orders · "
                 f"{report.completed} completed · {report.open} open "
                 f"({report.completed / report.total:.1%} completed). Uploaded rows only.")
+        st.caption(f"Rows use the {report.date_column} field; completed means the status in the file, "
+                   "not necessarily work completed during this month.")
         if report.needs_site_confirmation:
             st.warning("The work-order file has no site column. Check that these records belong to the selected report before adding them.")
         for notice in report.notices:
@@ -2613,6 +2619,8 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
         render_current_source_details()
         if destination == "activity_summary":
             render_workorder_metrics(profile, period, prefix, contents, blocks, additions=additions)
+            from app.monthly_report_vendor_excerpt_ui import render_vendor_excerpt_review
+            render_vendor_excerpt_review(profile, period, prefix, contents, {**blocks, **additions})
     pending = st.session_state.get(local_key + "_pending")
     if pending and st.button("Add new source suggestions to my edits", key=local_key + "_accept_suggestions_" + pending[0]["token"]):
         from concurrent.futures import Future
