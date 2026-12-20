@@ -3,6 +3,7 @@ name: Monthly paged preview latency evidence
 on:
   pull_request:
     paths:
+      - 'Dockerfile'
       - 'scripts/qa_monthly_preview_latency_e2e.py'
       - 'scripts/qa_monthly_host_deterministic.py'
       - 'scripts/qa_monthly_host_comparison.py'
@@ -126,6 +127,9 @@ jobs:
             sleep 0.5
           done
           test "$healthy" = 1
+          # The deployed image, not just the host harness, must use the
+          # production Streamlit configuration for this paged journey.
+          docker exec msapo-paged-preview-browser python -m streamlit config show | grep -Eq '^fileWatcherType = "none"$'
           QA491_EXTERNAL_SERVER=1 python scripts/qa_monthly_paged_preview_browser_latency.py
           cp test-artifacts/monthly-paged-preview-latency/browser.json test-artifacts/monthly-paged-preview-latency/browser-capped.json
           test "$(docker inspect --format='{{.State.OOMKilled}}' msapo-paged-preview-browser)" = false

@@ -90,6 +90,11 @@ _PAGE_SITE_LABEL = re.compile(
     r"(?im)^[ \t]*(?:facility|site|building)[ \t]*[:=][ \t]*([^\r\n]{1,160})")
 
 
+def page_site_labels(text):
+    """Return explicit page labels without inferring from incidental mentions."""
+    return tuple(_PAGE_SITE_LABEL.findall(text))
+
+
 def page_site_conflicts(text, profile):
     """True when a page's own site label falls outside the report scope.
 
@@ -103,7 +108,7 @@ def page_site_conflicts(text, profile):
     names = {" ".join(name.casefold().split()) for facility in profile.facilities
              for name in (facility.key, facility.title, *facility.aliases)}
     return any(" ".join(label.casefold().split()) not in names
-               for label in _PAGE_SITE_LABEL.findall(text))
+               for label in page_site_labels(text))
 
 
 def visual_source_scope_valid(source, profile, *, artwork_keys=()):
@@ -183,7 +188,14 @@ def source_uses(draft, source_id, *, primary_rows_only=False):
         if primary_rows_only:
             continue
         for table in block.extra_tables:
-            if any(cell.strip() for row in table.rows for cell in row) and (broad or cites((table.reference,))):
+            # A specifically accepted inspection table carries its own exact
+            # row/source receipt. Existing block-wide citations still bind all
+            # other content; they do not claim this separate source's table.
+            # If that receipt becomes stale or rows change, retain the older,
+            # conservative broad attribution until it is reviewed again.
+            own_inspection = _current_inspection_table(draft, block, table)
+            attributed = cites((table.reference,)) if own_inspection else broad or cites((table.reference,))
+            if any(cell.strip() for row in table.rows for cell in row) and attributed:
                 uses.append(("rows", block.key, (table.columns, table.rows), block.references))
         for paragraph in block.ai_paragraphs:
             if paragraph.text.strip() and cites(paragraph.references):
@@ -201,6 +213,36 @@ def source_uses(draft, source_id, *, primary_rows_only=False):
         if item.included and key in sections and cites(item.references):
             uses.append(("follow_up", key, None, ()))
     return tuple(uses)
+
+
+def _current_inspection_table(draft, block, table):
+    owner_id = _source_id(table.reference)
+    owners = [source for source in draft.sources if source.id == owner_id]
+    if len(owners) != 1:
+        return False
+    for reference in block.references:
+        if not reference.startswith(USE_PREFIX):
+            continue
+        record = _decode(reference[len(USE_PREFIX):])
+        if (record.get("purpose") == "inspection-measurements-v1"
+                and record.get("reference") == table.reference
+                and record.get("columns") == list(table.columns)
+                and record.get("table") == _table_digest(table.columns, table.rows)
+                and _current_receipt(record, owners[0], draft.profile, draft.period, block.key, "rows")):
+            return True
+    return False
+
+
+def is_inspection_table(block, table):
+    """Presentation hint only; current authority still uses the exact receipt."""
+    for reference in block.references:
+        if not reference.startswith(USE_PREFIX):
+            continue
+        record = _decode(reference[len(USE_PREFIX):])
+        if (record.get("purpose") == "inspection-measurements-v1"
+                and record.get("reference") == table.reference):
+            return True
+    return False
 
 
 def contribution_reference_uses(block):
@@ -298,6 +340,16 @@ def contribution_receipt(reference, profile, period, key, *, text="", columns=()
         record["allows_independent_text"] = bool(prior_block is not None and
             (not prior_cites_source or source is not None and _covered_use(
                 ("text", key, prior_block.text, prior_block.references), source, profile, period)))
+    return USE_PREFIX + _encode(record)
+
+
+def inspection_table_receipt(reference, profile, period, key, *, columns, rows, source):
+    """Mark only one exact, explicitly accepted table as separately sourced."""
+    receipt = contribution_receipt(reference, profile, period, key, columns=columns, rows=rows, source=source)
+    if not receipt:
+        return ""
+    record = _decode(receipt[len(USE_PREFIX):])
+    record["purpose"] = "inspection-measurements-v1"
     return USE_PREFIX + _encode(record)
 
 
