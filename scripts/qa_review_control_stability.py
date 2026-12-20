@@ -24,6 +24,14 @@ def port():
         return server.getsockname()[1]
 
 
+def wait_for_preview_start(page, marker, seconds):
+    """Keep Playwright callbacks flowing while waiting for the held renderer."""
+    deadline = time.monotonic() + seconds
+    while not marker.exists() and time.monotonic() < deadline:
+        page.wait_for_timeout(50)
+    return marker.exists()
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="review-stability-") as temp:
         base = Path(temp)
@@ -91,15 +99,30 @@ def main():
                             states["surfaces"] = page.evaluate('''() => [...document.querySelectorAll('[data-epc-monthly-surface]')]
                                 .map(node => ({page:node.dataset.epcMonthlySurface,
                                                stale:!!node.closest('[data-stale="true"]')}))''')
-                            deadline = time.monotonic() + (0 if paged else 5)
-                            while not started.exists() and time.monotonic() < deadline:
-                                time.sleep(.05)
-                            if not started.exists():
+                            if not wait_for_preview_start(page, started, 0 if paged else 5):
                                 preview.click()
-                            deadline = time.monotonic() + 30
-                            while not started.exists() and time.monotonic() < deadline:
-                                time.sleep(.05)
-                            assert started.exists(), "preview did not begin"
+                            if not wait_for_preview_start(page, started, 30):
+                                # The fixture is disposable synthetic data. Preserve
+                                # the first failure before the temporary server exits.
+                                evidence = ROOT / "test-artifacts" / "review-control-stability"
+                                evidence.mkdir(parents=True, exist_ok=True)
+                                stem = f"{'paged' if paged else 'scroll'}-{name}-{width}-preview-start"
+                                try:
+                                    page.screenshot(path=str(evidence / f"{stem}.png"), timeout=5000)
+                                except Exception as error:
+                                    states["screenshot_error"] = str(error)
+                                try:
+                                    (evidence / f"{stem}.html").write_text(page.content())
+                                    states["preview_timeout"] = page.evaluate("document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state')")
+                                except Exception as error:
+                                    states["page_evidence_error"] = str(error)
+                                (evidence / f"{stem}.json").write_text(json.dumps({
+                                    "stage": "preview did not begin", "states": states, "errors": errors,
+                                    "console_errors": console_errors, "external": external,
+                                    "url": page.url, "wire": wire.snapshot()}, indent=2))
+                                (evidence / f"{stem}-server.log").write_text(
+                                    (base / "streamlit.log").read_text(errors="replace")[-100000:])
+                                raise AssertionError("preview did not begin")
                             states["preview_started"] = page.evaluate("document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state')")
                             button = page.get_by_role("button", name="Create Word and PDF", exact=True)
                             button.scroll_into_view_if_needed()
