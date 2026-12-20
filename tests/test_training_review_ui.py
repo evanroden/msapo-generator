@@ -55,6 +55,44 @@ def test_visible_review_corrects_unknown_hours_and_keeps_original_then_reopens()
     assert second.session_state['draft'] == reopened
 
 
+def test_scheduled_source_shows_why_relabeling_is_not_ready():
+    raw = (b"Topic,Date,Method,Participants,Hours,Status\n"
+           b"Drill,2026-09-12,Virtual,Alice,1,Scheduled\n")
+    app = open_app(report(raw))
+    click(app, "Review this Training table")
+    widget(app, "text_input", "Completion status").set_value("Completed")
+    click(app, "Save Training row review")
+    assert any("original Training source says" in caption.value for caption in app.caption)
+    click(app, "Include reviewed Training rows")
+    assert not app.session_state['draft'].blocks[0].extra_tables
+    assert any("Review or omit" in warning.value for warning in app.warning)
+
+
+def test_unverified_source_explains_why_relabeling_is_not_ready():
+    raw = (b"Topic,Date,Method,Participants,Hours,Status\n"
+           b"Drill,2026-09-12,Virtual,Alice,1,Unknown\n")
+    app = open_app(report(raw))
+    click(app, "Review this Training table")
+    widget(app, "text_input", "Completion status").set_value("Completed")
+    click(app, "Save Training row review")
+    assert any("completion evidence" in caption.value for caption in app.caption)
+    click(app, "Include reviewed Training rows")
+    assert not app.session_state['draft'].blocks[0].extra_tables
+    assert any("Review or omit" in warning.value for warning in app.warning)
+
+
+def test_prior_source_date_stays_visible_when_row_is_relabelled_current():
+    raw = (b"Topic,Date,Method,Participants,Hours,Status\n"
+           b"Drill,2026-08-12,Virtual,Alice,1,Completed\n")
+    app = open_app(report(raw))
+    click(app, "Review this Training table")
+    widget(app, "text_input", "Date").set_value("2026-09-12")
+    click(app, "Save Training row review")
+    assert any("original date" in caption.value for caption in app.caption)
+    click(app, "Include reviewed Training rows")
+    assert not app.session_state['draft'].blocks[0].extra_tables
+
+
 def test_older_dated_session_offers_no_history_choice_and_stays_out_of_current_report():
     app = open_app(report(b"Topic,Date,Method,Participants,Hours,Status\nOld drill,2026-08-12,Virtual,Alice,,Completed\n"))
     click(app, "Review this Training table")

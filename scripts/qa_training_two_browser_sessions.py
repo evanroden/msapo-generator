@@ -30,7 +30,7 @@ import time
 
 from docx import Document
 import pymupdf
-from playwright.sync_api import expect, sync_playwright, TimeoutError
+from playwright.sync_api import expect, sync_playwright
 
 from scripts import qa_training_two_browser as base
 from scripts import qa_monthly_live as live
@@ -104,9 +104,8 @@ def keep_divergent_draft_for_recovery(page, token):
     recovery prompt can offer. A distinct preparer makes B's report draft
     genuinely diverge from the saved version; "Keep this page for recovery"
     then re-creates the journal based on snapshot 1, so a reload surfaces
-    the "Review draft changes" prompt. The first keep press can be lost
-    when its rerun rotates the button's identity key (it includes the draft
-    fingerprint), so retry on the fresh render, as perform_add does.
+    the "Review draft changes" prompt. A native click can return before its
+    server rerun starts, so wait for the durable journal itself.
     """
     base.settled(page)
     preparer = page.get_by_role("textbox", name="Prepared by", exact=True)
@@ -121,18 +120,15 @@ def keep_divergent_draft_for_recovery(page, token):
     base.settled(page)
     keep = page.get_by_role("button", name="Keep this page for recovery", exact=True)
     expect(keep).to_be_visible(timeout=30000)
-    for _ in range(8):
-        if not keep.count():
-            break
-        try:
-            keep.click(timeout=30000)
-        except TimeoutError:
-            pass
-        base.settled(page)
+    assert not _journal_live(token), "Expected the prior shared save to clear the recovery copy"
+    keep.click(timeout=30000)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
         if _journal_live(token):
+            base.settled(page)
             return
-    if not _journal_live(token):
-        raise AssertionError("This browser's unfinished draft was not kept for recovery")
+        time.sleep(.1)
+    raise AssertionError("This browser's unfinished draft was not kept for recovery")
 
 
 def accept_saved_version(page, evidence):

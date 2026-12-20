@@ -304,6 +304,112 @@ def _participant_scope_issue(row):
     return ""
 
 
+_COMPLETION_CONFLICT = (
+    "The original Training source says this session was not completed. "
+    "Omit this row and review a separate completion record before reporting attendance."
+)
+_COMPLETION_EVIDENCE_MISSING = (
+    "The original Training source does not establish completion evidence for this session. "
+    "Leave this row out and review a separate completion record before reporting attendance."
+)
+_TRAINING_DATE_UNVERIFIED = (
+    "The original date for this Training session is missing or ambiguous. "
+    "Leave this row out and review a dated completion record."
+)
+_TRAINING_DATE_CONFLICT = (
+    "The reviewed Training date differs from the original date. "
+    "Leave this row out and review a corrected source before reporting it."
+)
+_UNFINISHED_SOURCE_STATUS = re.compile(
+    r"^\s*(?:scheduled|planned|pending|open|cancelled|canceled|postponed|deferred|"
+    r"in\s+progress|not\s+(?:completed|started|attended|done)|did\s+not\s+attend|no[ -]show)\b",
+    re.IGNORECASE,
+)
+
+
+def _completion_conflicts_with_original(row):
+    """A relabeled plan is not evidence that participants completed it."""
+    if _name(row.status) not in COMPLETE:
+        return False
+    headings = _source_header_bases(row.origin.columns)
+    positions = _column_positions(headings, EVENT_HEADERS["status"])
+    # Multiple source status columns are already ambiguous. An explicit
+    # unfinished value in any of them is still a contradiction, not approval.
+    return any(_name(original) in UNFINISHED or _UNFINISHED_SOURCE_STATUS.match(original)
+               for index in positions if index < len(row.origin.cells)
+               for original in (row.origin.cells[index],))
+
+
+def _training_date(value):
+    """Normalize only an unambiguous date, without assuming a slash locale."""
+    from app.monthly_report_work_order_normalized import _date as parse_date
+    raw = value.strip()
+    parsed = parse_date(raw)
+    if parsed:
+        return parsed
+    # A slash date is unambiguous only if one of its first two components
+    # cannot be a month; do not assume a locale for e.g. 03/04/2026.
+    parts = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", raw)
+    if not parts:
+        return ""
+    first, second, year = map(int, parts.groups())
+    try:
+        if 1 <= first <= 12 < second <= 31:
+            return date(year, first, second).isoformat()
+        if 1 <= second <= 12 < first <= 31:
+            return date(year, second, first).isoformat()
+    except ValueError:
+        pass
+    return ""
+
+
+def _original_event_date(row):
+    """Read only a unique, unambiguous date from the original source row."""
+    headings = _source_header_bases(row.origin.columns)
+    positions = _column_positions(headings, EVENT_HEADERS["when"])
+    if len(positions) != 1 or positions[0] >= len(row.origin.cells):
+        return ""
+    return _training_date(row.origin.cells[positions[0]])
+
+
+def _training_date_issue(row):
+    if _name(row.status) not in COMPLETE:
+        return ""
+    original = _original_event_date(row)
+    if not original:
+        return _TRAINING_DATE_UNVERIFIED
+    current = _training_date(row.values[1])
+    if not current:
+        return _TRAINING_DATE_UNVERIFIED
+    return _TRAINING_DATE_CONFLICT if current != original else ""
+
+
+def _completion_evidence_missing(row):
+    """A reviewer label cannot supply completion evidence absent from the row.
+
+    An unambiguous original Completed/Attended/Done status is evidence. When
+    status is absent, a specifically labeled, matching original completion
+    date can support the review; a generic session date cannot. Unknown or
+    conflicting status values are not made reliable by a date in another cell.
+    """
+    if _name(row.status) not in COMPLETE:
+        return False
+    headings = _source_header_bases(row.origin.columns)
+    positions = _column_positions(headings, EVENT_HEADERS["status"])
+    if len(positions) > 1:
+        return True
+    status = (row.origin.cells[positions[0]].strip()
+              if positions and positions[0] < len(row.origin.cells) else "")
+    if status:
+        return _name(status) not in COMPLETE
+    dates = _column_positions(headings, EVENT_HEADERS["when"])
+    if (len(dates) != 1 or _name(headings[dates[0]]) not in {"completiondate", "completedon"}
+            or dates[0] >= len(row.origin.cells)):
+        return True
+    original_date = _original_event_date(row)
+    return not original_date or original_date != _training_date(row.values[1])
+
+
 def _event_issues(row, period):
     title, when, mode, people, hours = row.values
     errors = []
@@ -333,6 +439,12 @@ def _event_issues(row, period):
         errors.append("Completion was not verified in the source; confirm this event.")
     elif _name(row.status) not in COMPLETE:
         errors.append("Source status does not show completed training.")
+    if _completion_conflicts_with_original(row):
+        errors.append(_COMPLETION_CONFLICT)
+    elif _completion_evidence_missing(row):
+        errors.append(_COMPLETION_EVIDENCE_MISSING)
+    if date_issue := _training_date_issue(row):
+        errors.append(date_issue)
     return tuple(errors)
 
 
@@ -368,9 +480,15 @@ def review_training_event_source(review, profile):
     # earlier unlabelled row must not grant permission to misclassify staff.
     checked = []
     for row in review.rows:
-        issue = _participant_scope_issue(row)
-        checked.append(replace(row, issues=(*row.issues, issue))
-                       if issue and issue not in row.issues else row)
+        issues = list(row.issues)
+        completion_issue = (_COMPLETION_CONFLICT if _completion_conflicts_with_original(row) else
+                            _COMPLETION_EVIDENCE_MISSING if _completion_evidence_missing(row) else
+                            "Source status does not show completed training."
+                            if _name(row.status) not in COMPLETE else "")
+        for issue in (_participant_scope_issue(row), completion_issue, _training_date_issue(row)):
+            if issue and issue not in issues:
+                issues.append(issue)
+        checked.append(replace(row, issues=tuple(issues)))
     review = replace(review, rows=tuple(checked))
     headings = _source_header_bases(review.original_columns)
     questions = list(review.issues)
@@ -606,6 +724,18 @@ def accepted_training_block(review: TrainingImportReview, block: ResolvedBlock,
         raise ValueError("Include Training in this report before importing it.")
     if block.fingerprint != expected_block_fingerprint:
         raise ValueError("Training changed. Review the current saved edits before importing.")
+    if review.kind == "events":
+        for row in review.rows:
+            if row.excluded:
+                continue
+            if _completion_conflicts_with_original(row):
+                raise ValueError(_COMPLETION_CONFLICT)
+            if _completion_evidence_missing(row):
+                raise ValueError(_COMPLETION_EVIDENCE_MISSING)
+            if _name(row.status) not in COMPLETE:
+                raise ValueError("Review unknown Training completion before including this session.")
+            if issue := _training_date_issue(row):
+                raise ValueError(issue)
     if not review.ready_for_import:
         raise ValueError("Review unknown Training rows, dates, sites and source layout first.")
     selected = [row for row in review.rows if not row.excluded]
