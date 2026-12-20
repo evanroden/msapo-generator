@@ -40,22 +40,44 @@ def test_real_financial_opt_in_stays_visible_and_suppresses_generic_shortcut(mon
     assert not original[0].client_page_reviews
 
 
-def test_default_whole_pdf_cannot_approve_financial_amounts(monkeypatch, tmp_path):
+@pytest.mark.parametrize("blocked_page", [
+    "ENFRA client report revenue $500.",
+    "Bank account: 123456789, routing number: 987654321",
+])
+def test_default_batch_excludes_financial_or_payment_page(monkeypatch, tmp_path, blocked_page):
     from app import monthly_report_sources as sources
+    from app.monthly_report_content_policy import page_allowed, page_fingerprint
     from app.monthly_report_model import synthetic_profiles
-    raw = pdf_bytes(bad_page="ENFRA client report revenue $500.")
+    raw = pdf_bytes(bad_page=blocked_page)
     app = launch(monkeypatch, tmp_path, raw=raw)
     assert not app.exception
     assert not next(c for c in app.checkbox if c.label == "Review client-facing ENFRA financial pages").value
-    assert next(b for b in app.button if b.label == "Include all 3 PDF pages").disabled
+    assert any("Page 2 stays out" in warning.value for warning in app.warning)
     assert app.session_state["blocks"] == {}
-    source = app.session_state["sources"][0]
-    assert not source.client_page_reviews and not source.financial_page_reviews
-    assert source.financial_source_review is None
+    next(b for b in app.button if b.label == "Include 2 of 3 PDF pages").click().run()
+    assert not app.exception
+    source, = app.session_state["sources"]
+    block = app.session_state["blocks"]["mbcx_report"]
+    assert source.selected_pages == (1, 3)
+    assert set(dict(source.client_page_reviews)) == {1, 3}
+    assert dict(source.client_page_exclusions) == {2: page_fingerprint(source, 2)}
+    assert not page_allowed(source, 2, profile=synthetic_profiles()[0], destination="mbcx_report")
+    assert block.references == tuple(sources.source_reference(source, n) for n in (1, 3))
+    assert not source.financial_page_reviews and source.financial_source_review is None
     app.run()
-    assert not app.exception and app.session_state["blocks"] == {}
+    assert not app.exception and app.session_state["blocks"]["mbcx_report"] == block
     assert app.session_state["sources"] == (source,)
     assert sources.source_bytes(synthetic_profiles()[0], source) == raw
+
+
+def test_scorecard_shortcut_keeps_all_pages_out_when_one_is_priced(monkeypatch, tmp_path):
+    raw = pdf_bytes(bad_page="Invoice amount $500.")
+    app = launch(monkeypatch, tmp_path, destination="utility_analysis", raw=raw)
+    assert not app.exception
+    assert any("page 2" in warning.value for warning in app.warning)
+    assert next(b for b in app.button if b.label == "Include all 3 PDF pages").disabled
+    assert app.session_state["blocks"] == {}
+    assert not app.session_state["sources"][0].client_page_reviews
 
 
 @pytest.mark.parametrize("pending", [False, True])

@@ -143,7 +143,7 @@ def test_batch_ui_shows_decision_pages_and_takes_one_attestation(monkeypatch, tm
     # named as staying out before anything is included.
     assert any("Page 4 stays out" in w.value for w in app.warning)
     button = next(b for b in app.button if b.label == "Include 2 of 5 PDF pages")
-    assert not button.disabled
+    assert button.disabled  # Decision pages must be visually reviewed first.
     attestation = next(c for c in app.checkbox
                        if c.label.startswith("I reviewed the pages shown above"))
     attestation.set_value(True).run()

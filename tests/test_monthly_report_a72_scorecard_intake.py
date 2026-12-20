@@ -93,10 +93,8 @@ def test_preview_is_scoped_to_report_month_and_is_not_a_page_review(monkeypatch,
 def test_priced_scorecard_can_be_previewed_but_never_batch_included(monkeypatch, tmp_path):
     app = _scorecard_app(monkeypatch, tmp_path, bad_page="Invoice amount $500.")
     assert not app.exception
-    # #450: the priced page stays out by name; the readable pages batch in.
-    include = next(b for b in app.button if b.label == "Include 2 of 3 PDF pages")
-    assert not include.disabled
-    assert any("Page 2 stays out" in w.value for w in app.warning)
+    include = next(b for b in app.button if b.label == "Include all 3 PDF pages")
+    assert include.disabled
     next(b for b in app.button if b.label == "Preview a Scorecard PDF page").click().run()
     page = next(box for box in app.selectbox if box.label == "Scorecard PDF page")
     page.set_value(2).run()
@@ -105,13 +103,6 @@ def test_priced_scorecard_can_be_previewed_but_never_batch_included(monkeypatch,
     assert not app.session_state["sources"][0].client_page_reviews
     # A rejected batch has the existing individual-page correction path.
     assert any(toggle.label == "Review individual pages" for toggle in app.toggle)
-    include.click().run()
-    assert not app.exception
-    block = app.session_state["blocks"]["utility_analysis"]
-    assert len(block.asset_hashes) == 2
-    source = app.session_state["sources"][0]
-    assert set(dict(source.client_page_reviews)) == {1, 3}
-    assert set(dict(source.client_page_exclusions)) == {2}
 
 
 def test_multisite_scorecard_scope_survives_save_reopen_and_native_section(

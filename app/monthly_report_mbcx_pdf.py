@@ -106,6 +106,11 @@ def batch_pdf_plan(content, blocks, *, destination="mbcx_report", profile=None):
             ready.append(number)
         else:
             decisions.append(BatchPageDecision(number, kind, reason))
+    # The partial, explicitly reviewed batch is an MBCx workflow. The shared
+    # Scorecards shortcut retains its all-or-nothing page policy.
+    if destination == "utility_analysis" and (decisions or blocked):
+        item = min((*decisions, *blocked), key=lambda entry: entry.number)
+        raise ValueError(f"The complete PDF cannot be added: page {item.number}. {item.reason}. Review individual pages to choose a smaller selection.")
     return BatchPlan(tuple(ready), tuple(decisions), tuple(blocked))
 
 
@@ -293,7 +298,9 @@ def render_whole_pdf(profile, content, blocks, assets, prefix, editor_prefix, fi
         for item in plan.blocked:
             st.warning(f"Page {item.number} stays out: {item.reason}")
         include_count = len(plan.ready) + len(reviewed)
-        if include_count == total:
+        if plan.decisions and not reviewed:
+            st.caption("Review and confirm the pages above before including this batch.")
+        elif include_count == total:
             st.caption(f"Include all {total} pages in their original order. This confirms you checked the complete PDF and its captions for relevant content with no pricing. A written update is optional.")
         elif include_count:
             st.caption(f"Include {include_count} of {total} pages in their original order. "
@@ -307,10 +314,11 @@ def render_whole_pdf(profile, content, blocks, assets, prefix, editor_prefix, fi
         reviewed)).encode()).hexdigest()[:24]
     total = len(source.page_texts)
     button_label = (f"Include all {total} PDF pages"
-                    if include_count == total or (plan is not None and plan.already_included)
+                    if problem or include_count == total or (plan is not None and plan.already_included)
                     else f"Include {include_count} of {total} PDF pages")
     if st.button(button_label, key=key + "_include_" + stamp,
-                 disabled=bool(problem) or not include_count, type="primary"):
+                 disabled=bool(problem) or not include_count or bool(plan and plan.decisions and not reviewed),
+                 type="primary"):
         try:
             with st.spinner("Including the PDF pages…"):
                 content, additions = prepare_whole_pdf(
