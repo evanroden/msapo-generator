@@ -161,3 +161,95 @@ def test_overlong_pdf_is_rejected_before_an_api_client_is_created(monkeypatch):
 
     with pytest.raises(ReceiptAnalysisError, match="11 pages; the limit is 10"):
         analyze_receipt(payload, "overlong.pdf")
+
+
+def _synthetic_receipt_image(width, height):
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 0, width - 1, height // 12), fill=(200, 20, 20))
+    draw.rectangle((0, height // 2 - 60, width - 1, height // 2 + 60), fill=(20, 160, 20))
+    draw.rectangle((0, height - height // 12, width - 1, height - 1), fill=(20, 20, 200))
+    return image
+
+
+def _payload_images(content):
+    from base64 import b64decode
+    from io import BytesIO
+    from PIL import Image
+
+    return [Image.open(BytesIO(b64decode(item["source"]["data"])))
+            for item in content if item["type"] == "image"]
+
+
+def test_tall_receipt_uses_ordered_readable_views_without_changing_attachment(monkeypatch):
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    from app.expense_report import receipt_attachment_pages
+    from app.receipt_analyzer import prepare_receipt_content
+
+    monkeypatch.setattr("app.receipt_analyzer.ANTHROPIC_API_KEY", "test-key")
+    logical = _synthetic_receipt_image(1455, 5708)
+    draw = ImageDraw.Draw(logical)
+    draw.rectangle((0, 1910, 1454, 1945), fill=(190, 40, 190))
+    draw.rectangle((0, 3760, 1454, 3795), fill=(40, 190, 190))
+    stored = logical.transpose(Image.Transpose.ROTATE_90)
+    exif = stored.getexif()
+    exif[274] = 6  # Rotation to portrait must happen before the tiling decision.
+    exif[306] = "2020:01:01 00:00:00"
+    out = BytesIO()
+    stored.save(out, format="JPEG", exif=exif)
+    original = out.getvalue()
+
+    attachment, = receipt_attachment_pages(original, "synthetic-till-slip.jpeg")
+    assert Image.open(BytesIO(attachment)).size == (408, 1600)
+    content = prepare_receipt_content(original, "synthetic-till-slip.jpeg")
+    top, middle, bottom = _payload_images(content)
+    assert all(page.width >= 990 and max(page.size) <= 1568 and not page.getexif()
+               for page in (top, middle, bottom))
+    assert top.getpixel((12, 12))[0] >= 170
+    assert middle.getpixel((12, middle.height // 2))[1] >= 140
+    assert bottom.getpixel((12, bottom.height - 12))[2] >= 170
+    def has_band(frame, first, second, low):
+        return any(pixel[first] > 150 and pixel[second] > 150 and pixel[low] < 110
+                   for pixel in (frame.getpixel((12, y)) for y in range(frame.height)))
+    assert has_band(top, 0, 2, 1) and has_band(middle, 0, 2, 1)
+    assert has_band(middle, 1, 2, 0) and has_band(bottom, 1, 2, 0)
+    assert "overlapping crops of receipt page 1" in content[0]["text"]
+    assert "only once" in content[0]["text"] and "distinct purchases" in content[0]["text"].lower()
+    assert content[-1]["text"] == RECEIPT_PROMPT
+    assert receipt_attachment_pages(original, "synthetic-till-slip.jpeg") == [attachment]
+    assert out.getvalue() == original
+
+
+def test_extreme_tall_receipt_caps_crops_without_losing_its_footer(monkeypatch):
+    from io import BytesIO
+    from app.receipt_analyzer import prepare_receipt_content
+
+    monkeypatch.setattr("app.receipt_analyzer.ANTHROPIC_API_KEY", "test-key")
+    out = BytesIO()
+    _synthetic_receipt_image(340, 12000).save(out, format="PNG")
+    tiles = _payload_images(prepare_receipt_content(out.getvalue(), "long-test-roll.png"))
+    assert len(tiles) == 6 and all(max(tile.size) <= 1568 for tile in tiles)
+    assert tiles[0].getpixel((12, 12))[0] >= 170
+    assert tiles[-1].getpixel((12, tiles[-1].height - 12))[2] >= 170
+
+
+def test_tiled_reader_keeps_a_second_original_frame_and_request_budget(monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    from app.receipt_analyzer import prepare_receipt_content
+
+    monkeypatch.setattr("app.receipt_analyzer.ANTHROPIC_API_KEY", "test-key")
+    out = BytesIO()
+    _synthetic_receipt_image(510, 3100).save(out, format="TIFF", save_all=True,
+        append_images=[Image.new("RGB", (240, 420), (120, 100, 220))], compression="tiff_lzw")
+    content = prepare_receipt_content(out.getvalue(), "synthetic-two-page.tiff")
+    images = _payload_images(content)
+    assert len(images) == 4
+    assert images[-1].size == (240, 420) and images[-1].getpixel((12, 12))[2] >= 190
+    assert content[-1]["text"] == RECEIPT_PROMPT
+    monkeypatch.setattr("app.ocr._MAX_TOTAL_ENCODED_BYTES", 1024)
+    with pytest.raises(ValueError, match="receipt"):
+        prepare_receipt_content(out.getvalue(), "synthetic-two-page.tiff")
