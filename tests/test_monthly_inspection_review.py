@@ -445,7 +445,7 @@ def test_explicit_publication_is_source_scoped_and_never_overwrites_manual_edits
     assert review.check_binding(replace(replaced, blocks=(unlinked,)))
 
 
-def test_manual_reading_edit_can_be_explicitly_reviewed_without_losing_it(evidence):
+def test_manual_reading_edit_can_be_explicitly_reviewed_without_losing_it(evidence, monkeypatch):
     draft, contents, value, _, _ = _ready_report(evidence)
     published = review.publish(draft, contents, value, expected_revision=review.revision(value),
                                expected_block=draft.blocks[0].fingerprint, confirmed=True)
@@ -458,8 +458,15 @@ def test_manual_reading_edit_can_be_explicitly_reviewed_without_losing_it(eviden
     pending = replace(published, blocks=(edited,))
     before = asdict(pending)
     assert review.check_binding(pending)
+    original_prepare = review.prepare
+    calls = []
+    def count_prepare(*args):
+        calls.append(True)
+        return original_prepare(*args)
+    monkeypatch.setattr(review, "prepare", count_prepare)
     changes = review.edited_table_changes(pending, contents, saved,
         expected_revision=review.revision(saved), expected_block=edited.fingerprint)
+    assert len(calls) == 1  # One bounded source projection for the comparison.
     assert len(changes) == 1 and changes[0]["Before reading"] == "24" and changes[0]["After reading"] == "25"
     assert asdict(pending) == before  # Previewing the comparison cannot approve it.
     with pytest.raises(ValueError, match="Confirm"):

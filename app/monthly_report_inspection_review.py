@@ -376,15 +376,8 @@ def _projection_rows(draft, contents, value):
     return tables
 
 
-def project(draft, contents, value):
-    """Build source-linked tables only after every candidate has a decision.
-
-    This is a read-only projection. The caller must separately validate and
-    publish it into the current report; merely reviewing a row changes no
-    output or contract-wide defaults.
-    """
+def _tables_from_projection(tables):
     from app.monthly_report_model import ReportTable
-    tables = _projection_rows(draft, contents, value)
     result = []
     for reference, rows in tables.items():
         named = any(parameter for _, parameter, _ in rows)
@@ -395,6 +388,16 @@ def project(draft, contents, value):
                        for facility, parameter, decision in rows)
         result.append(ReportTable(columns, values, reference))
     return tuple(result)
+
+
+def project(draft, contents, value):
+    """Build source-linked tables only after every candidate has a decision.
+
+    This is a read-only projection. The caller must separately validate and
+    publish it into the current report; merely reviewing a row changes no
+    output or contract-wide defaults.
+    """
+    return _tables_from_projection(_projection_rows(draft, contents, value))
 
 
 def _remove_owned_tables(block, value):
@@ -521,7 +524,7 @@ def _edited_table_plan(draft, contents, value, *, expected_revision, expected_bl
             or value["published_decisions"] != _hash(value["decisions"])):
         raise ValueError("Include Activity and finish the current inspection review before reconciling table edits.")
     rows_by_source = _projection_rows(draft, contents, value)
-    projected = project(draft, contents, value)
+    projected = _tables_from_projection(rows_by_source)
     by_reference = {table.reference: table for table in projected}
     if len(by_reference) != len(projected) or len(projected) != len(value["published"]):
         raise ValueError("Inspection sources are ambiguous. Existing table edits remain unchanged.")
