@@ -1,6 +1,7 @@
 """Replay's one native checkbox gesture targets its visible enclosing label."""
 import ast
 from pathlib import Path
+import re
 from unittest.mock import Mock
 
 import pytest
@@ -125,7 +126,15 @@ def test_one_current_source_choice_is_observed_before_tab_and_after_removal():
 
 
 def test_durable_revision_tracks_each_distinct_edit_and_rejects_unsaved_state():
-    from scripts.qa_monthly_live import wait_for_durable_change
+    # The normal Python test job does not install Playwright. Exercise the
+    # actual standalone helper without importing the browser-only script.
+    path = Path(__file__).resolve().parents[1] / "scripts/qa_monthly_live.py"
+    module = ast.parse(path.read_text())
+    helper = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                  and node.name == "wait_for_durable_change")
+    namespace = {"re": re}
+    exec(compile(ast.Module(body=[helper], type_ignores=[]), str(path), "exec"), namespace)
+    wait_for_durable_change = namespace["wait_for_durable_change"]
 
     class Locator:
         def __init__(self, page, query, exact):
