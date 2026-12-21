@@ -18,6 +18,8 @@ on:
       - 'tests/test_monthly_report_review_ticket_first_pages.py'
       - 'tests/test_monthly_report_section_assembly_cache.py'
       - 'scripts/qa_monthly_preview_browser_latency.py'
+      - 'scripts/qa_monthly_preview_run_trace.py'
+      - 'scripts/qa_stage_receipts.py'
       - 'scripts/workspace_browser_observations.py'
       - 'scripts/qa_preview_stall_observer.py'
       - 'tests/test_workspace_browser_observations.py'
@@ -53,6 +55,8 @@ on:
       - 'scripts/qa_monthly_host_deterministic.py'
       - 'scripts/qa_monthly_host_comparison.py'
       - 'scripts/qa_monthly_preview_browser_latency.py'
+      - 'scripts/qa_monthly_preview_run_trace.py'
+      - 'scripts/qa_stage_receipts.py'
       - 'scripts/workspace_browser_observations.py'
       - 'scripts/qa_preview_stall_observer.py'
       - 'tests/test_workspace_browser_observations.py'
@@ -239,8 +243,7 @@ jobs:
             --env SMARTSHEET_API_MODE=disabled --env ANTHROPIC_API_KEY='' \
             -v "$qa_root:/tmp/qa491" -v "$GITHUB_WORKSPACE/tests:/app/tests:ro" \
             -p 127.0.0.1:8534:8501 --entrypoint python msapo-491-browser \
-            -m streamlit run tests/fixtures/workspaces/monthly_app.py \
-            --server.address 0.0.0.0 --server.port 8501 --server.headless true --browser.gatherUsageStats false
+            -m scripts.qa_monthly_preview_run_trace
           healthy=0
           for attempt in $(seq 1 120); do
             if curl -fsS http://127.0.0.1:8534/_stcore/health >/dev/null; then healthy=1; break; fi
