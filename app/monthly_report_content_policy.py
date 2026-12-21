@@ -5,6 +5,8 @@ import re
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from app.monthly_report_water_signed_measurement import WATER_MEASUREMENT_LABEL
+
 if TYPE_CHECKING:
     from app.monthly_report_model import BlockSpec, ResolvedBlock
 
@@ -780,8 +782,8 @@ def page_status(text, *, unreadable=False):
 
 
 _WATER_MEASUREMENT_SHAPE = re.compile(
-    r"\b(?:pH|(?:specific )?conductivity|colony count|heterotrophic plate count|HPC|total bacteria)"
-    r"(?=[ \t]*[:=]|[ \t]+[0-9]|[ \t]*$)", re.I | re.M,
+    r"\b" + WATER_MEASUREMENT_LABEL + r"(?=[ \t]*[:=(]|[ \t]+[<>+\-]?[0-9]|[ \t]*$)",
+    re.I | re.M,
 )
 _WRAPPED_NUMBER = re.compile(r"^[ \t]*[+(.\-]?[ \t]*[0-9][0-9 .()\-]{1,}")
 _PH_VALUE_ROW = re.compile(r"^[ \t]*(?:pH[ \t]*[:=]?[ \t]*)?[0-9]{1,2}(?:\.[0-9]{1,3})?[ \t]*$", re.I)
