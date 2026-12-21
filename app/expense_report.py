@@ -33,7 +33,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from copy import copy
 from dataclasses import dataclass
 from datetime import date
@@ -41,6 +41,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from io import BytesIO
 from math import ceil
 from pathlib import Path
+from typing import TypeVar
 from urllib.parse import urljoin
 
 import requests
@@ -1240,6 +1241,19 @@ def receipt_attachment_pages(
             raise ExpenseReportError(f"{filename} does not contain a receipt page.")
         return pages
 
+    return _receipt_image_frames(file_bytes, filename, _compact_receipt_image,
+                                 max_pages=max_pages, render_limit=render_limit)
+
+
+_ReceiptFrame = TypeVar("_ReceiptFrame")
+
+
+def _receipt_image_frames(
+    file_bytes: bytes, filename: str, render: Callable[[Image.Image], _ReceiptFrame], *,
+    max_pages: int = _MAX_RECEIPT_PAGES_PER_FILE, render_limit: int | None = None,
+) -> list[_ReceiptFrame]:
+    # Both the approved attachment and the automatic reader share input checks.
+    suffix = Path(filename).suffix.casefold()
     # Registered lazily and only for HEIC suffixes: pillow_heif is a heavy
     # import and every non-Apple receipt would pay for it at module load.
     # thumbnails=False so Pillow decodes the FULL image -- an iPhone HEIC
@@ -1269,7 +1283,7 @@ def receipt_attachment_pages(
                     label=filename,
                 )
                 if render_limit is None or len(pages) < render_limit:
-                    pages.append(_compact_receipt_image(image.copy()))
+                    pages.append(render(image.copy()))
         if not pages:
             raise ExpenseReportError(f"{filename} does not contain a receipt image.")
         return pages
@@ -1288,9 +1302,11 @@ def _compact_receipt_image(source: Image.Image) -> bytes:
     transparency and EXIF rotation must both be resolved here or they resolve
     themselves badly.
     """
-    # Re-validated even though every caller already checked. Not redundant for
-    # PDFs: the caller checks an ESTIMATE derived from the page's declared
-    # points, this checks the raster that actually came back.
+    return _compact_normalized_receipt_image(_normalized_receipt_frame(source))
+
+
+def _normalized_receipt_frame(source: Image.Image) -> Image.Image:
+    # Re-validate actual decoded bounds, including rasterized PDF pages.
     _validate_receipt_dimensions(source.width, source.height)
     # Apply the EXIF orientation tag now. JPEG output keeps no such tag, so a
     # sideways phone photo left untransposed is a sideways receipt in the
@@ -1328,6 +1344,10 @@ def _compact_receipt_image(source: Image.Image) -> bytes:
         image = background
     else:
         image = image.convert("RGB")
+    return image
+
+
+def _compact_normalized_receipt_image(image: Image.Image) -> bytes:
     # contain(), so an already-small receipt is never UPSCALED into a blurry
     # larger file. tests/test_expense_report.py pins that a 480x720 source
     # comes back 480x720.
@@ -1339,6 +1359,44 @@ def _compact_receipt_image(source: Image.Image) -> bytes:
     buffer = BytesIO()
     image.save(buffer, format="JPEG", quality=78, optimize=True, progressive=True)
     return buffer.getvalue()
+
+
+# For long receipts, preserve width by reading a small number of overlapping
+# views in order. Never change the compact workbook/PDF attachment.
+_RECEIPT_READER_EDGE = 1568
+_RECEIPT_READER_WIDTH = 1000
+_MAX_RECEIPT_READER_CROPS = 6
+
+
+def receipt_reading_frames(file_bytes: bytes, filename: str) -> list[tuple[bytes, ...]]:
+    """Return the reader JPEGs grouped by original image frame, in order."""
+    return _receipt_image_frames(file_bytes, filename, _receipt_reading_frame)
+
+
+def _receipt_reading_frame(source: Image.Image) -> tuple[bytes, ...]:
+    image = _normalized_receipt_frame(source)
+    width, height = image.size
+    if height <= _RECEIPT_READER_EDGE or 2 * height < 5 * width:
+        return (_compact_normalized_receipt_image(image),)
+
+    target_width = min(width, _RECEIPT_READER_WIDTH)
+    window = _RECEIPT_READER_EDGE * width // target_width
+    step = window * 9 // 10
+    count = min(_MAX_RECEIPT_READER_CROPS, 1 + ceil((height - window) / step))
+    # Increase the window for extreme rolls, rather than discarding the
+    # bottom. Evenly distributed windows overlap by about one tenth.
+    window = ceil(10 * height / (9 * count + 1))
+    starts = tuple(i * (height - window) // (count - 1) for i in range(count))
+    crops = []
+    for top in starts:
+        crop = image.crop((0, top, width, top + window))
+        if crop.width > target_width or crop.height > _RECEIPT_READER_EDGE:
+            crop = ImageOps.contain(crop, (target_width, _RECEIPT_READER_EDGE))
+        out = BytesIO()
+        # Do not forward EXIF (including location or camera timestamps).
+        crop.save(out, format="JPEG", quality=90, optimize=True)
+        crops.append(out.getvalue())
+    return tuple(crops)
 
 
 def _validate_receipt_dimensions(
