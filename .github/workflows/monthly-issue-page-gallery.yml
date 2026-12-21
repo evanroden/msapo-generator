@@ -5,6 +5,9 @@ on:
     paths:
       - 'app/monthly_report_issue_page_gallery.py'
       - 'app/monthly_report_issues.py'
+      - 'app/monthly_report_guided.py'
+      - 'app/monthly_report_paged_editor.py'
+      - 'app/monthly_report_page_navigation.py'
       - 'app/monthly_report_source_manager_ui.py'
       - 'app/monthly_report_upload_ui.py'
       - 'scripts/qa_issue_page_gallery.py'
@@ -17,6 +20,9 @@ on:
     paths:
       - 'app/monthly_report_issue_page_gallery.py'
       - 'app/monthly_report_issues.py'
+      - 'app/monthly_report_guided.py'
+      - 'app/monthly_report_paged_editor.py'
+      - 'app/monthly_report_page_navigation.py'
       - 'app/monthly_report_source_manager_ui.py'
       - 'app/monthly_report_upload_ui.py'
       - 'scripts/qa_issue_page_gallery.py'
@@ -57,7 +63,8 @@ jobs:
         timeout-minutes: 12
         run: |
           python scripts/ci_native_test_budget.py --minutes 10 <<'NATIVE_TEST'
-          python scripts/qa_issue_page_gallery.py
+          EPC_MONTHLY_PAGED_EDITOR=0 python scripts/qa_issue_page_gallery.py
+          EPC_MONTHLY_PAGED_EDITOR=1 python scripts/qa_issue_page_gallery.py
           NATIVE_TEST
       - name: Preserve each first-attempt result and failure
         if: always()

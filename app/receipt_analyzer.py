@@ -46,9 +46,10 @@ from app.expense_report import (
     ExpenseReportError,
     parse_expense_amount,
     receipt_attachment_pages,
+    receipt_reading_frames,
     receipt_preview_bytes,
 )
-from app.ocr import image_blocks_for_vision
+from app.ocr import _enforce_vision_payload_budget, _image_block, image_blocks_for_vision
 
 
 class ReceiptAnalysisError(ValueError):
@@ -289,18 +290,57 @@ def prepare_receipt_content(file_bytes: bytes, filename: str) -> list[dict[str, 
             }
         ]
     else:
-        # Normalize every receipt image before analysis. This handles EXIF
-        # rotation and keeps ordinary 12 MP phone photos below vision limits.
+        # Prepare reader-specific views before the print copy can shrink a
+        # tall receipt to a narrow strip. Retain grouping for multi-page files.
         try:
-            pages = receipt_attachment_pages(file_bytes, filename)
+            frames = receipt_reading_frames(file_bytes, filename)
         except ExpenseReportError as exc:
             raise ReceiptAnalysisError(str(exc)) from exc
         content = []
-        for page in pages:
-            content.extend(image_blocks_for_vision(page, ".jpg"))
-        from app.ocr import _enforce_vision_payload_budget
-        _enforce_vision_payload_budget(content, label="receipt")
+        tiled = any(len(crops) > 1 for crops in frames)
+        for page, crops in enumerate(frames, 1):
+            if len(crops) == 1:
+                content.extend(image_blocks_for_vision(crops[0], ".jpg"))
+            else:
+                content.append({"type": "text", "text": (
+                    f"The next {len(crops)} images are overlapping crops of receipt page {page}, "
+                    "in order from top to bottom. Read a physical line repeated in an overlap only once. "
+                    "Keep distinct purchases that repeat on different physical lines."
+                )})
+                content.extend(_image_block(crop, "image/jpeg") for crop in crops)
+            try:
+                _enforce_vision_payload_budget(content, label="receipt")
+            except ValueError as exc:
+                if not tiled:
+                    raise ReceiptAnalysisError(_RECEIPT_IMAGE_BUDGET_MESSAGE) from exc
+                # Detail views are optional. Retry preparation once with the
+                # original compact path for every physical frame, never a mix
+                # of duplicate or incomplete views and never a second API call.
+                content.clear()
+                del frames, crops
+                content = _compact_receipt_reader_payload(file_bytes, filename)
+                break
     content.append({"type": "text", "text": RECEIPT_PROMPT})
+    return content
+
+
+_RECEIPT_IMAGE_BUDGET_MESSAGE = (
+    "These receipt images are too large to read together. Split the file into smaller uploads."
+)
+
+
+def _compact_receipt_reader_payload(file_bytes: bytes, filename: str) -> list[dict[str, Any]]:
+    try:
+        images = receipt_attachment_pages(file_bytes, filename)
+    except ExpenseReportError as exc:
+        raise ReceiptAnalysisError(str(exc)) from exc
+    content: list[dict[str, Any]] = []
+    try:
+        for image in images:
+            content.extend(image_blocks_for_vision(image, ".jpg"))
+            _enforce_vision_payload_budget(content, label="receipt")
+    except ValueError as exc:
+        raise ReceiptAnalysisError(_RECEIPT_IMAGE_BUDGET_MESSAGE) from exc
     return content
 
 

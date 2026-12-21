@@ -448,6 +448,63 @@ def test_busy_conversion_is_transient_and_releases_preview_slot(monkeypatch):
     assert slot.acquire(False)
 
 
+def test_capacity_wait_is_visible_and_clears_on_new_edit_and_success(monkeypatch):
+    from concurrent.futures import Future
+    from threading import BoundedSemaphore
+
+    jobs, clock = [], [10.0]
+    class Worker:
+        def submit(self, fn, *args):
+            future = Future()
+            jobs.append(future)
+            return future
+    monkeypatch.setattr(ui, '_PREVIEW_WORKER', Worker())
+    monkeypatch.setattr(ui, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(ui, 'DEBOUNCE_SECONDS', 0)
+    slot = BoundedSemaphore(1)
+    monkeypatch.setattr(ui, '_PREVIEW_SLOT', slot)
+    app = AppTest.from_string('''
+import streamlit as st
+from dataclasses import replace
+from app.monthly_report_model import synthetic_draft, synthetic_profiles, ReportPeriod, ResolvedBlock, default_sections
+from app.monthly_report_section_preview_ui import render_section_preview
+value = st.text_area("Activity", "Current activity")
+draft = synthetic_draft(synthetic_profiles()[0], ReportPeriod(2026, 9))
+draft = replace(draft, sections=default_sections(), blocks=(ResolvedBlock("activity_summary", "This month", text=value),))
+render_section_preview(draft, "activity", {}, "ordered", deferred=True)
+''', default_timeout=15).run()
+    enable_view(app, 'ordered', 'activity')
+    jobs[0].set_result({'busy': True})
+    slot.release()
+    app.run()
+    assert not app.exception
+    assert payload(app)['status'].startswith('Waiting for capacity — retrying automatically')
+    assert not payload(app)['pages']
+
+    app.text_area[0].set_value('A newer synthetic edit').run()
+    assert app.text_area[0].value == 'A newer synthetic edit'
+    assert payload(app)['status'] == 'Updating preview…'
+    clock[0] += 2
+    app.run()
+    assert len(jobs) == 2
+    state = app.session_state['ordered_ordered_previews']
+    current = completed_entry(state, 'Current synthetic page')
+    jobs[1].set_result(current)
+    slot.release()
+    app.run()
+    assert not app.exception and payload(app)['status'] == 'Current · 1 page'
+    assert payload(app)['pages'] and app.text_area[0].value == 'A newer synthetic edit'
+
+    app.text_area[0].set_value('A later synthetic edit').run()
+    assert len(jobs) == 3
+    jobs[2].set_result({'busy': True})
+    slot.release()
+    app.run()
+    assert payload(app)['stale'] and payload(app)['pages']
+    assert 'latest changes not shown · Waiting for capacity' in payload(app)['status']
+    assert app.text_area[0].value == 'A later synthetic edit'
+
+
 def test_ordered_preview_pane_stays_visible_and_editor_is_usable_while_rendering(monkeypatch):
     from concurrent.futures import Future
     from threading import BoundedSemaphore
