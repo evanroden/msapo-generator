@@ -150,7 +150,6 @@ def capital_sources_current(draft):
 
 
 def retire_unverifiable_capital_package(prefix, session_scope, draft, package):
-    """Withdraw a retained download if its reviewed Capital evidence changed."""
     if package is None:
         return False
     from app.monthly_report_capital_replacement import verify_originals
@@ -166,8 +165,24 @@ def retire_unverifiable_capital_package(prefix, session_scope, draft, package):
     return False
 
 
+def retire_unverifiable_incident_package(prefix, session_scope, draft, package):
+    """Withdraw cached current downloads/tickets independently of draft identity."""
+    if package is None:
+        return False
+    from app.monthly_report_source_scope import verify_incident_originals
+    try:
+        verify_incident_originals(draft)
+    except (ValueError, OSError) as exc:
+        discard_current_session_pdf_preview(prefix, session_scope)
+        for key in ("_package", "_package_save", "_last_created_output"):
+            st.session_state.pop(prefix + key, None)
+        st.warning("Word and PDF downloads were retired. " + str(exc))
+        return True
+    return False
+
+
 def render_current_session_pdf_preview(package, draft, prefix: str, *, session_scope: str,
-                                       heading="Final PDF · current draft", description=None) -> None:
+                                       heading="Final PDF · current draft", description=None, verify_current=None) -> None:
     """Inspect the exact current package, never a saved draft or another session.
 
     The common bounded source viewer rasterizes only visible pages behind a
@@ -178,6 +193,9 @@ def render_current_session_pdf_preview(package, draft, prefix: str, *, session_s
             or not capital_sources_current(draft)):
         # An old fragment may still have a late visible-page callback. Explicitly
         # revoke its disposable owner even when the UI no longer shows it.
+        discard_current_session_pdf_preview(prefix, session_scope)
+        return
+    if verify_current is not None and not verify_current():
         discard_current_session_pdf_preview(prefix, session_scope)
         return
     identity = final_pdf_artifact_identity(package)
@@ -202,4 +220,5 @@ def render_current_session_pdf_preview(package, draft, prefix: str, *, session_s
                          focus_on_open=True, exact_final=True,
                          is_current=lambda: (st.session_state.get(prefix + "_package") is package
                                              and package.fingerprint == draft.fingerprint
-                                             and capital_sources_current(draft)))
+                                             and capital_sources_current(draft)
+                                             and (verify_current is None or verify_current())))

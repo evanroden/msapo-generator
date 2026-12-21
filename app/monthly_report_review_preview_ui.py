@@ -64,20 +64,24 @@ def _move_review_page(key, amount, total):
 def _show_ticket(slot, owner, current, draft, prefix, *, stale):
     """Paint the last good ticket before potentially expensive replacement work."""
     ticket = current["ticket"]
-    from app.monthly_report_capital_replacement import verify_originals
-    source_scope = current.get("capital_source_scope")
-    def capital_source_current():
-        if source_scope is not None:
-            try:
-                verify_originals(source_scope)
-            except (ValueError, OSError) as exc:
-                _discard_preview(owner, current)
-                st.session_state.pop(prefix + "_review_draft_preview", None)
-                slot.warning(str(exc))
-                return False
+    from app.monthly_report_source_scope import verify_incident_originals
+    from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
+    incident_scope = current.get("incident_source_scope")
+    capital_scope = current.get("capital_source_scope")
+    def sources_current():
+        try:
+            if incident_scope is not None:
+                verify_incident_originals(incident_scope)
+            if capital_scope is not None:
+                verify_capital_sources(capital_scope)
+        except (ValueError, OSError) as exc:
+            _discard_preview(owner, current)
+            st.session_state.pop(prefix + "_review_draft_preview", None)
+            slot.warning(str(exc))
+            return False
         return True
 
-    if not capital_source_current():
+    if not sources_current():
         return False
     with slot.container():
         if stale:
@@ -121,7 +125,9 @@ def _show_ticket(slot, owner, current, draft, prefix, *, stale):
             st.session_state.pop(prefix + "_review_draft_preview", None)
             st.warning("This draft page could not be displayed. Recreate the preview to retry.")
             return False
-        if not capital_source_current():
+        # A source can disappear while the store is decoding cached PDF pages.
+        # Do not hand those bytes to the browser without rechecking the original.
+        if not sources_current():
             return False
         st.caption(f"Pages {first + 1}–{stop} of {ticket.pages} · select a page above to inspect it")
         with st.container(key=prefix + "_review_gallery_" + ticket.key):
@@ -198,7 +204,7 @@ def _render_review_preview(draft, assets, prefix, *, auto_activate=True):
         st.caption("The temporary draft preview expired. Recreate it to see the current report.")
 
     stale = bool(current and current.get("fingerprint") != identity)
-    if stale and current.get("capital_source_scope") is not None:
+    if stale and (current.get("incident_source_scope") is not None or current.get("capital_source_scope") is not None):
         _discard_preview(owner, current)
         st.session_state.pop(state_key, None)
         current = None
@@ -262,6 +268,9 @@ def _render_review_preview(draft, assets, prefix, *, auto_activate=True):
 
     fresh = {"fingerprint": identity, "profile": profile, "period": draft.period.label,
              "ticket": ticket}
+    from app.monthly_report_source_scope import has_incident_excerpt
+    if has_incident_excerpt(draft):
+        fresh["incident_source_scope"] = draft
     from app.monthly_report_capital_replacement import has_bound_replacement
     if has_bound_replacement(draft):
         fresh["capital_source_scope"] = draft

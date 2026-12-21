@@ -167,6 +167,11 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
     asset_site_problems = asset_scope_issues(draft)
     draft = scope_asset_tables_to_report(draft)  # other campuses' asset rows never warn either
     checks = []
+    from app.monthly_report_source_scope import INCIDENT_EXCERPT_STALE, invalid_incident_excerpt
+    if incident := invalid_incident_excerpt(draft):
+        checks.append(ReportCheck("incident_excerpt_source",
+            INCIDENT_EXCERPT_STALE,
+            True, incident))
     if capital_problem:
         checks.append(ReportCheck("capital_replacement_source", capital_problem, True, "end_of_life"))
     if capital_unverified:

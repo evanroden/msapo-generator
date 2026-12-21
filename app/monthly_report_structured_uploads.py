@@ -698,8 +698,9 @@ def _activity_reader_notice(content):
 
 def reader_sources(contents, destination):
     """Decide the safe source route before images, allowance or paid reading."""
-    return tuple(content for content in contents
-                 if destination != "activity_summary" or not _activity_reader_notice(content))
+    from app.monthly_report_vendor_excerpt import is_reference_incident
+    return tuple(content for content in contents if not is_reference_incident(content.source)
+                 and (destination != "activity_summary" or not _activity_reader_notice(content)))
 
 
 def reader_notices(contents, destination):
@@ -1172,7 +1173,10 @@ def native_update(contents, destination, existing=None, *, table_columns=None):
         from app.monthly_report_work_order_csv import (
             is_work_order_source, requires_work_order_column_mapping,
         )
+        from app.monthly_report_vendor_excerpt import is_reference_incident
         for content in contents:
+            if is_reference_incident(content.source):
+                continue  # Explicitly review one passage; never auto-copy this packet.
             if content.source.suffix == ".xlsx" and any(
                     table.hidden or table.missing_formula_cache_count for table in content.tables):
                 continue  # Untrusted or hidden workbook facts need explicit review.

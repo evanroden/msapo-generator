@@ -69,8 +69,11 @@ def _build_preview_entry(draft, section_key, assets, title, owner=None,
             if not is_current():
                 STORE.discard(owner, ticket)
                 return {'busy': True}
+        from app.monthly_report_source_scope import has_incident_excerpt
         from app.monthly_report_capital_replacement import has_bound_replacement
         entry = {'ticket': ticket, 'pages': ticket.pages}
+        if has_incident_excerpt(draft):
+            entry['incident_source_scope'] = draft
         if has_bound_replacement(draft):
             entry['capital_source_scope'] = draft
         return entry
@@ -152,8 +155,9 @@ def _remember_previous_preview(state, section, entry):
     """
     if not isinstance(entry.get('ticket'), PreviewTicket):
         return
-    if entry.get('capital_source_scope') is not None:
-        _discard(state, entry)  # A prior source-backed revision is not a safe fallback.
+    if entry.get('incident_source_scope') is not None or entry.get('capital_source_scope') is not None:
+        # A prior incident revision must never be a fallback for new prose.
+        _discard(state, entry)
         return
     old = state.setdefault('last_good', {})
     for key, previous in tuple(old.items()):
@@ -642,13 +646,24 @@ def _scoped_callback(callback, *args):
     return run
 
 
-def _retire_capital_section_ticket(state, section):
+def _retire_incident_section_ticket(state, section):
+    """Remove affected bytes and queued work before showing a blocked pane."""
     for field in ('cache', 'last_good'):
         _discard(state, state.get(field, {}).pop(section, {}))
     for field in ('wanted', 'queue', 'requests', 'request_generations', 'page_requests',
                   'ready_after', 'capacity_waiting'):
         state.get(field, {}).pop(section, None)
     cancel_queued_preview((state['owner'], section))
+
+
+def _incident_fragment_scope(state, section):
+    # The request may outlive the main app rerun. Guard at the same place
+    # that serializes raster pages, including already-prepared cache hits.
+    entry = state.get('cache', {}).get(section, {})
+    if entry.get('incident_source_scope') is not None:
+        return entry['incident_source_scope']
+    request = state.get('requests', {}).get(section)
+    return request[1] if request is not None else None
 
 
 def _capital_fragment_scope(state, section):
@@ -666,19 +681,27 @@ def _retire_capital_on_preview_error(state, draft, section):
     except Exception:
         scope = _capital_fragment_scope(state, section)
     if has_bound_replacement(scope):
-        _retire_capital_section_ticket(state, section)
+        _retire_incident_section_ticket(state, section)
 
 
 def _render_ordered_preview(section_key, prefix, title):
     state = _ordered_preview_state(prefix)
-    from app.monthly_report_capital_replacement import has_bound_replacement, verify_originals
+    from app.monthly_report_source_scope import INCIDENT_EXCERPT_STALE, has_incident_excerpt, verify_incident_originals
+    from app.monthly_report_capital_replacement import has_bound_replacement, verify_originals as verify_capital_sources
+    incident_scope = _incident_fragment_scope(state, section_key)
     capital_scope = _capital_fragment_scope(state, section_key)
     source_error = ''
-    if has_bound_replacement(capital_scope):
+    if has_incident_excerpt(incident_scope):
         try:
-            verify_originals(capital_scope)
+            verify_incident_originals(incident_scope)
+        except (ValueError, OSError):
+            _retire_incident_section_ticket(state, section_key)
+            source_error = INCIDENT_EXCERPT_STALE
+    if not source_error and has_bound_replacement(capital_scope):
+        try:
+            verify_capital_sources(capital_scope)
         except (ValueError, OSError) as exc:
-            _retire_capital_section_ticket(state, section_key)
+            _retire_incident_section_ticket(state, section_key)
             source_error = str(exc)
     if not source_error:
         _enqueue_visible(state, section_key)
@@ -738,11 +761,19 @@ def _render_ordered_preview(section_key, prefix, title):
             ticket = None
         else:
             if raster:
-                if has_bound_replacement(capital_scope):
+                if has_incident_excerpt(incident_scope):
                     try:
-                        verify_originals(capital_scope)
+                        verify_incident_originals(incident_scope)
+                    except (ValueError, OSError):
+                        _retire_incident_section_ticket(state, section_key)
+                        ticket = None
+                        source_error = error = INCIDENT_EXCERPT_STALE
+                        pending = False
+                if ticket and has_bound_replacement(capital_scope):
+                    try:
+                        verify_capital_sources(capital_scope)
                     except (ValueError, OSError) as exc:
-                        _retire_capital_section_ticket(state, section_key)
+                        _retire_incident_section_ticket(state, section_key)
                         ticket = None
                         source_error = error = str(exc)
                         pending = False

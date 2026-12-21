@@ -315,7 +315,7 @@ def artwork_scope_keys(draft, source_id):
 
 
 def contribution_receipt(reference, profile, period, key, *, text="", columns=(), rows=(), source=None,
-                         prior_block=None):
+                         prior_block=None, purpose=""):
     """Record a real, source-bound acceptance; caller supplies its actual result."""
     if _source_id(reference) is None:
         return ""  # Legacy non-source references are not scope evidence.
@@ -324,6 +324,8 @@ def contribution_receipt(reference, profile, period, key, *, text="", columns=()
               "key": key, "kind": "text" if text else "rows", "text": text,
               "columns": list(columns),
               "table": _table_digest(columns, rows) if not text else ""}
+    if purpose:
+        record["purpose"] = purpose
     if not text:
         record["row_values"] = [list(row) for row in rows]
     if source is not None:
@@ -341,6 +343,77 @@ def contribution_receipt(reference, profile, period, key, *, text="", columns=()
             (not prior_cites_source or source is not None and _covered_use(
                 ("text", key, prior_block.text, prior_block.references), source, profile, period)))
     return USE_PREFIX + _encode(record)
+
+
+INCIDENT_EXCERPT_STALE = ("A reviewed incident passage or its source changed. "
+                         "Undo the edit or clear and review the original again before previewing or exporting.")
+
+
+def invalid_incident_excerpt(draft, *, candidates=True):
+    """Do not preview or export a stale incident passage or its source citation."""
+    active = used_block_keys(draft)
+    checked = {}
+    for block in draft.blocks:
+        if block.key not in active or block.source == "Omit" or not block.text.strip():
+            continue
+        for reference in block.references:
+            if not reference.startswith(USE_PREFIX):
+                continue
+            record = _decode(reference[len(USE_PREFIX):])
+            if record.get("purpose") != "incident-excerpt-v1":
+                continue
+            origin = record.get("reference")
+            owners = [source for source in draft.sources if source.id == _source_id(origin)]
+            if (len(owners) != 1 or origin not in block.references
+                    or not _current_receipt(record, owners[0], draft.profile, draft.period, block.key, "text")
+                    or record.get("text") not in block.text.split("\n\n")):
+                return block.key
+            source = owners[0]
+            if source.id not in checked:
+                # A matching draft record is insufficient when its persisted
+                # original disappeared, was replaced, or was never valid.
+                from app.monthly_report_vendor_excerpt import reviewed_excerpt_candidates, valid_incident_original
+                try:
+                    checked[source.id] = (reviewed_excerpt_candidates(source, draft.profile, draft.period)
+                                          if candidates else valid_incident_original(draft.profile, source))
+                except (OSError, ValueError, RuntimeError):
+                    return block.key
+            valid = checked[source.id]
+            if not valid or (candidates and not any(item.page == int(origin.split(":")[1]) and item.text == record["text"]
+                                                   for item in valid)):
+                return block.key
+    return ""
+
+
+def has_incident_excerpt(draft):
+    if draft is None:
+        return False
+    active = used_block_keys(draft)
+    return any(_decode(ref[len(USE_PREFIX):]).get("purpose") == "incident-excerpt-v1"
+               for block in draft.blocks if block.key in active and block.source != "Omit" and block.text.strip()
+               for ref in block.references if ref.startswith(USE_PREFIX))
+
+
+def verify_incident_originals(draft):
+    """Check live stored bytes even on a preview cache hit or after conversion."""
+    if invalid_incident_excerpt(draft, candidates=False):
+        raise ValueError(INCIDENT_EXCERPT_STALE)
+
+
+def clear_dormant_incident_references(block):
+    """A new explicit review on an empty block replaces its dormant reviews.
+
+    Clear by itself keeps the exact receipt for Undo. Only a distinct, new
+    source acceptance retires that old empty-block review.
+    """
+    if block.text.strip():
+        return block.references
+    records = {ref: _decode(ref[len(USE_PREFIX):]) for ref in block.references
+               if ref.startswith(USE_PREFIX)}
+    dormant = {ref for ref, record in records.items() if record.get("purpose") == "incident-excerpt-v1"}
+    other_origins = {record.get("reference") for ref, record in records.items() if ref not in dormant}
+    origins = {records[ref].get("reference") for ref in dormant} - other_origins
+    return tuple(ref for ref in block.references if ref not in dormant | origins)
 
 
 def inspection_table_receipt(reference, profile, period, key, *, columns, rows, source):
