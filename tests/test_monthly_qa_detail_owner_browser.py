@@ -48,6 +48,22 @@ def test_unique_panel_owns_working_durable_and_native_probe(live_helpers):
         probe = details.get_by_role('button', name='Check reset readiness', exact=True)
         probe.click()
         assert page.evaluate('window.observed') == ['current']
+        # Insert a second owner after the first owner count passed. Give it
+        # different descendants: strict per-control matching alone won't
+        # detect this duplicate, and it need not share the first panel's parent.
+        page.evaluate("""() => {
+            const other = document.createElement('section');
+            other.id = 'second-owner-fixture';
+            other.innerHTML = '<div class="st-key-_qa_details_disclosure">Pending redraw</div>';
+            document.body.append(other);
+        }""")
+        assert probe.count() == 0
+        assert live_helpers['report_fingerprint'](details, 'working').count() == 0
+        with pytest.raises(pw.TimeoutError):
+            probe.click(timeout=100)
+        assert page.evaluate('window.observed') == ['current']
+        page.locator('#second-owner-fixture').evaluate('(el) => el.remove()')
+        assert probe.count() == 1
         # Dispatch must remain blocked if two current owners coexist. Picking
         # the first or last match could use a different fixture generation.
         page.set_content('<script>window.observed=[];</script>' + panel('another') + panel('current'))
