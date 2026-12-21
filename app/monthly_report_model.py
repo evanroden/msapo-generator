@@ -720,7 +720,10 @@ def display_sections(draft: ReportDraft) -> tuple[SectionSpec, ...]:
     If the draft uses an unrecognized order or custom section structure, keep
     legacy numbering instead of inferring what its design intended.
     """
-    if draft.profile.template == "enfra_builtin:monthly_review_v1":
+    # Private intake explicitly selects the same built-in section skeleton as
+    # "standard".  Treat both supported pins alike; unknown built-in names and
+    # unpinned legacy designs keep their existing numbering behavior.
+    if draft.profile.template in {"enfra_builtin:monthly_review_v1", "enfra_builtin:standard"}:
         standard = default_sections()
         known = {section.key: section for section in (*standard, *optional_sections())}
         order = draft.profile.section_order or tuple(section.key for section in standard)

@@ -21,7 +21,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 from PIL import Image, ImageChops, ImageDraw, ImageOps
 
 from docx import Document
-from docx.enum.section import WD_SECTION_START
+from docx.enum.section import WD_ORIENT, WD_SECTION_START
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
@@ -222,6 +222,7 @@ def _field(paragraph, instruction: str) -> None:
 
 
 def _configure_section(section, *, content: bool, address: str = "") -> None:
+    section.orientation = WD_ORIENT.PORTRAIT
     section.page_width, section.page_height = Inches(8.5), Inches(11)
     section.top_margin = section.bottom_margin = Inches(0.75 if content else 0)
     section.left_margin = section.right_margin = Inches(0.75 if content else 0)
@@ -805,11 +806,36 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
         # spacing is treated differently at a document start by renderers.
         heading.paragraph_format.space_before = Pt(0)
         mark_target(heading, section.key, sections.index(section))
+        heading_end = len(_body_items(document))
         diagram_emitted = False
         for spec in section.blocks:
             block = blocks.get(spec.key)
             if block is None or block.source == "Omit":
                 continue
+            has_content = bool(block.text.strip() or block.rows or block.asset_hashes or block.org_nodes
+                or any(table.columns and any(cell is not None and str(cell).strip()
+                           for row in table.rows for cell in row) for table in block.extra_tables))
+            workflow_landscape = (section.key == "organization"
+                and spec.key in ("business_hours_workflow", "after_hours_workflow")
+                and bool(block.asset_hashes))
+            started_section = False
+            if workflow_landscape:
+                # The first content can share its section heading. Later
+                # workflows each begin a new physical landscape page.
+                if len(_body_items(document)) > heading_end:
+                    configure_content(document.add_section(WD_SECTION_START.NEW_PAGE))
+                    started_section = True
+                landscape = document.sections[-1]
+                landscape.orientation = WD_ORIENT.LANDSCAPE
+                landscape.page_width, landscape.page_height = Inches(11), Inches(8.5)
+                body_width = (landscape.page_width - landscape.left_margin - landscape.right_margin) / Inches(1)
+                body_height = (landscape.page_height - landscape.top_margin - landscape.bottom_margin) / Inches(1)
+                # Leave a small inline-image inset and space for the section
+                # break, heading or a short caption in the printable body.
+                workflow_width, workflow_height = body_width - .25, body_height - .7
+            elif has_content and document.sections[-1].orientation == WD_ORIENT.LANDSCAPE:
+                configure_content(document.add_section(WD_SECTION_START.NEW_PAGE))
+                started_section = True
             if (section.key == "organization" and spec.key == "contact_matrix"
                     and diagram_emitted and (block.text.strip() or block.rows or
                                           any(t.rows for t in block.extra_tables) or block.asset_hashes)):
@@ -819,13 +845,14 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                 # This is the generic fallback only: native design geometry
                 # must be evaluated separately, never rewritten by this path.
                 heading = document.add_heading("Facility contacts", 2)
-                heading.paragraph_format.page_break_before = True
+                heading.paragraph_format.page_break_before = not started_section
             # Each outage diagram has its own page after any earlier diagram.
             # Place authored text on the new page, or attach the break to
             # the first diagram when the block has no authored text.
             workflow_starts_page = (section.key == "organization" and diagram_emitted
                                     and spec.key in ("business_hours_workflow", "after_hours_workflow")
-                                    and bool(block.text.strip() or block.asset_hashes))
+                                    and bool(block.text.strip() or block.asset_hashes)
+                                    and not workflow_landscape)
             text_start = len(_body_items(document))
             _text(document, block.text)
             text_items = _body_items(document)[text_start:]
@@ -882,13 +909,20 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                     _picture(document, partner, height=3.95, alt_text=diagram_alt)
                     index += 2
                 else:
+                    plain_workflow = (workflow_landscape and not captions[index]
+                                      and not block.text.strip() and not block.rows)
+                    center_height = None
+                    if workflow_landscape:
+                        center_height = (body_height if started_section or page else workflow_height) if plain_workflow else 0
+                    elif (spec.key in ("org_chart", "contact_matrix") and not captions[index]
+                          and not block.text.strip() and not block.rows):
+                        center_height = 8.5 if page == 0 else 9.5
                     _picture(document, raw,
+                             width=workflow_width if workflow_landscape else 7,
+                             height=workflow_height if workflow_landscape else 8,
                              page_break_before=page > 0 or (workflow_starts_page and not text_items),
                              keep_with_next=bool(captions[index]), alt_text=diagram_alt,
-                             center_frame_height=(8.5 if page == 0 else 9.5)
-                             if (spec.key in ("org_chart", "contact_matrix")
-                                 and not captions[index] and not block.text.strip()
-                                 and not block.rows) else None)
+                             center_frame_height=center_height)
                     if captions[index]:
                         document.add_paragraph(captions[index], style="Caption")
                     index += 1
