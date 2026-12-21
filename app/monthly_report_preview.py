@@ -20,6 +20,7 @@ from app.monthly_report_render_compat import rendering_docx
 from app import monthly_report_library as library, pdf_converter
 from app import monthly_report_render_jobs as monthly_render_jobs
 from app.monthly_report_checks import preflight
+from app.monthly_report_capital_replacement import source_read_session
 from app.monthly_report_docx import _build_docx, _save, normalize_report_image
 from app.monthly_report_model import COVER_ASSET_KEYS, display_sections
 from app.monthly_report_size_limits import limit_bytes
@@ -75,6 +76,7 @@ _REVIEW_CODES = {
 
 
 @measured("report_preview_total_including_queue")
+@source_read_session()
 def preview_report(draft, asset_loader=None, *, source_view=None, ticket_only=False):
     """Full review preview; ticket_only is exclusively for private raster-on-read stores."""
     with monthly_render_jobs.work_slot(preview=True, review=True, wait_seconds=10):
@@ -379,6 +381,7 @@ def _slice_document_sections(raw, first, count, *, trailing=0):
 
 
 @measured("section_docx_assembly")
+@source_read_session()
 def section_preview_docx(draft, section_key, asset_loader=None, *, source_view=None):
     """Private unfinished preview input, never an approved client download."""
     from app.monthly_report_source_view_runtime import render_operation
@@ -462,6 +465,7 @@ def _section_preview_docx(draft, section_key, asset_loader=None, *, source_view=
 
 
 @measured("section_preview_total_including_queue")
+@source_read_session()
 def preview_section(draft, section_key, asset_loader=None, *, source_view=None,
                     owner=None, revision=None, is_current=None):
     """High-quality, section-only preview with cancellable waiting admission."""

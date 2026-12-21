@@ -23,6 +23,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from app.image_open import open_image
+from app.monthly_report_capital_replacement import source_read_session
 from app.monthly_report_import import (
     _heading,
     _is_native_divider_background,
@@ -2013,6 +2014,7 @@ def _patch_current_table_cells(element, source_item, expected, current):
     return True
 
 
+@source_read_session()
 def build_native_docx(draft, source_path, *, asset_loader=None, section_key=None, master=False, source_view=None) -> bytes:
     """Discover saved source authority; every public operation revalidates it."""
     from app.monthly_report_source_view_runtime import render_operation

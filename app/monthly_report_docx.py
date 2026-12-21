@@ -35,6 +35,7 @@ from app.ocr import SUPPORTED_IMAGE_SUFFIXES, _MAX_PIXELS_PER_FRAME
 from app.monthly_report_image_upload import image_upload_limit
 from app.monthly_report_cover_images import image_byte_limit, image_size_error, check_cover_headroom, cover_codec_header
 from app.monthly_report_checks import preflight
+from app.monthly_report_capital_replacement import source_read_session
 from app.monthly_report_model import ReportDraft, display_sections, fold_continuation_tables, included_sections, report_filename, used_block_keys, used_asset_references
 
 
@@ -657,6 +658,7 @@ def _keep_capital_tail(document, table, header_rows):
     keep_compact_final_rows_together(table, header_rows=header_rows, usable_height_twips=usable_height)
 
 
+@source_read_session()
 def assemble_docx(draft: ReportDraft, *, acknowledged_fingerprint: str = "",
                   asset_loader: Callable[[str], bytes] | None = None, source_view=None) -> bytes:
     from app.monthly_report_section_control import verify_custom_page_scope
@@ -1039,6 +1041,7 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
     return _save(document)
 
 
+@source_read_session()
 def generate_report(draft: ReportDraft, *, acknowledged_fingerprint: str = "",
                     asset_loader: Callable[[str], bytes] | None = None, source_view=None,
                     reuse_owner: str | None = None, reuse_asset_versions=()) -> ReportPackage:
@@ -1108,6 +1111,7 @@ def _generate_verified_report(draft, *, acknowledged_fingerprint, asset_loader, 
                          operation.art_digest, notice, generated_contents)
 
 
+@source_read_session()
 def retry_report_pdf(draft: ReportDraft, package: ReportPackage, *, source_view=None) -> ReportPackage:
     """Retry conversion without assembly/save; verify generated page caches."""
     if package.fingerprint != draft.fingerprint:

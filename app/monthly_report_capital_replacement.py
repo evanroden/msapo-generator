@@ -7,11 +7,15 @@ or opens a prior snapshot for writing.
 from __future__ import annotations
 
 from base64 import urlsafe_b64decode, urlsafe_b64encode
+from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
 from datetime import date
 from hashlib import sha256
 import json
 import re
+from threading import get_ident
 
 from app.monthly_report_asset_review import preserve_asset_reviews
 from app.monthly_report_model import ReportDraft
@@ -22,6 +26,9 @@ REVIEW_LABEL = " (needs review)"
 REVIEW_NOTE = "This carried asset schedule needs review before its replacement timings can be relied upon."
 MAX_SOURCE_BYTES = 20 * 1024 * 1024
 MAX_ROWS = 5000
+_READ_CACHE_ENTRIES = 4
+_READ_CACHE_BYTES = 8 * 1024 * 1024
+_READ_SESSION = ContextVar("capital_source_read_session", default=None)
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _YEAR = re.compile(r"(?:19|20|21)[0-9]{2}\Z")
 _ITEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,79}\Z")
@@ -36,6 +43,57 @@ _ROLES = {
              "expectedreplacementtiming", "expectedreplacementyear", "endoflife"},
     "date": {"replacementdate", "replacementeffectivedate", "effectivedate", "asofdate"},
 }
+
+
+class _SourceReadSession:
+    def __init__(self):
+        self.owner = get_ident()
+        self.entries = OrderedDict()
+        self.bytes = 0
+
+
+@contextmanager
+def source_read_session():
+    """Reuse bounded parsed rows only during this synchronous render operation.
+
+    Each lookup still reads and hashes the currently owned original first.
+    Nested render calls share the session; it is cleared on exit, and a copied
+    context used by another thread receives its own independent session.
+    """
+    current = _READ_SESSION.get()
+    if current is not None and current.owner == get_ident():
+        yield
+        return
+    current = _SourceReadSession()
+    token = _READ_SESSION.set(current)
+    try:
+        yield
+    finally:
+        current.entries.clear()
+        current.bytes = 0
+        _READ_SESSION.reset(token)
+
+
+def _session_cache():
+    current = _READ_SESSION.get()
+    return current if current is not None and current.owner == get_ident() else None
+
+
+def _remember_rows(cache, key, rows):
+    if cache is None:
+        return
+    # Rows contain only bounded review fields, not the full worksheet. Count
+    # string storage conservatively and skip an entry that exceeds the budget.
+    size = sum(512 + sum(4 * len(value) if isinstance(value, str) else 32 for value in row)
+               for row in rows)
+    if size > _READ_CACHE_BYTES:
+        return
+    while cache.entries and (len(cache.entries) >= _READ_CACHE_ENTRIES
+                             or cache.bytes + size > _READ_CACHE_BYTES):
+        _, (_, old_size) = cache.entries.popitem(last=False)
+        cache.bytes -= old_size
+    cache.entries[key] = (rows, size)
+    cache.bytes += size
 
 
 def _digest(value):
@@ -220,6 +278,14 @@ def _source_rows(draft, source):
         raise ValueError("Replacement evidence is too large for row review. Export the relevant sheet as a smaller file.")
     if sha256(raw).hexdigest() != source.sha256:
         raise ValueError("A source file failed its integrity check.")
+    cache = _session_cache()
+    key = (draft.profile.contract, draft.profile.key, draft.period.key,
+           tuple((site.key, site.title, tuple(site.aliases)) for site in draft.profile.facilities),
+           source.sha256, source.suffix, source.fingerprint, tuple(sorted(scope["facilities"])))
+    if cache is not None and key in cache.entries:
+        cached, _ = cache.entries[key]
+        cache.entries.move_to_end(key)
+        return cached
     tables = _spreadsheet(raw, source.suffix)
     if sum(len(table.rows) for table in tables) > MAX_ROWS:
         raise ValueError("Replacement evidence has too many rows for one review. Export the relevant rows separately.")
@@ -253,7 +319,9 @@ def _source_rows(draft, source):
             valid = bool(day and day.isoformat() == effective and _YEAR.fullmatch(year))
             result.append((number, index, _digest((table.columns, row)), location, site, item, asset,
                            year if valid else "", effective))
-    return tuple(result)
+    result = tuple(result)
+    _remember_rows(cache, key, result)
+    return result
 
 
 def _alternatives(group):

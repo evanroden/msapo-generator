@@ -175,6 +175,120 @@ def test_review_is_not_reoffered_and_corrupt_original_blocks_output(case):
             preview()
 
 
+def test_operation_cache_reparses_for_a_new_period_and_never_skips_integrity(case, monkeypatch):
+    from app.monthly_report_capital_replacement import source_read_session
+
+    draft, raw = case
+    candidate, = propose(draft)[0]
+    reviewed = apply(draft, candidate, confirmed=True)
+    spreadsheet = sources._spreadsheet
+    decodes = []
+    def count_decode(*args, **kwargs):
+        decodes.append(1)
+        return spreadsheet(*args, **kwargs)
+    monkeypatch.setattr(sources, '_spreadsheet', count_decode)
+    path = sources._existing_original_path(reviewed.profile, reviewed.sources[0].sha256, '.csv')
+    with source_read_session():
+        verify_originals(reviewed)
+        verify_originals(reviewed)
+        assert len(decodes) == 1
+        verify_originals(replace(reviewed, period=ReportPeriod(2026, 12)))
+        assert len(decodes) == 2
+        path.chmod(0o600)
+        path.write_bytes(b'synthetic changed bytes')
+        with pytest.raises(ValueError, match='integrity'):
+            verify_originals(reviewed)
+        path.write_bytes(raw)
+    # A later render gets a fresh bounded session, not this session's rows.
+    verify_originals(reviewed)
+    assert len(decodes) == 3
+
+
+def test_copied_context_does_not_share_parsed_rows_across_threads(case, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+    from app.monthly_report_capital_replacement import source_read_session
+
+    draft, _ = case
+    candidate, = propose(draft)[0]
+    reviewed = apply(draft, candidate, confirmed=True)
+    spreadsheet = sources._spreadsheet
+    decodes = []
+    def count_decode(*args, **kwargs):
+        decodes.append(1)
+        return spreadsheet(*args, **kwargs)
+    monkeypatch.setattr(sources, '_spreadsheet', count_decode)
+    with source_read_session():
+        verify_originals(reviewed)
+        context = copy_context()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(context.run, verify_originals, reviewed).result()
+        verify_originals(reviewed)
+        assert len(decodes) == 2
+
+
+def test_operation_cache_does_not_reuse_a_different_source_review(case, monkeypatch):
+    from app.monthly_report_capital_replacement import source_read_session
+
+    draft, _ = case
+    source = draft.sources[0]
+    other = correct_scope(replace(source, classification='Reference only'), draft.profile, ('north',))
+    assert other.fingerprint != source.fingerprint
+    spreadsheet = sources._spreadsheet
+    decodes = []
+    def count_decode(*args, **kwargs):
+        decodes.append(1)
+        return spreadsheet(*args, **kwargs)
+    monkeypatch.setattr(sources, '_spreadsheet', count_decode)
+    with source_read_session():
+        assert len(propose(draft)[0]) == 1
+        assert len(propose(draft)[0]) == 1
+        assert len(propose(replace(draft, sources=(other,)))[0]) == 1
+    assert len(decodes) == 2
+
+
+def test_operation_cache_evicts_old_sources(case, monkeypatch):
+    from app.monthly_report_capital_replacement import _source_rows, source_read_session
+
+    draft, _ = case
+    inputs = []
+    for index in range(5):
+        raw = ('Facility,Item,Asset,End of Useful Life,Replacement Date\n'
+               f'Demo North,{index + 10},PUMP-{index},2041,2026-08-05\n').encode()
+        content, _ = sources.ingest(draft.profile, f'synthetic-{index}.csv', raw)
+        inputs.append(correct_scope(replace(content.source, classification='Capital renewal'),
+                                    draft.profile, ('north',)))
+    spreadsheet = sources._spreadsheet
+    decodes = []
+    def count_decode(*args, **kwargs):
+        decodes.append(1)
+        return spreadsheet(*args, **kwargs)
+    monkeypatch.setattr(sources, '_spreadsheet', count_decode)
+    with source_read_session():
+        for source in inputs:
+            assert len(_source_rows(draft, source)) == 1
+        assert len(_source_rows(draft, inputs[0])) == 1
+    assert len(decodes) == 6
+
+
+@requires_libreoffice
+def test_section_preview_reuses_parsed_rows_without_skipping_source_checks(case, monkeypatch):
+    from app.monthly_report_preview import preview_section
+
+    draft, _ = case
+    candidate, = propose(draft)[0]
+    reviewed = apply(draft, candidate, confirmed=True)
+    spreadsheet = sources._spreadsheet
+    decodes = []
+    def count_decode(*args, **kwargs):
+        decodes.append(1)
+        return spreadsheet(*args, **kwargs)
+    monkeypatch.setattr(sources, '_spreadsheet', count_decode)
+    preview = preview_section(reviewed, 'capital')
+    assert preview.pdf and preview.pages > 0
+    assert len(decodes) == 1
+
+
 def test_carried_schedule_is_flagged_without_rewriting_prior_report(case):
     from app.monthly_report_checks import preflight
     from app.monthly_report_setup import new_month_draft
