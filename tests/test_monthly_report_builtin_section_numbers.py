@@ -125,8 +125,9 @@ def test_pdf_contents_keeps_design_labels_but_links_follow_added_pages(tmp_path,
 def test_unproven_custom_structure_and_unpinned_layout_keep_legacy_numbers():
     pinned = _draft(('scorecards', 'mbcx'))
     legacy = replace(pinned, profile=replace(pinned.profile, template='monthly_review_v1'))
+    unknown_builtin = replace(pinned, profile=replace(pinned.profile, template='enfra_builtin:unknown'))
     reordered = replace(pinned, sections=(*pinned.sections[1:3], pinned.sections[0], *pinned.sections[3:]))
-    for draft in (legacy, reordered):
+    for draft in (legacy, unknown_builtin, reordered):
         assert display_sections(draft) == included_sections(draft.sections)
 
 
@@ -140,6 +141,47 @@ def test_legacy_preview_renumbers_and_invalidates_after_an_earlier_omission():
     assert "7. Water Treatment Reports" in [p.text for p in first.paragraphs]
     assert "6. Water Treatment Reports" in [p.text for p in second.paragraphs]
     assert section_preview_fingerprint(before, "water") != section_preview_fingerprint(after, "water")
+
+
+@requires_libreoffice
+@pytest.mark.parametrize('alternate', [False, True])
+def test_private_generic_design_retains_numbers_across_omissions_in_actual_outputs(tmp_path, monkeypatch,
+                                                                                  alternate):
+    from app import monthly_report_library as library
+    from app.monthly_report_private_build import starting_design_profile
+
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path / 'runtime'))
+    monkeypatch.setattr(pdf_converter, 'OUTPUT_DIR', tmp_path)
+    monkeypatch.setattr(pdf_converter, 'PDF_BACKEND', 'libreoffice')
+    for omitted in [('scorecards', 'mbcx'), ('organization', 'maintenance', 'subcontractors')]:
+        draft = _draft(omitted, alternate=alternate, attachment_pages=2)
+        # This is the actual private-intake selection, not a synthetic alias.
+        draft = replace(draft, profile=starting_design_profile(draft.profile, 'generic'))
+        assert draft.profile.template == 'enfra_builtin:standard'
+        draft = library.draft_from_dict(library.shared_draft_dict(draft))
+        expected = {'water': f'{4 if alternate else 7}. Water Treatment Reports',
+                    'capital': f'{10 if alternate else 9}. Priority Capital Renewal List'}
+        if alternate:
+            expected['accounts_receivable'] = '6. Accounts Receivable'
+        labels = {key: f'{number}. {title}' for key, number, title in visible_outline(draft)}
+        assert expected.items() <= labels.items()
+        preview = Document(BytesIO(section_preview_docx(draft, 'water', asset_loader=_image)))
+        assert expected['water'] in [p.text for p in preview.paragraphs]
+        package = renderer.generate_report(draft, acknowledged_fingerprint=draft.fingerprint,
+                                           asset_loader=_image)
+        assert package.docx and package.pdf, package.pdf_error
+        word = Document(BytesIO(package.docx))
+        contents = _contents(word)
+        for key, label in expected.items():
+            assert contents[anchor_for(key)] == label
+        assert all(anchor_for(key) not in contents for key in omitted)
+        with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
+            outline = {entry[1]: entry[2] for entry in pdf.get_toc()}
+            for label in expected.values():
+                assert label in outline
+                page = outline[label] - 1
+                assert label in ' '.join(pdf[page].get_text().split())
+                assert any(link.get('page') == page for link in pdf[1].get_links())
 
 
 @requires_libreoffice
