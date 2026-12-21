@@ -342,7 +342,7 @@ def _cached_section_fingerprint(profile, period_key, section_key, section, block
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def _slice_document_sections(raw, first, count):
+def _slice_document_sections(raw, first, count, *, trailing=0):
     """Slice Word section boundaries, including overflow pages and page chrome.
 
     A cover or long contents table can occupy several pages. Hard-coded PDF page
@@ -356,6 +356,8 @@ def _slice_document_sections(raw, first, count):
         properties = child if child.tag == qn("w:sectPr") else child.find("./" + qn("w:pPr") + "/" + qn("w:sectPr"))
         if properties is not None:
             endings.append((index, properties))
+    if count is None:
+        count = len(endings) - first - trailing
     if first < 0 or count < 1 or first + count > len(endings):
         raise ValueError("The section preview could not be matched to the report layout.")
     start = endings[first - 1][0] + 1 if first else 0
@@ -444,11 +446,12 @@ def _section_preview_docx(draft, section_key, asset_loader=None, *, source_view=
         raise ValueError("This section has no report content to preview.")
     blocks = {block.key: block for block in scope.blocks}
     # The generic assembler emits a divider section only when that section
-    # actually has selected artwork. Slice the assembler's emitted plan so an
-    # omitted empty proposal scaffold cannot shift the following section.
+    # actually has selected artwork. Other report sections are empty
+    # scaffolds here, while the selected section can contain several Word
+    # sections for landscape workflow pages. Include all of those sections.
     first = 2 + sum(1 + bool(_divider_asset(item, blocks)) for item in emitted[:index])
-    count = 1 + bool(_divider_asset(emitted[index], blocks))
-    return _slice_document_sections(raw, first, count)
+    following = sum(1 + bool(_divider_asset(item, blocks)) for item in emitted[index + 1:])
+    return _slice_document_sections(raw, first, None, trailing=following)
 
 
 @measured("section_preview_total_including_queue")

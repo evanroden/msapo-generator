@@ -178,6 +178,59 @@ def test_distinct_readings_can_be_separately_reviewed_and_included(monkeypatch, 
     assert {row[3] for row in draft.blocks[0].extra_tables[0].rows} == {"24", "25"}
 
 
+def test_save_and_next_keeps_the_edit_and_selects_only_an_unreviewed_reading(monkeypatch, tmp_path):
+    rows = (("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "First reading"),
+            ("Demo North", "DRIVE-1", "2026-11-12", "25", "Hz", "Second reading"))
+    app = app_for(monkeypatch, tmp_path, rows)
+    button(app, "Review current inspection files").click().run()
+    button(app, "Review as separate readings").click().run()
+    app.run()
+    picker = next(item for item in app.selectbox if item.label == "Reading to review")
+    first = picker.value
+    value = next(item for item in app.text_input if item.label == "Reading")
+    value.set_value("24.5")
+    button(app, "Mark ready and review next").click().run()
+    assert not app.exception
+    decisions = review.saved(app.session_state["test_draft"])["decisions"]
+    assert any(item["group"] == first and item["values"]["reading"] == "24.5" for item in decisions)
+    app.run()  # The guided host reruns after committing the form.
+    assert not app.exception
+    assert next(item for item in app.selectbox if item.label == "Reading to review").value != first
+    assert next(item for item in app.text_input if item.label == "Reading").value == "25"
+    assert not any(item.label == "Mark ready and review next" for item in app.button)
+    button(app, "Mark reading ready").click().run()
+    button(app, "Add reviewed inspection tables to Activity").click().run()
+    assert not app.exception
+    assert {row[3] for row in app.session_state["test_draft"].blocks[0].extra_tables[0].rows} == {"24.5", "25"}
+
+
+def test_failed_save_does_not_advance_inspection_selection(monkeypatch, tmp_path):
+    rows = (("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "First"),
+            ("Demo North", "DRIVE-1", "2026-11-12", "25", "Hz", "Second"))
+    app = app_for(monkeypatch, tmp_path, rows)
+    button(app, "Review current inspection files").click().run()
+    button(app, "Review as separate readings").click().run()
+    app.run()
+    first = next(item for item in app.selectbox if item.label == "Reading to review").value
+    def reject_save(*args, **kwargs):
+        raise ValueError("Synthetic save conflict")
+    monkeypatch.setattr(review, "save", reject_save)
+    button(app, "Mark ready and review next").click().run()
+    assert not app.exception
+    assert any("Synthetic save conflict" in warning.value for warning in app.warning)
+    assert next(item for item in app.selectbox if item.label == "Reading to review").value == first
+    assert not any(item["group"] == first for item in review.saved(app.session_state["test_draft"])["decisions"])
+
+
+def test_next_reading_wraps_and_skips_existing_decisions():
+    from app.monthly_report_inspection_review_ui import _next_unreviewed
+    entries = [("first",), ("second",), ("third",)]
+    assert _next_unreviewed(entries, "third", {"second": {}}) == "first"
+    assert _next_unreviewed(entries, "first", {"second": {}, "third": {}}) is None
+    assert _next_unreviewed(entries, "missing", {}) is None
+    assert _next_unreviewed([("first",), ("first",), ("second",)], "first", {"second": {}}) is None
+
+
 def test_removed_original_offers_safe_table_removal(monkeypatch, tmp_path):
     row = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
     app = app_for(monkeypatch, tmp_path, (row,))
