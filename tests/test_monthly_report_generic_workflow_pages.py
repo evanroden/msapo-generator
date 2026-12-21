@@ -185,3 +185,26 @@ def test_multiple_pages_of_one_workflow_remain_in_landscape_and_in_order(tmp_pat
         assert second_page == first_page + 1
         with pymupdf.open(stream=raw, filetype='pdf') as pdf:
             assert all(pdf[i].rect.width > pdf[i].rect.height for i in (first_page, second_page))
+
+
+@requires_libreoffice
+def test_empty_contact_table_does_not_add_a_page_after_a_workflow(tmp_path, monkeypatch):
+    from app.monthly_report_model import ReportTable
+
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
+    day, day_asset = _diagram('business_hours_workflow', 'blue')
+    empty = ResolvedBlock('contact_matrix', 'This month',
+                          extra_tables=(ReportTable(('Role', 'Name'), ()),))
+    section = SectionSpec('organization', '1', 'Organizational Chart', (
+        BlockSpec('business_hours_workflow', 'image_page'), BlockSpec('contact_matrix', 'image_page')))
+    draft = replace(report(blocks=(day, empty)), sections=(section,))
+    assets = dict((day_asset,))
+    package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=assets.__getitem__)
+    assert package.pdf, package.pdf_error
+    preview_path = tmp_path / 'workflow-empty-contacts.docx'
+    preview_path.write_bytes(section_preview_docx(draft, 'organization', asset_loader=assets.__getitem__))
+    preview = pdf_converter.convert_to_pdf(preview_path).read_bytes()
+    for raw in (package.pdf, preview):
+        pages = _pages_with_colors(raw, ((0, 0, 255),))
+        page, = (i for i, values in enumerate(pages) if values[0])
+        assert page == len(pages) - 1

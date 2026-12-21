@@ -809,8 +809,9 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
             block = blocks.get(spec.key)
             if block is None or block.source == "Omit":
                 continue
-            has_content = bool(block.text.strip() or block.rows or block.extra_tables
-                               or block.asset_hashes or block.org_nodes)
+            has_content = bool(block.text.strip() or block.rows or block.asset_hashes or block.org_nodes
+                or any(table.columns and any(cell is not None and str(cell).strip()
+                           for row in table.rows for cell in row) for table in block.extra_tables))
             workflow_landscape = (section.key == "organization"
                 and spec.key in ("business_hours_workflow", "after_hours_workflow")
                 and bool(block.asset_hashes))
