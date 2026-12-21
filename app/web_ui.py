@@ -2630,7 +2630,7 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
             height=160,
             help="Review and correct the proposed work description. This text is copied into the supporting document.",
         ).strip()
-        quote_reference = normalize_quote_reference(st.text_input(
+        quote_reference = normalize_quote_reference(field_with_help(st.text_input,
             "Vendor quote number (optional)",
             key=quote_ref_key,
             max_chars=MAX_QUOTE_REFERENCE_LENGTH,
