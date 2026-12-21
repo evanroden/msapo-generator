@@ -277,10 +277,16 @@ def _exercise(browser_type, engine, emit=lambda *args, **kwargs: None):
                 upload_counts = _change_counts(before_upload, _snapshot(page, traffic))
                 stage('upload', 'end')
                 stage('gallery', 'begin')
+                stage('gallery_done', 'begin')
                 page.get_by_role("button", name="Done with source files", exact=True).click()
+                stage('gallery_done', 'end')
                 issue = page.locator(gallery.ISSUES)
                 qa.scroll_pair(page, gallery.ISSUES)
-                gallery.open_gallery(issue)
+                stage('gallery_guard', 'begin')
+                try:
+                    gallery.open_gallery(issue)
+                finally:
+                    stage('gallery_guard', 'end')
                 stage('gallery', 'end')
                 stage('first_thumbnail', 'begin')
                 preview_clicks = _open_preview(page, issue, "synthetic-preview-latency.pdf · page 1")
@@ -506,7 +512,7 @@ def main():
         evidence["backend_resources"] = os.environ.get("QA491_BACKEND_RESOURCES", "Docker production image 512 MiB RAM, 0.5 CPU")
         lane = os.getenv('QA491_STAGE_LANE')
         emit = (qa_stage_receipts.journal('preview_' + lane, url=URL,
-                    path=OUT / ('preview-' + lane + '-stages.jsonl'))
+                    path=OUT / ('preview-' + lane + '-stages.jsonl'), shared_clock=lane == 'capped')
                 if lane in ('capped', 'larger') else lambda *a, **k: None)
         emit('health', 'begin')
         with urllib.request.urlopen(URL + "/_stcore/health", timeout=10) as response:

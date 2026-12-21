@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 
 COVER_BROWSER = frozenset('trigger_registered click_begin click_trusted trigger_sent click_returned docx_visible docx_saved pdf_visible pdf_saved'.split())
 COVER_SERVICE = frozenset('accepted rejected_context rejected_generation completed dispatch_begin slot_entered pdf_begin pdf_returned dispatch_returned'.split())
-PREVIEW = frozenset('health browser_launch context bootstrap fixture_ready first_activity upload review_selector gallery first_thumbnail durable_edit updated_preview large_first large_late navigation'.split())
+PREVIEW = frozenset('health browser_launch context bootstrap fixture_ready first_activity upload review_selector gallery gallery_done gallery_guard first_thumbnail durable_edit updated_preview large_first large_late navigation'.split())
 
 
 def enabled(url=None):
@@ -21,7 +21,7 @@ def enabled(url=None):
     return p.scheme == 'http' and p.hostname == '127.0.0.1' and p.username is None
 
 
-def journal(lane, *, url=None, path=None):
+def journal(lane, *, url=None, path=None, shared_clock=False):
     if not enabled(url):
         return lambda *a, **k: None
     allowed = {'cover_browser': COVER_BROWSER, 'cover_service': COVER_SERVICE,
@@ -38,8 +38,11 @@ def journal(lane, *, url=None, path=None):
         if engine not in {None, 'chromium', 'webkit'} or (sample is not None and sample not in (0, 1, 2)):
             return
         sequence += 1
+        now = monotonic_ns()
         row = dict(schema=1, lane=lane, sha=sha, stage=stage, edge=edge, seq=sequence,
-                   elapsed_ms=(monotonic_ns() - started) // 1_000_000)
+                   elapsed_ms=(now - started) // 1_000_000)
+        if shared_clock:
+            row['monotonic_ns'] = now
         if engine is not None:
             row['engine'] = engine
         if sample is not None:
