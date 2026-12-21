@@ -108,14 +108,58 @@ def test_change_does_not_materialize_absent_source_caption_or_replace_inherited_
     assert button(app,'Include page').disabled is blocked
 
 
+@pytest.mark.parametrize("pending_source_redraw", [False, True])
+def test_plain_done_needs_only_its_native_render(monkeypatch, tmp_path, pending_source_redraw):
+    import app.monthly_report_guided as guided
+
+    app = resolved_app(monkeypatch, tmp_path)
+    before = current_draft(app)
+    done = button(app, "Done with source files")
+    prefix = done.key.removesuffix("_source_manager_True")
+    if pending_source_redraw:
+        # Simulate the stale redraw request left when a native Done supersedes
+        # a partially delivered upload run with a complete replacement run.
+        app.session_state[prefix + "_source_manager_refresh"] = True
+    native_render = guided._render_guided_workflow
+    renders = 0
+
+    def count_render(*args, **kwargs):
+        nonlocal renders
+        renders += 1
+        return native_render(*args, **kwargs)
+
+    monkeypatch.setattr(guided, "_render_guided_workflow", count_render)
+    done.click().run()
+    assert not app.exception
+    assert renders == 1
+    assert prefix + "_source_manager_refresh" not in app.session_state
+    assert button(app, "Manage source files")
+    assert current_draft(app) == before
+    assert button(app, "Use these source details"), "The visited form must stay mounted."
+
+
 def test_done_consumes_delivered_caption_before_retiring_its_native_control(monkeypatch,tmp_path):
     app=resolved_app(monkeypatch,tmp_path)
     before=current_draft(app)
     old=next(b for b in before.blocks if b.key=='utility_analysis')
     open_manager(app)
     next(w for w in app.text_input if w.label=='Page caption').set_value('New caption delivered with Done')
-    button(app,'Done with source files').click().run()
+    done = button(app, 'Done with source files')
+    prefix = done.key.removesuffix('_source_manager_True')
+    app.session_state[prefix + '_source_manager_refresh'] = True
+    import app.monthly_report_guided as guided
+    native_render = guided._render_guided_workflow
+    renders = 0
+
+    def count_render(*args, **kwargs):
+        nonlocal renders
+        renders += 1
+        return native_render(*args, **kwargs)
+
+    monkeypatch.setattr(guided, '_render_guided_workflow', count_render)
+    done.click().run()
     assert not app.exception
+    assert renders == 2, 'A new delivered metadata change still requests its post-commit redraw.'
     current=current_draft(app)
     assert dict(current.sources[0].captions)[1]=='New caption delivered with Done'
     attached = next(b for b in current.blocks if b.key=='utility_analysis')
