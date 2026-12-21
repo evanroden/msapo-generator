@@ -412,3 +412,53 @@ ui._render_ordered_preview('activity',prefix,'Activity')
     app.run()
     assert seen[-1]['images'] and STORE.available(owner, app.session_state.ticket)
     assert app.session_state.ticket != ticket
+
+
+@requires_libreoffice
+def test_review_gallery_does_not_paint_if_original_disappears_during_raster(monkeypatch, tmp_path):
+    from app import monthly_report_review_preview_ui as ui
+    from app.monthly_report_preview_store import STORE
+    from app.monthly_report_sources import _original_candidates
+    from streamlit.testing.v1 import AppTest
+
+    content, _ = packet(monkeypatch, tmp_path)
+    draft = accept_from_editor(content)
+    original_copies = [path for path in _original_candidates(PROFILE, content.source.sha256, '.pdf')
+                       if path.exists()]
+    assert len(original_copies) == 2
+    owner = 'incident-review-raster-race'
+    ticket = STORE.put(owner, preview_section(draft, 'activity'))
+    assert STORE.available(owner, ticket)
+    decode = STORE.pages
+    decoded = []
+
+    def remove_while_decoding(*args, **kwargs):
+        pair = decode(*args, **kwargs)
+        assert pair
+        if not decoded:
+            for path in original_copies:
+                path.unlink()
+        decoded.extend(pair)
+        return pair
+
+    monkeypatch.setattr(ui.STORE, 'pages', remove_while_decoding)
+    app = AppTest.from_string("""
+import streamlit as st
+from app import monthly_report_review_preview_ui as ui
+prefix = 'incident-review-race'
+draft, ticket, owner = st.session_state.draft, st.session_state.ticket, st.session_state.owner
+current = {'ticket': ticket, 'incident_source_scope': draft}
+st.session_state[prefix + '_review_draft_preview'] = current
+st.session_state.painted = ui._show_ticket(st.container(), owner, current, draft, prefix, stale=False)
+""", default_timeout=30)
+    app.session_state.draft = draft
+    app.session_state.ticket = ticket
+    app.session_state.owner = owner
+    app.run()
+    assert not app.exception
+    assert decoded
+    assert app.session_state.painted is False
+    assert not app.get('imgs')
+    assert not STORE.available(owner, ticket)
+    assert 'incident-review-race_review_draft_preview' not in app.session_state
+    assert any('reviewed incident passage' in item.value for item in app.warning)

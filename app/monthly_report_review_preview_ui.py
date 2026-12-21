@@ -66,14 +66,19 @@ def _show_ticket(slot, owner, current, draft, prefix, *, stale):
     ticket = current["ticket"]
     from app.monthly_report_source_scope import verify_incident_originals
     source_scope = current.get("incident_source_scope")
-    if source_scope is not None:
-        try:
-            verify_incident_originals(source_scope)
-        except (ValueError, OSError) as exc:
-            _discard_preview(owner, current)
-            st.session_state.pop(prefix + "_review_draft_preview", None)
-            slot.warning(str(exc))
-            return False
+    def incident_source_current():
+        if source_scope is not None:
+            try:
+                verify_incident_originals(source_scope)
+            except (ValueError, OSError) as exc:
+                _discard_preview(owner, current)
+                st.session_state.pop(prefix + "_review_draft_preview", None)
+                slot.warning(str(exc))
+                return False
+        return True
+
+    if not incident_source_current():
+        return False
     with slot.container():
         if stale:
             st.caption("Showing older preview — latest changes not shown. "
@@ -115,6 +120,10 @@ def _show_ticket(slot, owner, current, draft, prefix, *, stale):
             _discard_preview(owner, current)
             st.session_state.pop(prefix + "_review_draft_preview", None)
             st.warning("This draft page could not be displayed. Recreate the preview to retry.")
+            return False
+        # A source can disappear while the store is decoding cached PDF pages.
+        # Do not hand those bytes to the browser without rechecking the original.
+        if not incident_source_current():
             return False
         st.caption(f"Pages {first + 1}–{stop} of {ticket.pages} · select a page above to inspect it")
         with st.container(key=prefix + "_review_gallery_" + ticket.key):
