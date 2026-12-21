@@ -324,3 +324,33 @@ st.session_state['draft'] = draft
     next(widget for widget in app.button if widget.label == 'Apply reviewed replacement year').click().run()
     assert not app.exception
     verify_originals(app.session_state['draft'])
+
+
+def test_actual_replacement_year_is_not_guessed_as_end_of_life(case):
+    draft, _ = case
+    raw = (b'Facility,Item,Asset,Replacement Year,Replacement Date\n'
+           b'Demo North,7,PUMP-A,2026,2026-08-05\n')
+    content, _ = sources.ingest(draft.profile, 'synthetic-actual-replacement.csv', raw)
+    source = correct_scope(replace(content.source, classification='Capital renewal'), draft.profile, ('north',))
+    draft = replace(draft, sources=(source,))
+    assert propose(draft, include_conflicts=True)[0] == ()
+    assert rows(draft, 'end_of_life')[0][3] == '2031'
+
+
+def test_new_month_marks_prior_review_as_needing_confirmation(case):
+    from app.monthly_report_capital_replacement import carried_unverified
+    from app.monthly_report_setup import new_month_draft
+    draft, _ = case
+    # Keep just the one synthetic asset so its confirmation is measurable.
+    blocks = tuple(replace(block, extra_tables=(replace(block.extra_tables[0],
+        rows=block.extra_tables[0].rows[:1]),)) for block in draft.blocks)
+    draft = replace(draft, blocks=blocks)
+    candidate, = propose(draft)[0]
+    reviewed = apply(draft, candidate, confirmed=True)
+    rolled = new_month_draft(reviewed, ReportPeriod(2026, 12))
+    assert carried_unverified(rolled)
+    candidate, = propose(rolled)[0]
+    reconfirmed = apply(rolled, candidate, confirmed=True)
+    assert not carried_unverified(reconfirmed)
+    verify_originals(reconfirmed)
+    assert rows(reviewed, 'end_of_life')[0][3] == '2041'

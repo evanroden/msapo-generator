@@ -13,7 +13,7 @@ def render_replacement_review(draft, blocks, prefix):
         st.warning("Some replacement timings have not been checked against reviewed replacement evidence for this report.")
     cache_key = prefix + "_capital_replacement_candidates"
     with st.expander("Review replacement evidence"):
-        st.caption("Use a reviewed, site-scoped CSV or Excel source containing the site, item, asset, replacement year and effective date. Check each match before applying it.")
+        st.caption("Use a reviewed, site-scoped CSV or Excel source containing the site, item, asset, expected end-of-life year and effective date. Check each match before applying it.")
         include_resolved = st.checkbox("Change a previously resolved conflict", key=cache_key + "_include_resolved")
         if st.button("Find matching replacement evidence", key=cache_key + "_find"):
             candidates, notices = propose(draft, include_conflicts=True, include_resolved=include_resolved)
@@ -41,7 +41,7 @@ def render_replacement_review(draft, blocks, prefix):
                               key=cache_key + "_choice_" + fingerprint[:12])
         candidate = candidates[choice]
         prior = ", ".join(dict.fromkeys(target.old_value or "blank" for target in candidate.targets))
-        st.caption(f"Current value: {prior}. Proposed year: {candidate.year}. Evidence effective: {candidate.effective}. Matching tables: {len(candidate.targets)}.")
+        st.caption(f"Current value: {prior}. Proposed end-of-life year: {candidate.year}. Evidence effective: {candidate.effective}. Matching tables: {len(candidate.targets)}.")
         token = sha256(repr(candidate).encode()).hexdigest()[:20]
         conflict_confirmed = False
         if candidate.alternatives:

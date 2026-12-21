@@ -27,7 +27,10 @@ _ROLES = {
     "site": {"facility", "facilityname", "site", "sitename", "campus"},
     "item": {"item", "itemno", "itemnumber", "itemid"},
     "asset": {"asset", "assetid", "assetnumber", "equipment", "equipmentid", "equipmentdescription", "description"},
-    "year": {"endofusefullife", "estimatedendofusefullife", "expectedreplacementtiming", "replacementyear", "endoflife"},
+    # A bare "replacement year" may mean the year work was performed,
+    # not the equipment's projected end of life. Hold that ambiguity.
+    "year": {"endofusefullife", "estimatedendofusefullife", "expectedendofusefullife",
+             "expectedreplacementtiming", "expectedreplacementyear", "endoflife"},
     "date": {"replacementdate", "replacementeffectivedate", "effectivedate", "asofdate"},
 }
 
@@ -270,6 +273,7 @@ def propose(draft: ReportDraft, *, include_conflicts=False, include_resolved=Fal
                        and record["target"]["block"] == target.block
                        and record["target"]["table_ref"] == target.table_ref
                        and (bool(target.table_ref) or record["target"]["table"] == target.table)
+                       and record["reviewed_period"] == draft.period.key
                        and record["resolution"] == _resolution(alternatives)
                        and record["target"]["row_digest"] == target.row_digest for record in existing)
         if targets and (include_resolved and alternatives or not all(already_reviewed(target) for target in targets)):
@@ -464,7 +468,8 @@ def carried_unverified(draft):
     """Whether an active carried schedule contains a nonempty unverified timing."""
     try:
         reviewed = {(_record_key(record)[0], _record_key(record)[1], record["target"]["row_digest"])
-                    for _, records in _active_records(draft) for record in records}
+                    for _, records in _active_records(draft) for record in records
+                    if record["reviewed_period"] == draft.period.key}
         for block in draft.blocks:
             if (block.key != "end_of_life" or block.key not in _active(draft) or block.source == "Omit"
                     or not (block.source == "Last month" or any(
