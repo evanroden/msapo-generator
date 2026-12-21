@@ -209,6 +209,22 @@ def load_fixture(page, mode: str, *, previous_generation: str | None = None) -> 
     return state
 
 
+def current_qa_detail_elements(page, *, timeout=25000):
+    """Resolve one rendered QA owner, not outgoing Streamlit delta elements."""
+    owner = '.st-key-_qa_details_disclosure:not([data-stale="true"], [data-stale="true"] *)'
+    # Keep the uniqueness condition in this live locator. A second current
+    # panel can appear after the initial count but before an action/assertion.
+    unambiguous = page.locator("html").filter(has_not=page.locator(owner).nth(1))
+    panel = unambiguous.locator(owner)
+    expect(panel).to_have_count(1, timeout=timeout)
+    return panel.locator('[data-testid="stElementContainer"][data-stale="false"]'
+                         ':not([data-stale="true"] *)')
+
+
+def report_fingerprint(details, kind):
+    return details.get_by_text(re.compile(r"^QA " + kind + r" report SHA256: [0-9a-f]{64}$"))
+
+
 def await_reset_admissible(page, from_state: dict, *, timeout: int = 40000) -> None:
     """Wait before the one native reset; do not mistake script-idle for job-idle."""
     deadline = time.monotonic() + timeout / 1000
@@ -257,7 +273,10 @@ def await_reset_admissible(page, from_state: dict, *, timeout: int = 40000) -> N
         # native button click after full-script idle in this same context.
         page.wait_for_function("""() => document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state') === 'notRunning'""",
                                timeout=remaining())
-        page.get_by_role("button", name="Check reset readiness", exact=True).click(timeout=remaining())
+        probe = current_qa_detail_elements(page, timeout=remaining()).get_by_role(
+            "button", name="Check reset readiness", exact=True)
+        expect(probe).to_have_count(1, timeout=remaining())
+        probe.click(timeout=remaining())
         receipt = page.wait_for_function(
             receipt_predicate, arg={"generation": from_state["generation"], "prior": receipt["observation"]},
             timeout=remaining()).json_value()
@@ -436,13 +455,17 @@ def wait_for_durable_change(page, previous):
     """Wait for a new working fingerprint and that exact durable revision."""
     if not re.fullmatch(r"[0-9a-f]{64}", previous):
         raise ValueError("The previous synthetic report fingerprint is invalid.")
-    working = page.get_by_text(re.compile(
-        r"^QA working report SHA256: (?!" + previous + r"$)[0-9a-f]{64}$")).last
-    working.wait_for(timeout=25000)
+    receipts = current_qa_detail_elements(page)
+    working = report_fingerprint(receipts, "working")
+    expect(working).to_have_text(re.compile(
+        r"^QA working report SHA256: (?!" + previous + r"$)[0-9a-f]{64}$"), timeout=25000)
+    expect(working).to_be_visible()
     current = (working.text_content() or "").split(": ")[-1]
     if not re.fullmatch(r"[0-9a-f]{64}", current) or current == previous:
         raise AssertionError("The working report did not advance to a valid new fingerprint.")
-    page.get_by_text("QA durable report SHA256: " + current, exact=True).wait_for(timeout=25000)
+    durable = report_fingerprint(receipts, "durable")
+    expect(durable).to_have_text("QA durable report SHA256: " + current, timeout=25000)
+    expect(durable).to_be_visible()
     return current
 
 
@@ -460,8 +483,11 @@ def correct_replay_source_scope(page):
         "Establish the site scope of synthetic-activity.txt before including its content.")
     expect(warning).to_have_count(1, timeout=25000)
     expect(page.get_by_role("button", name="Create Word and PDF", exact=True)).to_be_disabled()
-    before = (page.get_by_text(re.compile(r"^QA working report SHA256: [0-9a-f]{64}$"))
-              .last.text_content() or "").split(": ")[-1]
+    receipts = current_qa_detail_elements(page)
+    working = report_fingerprint(receipts, "working")
+    durable = report_fingerprint(receipts, "durable")
+    expect(working).to_have_count(1, timeout=25000)
+    before = (working.text_content() or "").split(": ")[-1]
     checkpoint("replay unknown source blocks generation", bool(re.fullmatch(r"[0-9a-f]{64}", before)))
     # The source text intentionally has no printed site. For this synthetic
     # journey the reviewer chooses Demo North explicitly; the original TXT
@@ -499,8 +525,10 @@ def correct_replay_source_scope(page):
     page.get_by_role("option", name=other, exact=True).click()
     expect(details).to_be_hidden(timeout=25000)
     page.wait_for_function("() => document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'")
-    expect(page.get_by_text("QA working report SHA256: " + before, exact=True)).to_be_visible()
-    expect(page.get_by_text("QA durable report SHA256: " + before, exact=True)).to_be_visible()
+    expect(working).to_have_text("QA working report SHA256: " + before)
+    expect(working).to_be_visible()
+    expect(durable).to_have_text("QA durable report SHA256: " + before)
+    expect(durable).to_be_visible()
     files.click()
     page.get_by_role("option", name="synthetic-activity.txt", exact=True).click()
     expect(details).to_be_visible(timeout=25000)
@@ -508,13 +536,16 @@ def correct_replay_source_scope(page):
     expect(sites.get_by_text("Demo North", exact=True)).to_be_visible()
     checkpoint("source form buffer survives file selection",
                combo.evaluate("(el, original) => el === original && el.isConnected", pending_input))
-    expect(page.get_by_text("QA working report SHA256: " + before, exact=True)).to_be_visible()
+    expect(working).to_have_text("QA working report SHA256: " + before)
+    expect(working).to_be_visible()
     details.get_by_role("button", name="Use these source details", exact=True).click()
     expect(warning).to_have_count(0, timeout=25000)
-    changed = page.get_by_text(re.compile(r"^QA working report SHA256: (?!" + before + r"$)[0-9a-f]{64}$")).last
-    changed.wait_for(timeout=25000)
-    after = (changed.text_content() or "").split(": ")[-1]
-    page.get_by_text("QA durable report SHA256: " + after, exact=True).wait_for(timeout=25000)
+    expect(working).to_have_text(re.compile(r"^QA working report SHA256: (?!" + before + r"$)[0-9a-f]{64}$"),
+                                 timeout=25000)
+    expect(working).to_be_visible()
+    after = (working.text_content() or "").split(": ")[-1]
+    expect(durable).to_have_text("QA durable report SHA256: " + after, timeout=25000)
+    expect(durable).to_be_visible()
     event("source_scope_correction_committed", source="synthetic-activity.txt",
           selected_site="Demo North", before=before[:12], after=after[:12])
     checkpoint("replay targeted source correction persisted", after != before)
