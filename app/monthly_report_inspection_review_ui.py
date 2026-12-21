@@ -7,6 +7,31 @@ from app.monthly_report_inspection_measurements import offers_review
 from app import monthly_report_inspection_review as review
 
 
+# Focus the newly selected form after an explicit save-and-next action. Focusing
+# its container, rather than a text field, avoids opening a mobile keyboard.
+# Only run while focus has fallen back to the document; never take focus from a
+# person who has already moved elsewhere during the rerun.
+_FOCUS_NEXT_FORM = r"""<script>
+(() => {
+    const marker = document.currentScript;
+    const owner = marker?.closest('[data-testid="stExpander"]');
+    if (!owner) return;
+    let attempts = 0;
+    const apply = () => {
+        if (!marker.isConnected || !owner.isConnected || ++attempts > 120) return;
+        if (document.activeElement && document.activeElement !== document.body) return;
+        const forms = [...owner.querySelectorAll('[data-testid="stForm"]')].filter(form =>
+            !form.closest('[data-stale="true"], [inert]') &&
+            form.querySelector('input[aria-label="Reading"]'));
+        if (forms.length !== 1) { requestAnimationFrame(apply); return; }
+        forms[0].setAttribute('tabindex', '-1');
+        forms[0].focus({preventScroll:true});
+    };
+    requestAnimationFrame(apply);
+})();
+</script>"""
+
+
 def _candidates(draft, contents):
     current = {source.id: source.fingerprint for source in draft.sources}
     return tuple(content for content in contents if content.source.id in current
@@ -22,6 +47,19 @@ def _restart_review(draft, contents, bundle):
     draft = review.save(draft, contents, fresh,
                         expected_revision=review.revision(bundle) if bundle else "")
     return draft, fresh
+
+
+def _next_unreviewed(entries, selected_key, decisions):
+    """Find the next undecided reading, wrapping without revisiting this one."""
+    identities = [entry[0] for entry in entries]
+    if selected_key not in identities:
+        return None
+    start = identities.index(selected_key)
+    for offset in range(1, len(identities)):
+        candidate = identities[(start + offset) % len(identities)]
+        if candidate != selected_key and candidate not in decisions:
+            return candidate
+    return None
 
 
 def render(draft, blocks, prefix, contents, selected):
@@ -187,6 +225,12 @@ def render(draft, blocks, prefix, contents, selected):
                     + ("Reviewed" if identity in decisions else "Needs review"))
             selection_key = key + "_selected"
             displayed_key = key + "_displayed_selection"
+            next_selection = st.session_state.pop(key + "_next_selection", None)
+            focus_next = next_selection in indexes and next_selection not in decisions
+            if focus_next:
+                # A successful form submission requested this navigation. Apply
+                # it before instantiating the selectbox on the next rerun.
+                st.session_state[selection_key] = next_selection
             identity = st.session_state.get(selection_key)
             displayed = st.session_state.get(displayed_key)
             if (identity in labels and displayed and displayed[0] == identity
@@ -233,6 +277,7 @@ def render(draft, blocks, prefix, contents, selected):
                         + " · " + candidate.reading + " " + candidate.unit
                         for candidate in options if candidate.key == identity))
             chosen = next(candidate for candidate in options if candidate.key == chosen_key)
+            next_unreviewed = _next_unreviewed(entries, selected_key, decisions)
             with st.form(key + "_row_" + selected_key[:20] + "_" + chosen_key[:12]):
                 st.caption("Site: " + sites.get(chosen.site, chosen.site or "Needs review") + " · Source date: " + chosen.date)
                 if chosen.parameter:
@@ -248,14 +293,20 @@ def render(draft, blocks, prefix, contents, selected):
                                                   disabled=not editable, max_chars=500)
                 values["date"] = chosen.date
                 include = st.form_submit_button("Mark reading ready", disabled=not editable)
+                include_next = (st.form_submit_button("Mark ready and review next", disabled=not editable)
+                                if next_unreviewed else False)
                 omit = st.form_submit_button("Leave reading out")
-            if include or omit:
+            if focus_next:
+                st.html(_FOCUS_NEXT_FORM, unsafe_allow_javascript=True)
+            if include or include_next or omit:
                 try:
                     updated = review.decide(draft, contents, bundle, group=selected_key, choice=chosen_key,
-                                            included=include, values=values, confirmed=True)
+                                            included=include or include_next, values=values, confirmed=True)
                     draft = review.save(draft, contents, updated, expected_revision=review.revision(bundle))
                     bundle = updated
                     decisions = {item["group"]: item for item in bundle["decisions"]}
+                    if include_next:
+                        st.session_state[key + "_next_selection"] = next_unreviewed
                     st.session_state[prefix + "_period_editor_refresh"] = True
                 except (ValueError, OSError) as exc:
                     st.warning(str(exc))

@@ -103,8 +103,13 @@ def select(page, label, text):
 
 
 def select_next_by_keyboard(page, control, previous, target):
+    # Finish native scrolling before opening the popup. A focus-triggered
+    # scroll that lands after ArrowDown dismisses the open list in WebKit.
+    control.scroll_into_view_if_needed()
+    expect(control).to_be_in_viewport(ratio=1)
     control.focus()
     expect(control).to_be_focused()
+    control.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
     page.keyboard.press("ArrowDown")
     expect(control).to_have_attribute("aria-expanded", "true")
     options = page.get_by_role("listbox").get_by_role("option")
@@ -375,6 +380,104 @@ def exercise_distinct(browser, name, url, original, *, keyboard=False):
         context.close()
 
 
+def exercise_save_next_after_scroll(browser, name, url, original, *, keyboard=False):
+    """A real page scroll must not prevent saving and reaching the next reading."""
+    out = OUT / (name + ("-save-next-keyboard" if keyboard else "-save-next-pointer"))
+    out.mkdir(parents=True, exist_ok=True)
+    viewport = {"width": 1280, "height": 600} if keyboard else {"width": 390, "height": 720}
+    context = browser.new_context(viewport=viewport, accept_downloads=True)
+    context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": url}])
+    errors, external = [], []
+    def route(request):
+        parsed = urlparse(request.request.url)
+        if parsed.scheme in ("data", "blob") or parsed.hostname in {"127.0.0.1", "localhost"}:
+            request.continue_()
+        else:
+            external.append(parsed.hostname or parsed.scheme)
+            request.abort()
+    context.route("**/*", route)
+    page = context.new_page()
+    page.set_default_timeout(30000)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    context.tracing.start(screenshots=True, snapshots=True)
+    try:
+        page.goto(url, wait_until="domcontentloaded")
+        settled(page, "v=>v.sources===0 && v.decisions===0")
+        page.locator('input[type="file"]').set_input_files({
+            "name": "synthetic-distinct.xlsx",
+            "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "buffer": original})
+        settled(page, "v=>v.sources===1 && v.originals_valid && v.decisions===0")
+        panel = page.get_by_test_id("stExpander").filter(has=page.get_by_text("Inspection measurements", exact=True))
+        if not panel.evaluate("n=>(n.matches('details')?n:n.querySelector('details')).open"):
+            panel.locator("summary").click()
+        page.get_by_role("button", name="Review current inspection files", exact=True).click()
+        settled(page, "v=>v.decisions===0")
+        page.get_by_role("button", name="Review as separate readings", exact=True).click()
+        settled(page, "v=>v.decisions===1")
+        reading = page.get_by_role("textbox", name="Reading", exact=True)
+        expect(reading).to_have_value("31")
+        reading.fill("31.5")
+        picker = page.get_by_role("combobox", name="Reading to review", exact=True)
+        picker.scroll_into_view_if_needed()
+        picker.click()
+        expect(picker).to_have_attribute("aria-expanded", "true")
+        main = page.get_by_test_id("stMain")
+        dimensions = main.evaluate("n=>({top:n.scrollTop,max:n.scrollHeight-n.clientHeight})")
+        assert dimensions["max"] > 20, "Synthetic review must have a scrollable main pane"
+        bounds = main.bounding_box()
+        assert bounds
+        page.mouse.move(bounds["x"] + bounds["width"] - 20, bounds["y"] + bounds["height"] / 2)
+        page.mouse.wheel(0, 220 if dimensions["top"] < dimensions["max"] - 20 else -220)
+        page.wait_for_function("top=>document.querySelector('[data-testid=stMain]').scrollTop!==top",
+                               arg=dimensions["top"], timeout=5000)
+        action = page.get_by_role("button", name="Mark ready and review next", exact=True)
+        action.scroll_into_view_if_needed()
+        if keyboard:
+            action.focus()
+            expect(action).to_be_focused()
+            page.keyboard.press("Enter")
+        else:
+            action.click()
+        settled(page, "v=>v.decisions===2")
+        expect(picker).to_have_value(re.compile(r"A3:F3\s+·\s+Needs review$"))
+        expect(reading).to_have_value("32")
+        if keyboard:
+            form = reading.locator('xpath=ancestor::*[@data-testid="stForm"][1]')
+            expect(form).to_be_focused()
+            page.keyboard.press("Tab")
+            expect(page.get_by_role("textbox", name="Equipment", exact=True)).to_be_focused()
+        page.get_by_role("button", name="Mark reading ready", exact=True).click()
+        settled(page, "v=>v.decisions===3")
+        page.get_by_role("button", name="Add reviewed inspection tables to Activity", exact=True).click()
+        included = settled(page, "v=>v.tables.length===1 && v.valid")
+        assert {row[3] for row in included["tables"][0]["rows"]} == {"31.5", "32"}
+        if not keyboard:
+            page.get_by_role("button", name="Generate synthetic Word and PDF", exact=True).click()
+            output = {}
+            for kind in ("Word", "PDF"):
+                download = page.get_by_role("button", name="Download synthetic " + kind, exact=True)
+                expect(download).to_be_visible(timeout=120000)
+                with page.expect_download(timeout=120000) as event:
+                    download.click()
+                path = out / ("inspection.docx" if kind == "Word" else "inspection.pdf")
+                event.value.save_as(path)
+                output[kind] = path.read_bytes()
+            doc = Document(BytesIO(output["Word"]))
+            cells = [cell.text for table in doc.tables for row in table.rows for cell in row.cells]
+            assert "31.5" in cells and "32" in cells
+            with pymupdf.open(stream=output["PDF"], filetype="pdf") as document:
+                text = "\n".join(p.get_text() for p in document)
+            assert "31.5" in text and "32" in text
+        assert not errors and not external
+    except Exception:
+        page.screenshot(path=str(out / "first-failure.png"), full_page=True)
+        (out / "first-failure.html").write_text(page.content())
+        raise
+    finally:
+        context.tracing.stop(path=str(out / "trace.zip"))
+        context.close()
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     port = free_port()
@@ -412,6 +515,8 @@ def main():
                             exercise_named(browser, name, url, named_input())
                             exercise_distinct(browser, name, url, distinct_input())
                             exercise_distinct(browser, name, url, distinct_input(), keyboard=True)
+                            exercise_save_next_after_scroll(browser, name, url, distinct_input())
+                            exercise_save_next_after_scroll(browser, name, url, distinct_input(), keyboard=True)
                             print(f"PASS {name} inspection review and post-save pointer/keyboard", flush=True)
                         except Exception as error:
                             failures.append(f"{name}: {error}")
