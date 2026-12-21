@@ -138,6 +138,9 @@ def harness(monkeypatch):
             assert kwargs["timeout"] == 40000
             return SimpleNamespace(json_value=lambda: outcome[0])
     def expect(locator):
+        def check_count(value, **kwargs):
+            assert value == 1 and locator.text == "probe"
+            assert kwargs["timeout"] <= 40000
         def check(expected, **kwargs):
             actions.append("observe readiness" if locator is readiness else "observe build")
             assert kwargs["timeout"] <= 40000
@@ -147,7 +150,7 @@ def harness(monkeypatch):
                 current["generation"] = "f" * 12
             if not (expected.fullmatch(locator.text) if isinstance(expected, re.Pattern) else locator.text == expected):
                 raise Timeout("not ready")
-        return SimpleNamespace(to_have_text=check)
+        return SimpleNamespace(to_have_text=check, to_have_count=check_count)
     from scripts import qa_public_build
     monkeypatch.setattr(qa_public_build, "running_code_marker", lambda *args, **kwargs: Locator("Running code: " + "d" * 40))
     outcome = ["empty"]
@@ -164,6 +167,7 @@ def harness(monkeypatch):
                 if mode == "empty" else dict(current))
     env = dict(re=re, parse_qs=parse_qs, urlparse=urlparse, time=SimpleNamespace(monotonic=lambda: clock[0]),
                EXPECTED="d" * 40, URL="https://example.test", expect=expect, BrowserTimeout=Timeout,
+               current_qa_detail_elements=lambda page, **kwargs: page,
                await_fixture_state=state, event=lambda *a, **k: None,
                state_diagnostics=lambda *a, **k: actions.append("diagnostics"))
     exec(compile(module, str(path), "exec"), env)
