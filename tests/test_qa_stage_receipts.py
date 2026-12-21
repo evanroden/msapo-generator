@@ -133,3 +133,56 @@ assert app.session_state['monthly_qa_generation_receipt']['status']=='rejected'
            if line.startswith('MSAPO_STAGE ')]
     assert got == ['accepted', 'dispatch_begin', 'slot_entered', 'rejected_generation']
     assert 'deliberate synthetic renderer rejection' not in result.stdout
+
+
+def test_preview_run_trace_only_logs_safe_boundaries(capsys):
+    from enum import Enum
+    from scripts.qa_monthly_preview_run_trace import install
+
+    class Event(Enum):
+        SCRIPT_STARTED = 1
+        FRAGMENT_STOPPED_WITH_SUCCESS = 2
+        ENQUEUE_FORWARD_MSG = 3
+
+    class Session:
+        _scriptrunner = None
+
+        def _handle_rerun_script_request(self, state=None):
+            return state
+
+        def _on_scriptrunner_event(self, sender, event, *args, **kwargs):
+            return self._handle_scriptrunner_event_on_event_loop(sender, event, *args, **kwargs)
+
+        def _handle_scriptrunner_event_on_event_loop(self, sender, event, *args, **kwargs):
+            return event
+
+    install(Session)
+    s = Session()
+    for event in Event:
+        assert s._on_scriptrunner_event("private-session-id", event,
+                                       fragment_ids_this_run=["private-fragment-id"]) is event
+    assert s._on_scriptrunner_event(None, Event.SCRIPT_STARTED) is Event.SCRIPT_STARTED
+    from streamlit.proto.ClientState_pb2 import ClientState
+    state = ClientState(is_auto_rerun=False)
+    state.widget_states.widgets.add(id="private-widget_source_manager_True", trigger_value=True)
+    assert s._handle_rerun_script_request(state) is state
+    content = capsys.readouterr().out
+    assert 'private-' not in content
+    rows = [json.loads(line.removeprefix('MSAPO_PREVIEW_RUN ')) for line in content.splitlines()]
+    assert [row['seq'] for row in rows] == list(range(1, 8))
+    assert [row['stage'] for row in rows] == ['runner', 'event_loop'] * 3 + ['client']
+    assert [row.get('run') for row in rows] == ['fragment'] * 2 + [None] * 2 + ['full'] * 3
+    assert rows[-1]['done_button'] is True and rows[-1]['auto'] is False
+    assert [r['current_runner'] for r in rows if r['stage'] == 'event_loop'] == [False, False, True]
+    assert len({row['session_number'] for row in rows}) == 1
+    assert [row['monotonic_ns'] for row in rows] == sorted(row['monotonic_ns'] for row in rows)
+
+
+def test_preview_browser_receipt_can_correlate_with_container_clock(monkeypatch, tmp_path):
+    monkeypatch.setenv('MSAPO_CI_STAGE_RECEIPTS', '1')
+    path = tmp_path / 'stages.jsonl'
+    emit = receipts.journal('preview_capped', url='http://127.0.0.1:8534', path=path, shared_clock=True)
+    emit('gallery_guard', 'begin', engine='chromium', sample=1)
+    row = json.loads(path.read_text())
+    assert (row['stage'], row['edge'], row['sample']) == ('gallery_guard', 'begin', 1)
+    assert type(row['monotonic_ns']) is int and row['monotonic_ns'] > 0
