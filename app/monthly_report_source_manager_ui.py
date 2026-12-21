@@ -441,7 +441,9 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
             # their delivered edits/defaults, then bind the displayed read
             # request to the settled source. This is not paid-read consent.
             # Classification also routes on this action, not a second click.
-            st.session_state[prefix + "_period_editor_refresh"] = True
+            # A newer full render already refreshes these controls. Keep this
+            # specific request separate from other period editor actions.
+            st.session_state[prefix + "_source_manager_refresh"] = True
         if additions:
             previous_blocks = blocks
             draft, blocks = apply_prepared(draft, blocks, additions, incoming_specs, prefix)
@@ -497,4 +499,8 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
 
 
 def _close_manager(manager_key):
-    st.session_state[manager_key + "_close_request"] = True
+    # Done changes presentation only. Its native callback already starts a
+    # full render, and previously mounted source forms stay resident even
+    # while hidden, so delivered controls still use the same commit path.
+    # The separate report-page action keeps its deferred close/refresh.
+    st.session_state[manager_key] = False

@@ -217,6 +217,30 @@ def test_edited_scope_is_exported_and_invalidates_the_previous_pdf():
     )
 
 
+def test_quote_reference_changes_invalidate_previously_generated_pdf():
+    state = _state(route=ONSITE_LABOR)
+    token = state["analysis_token"]
+    assert build_po_context(state, {}).ready
+
+    state[f"quote_ref_{token}"] = "Q-0042"
+    stale = build_po_context(state, {})
+    assert not stale.ready
+    assert any("Regenerate" in warning for warning in stale.warnings)
+    assert not any(name.startswith("MSAPO_") for name, _ in stale.attachments)
+
+    state["scope_pdf_signature"] = _document_signature(
+        token, "Tulane", "Tulane", ["Labor", "Startup testing"], ["Painting"],
+        vendor="Corrected Vendor Co",
+        scope="Repair the chilled water pump and test operation.",
+        quote_reference="Q-0042",
+    )
+    assert build_po_context(state, {}).ready
+    state[f"quote_ref_{token}"] = ""
+    cleared = build_po_context(state, {})
+    assert not cleared.ready
+    assert not any(name.startswith("MSAPO_") for name, _ in cleared.attachments)
+
+
 def test_change_order_requires_and_exports_the_original_po_number():
     missing = build_po_context(
         _state(route=ONSITE_LABOR, request_type="CHANGE ORDER"), {}

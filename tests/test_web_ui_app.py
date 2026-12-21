@@ -71,7 +71,9 @@ def test_synthetic_rrh_quick_path_generates_two_files_and_native_new_tab_link(
     ]
     assert next(b for b in app.button if b.label == "Generate both files and Smartsheet link").disabled
 
-    app.text_input[0].set_value("Synthetic Asset Manager").run()
+    next(field for field in app.text_input
+         if field.label == "Your name (Requester / Asset Manager) *").set_value(
+             "Synthetic Asset Manager").run()
     assert not next(b for b in app.button if b.label == "Generate both files and Smartsheet link").disabled
     next(b for b in app.button if b.label == "Generate both files and Smartsheet link").click().run()
 

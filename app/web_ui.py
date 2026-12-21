@@ -119,6 +119,11 @@ from app.po_rules import (
     parse_amount,
 )
 from app.quote_analyzer import AIAssumption, QuoteAnalysis, analyze_quote
+from app.quote_reference import (
+    MAX_QUOTE_REFERENCE_LENGTH,
+    normalize_quote_reference,
+    selected_quote_reference,
+)
 from app.document_generator import build_msapo_pdf
 from app.smartsheet import (
     MAX_ATTACHMENT_BYTES,
@@ -2444,6 +2449,12 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
         st.session_state[scope_key] = str(analysis.scope_of_work or "").strip()
     scope_value = str(st.session_state.get(scope_key, "") or "").strip()
 
+    quote_ref_key = f"quote_ref_{token}"
+    if quote_ref_key not in st.session_state:
+        st.session_state[quote_ref_key] = selected_quote_reference(
+            st.session_state, token, cached_quote
+        )
+
     instructions_key = f"instructions_{token}"
     instructions_value = str(
         st.session_state.get(instructions_key, "") or ""
@@ -2619,6 +2630,12 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
             height=160,
             help="Review and correct the proposed work description. This text is copied into the supporting document.",
         ).strip()
+        quote_reference = normalize_quote_reference(field_with_help(st.text_input,
+            "Vendor quote number (optional)",
+            key=quote_ref_key,
+            max_chars=MAX_QUOTE_REFERENCE_LENGTH,
+            help="Included on the MSAPO form. Check the suggestion against the active vendor quote.",
+        ))
         inclusion_column, exclusion_column = st.columns(2)
         with inclusion_column:
             st.markdown(
@@ -3078,6 +3095,7 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
         final_exclusions,
         vendor=str(st.session_state.get(vendor_key, "") or "").strip(),
         scope=scope_value,
+        quote_reference=quote_reference,
     )
     if (
         st.session_state.get("scope_pdf_bytes")
@@ -3175,6 +3193,7 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
                         vendor_display=str(
                             st.session_state.get(vendor_key, "") or ""
                         ).strip(),
+                        quote_reference=quote_reference,
                     )
         except Exception as exc:
             # A navigation rerun hides this page until finish() opens it. Keep
