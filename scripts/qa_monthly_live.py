@@ -211,7 +211,11 @@ def load_fixture(page, mode: str, *, previous_generation: str | None = None) -> 
 
 def current_qa_detail_elements(page, *, timeout=25000):
     """Resolve one rendered QA owner, not outgoing Streamlit delta elements."""
-    panel = page.locator('.st-key-_qa_details_disclosure:not([data-stale="true"], [data-stale="true"] *)')
+    owner = '.st-key-_qa_details_disclosure:not([data-stale="true"], [data-stale="true"] *)'
+    # Keep the uniqueness condition in this live locator. A second current
+    # panel can appear after the initial count but before an action/assertion.
+    unambiguous = page.locator("html").filter(has_not=page.locator(owner).nth(1))
+    panel = unambiguous.locator(owner)
     expect(panel).to_have_count(1, timeout=timeout)
     return panel.locator('[data-testid="stElementContainer"][data-stale="false"]'
                          ':not([data-stale="true"] *)')
