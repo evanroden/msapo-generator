@@ -776,7 +776,8 @@ def _refresh_period_editors_after_commit(prefix):
     # canonical draft and its recovery attempt completed, never mid-editor.
     period_refresh = st.session_state.pop(prefix + "_period_editor_refresh", False)
     grid_refresh = st.session_state.pop(prefix + "_work_order_grid_refresh", False)
-    if period_refresh or grid_refresh:
+    source_refresh = st.session_state.pop(prefix + "_source_manager_refresh", False)
+    if period_refresh or grid_refresh or source_refresh:
         st.rerun()
 
 
@@ -1885,6 +1886,11 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     state = library.load_profile(contract, selected)
     profile = state.profile
     prefix = "report_guided_" + _signature((contract, selected, period.key))
+    # This full pass will redraw source controls from the latest retained
+    # evidence. An interrupted prior pass's redraw request is satisfied by
+    # this one; source changes discovered below can request a fresh redraw
+    # after the usual commit. Never consume a different kind of refresh here.
+    st.session_state.pop(prefix + "_source_manager_refresh", None)
     assets = st.session_state.setdefault(prefix + "_assets", {})
     snapshot = library.load_snapshot(contract, selected, period)
     from app.monthly_report_start import refresh_profile_identity, rollover_prior_draft
