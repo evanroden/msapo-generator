@@ -101,12 +101,16 @@ def test_generic_chart_workflow_and_contacts_have_distinct_page_starts(chart):
     document = Document(BytesIO(
         _build_docx(value, asset_loader={reference: raw}.__getitem__)
     ))
+    def starts_page(paragraph):
+        previous = paragraph._p.getprevious()
+        return (paragraph.paragraph_format.page_break_before is True
+                or previous is not None and bool(previous.xpath('./w:pPr/w:sectPr')))
     workflow_text = next(p for p in document.paragraphs
                          if p.text == "Synthetic approved procedure summary")
-    assert workflow_text.paragraph_format.page_break_before is (True if chart else None)
+    assert starts_page(workflow_text) is chart
     contact_heading = next(p for p in document.paragraphs
                            if p.text == "Facility contacts")
-    assert contact_heading.paragraph_format.page_break_before is True
+    assert starts_page(contact_heading)
     descriptions = [shape._inline.docPr.get("descr")
                     for shape in document.inline_shapes]
     assert descriptions.count("Organization chart for this report") == int(chart)
