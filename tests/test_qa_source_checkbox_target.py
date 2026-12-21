@@ -130,40 +130,64 @@ def test_durable_revision_tracks_each_distinct_edit_and_rejects_unsaved_state():
     # actual standalone helper without importing the browser-only script.
     path = Path(__file__).resolve().parents[1] / "scripts/qa_monthly_live.py"
     module = ast.parse(path.read_text())
-    helper = next(node for node in module.body if isinstance(node, ast.FunctionDef)
-                  and node.name == "wait_for_durable_change")
-    namespace = {"re": re}
-    exec(compile(ast.Module(body=[helper], type_ignores=[]), str(path), "exec"), namespace)
-    wait_for_durable_change = namespace["wait_for_durable_change"]
+    helpers = [node for node in module.body if isinstance(node, ast.FunctionDef)
+               and node.name in {"report_fingerprint", "wait_for_durable_change"}]
 
-    class Locator:
-        def __init__(self, page, query, exact):
-            self.page, self.query, self.exact = page, query, exact
-            self.last = self
-        def wait_for(self, *, timeout):
-            assert timeout == 25000
-            if self.exact:
-                assert self.query == 'QA durable report SHA256: ' + self.page.durable
-            else:
-                assert self.query.fullmatch('QA working report SHA256: ' + self.page.working)
+    class Receipt:
+        def __init__(self, page, kind):
+            self.page, self.kind = page, kind
+
         def text_content(self):
-            return 'QA working report SHA256: ' + self.page.working
+            return f"QA {self.kind} report SHA256: {getattr(self.page, self.kind)}"
+
+        def to_have_text(self, expected, *, timeout):
+            assert timeout == 25000
+            actual = self.text_content()
+            matches = expected.fullmatch(actual) if isinstance(expected, re.Pattern) else actual == expected
+            assert matches, f"{self.kind} receipt did not advance to the expected revision"
+
+        def to_be_visible(self):
+            assert self.kind not in self.page.hidden, f"{self.kind} receipt is hidden"
+
+    class Details:
+        def __init__(self, page):
+            self.page = page
+
+        def get_by_text(self, query):
+            kinds = [kind for kind in ("working", "durable")
+                     if query.fullmatch(f"QA {kind} report SHA256: " + "a" * 64)]
+            assert len(kinds) == 1
+            return Receipt(self.page, kinds[0])
+
     class Page:
         def __init__(self, working, durable):
             self.working, self.durable = working, durable
-        def get_by_text(self, query, *, exact=False):
-            return Locator(self, query, exact)
+            self.hidden = set()
+            self.details = Details(self)
 
-    before, selected, unlinked = 'a' * 64, 'b' * 64, 'c' * 64
-    page = Page(selected, selected)
+    namespace = {"re": re, "current_qa_detail_elements": lambda page: page.details,
+                 "expect": lambda locator: locator}
+    exec(compile(ast.Module(body=helpers, type_ignores=[]), str(path), "exec"), namespace)
+    wait_for_durable_change = namespace["wait_for_durable_change"]
+
+    before, selected, unlinked = "a" * 64, "b" * 64, "c" * 64
+    page = Page(before, before)
+    with pytest.raises(AssertionError, match="working receipt did not advance"):
+        wait_for_durable_change(page, before)
+    page.working = page.durable = selected
     assert wait_for_durable_change(page, before) == selected
+
     page.working = unlinked
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="durable receipt did not advance"):
         wait_for_durable_change(page, selected)
     page.durable = unlinked
+    page.hidden.add("durable")
+    with pytest.raises(AssertionError, match="durable receipt is hidden"):
+        wait_for_durable_change(page, selected)
+    page.hidden.clear()
     assert wait_for_durable_change(page, selected) == unlinked
-    with pytest.raises(ValueError):
-        wait_for_durable_change(page, 'not a fingerprint')
+    with pytest.raises(ValueError, match="fingerprint is invalid"):
+        wait_for_durable_change(page, "not a fingerprint")
 
 
 @pytest.mark.parametrize("blocked", ["no unique current source chip", "current source not selected", "duplicate checkbox",
