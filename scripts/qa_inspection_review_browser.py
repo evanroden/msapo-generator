@@ -414,10 +414,14 @@ def exercise_save_next_after_scroll(browser, name, url, original, *, keyboard=Fa
         settled(page, "v=>v.decisions===0")
         page.get_by_role("button", name="Review as separate readings", exact=True).click()
         settled(page, "v=>v.decisions===1")
+        picker = page.get_by_role("combobox", name="Reading to review", exact=True)
+        # The receipt can update before Streamlit replaces the conflict form
+        # with the first separate-reading form.  Wait for the actual reading
+        # identity, then type into that form rather than its outgoing sibling.
+        expect(picker).to_have_value(re.compile(r"A2:F2\s+·\s+Needs review$"))
         reading = page.get_by_role("textbox", name="Reading", exact=True)
         expect(reading).to_have_value("31")
         reading.fill("31.5")
-        picker = page.get_by_role("combobox", name="Reading to review", exact=True)
         picker.scroll_into_view_if_needed()
         picker.click()
         expect(picker).to_have_attribute("aria-expanded", "true")
@@ -432,6 +436,8 @@ def exercise_save_next_after_scroll(browser, name, url, original, *, keyboard=Fa
                                arg=dimensions["top"], timeout=5000)
         action = page.get_by_role("button", name="Mark ready and review next", exact=True)
         action.scroll_into_view_if_needed()
+        # Navigation and a dismissed picker must not lose an unsubmitted edit.
+        expect(reading).to_have_value("31.5")
         if keyboard:
             action.focus()
             expect(action).to_be_focused()
@@ -519,7 +525,8 @@ def main():
                             exercise_save_next_after_scroll(browser, name, url, distinct_input(), keyboard=True)
                             print(f"PASS {name} inspection review and post-save pointer/keyboard", flush=True)
                         except Exception as error:
-                            failures.append(f"{name}: {error}")
+                            traceback.print_exc()
+                            failures.append(f"{name}: {type(error).__name__}: {error}")
                         finally:
                             browser.close()
                 if failures:
