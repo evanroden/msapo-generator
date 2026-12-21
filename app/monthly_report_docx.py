@@ -668,9 +668,11 @@ def assemble_docx(draft: ReportDraft, *, acknowledged_fingerprint: str = "",
     if any(not c.blocking for c in checks) and acknowledged_fingerprint != draft.fingerprint:
         raise ValueError("Acknowledge the warnings for this version of the report.")
     from app.monthly_report_inspection_review import verify_output_sources
+    from app.monthly_report_source_scope import verify_incident_originals
     verify_output_sources(draft)
     output = _build_docx(draft, asset_loader=asset_loader, source_view=source_view)
     verify_output_sources(draft)
+    verify_incident_originals(draft)
     return output
 
 
@@ -1091,7 +1093,9 @@ def _generate_verified_report(draft, *, acknowledged_fingerprint, asset_loader, 
         if generated_notice is not None:
             docx, notice = canonical_docx(updated), generated_notice
     from app.monthly_report_inspection_review import verify_output_sources
+    from app.monthly_report_source_scope import verify_incident_originals
     verify_output_sources(draft)
+    verify_incident_originals(draft)
     return ReportPackage(docx, pdf, report_filename(draft, "docx"), report_filename(draft, "pdf"), draft.fingerprint, error,
                          source_view.receipt_sha256 if source_view is not None else "",
                          hashlib.sha256(docx).hexdigest() if source_view is not None else "",
@@ -1103,7 +1107,9 @@ def retry_report_pdf(draft: ReportDraft, package: ReportPackage, *, source_view=
     if package.fingerprint != draft.fingerprint:
         raise ValueError("This Word file belongs to an earlier draft. Create files for the current report first.")
     from app.monthly_report_inspection_review import verify_output_sources
+    from app.monthly_report_source_scope import verify_incident_originals
     verify_output_sources(draft)
+    verify_incident_originals(draft)
     from app.monthly_report_source_view_runtime import cache_identity, render_operation
     # Preserve the legacy cached no-work path only when no scoped evidence
     # exists. Recorded/malformed evidence and even partial package tags must
@@ -1117,6 +1123,7 @@ def retry_report_pdf(draft: ReportDraft, package: ReportPackage, *, source_view=
             with render_operation(draft, source_view) as operation:
                 result = _retry_verified_report_pdf(draft, package, operation)
                 verify_output_sources(draft)
+                verify_incident_originals(draft)
                 return result
     except monthly_render_jobs.RenderBusy as exc:
         raise ValueError(str(exc)) from exc

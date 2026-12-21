@@ -2,9 +2,17 @@
 from streamlit.testing.v1 import AppTest
 
 from app import monthly_report_section_preview_ui as ui
+from app.monthly_report_model import ReportDraft, ReportPeriod, synthetic_profiles
 from app.monthly_report_preview_preparation import eligible, refresh_preparation
 from report_preview_test_support import immediate_worker, payload
 from test_monthly_report_section_preview import fake_converter
+
+
+def preview_test_draft():
+    # Preview preparation and the incident-source gate both consume a draft.
+    # Use the real model so this test continues to exercise both contracts.
+    return ReportDraft(synthetic_profiles()[0], ReportPeriod(2026, 9),
+                       'Synthetic reviewer', (), (), synthetic=True)
 
 
 def test_active_editor_prioritizes_its_current_preview_then_one_successor():
@@ -94,7 +102,7 @@ def test_source_cover_warm_failure_keeps_pdf_and_obsolete_work_is_discarded(monk
     monkeypatch.setattr(ui, 'preview_section', lambda *args, **kwargs: object())
     monkeypatch.setattr(monthly_report_render_jobs, 'work_slot', lambda **kwargs: nullcontext())
     monkeypatch.setattr(ui, '_PREVIEW_SLOT', BoundedSemaphore(1))
-    draft = SimpleNamespace(profile=SimpleNamespace(contract='synthetic', key='site'))
+    draft = preview_test_draft()
     current[0] = 'fail'
     assert ui._PREVIEW_SLOT.acquire(False)
     kept = ui._build_preview_entry(draft, 'cover', {}, 'Cover', 'owner',
@@ -110,7 +118,6 @@ def test_source_cover_warm_failure_keeps_pdf_and_obsolete_work_is_discarded(monk
 def test_source_edit_during_cover_conversion_prepares_latest_without_another_event(monkeypatch):
     from contextlib import nullcontext
     from threading import BoundedSemaphore
-    from types import SimpleNamespace
     from app import monthly_report_render_jobs
     from app.monthly_report_preview_store import PreviewStore
     from test_monthly_report_preview_store import sample
@@ -119,7 +126,7 @@ def test_source_edit_during_cover_conversion_prepares_latest_without_another_eve
     monkeypatch.setattr(ui, 'STORE', store)
     monkeypatch.setattr(monthly_report_render_jobs, 'work_slot', lambda **kwargs: nullcontext())
     immediate_worker(monkeypatch)
-    draft = SimpleNamespace(profile=SimpleNamespace(contract='synthetic', key='site'))
+    draft = preview_test_draft()
     state = {'owner': 'synthetic', 'visible': {}, 'paged_active': None, 'paged_sources': True,
              'preparation_order': ('cover',), 'wanted': {'cover': 'old'},
              'generations': {'cover': 1}, 'requests': {'cover': ('old', draft, {}, 'Cover')},
@@ -153,14 +160,13 @@ def test_source_edit_during_cover_conversion_prepares_latest_without_another_eve
 
 
 def test_repeated_source_edits_do_not_keep_a_preview_worker_forever(monkeypatch):
-    from types import SimpleNamespace
     from app.monthly_report_preview_store import PreviewStore
     from test_monthly_report_preview_store import sample
 
     store = PreviewStore()
     monkeypatch.setattr(ui, 'STORE', store)
     immediate_worker(monkeypatch)
-    draft = SimpleNamespace(profile=SimpleNamespace(contract='synthetic', key='site'))
+    draft = preview_test_draft()
     state = {'owner': 'synthetic', 'visible': {}, 'paged_active': None, 'paged_sources': True,
              'preparation_order': ('cover',), 'wanted': {'cover': '0'},
              'generations': {'cover': 0}, 'requests': {'cover': ('0', draft, {}, 'Cover')},
@@ -189,7 +195,6 @@ def test_repeated_source_edits_do_not_keep_a_preview_worker_forever(monkeypatch)
 
 def test_source_cover_retries_temporary_worker_capacity_without_a_ui_event(monkeypatch):
     from contextlib import nullcontext
-    from types import SimpleNamespace
     from app import monthly_report_render_jobs
     from app.monthly_report_preview_store import PreviewStore
     from test_monthly_report_preview_store import sample
@@ -199,7 +204,7 @@ def test_source_cover_retries_temporary_worker_capacity_without_a_ui_event(monke
     monkeypatch.setattr(ui, 'sleep', lambda _: None)
     monkeypatch.setattr(monthly_report_render_jobs, 'work_slot', lambda **kwargs: nullcontext())
     immediate_worker(monkeypatch)
-    draft = SimpleNamespace(profile=SimpleNamespace(contract='synthetic', key='site'))
+    draft = preview_test_draft()
     state = {'owner': 'synthetic', 'visible': {}, 'paged_active': None, 'paged_sources': True,
              'preparation_order': ('cover',), 'wanted': {'cover': 'current'},
              'generations': {'cover': 1}, 'request_generations': {'cover': 1},
@@ -224,7 +229,6 @@ def test_source_cover_retries_temporary_worker_capacity_without_a_ui_event(monke
 def test_cover_waits_for_the_complete_new_request_during_an_edit(monkeypatch):
     from contextlib import nullcontext
     from threading import Timer
-    from types import SimpleNamespace
     from app import monthly_report_render_jobs
     from app.monthly_report_preview_store import PreviewStore
     from test_monthly_report_preview_store import sample
@@ -233,7 +237,7 @@ def test_cover_waits_for_the_complete_new_request_during_an_edit(monkeypatch):
     monkeypatch.setattr(ui, 'STORE', store)
     monkeypatch.setattr(monthly_report_render_jobs, 'work_slot', lambda **kwargs: nullcontext())
     immediate_worker(monkeypatch)
-    draft = SimpleNamespace(profile=SimpleNamespace(contract='synthetic', key='site'))
+    draft = preview_test_draft()
     state = {'owner': 'synthetic', 'visible': {}, 'paged_active': None, 'paged_sources': True,
              'preparation_order': ('cover',), 'wanted': {'cover': 'old'},
              'generations': {'cover': 1}, 'request_generations': {'cover': 1},
@@ -268,7 +272,7 @@ def test_cover_waits_for_the_complete_new_request_during_an_edit(monkeypatch):
 def test_cover_does_not_reuse_an_old_request_after_an_aba_edit(monkeypatch):
     from contextlib import nullcontext
     from threading import Timer
-    from types import SimpleNamespace
+    from dataclasses import replace
     from app import monthly_report_render_jobs
     from app.monthly_report_preview_store import PreviewStore
     from test_monthly_report_preview_store import sample
@@ -277,8 +281,8 @@ def test_cover_does_not_reuse_an_old_request_after_an_aba_edit(monkeypatch):
     monkeypatch.setattr(ui, 'STORE', store)
     monkeypatch.setattr(monthly_report_render_jobs, 'work_slot', lambda **kwargs: nullcontext())
     immediate_worker(monkeypatch)
-    profile = SimpleNamespace(contract='synthetic', key='site')
-    old, new = SimpleNamespace(profile=profile), SimpleNamespace(profile=profile)
+    old = preview_test_draft()
+    new = replace(old, prepared_by='A different synthetic reviewer')
     state = {'owner': 'synthetic', 'visible': {}, 'paged_active': None, 'paged_sources': True,
              'preparation_order': ('cover',), 'wanted': {'cover': 'same'},
              'generations': {'cover': 1}, 'request_generations': {'cover': 1},

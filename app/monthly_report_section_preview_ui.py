@@ -69,7 +69,11 @@ def _build_preview_entry(draft, section_key, assets, title, owner=None,
             if not is_current():
                 STORE.discard(owner, ticket)
                 return {'busy': True}
-        return {'ticket': ticket, 'pages': ticket.pages}
+        from app.monthly_report_source_scope import has_incident_excerpt
+        entry = {'ticket': ticket, 'pages': ticket.pages}
+        if has_incident_excerpt(draft):
+            entry['incident_source_scope'] = draft
+        return entry
     except RenderBusy:
         return {'busy': True}
     except Exception as exc:
@@ -147,6 +151,10 @@ def _remember_previous_preview(state, section, entry):
     never passed off as a current ready render. Older stale tickets are dropped.
     """
     if not isinstance(entry.get('ticket'), PreviewTicket):
+        return
+    if entry.get('incident_source_scope') is not None:
+        # A prior incident revision must never be a fallback for new prose.
+        _discard(state, entry)
         return
     old = state.setdefault('last_good', {})
     for key, previous in tuple(old.items()):
@@ -635,26 +643,56 @@ def _scoped_callback(callback, *args):
     return run
 
 
+def _retire_incident_section_ticket(state, section):
+    """Remove affected bytes and queued work before showing a blocked pane."""
+    for field in ('cache', 'last_good'):
+        _discard(state, state.get(field, {}).pop(section, {}))
+    for field in ('wanted', 'queue', 'requests', 'request_generations', 'page_requests',
+                  'ready_after', 'capacity_waiting'):
+        state.get(field, {}).pop(section, None)
+    cancel_queued_preview((state['owner'], section))
+
+
+def _incident_fragment_scope(state, section):
+    # The request may outlive the main app rerun. Guard at the same place
+    # that serializes raster pages, including already-prepared cache hits.
+    entry = state.get('cache', {}).get(section, {})
+    if entry.get('incident_source_scope') is not None:
+        return entry['incident_source_scope']
+    request = state.get('requests', {}).get(section)
+    return request[1] if request is not None else None
+
+
 def _render_ordered_preview(section_key, prefix, title):
     state = _ordered_preview_state(prefix)
-    _enqueue_visible(state, section_key)
-    _advance_preview_queue(state)
-    pending = _pending(state, section_key)
+    from app.monthly_report_source_scope import INCIDENT_EXCERPT_STALE, has_incident_excerpt, verify_incident_originals
+    incident_scope = _incident_fragment_scope(state, section_key)
+    source_error = ''
+    if has_incident_excerpt(incident_scope):
+        try:
+            verify_incident_originals(incident_scope)
+        except (ValueError, OSError):
+            _retire_incident_section_ticket(state, section_key)
+            source_error = INCIDENT_EXCERPT_STALE
+    if not source_error:
+        _enqueue_visible(state, section_key)
+        _advance_preview_queue(state)
+    pending = not source_error and _pending(state, section_key)
     capacity_wait = pending and _waiting_for_capacity(state, section_key)
-    entry = _current_entry(state, section_key)
+    entry = None if source_error else _current_entry(state, section_key)
     # The containing section and workspace reference already name this pane.
     # Keep its current/updating state in the viewer instead of adding another
     # repeated heading/caption and reducing the usable tabletop page area.
     images, ticket = (), None
     stale = False
-    error = ""
+    error = source_error
     status = _preview_status(pending=pending, capacity_wait=capacity_wait)
     if entry and entry.get('error'):
         error = entry['error']
     if entry and not entry.get('error'):
         ticket = entry['ticket']
         status = _preview_status(pages=ticket.pages)
-    elif state['visible'].get(section_key):
+    elif not source_error and state['visible'].get(section_key):
         older = state.setdefault('last_good', {}).get(section_key)
         if older and STORE.available(state['owner'], older.get('ticket')):
             ticket = older['ticket']
@@ -694,7 +732,16 @@ def _render_ordered_preview(section_key, prefix, title):
             ticket = None
         else:
             if raster:
-                images = raster
+                if has_incident_excerpt(incident_scope):
+                    try:
+                        verify_incident_originals(incident_scope)
+                    except (ValueError, OSError):
+                        _retire_incident_section_ticket(state, section_key)
+                        ticket = None
+                        source_error = error = INCIDENT_EXCERPT_STALE
+                        pending = False
+                if ticket:
+                    images = raster
             else:
                 # STORE.available and STORE.pages are separate acquisitions.
                 # Another visitor or a cache expiry may evict the PDF between
@@ -722,8 +769,9 @@ def _render_ordered_preview(section_key, prefix, title):
             if not stale:
                 status = _preview_status(failed=True)
             st.warning(error)
-            st.button('Retry preview', key=prefix + '_ordered_retry_' + section_key,
-                      on_click=_scoped_callback(_retry_preview, prefix, section_key))
+            if not source_error:
+                st.button('Retry preview', key=prefix + '_ordered_retry_' + section_key,
+                          on_click=_scoped_callback(_retry_preview, prefix, section_key))
     widget_key = prefix + '_preview_surface_' + section_key
     # A capacity count reports waiting work, never an unverified completion.
     if pending:

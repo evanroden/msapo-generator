@@ -131,21 +131,23 @@ def test_browser_harness_installs_restore_caches_with_consistent_playwright_vers
 
 def test_pytest_renderer_setup_is_bounded_and_preserves_packages_and_trust():
     workflow = Path('.github/workflows/tests.yml').read_text()
-    job = workflow.split('\n  pytest:', 1)[1].split('\n  container:', 1)[0]
-    setup = job.split('      - name: Install document renderers\n', 1)[1]
-    setup = setup.split('      - uses: actions/setup-python@v5', 1)[0]
-    assert '        timeout-minutes: 20\n' in setup
-    assert not re.search(r'^        if:', setup, flags=re.MULTILINE)
-    command = setup.split('        run: |\n', 1)[1]
-    assert shlex.split(command.replace('\\\n', '')) == [
-        'sudo', 'python3', 'scripts/ci_ubuntu_mirror_priority.py',
-        'sudo', 'apt-get', 'update',
-        'sudo', 'apt-get', 'install', '-y', '--no-install-recommends',
-        'libreoffice-writer', 'libreoffice-calc', 'fontconfig',
-        'fonts-dejavu-core', 'fonts-dejavu-extra', 'fonts-liberation',
-        'fonts-crosextra-carlito', 'fonts-crosextra-caladea', 'fonts-texgyre',
-        'fonts-opensymbol', 'fonts-urw-base35',
-    ]
+    job = workflow.split('\n  pytest:', 1)[1].split('\n  pytest-shards:', 1)[0]
+    shards = workflow.split('\n  pytest-shards:', 1)[1].split('\n  container:', 1)[0]
+    for lane in (job, shards):
+        setup = lane.split('      - name: Install document renderers\n', 1)[1]
+        setup = setup.split('      - uses: actions/setup-python@v5', 1)[0]
+        assert '        timeout-minutes: 20\n' in setup
+        assert not re.search(r'^        if:', setup, flags=re.MULTILINE)
+        command = setup.split('        run: |\n', 1)[1]
+        assert shlex.split(command.replace('\\\n', '')) == [
+            'sudo', 'python3', 'scripts/ci_ubuntu_mirror_priority.py',
+            'sudo', 'apt-get', 'update',
+            'sudo', 'apt-get', 'install', '-y', '--no-install-recommends',
+            'libreoffice-writer', 'libreoffice-calc', 'tesseract-ocr', 'fontconfig',
+            'fonts-dejavu-core', 'fonts-dejavu-extra', 'fonts-liberation',
+            'fonts-crosextra-carlito', 'fonts-crosextra-caladea', 'fonts-texgyre',
+            'fonts-opensymbol', 'fonts-urw-base35',
+        ]
     assert '    timeout-minutes: 180\n' in job
     assert 'continue-on-error' not in job
     assert '          python runtime/check_renderer.py\n' in job

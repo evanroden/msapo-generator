@@ -64,6 +64,21 @@ def _move_review_page(key, amount, total):
 def _show_ticket(slot, owner, current, draft, prefix, *, stale):
     """Paint the last good ticket before potentially expensive replacement work."""
     ticket = current["ticket"]
+    from app.monthly_report_source_scope import verify_incident_originals
+    source_scope = current.get("incident_source_scope")
+    def incident_source_current():
+        if source_scope is not None:
+            try:
+                verify_incident_originals(source_scope)
+            except (ValueError, OSError) as exc:
+                _discard_preview(owner, current)
+                st.session_state.pop(prefix + "_review_draft_preview", None)
+                slot.warning(str(exc))
+                return False
+        return True
+
+    if not incident_source_current():
+        return False
     with slot.container():
         if stale:
             st.caption("Showing older preview — latest changes not shown. "
@@ -105,6 +120,10 @@ def _show_ticket(slot, owner, current, draft, prefix, *, stale):
             _discard_preview(owner, current)
             st.session_state.pop(prefix + "_review_draft_preview", None)
             st.warning("This draft page could not be displayed. Recreate the preview to retry.")
+            return False
+        # A source can disappear while the store is decoding cached PDF pages.
+        # Do not hand those bytes to the browser without rechecking the original.
+        if not incident_source_current():
             return False
         st.caption(f"Pages {first + 1}–{stop} of {ticket.pages} · select a page above to inspect it")
         with st.container(key=prefix + "_review_gallery_" + ticket.key):
@@ -181,6 +200,11 @@ def _render_review_preview(draft, assets, prefix, *, auto_activate=True):
         st.caption("The temporary draft preview expired. Recreate it to see the current report.")
 
     stale = bool(current and current.get("fingerprint") != identity)
+    if stale and current.get("incident_source_scope") is not None:
+        _discard_preview(owner, current)
+        st.session_state.pop(state_key, None)
+        current = None
+        stale = False
     st.markdown("**Draft report preview**")
     st.caption("Preview the entire current report, including sections you have not opened. "
                "This is a watermarked draft, not the finished Word or PDF.")
@@ -240,6 +264,9 @@ def _render_review_preview(draft, assets, prefix, *, auto_activate=True):
 
     fresh = {"fingerprint": identity, "profile": profile, "period": draft.period.label,
              "ticket": ticket}
+    from app.monthly_report_source_scope import has_incident_excerpt
+    if has_incident_excerpt(draft):
+        fresh["incident_source_scope"] = draft
     st.session_state[state_key] = fresh
     if current:
         _discard_preview(owner, current)

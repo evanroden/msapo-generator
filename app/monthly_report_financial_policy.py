@@ -206,6 +206,9 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
         return FinancialDecision(True, "No detected monetary output.")
     if type(page) is not int or not 1 <= page <= len(source.page_texts):
         return FinancialDecision(False, "Restore the exact source page before including it.")
+    from app.monthly_report_vendor_excerpt import is_reference_incident
+    if is_reference_incident(source):
+        return FinancialDecision(False, "Keep the incident packet as reference only; add reviewed technical wording instead.")
     page_text = source.page_texts[page - 1]
     if (not ar_upload and (source_has_payment_instructions(page_text)
             or source_has_payment_instructions(dict(source.captions).get(page, "")))):

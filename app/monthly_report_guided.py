@@ -110,10 +110,14 @@ def _retire_rich_text_preview(prefix):
         discard_current_session_pdf_preview(prefix, _rich_text_scope(prefix))
 
 
-def _edited_rich_text(block, text):
-    from app.monthly_report_source_scope import text_edit_references
-    return replace(block, source="This month", text=text,
-                   references=text_edit_references(block, text),
+def _edited_rich_text(block, text, *, incident_clear_undo=False):
+    from app.monthly_report_source_scope import clear_dormant_incident_references, text_edit_references
+    refs = text_edit_references(block, text)
+    if text.strip() and not block.text.strip() and not incident_clear_undo:
+        # Clear keeps the old incident receipts dormant for exact Undo only.
+        # New independently authored text is not a use of that old source.
+        refs = clear_dormant_incident_references(block)
+    return replace(block, source="This month", text=text, references=refs,
                    reviewed_fingerprint="", client_reviewed_fingerprint="")
 
 
@@ -128,7 +132,8 @@ def _rich_text_editor_key(prefix, block):
             _signature(_rich_text_scope(prefix)))
 
 
-def _mark_explicit_rich_text_edit(marker, widget_key, block, scope, *, preserve_clear_undo=False):
+def _mark_explicit_rich_text_edit(marker, widget_key, block, scope, *, preserve_clear_undo=False,
+                                  incident_clear_undo=False):
     """Capture the exact submission and the version the operator edited.
 
     A string alone cannot distinguish an interrupted edit from a stale edit
@@ -158,8 +163,10 @@ def _mark_explicit_rich_text_edit(marker, widget_key, block, scope, *, preserve_
     previous = st.session_state.get(marker)
     receipt = {
         "text": text, "baseline": block.fingerprint,
-        "result": _edited_rich_text(block, text).fingerprint, "scope": scope,
+        "result": _edited_rich_text(block, text, incident_clear_undo=incident_clear_undo).fingerprint, "scope": scope,
     }
+    if incident_clear_undo:
+        receipt["incident_clear_undo"] = True
     if (isinstance(previous, dict) and previous.get("scope") == scope
             and previous.get("result") == block.fingerprint
             and isinstance(previous.get("baseline"), str)):
@@ -215,7 +222,7 @@ def _undo_rich_text_clear(marker, widget_key, block, scope, prefix, token):
             or st.session_state.get(widget_key) != block.text):
         return
     st.session_state[widget_key] = undo["text"]
-    _mark_explicit_rich_text_edit(marker, widget_key, block, scope)
+    _mark_explicit_rich_text_edit(marker, widget_key, block, scope, incident_clear_undo=True)
     st.session_state.pop(marker + "_clear_undo", None)
 
 
@@ -229,7 +236,7 @@ def _pending_rich_text_edit(prefix, block):
             and isinstance(receipt.get("text"), str)
             and receipt["text"] != block.text
             and receipt["text"] == st.session_state.get(key)):
-        return _edited_rich_text(block, receipt["text"])
+        return _edited_rich_text(block, receipt["text"], incident_clear_undo=receipt.get("incident_clear_undo") is True)
     return None
 
 
@@ -1016,7 +1023,8 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
             else:
                 receipt.pop("previous_baseline", None)
             st.session_state[changed_marker] = receipt
-            block = _edited_rich_text(block, receipt["text"])
+            block = _edited_rich_text(block, receipt["text"],
+                                     incident_clear_undo=receipt.get("incident_clear_undo") is True)
         else:
             # A mismatched/old receipt never authorizes a later overwrite.
             st.session_state.pop(changed_marker, None)
@@ -1294,9 +1302,13 @@ def _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines):
         if (matches and (request["expected"] == current.fingerprint or captured_expected)
                 and not _pending_rich_text_edit(prefix, current)):
             if request["text"] not in current.text:
+                refs = current.references
+                if request.get("incident_review"):
+                    from app.monthly_report_source_scope import clear_dormant_incident_references
+                    refs = clear_dormant_incident_references(current)
                 updated = replace(current, source="This month",
                     text="\n\n".join(filter(None, (current.text, request["text"]))),
-                    references=tuple(dict.fromkeys((*current.references, request["reference"],
+                    references=tuple(dict.fromkeys((*refs, request["reference"],
                                                     *([request["scope_receipt"]] if request.get("scope_receipt") else [])))),
                     reviewed_fingerprint="", client_reviewed_fingerprint="")
                 blocks["activity_summary"] = updated
@@ -2977,6 +2989,9 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                     save_status.shared_saved(saved.revision)
                 except (ValueError, OSError) as exc:
                     record_shared_save(prefix, package, error=str(exc))
+            from app.monthly_report_output_ui import retire_unverifiable_incident_package
+            if retire_unverifiable_incident_package(prefix, _rich_text_scope(prefix), draft, package):
+                package = None
             if package is None:
                 from app.monthly_report_output_ui import outdated_output_status
                 outdated_output_status(prefix, _rich_text_scope(prefix), draft)
@@ -3030,8 +3045,10 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                     st.download_button("Download PDF", package.pdf, file_name=package.pdf_name,
                                        mime="application/pdf", key=prefix + "_pdf", on_click="ignore")
                     from app.monthly_report_output_ui import render_current_session_pdf_preview
+                    from app.monthly_report_source_scope import invalid_incident_excerpt
                     render_current_session_pdf_preview(package, draft, prefix,
-                                                       session_scope=_rich_text_scope(prefix))
+                        session_scope=_rich_text_scope(prefix),
+                        verify_current=lambda: not invalid_incident_excerpt(draft, candidates=False))
                 if package.pdf_error:
                     st.warning(package.pdf_error)
             # Keep creation and download controls ahead of the asynchronously

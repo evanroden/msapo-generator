@@ -1,4 +1,5 @@
 """Explicit review of a bounded technical passage, never the held raw page."""
+from dataclasses import replace
 from hashlib import sha256
 import json
 
@@ -6,7 +7,7 @@ import streamlit as st
 
 from app.monthly_report_content_policy import source_has_payment_instructions
 from app.monthly_report_model import ResolvedBlock
-from app.monthly_report_vendor_excerpt import reviewed_excerpt_candidates
+from app.monthly_report_vendor_excerpt import is_reference_incident, reviewed_excerpt_candidates
 
 
 def _signature(value):
@@ -15,13 +16,14 @@ def _signature(value):
 
 def render_vendor_excerpt_review(profile, period, prefix, contents, blocks, *, selected_id=None):
     from app.monthly_report_guided import _pending_rich_text_edit, _rich_text_scope
-    from app.monthly_report_source_scope import contribution_receipt
+    from app.monthly_report_source_scope import clear_dormant_incident_references, contribution_receipt
 
     for content in contents:
         source = content.source
         if selected_id is not None and source.id != selected_id:
             continue
-        if (source.suffix != ".pdf" or source.classification != "Vendor service"
+        incident = is_reference_incident(source)
+        if not incident and (source.suffix != ".pdf" or source.classification != "Vendor service"
                 or not any(source_has_payment_instructions(text) for text in source.page_texts)):
             continue
         scope = tuple((site.key, site.title, site.aliases) for site in profile.facilities)
@@ -33,8 +35,12 @@ def render_vendor_excerpt_review(profile, period, prefix, contents, blocks, *, s
         if cached is not None and cached[0] != context:
             st.session_state.pop(cache_key, None)
             cached = None
-        st.caption("A vendor page has payment details and remains out of the report. "
-                   "You can review separately bounded technical wording from it.")
+        if incident:
+            st.caption("Keep the incident packet as a reference. Review only the independently dated technical wording; no original page is added. "
+                       "The accepted wording is tied to the original. To re-review a changed passage, clear the section, then review and add the verified wording again.")
+        else:
+            st.caption("A vendor page has payment details and remains out of the report. "
+                       "You can review separately bounded technical wording from it.")
         if st.button("Find technical passages", key=state_key + "_find"):
             try:
                 st.session_state[cache_key] = (context, reviewed_excerpt_candidates(source, profile, period))
@@ -68,18 +74,22 @@ def render_vendor_excerpt_review(profile, period, prefix, contents, blocks, *, s
         confirmed = st.checkbox("I checked the original: this passage is client-appropriate, and its site, date, status and units are correct",
                                 key=state_key + "_checked_" + stamp)
 
-        def accept(source=source, excerpt=excerpt, current=current, scope=scope, state_key=state_key):
+        def accept(source=source, excerpt=excerpt, current=current, scope=scope, state_key=state_key,
+                   incident=incident):
             try:
                 if excerpt not in reviewed_excerpt_candidates(source, profile, period):
                     raise ValueError("The source passage changed.")
                 previous = _pending_rich_text_edit(prefix, current) or current
+                reference_base = (clear_dormant_incident_references(previous) if incident else previous.references)
                 st.session_state[prefix + "_pending_accepted_vendor_excerpt"] = {
                     "contract": profile.contract, "profile": profile.key, "month": period.key,
                     "expected": previous.fingerprint, "scope": _rich_text_scope(prefix),
                     "site_scope": scope, "source_id": source.id, "reference": excerpt.reference,
                     "text": excerpt.text,
+                    "incident_review": incident,
                     "scope_receipt": contribution_receipt(excerpt.reference, profile, period,
-                        "activity_summary", text=excerpt.text, source=source, prior_block=previous),
+                        "activity_summary", text=excerpt.text, source=source, prior_block=replace(previous, references=reference_base),
+                        purpose="incident-excerpt-v1" if incident else ""),
                 }
             except (OSError, ValueError, RuntimeError):
                 st.session_state[state_key + "_error"] = True
