@@ -108,6 +108,28 @@ def test_change_does_not_materialize_absent_source_caption_or_replace_inherited_
     assert button(app,'Include page').disabled is blocked
 
 
+def test_plain_done_needs_only_its_native_render(monkeypatch, tmp_path):
+    import app.monthly_report_guided as guided
+
+    app = resolved_app(monkeypatch, tmp_path)
+    before = current_draft(app)
+    native_render = guided._render_guided_workflow
+    renders = 0
+
+    def count_render(*args, **kwargs):
+        nonlocal renders
+        renders += 1
+        return native_render(*args, **kwargs)
+
+    monkeypatch.setattr(guided, "_render_guided_workflow", count_render)
+    button(app, "Done with source files").click().run()
+    assert not app.exception
+    assert renders == 1
+    assert button(app, "Manage source files")
+    assert current_draft(app) == before
+    assert button(app, "Use these source details"), "The visited form must stay mounted."
+
+
 def test_done_consumes_delivered_caption_before_retiring_its_native_control(monkeypatch,tmp_path):
     app=resolved_app(monkeypatch,tmp_path)
     before=current_draft(app)
