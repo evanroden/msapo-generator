@@ -18,6 +18,8 @@ from app.monthly_report_model import ReportDraft
 
 PREFIX = "capital-replacement:v1:"
 CARRIED = "capital-carry:v1:"
+REVIEW_LABEL = " (needs review)"
+REVIEW_NOTE = "This carried asset schedule needs review before its replacement timings can be relied upon."
 MAX_SOURCE_BYTES = 20 * 1024 * 1024
 MAX_ROWS = 5000
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
@@ -124,9 +126,42 @@ def _tables(draft, block):
     specs = [part for section in draft.sections for part in section.blocks if part.key == block.key]
     if len(specs) == 1 and block.rows:
         yield -1, "", tuple(c.title for c in specs[0].columns), block.rows
+    previous_columns = None
     for number, table in enumerate(block.extra_tables):
+        columns = table.columns
+        # Use the same structural rule as fold_continuation_tables: an
+        # immediately following, headerless fragment can inherit its header
+        # only when every physical row has the previous table's exact width.
+        if (not columns and table.rows and previous_columns
+                and all(len(row) == len(previous_columns) for row in table.rows)
+                and any(cell is not None and str(cell).strip() for row in table.rows for cell in row)):
+            columns = previous_columns
+        else:
+            previous_columns = columns
         if table.rows:
-            yield number, table.reference, table.columns, table.rows
+            yield number, table.reference, columns, table.rows
+
+
+def _without_review_label(value):
+    value = str(value or "").strip()
+    return value[:-len(REVIEW_LABEL)].rstrip() if value.casefold().endswith(REVIEW_LABEL.casefold()) else value
+
+
+def _site_rows(draft, columns, rows):
+    """Resolve each row using an explicit site column or its campus band."""
+    site_col = _columns(columns, ("site",))
+    current_band = ""
+    for index, row in enumerate(rows):
+        if len(row) != len(columns):
+            yield index, row, "", False
+            continue
+        filled = [str(cell or "").strip() for cell in row if str(cell or "").strip()]
+        if site_col is None and len(filled) == 1:
+            current_band = _site(draft.profile, filled[0])
+            yield index, row, "", True
+            continue
+        site = _site(draft.profile, row[site_col["site"]]) if site_col else current_band
+        yield index, row, site, False
 
 
 def _targets(draft, site, item, asset):
@@ -139,23 +174,17 @@ def _targets(draft, site, item, asset):
             roles = _columns(columns, ("asset", "year"))
             if roles is None:
                 continue
-            site_col = _columns(columns, ("site",))
             item_col = _columns(columns, ("item",))
-            current_band = ""
             matches = []
-            for index, row in enumerate(rows):
-                if len(row) != len(columns):
+            for index, row, row_site, is_band in _site_rows(draft, columns, rows):
+                if len(row) != len(columns) or is_band:
                     continue
-                filled = [str(cell or "").strip() for cell in row if str(cell or "").strip()]
-                if site_col is None and len(filled) == 1:
-                    current_band = _site(draft.profile, filled[0])
-                    continue
-                row_site = _site(draft.profile, row[site_col["site"]]) if site_col else current_band
                 if (row_site != site or _identity(row[roles["asset"]]) != _identity(asset)
                         or item_col and _identity(row[item_col["item"]]) != _identity(item)):
                     continue
                 old = str(row[roles["year"]] or "").strip()
-                if _identity(old) not in _UNKNOWN and not _YEAR.fullmatch(old):
+                unlabelled = _without_review_label(old)
+                if _identity(unlabelled) not in _UNKNOWN and not _YEAR.fullmatch(unlabelled):
                     raise ValueError("A matching capital row has an ambiguous replacement year. Review that row first.")
                 matches.append(Target(block.key, table_index, index, roles["year"], reference,
                                       _digest(columns), old, _digest(row)))
@@ -329,7 +358,8 @@ def _decode(reference):
                 or any(type(target[k]) is not int or target[k] < 0 for k in ("row", "year_column"))
                 or any(not isinstance(target[k], str) for k in ("table_ref", "columns_digest", "old_value", "row_digest"))
                 or len(target["table_ref"]) > 500 or len(target["old_value"]) > 40
-                or _identity(target["old_value"]) not in _UNKNOWN and not _YEAR.fullmatch(target["old_value"])
+                or (_identity(_without_review_label(target["old_value"])) not in _UNKNOWN
+                    and not _YEAR.fullmatch(_without_review_label(target["old_value"])))
                 or not _HASH.fullmatch(target["columns_digest"]) or not _HASH.fullmatch(target["row_digest"])):
             raise ValueError
         return value
@@ -469,12 +499,21 @@ def check_binding(draft):
     return ""
 
 
-def mark_carried(block, source_period, target_period):
+def mark_carried(block, source_period, target_period, *, sections=()):
     """Identify prior schedule content without claiming it has been verified."""
-    if (block.key != "end_of_life" or block.source == "Omit" or source_period is None
+    if (block.key not in {"capital_renewal", "end_of_life"} or block.source == "Omit" or source_period is None
             or source_period.start >= target_period.start
             or not (block.rows or any(table.rows for table in block.extra_tables))):
         return block
+    if block.key == "capital_renewal":
+        specs = [spec for section in sections for spec in section.blocks if spec.key == block.key]
+        primary_columns = tuple(c.title for c in specs[0].columns) if len(specs) == 1 else ()
+        if not ((block.rows and _columns(primary_columns, ("asset", "year")))
+                or any(table.rows and _columns(table.columns, ("asset", "year"))
+                       for table in block.extra_tables)):
+            # Ordinary Priority Zero recommendations have no timing column;
+            # keep their standing master reference and rollover unchanged.
+            return block
     if any(ref.startswith(CARRIED) for ref in block.references):
         return block
     return replace(block, references=(*block.references, CARRIED + source_period.key))
@@ -483,11 +522,12 @@ def mark_carried(block, source_period, target_period):
 def carried_unverified(draft):
     """Whether an active carried schedule contains a nonempty unverified timing."""
     try:
-        reviewed = {(_record_key(record)[0], _record_key(record)[1], record["target"]["row_digest"])
+        reviewed = {(_record_key(record)[0], _record_key(record)[1], record["site"],
+                     record["target"]["row_digest"])
                     for _, records in _active_records(draft) for record in records
                     if record["reviewed_period"] == draft.period.key}
         for block in draft.blocks:
-            if (block.key != "end_of_life" or block.key not in _active(draft) or block.source == "Omit"
+            if (block.key not in {"capital_renewal", "end_of_life"} or block.key not in _active(draft) or block.source == "Omit"
                     or not (block.source == "Last month" or any(
                         ref.startswith((CARRIED, "docx:")) for ref in block.references))):
                 continue
@@ -495,16 +535,78 @@ def carried_unverified(draft):
                 roles = _columns(columns, ("asset", "year"))
                 if roles is None:
                     # A populated schedule with an unknown schema is not proven.
-                    return True
-                for row_index, row in enumerate(rows):
-                    if len(row) != len(columns) or not str(row[roles["asset"]] or "").strip():
+                    if block.key == "end_of_life":
+                        return True
+                    continue
+                for _, row, site, is_band in _site_rows(draft, columns, rows):
+                    if is_band or len(row) != len(columns) or not str(row[roles["asset"]] or "").strip():
                         continue
                     table_key = ("ref", reference) if reference else ("index", table_index)
-                    if (block.key, table_key, _digest(row)) not in reviewed:
+                    if (block.key, table_key, site, _digest(row)) not in reviewed:
                         return True
     except (ValueError, TypeError, IndexError, KeyError):
         return True
     return False
+
+
+def label_carried_timings_for_output(draft):
+    """Add visible review status to carried values in a disposable render view.
+
+    The saved draft, source rows and audit receipts retain their exact values.
+    Verification is performed against those originals before this view is used.
+    A current-period reviewed row keeps its original numeric value and the
+    independently recorded source note. A previous label is never duplicated.
+    """
+    reviewed = {(_record_key(record)[0], _record_key(record)[1], record["site"],
+                 record["target"]["row_digest"])
+                for _, records in _active_records(draft) for record in records
+                if record["reviewed_period"] == draft.period.key}
+    active = _active(draft)
+    blocks = []
+    for block in draft.blocks:
+        if (block.key not in {"capital_renewal", "end_of_life"} or block.key not in active
+                or block.source == "Omit" or not (block.source == "Last month" or any(
+                    ref.startswith((CARRIED, "docx:")) for ref in block.references))):
+            blocks.append(block)
+            continue
+        primary, tables, needs_note = block.rows, list(block.extra_tables), False
+        for table_index, reference, columns, rows in _tables(draft, block):
+            roles = _columns(columns, ("asset", "year"))
+            if roles is None:
+                if block.key == "end_of_life" and any(
+                        str(cell or "").strip() for row in rows for cell in row):
+                    needs_note = True
+                continue
+            table_key = ("ref", reference) if reference else ("index", table_index)
+            displayed = []
+            for _, row, site, is_band in _site_rows(draft, columns, rows):
+                value = str(row[roles["year"]] or "").strip() if len(row) == len(columns) else ""
+                if (not is_band and value and _identity(_without_review_label(value)) not in _UNKNOWN
+                        and str(row[roles["asset"]] or "").strip()
+                        and (block.key, table_key, site, _digest(row)) not in reviewed
+                        and not value.casefold().endswith(REVIEW_LABEL.casefold())):
+                    cells = list(row)
+                    cells[roles["year"]] = value + REVIEW_LABEL
+                    row = tuple(cells)
+                displayed.append(row)
+            if table_index < 0:
+                primary = tuple(displayed)
+            else:
+                table = tables[table_index]
+                fields = {"rows": tuple(displayed)}
+                if hasattr(table, "bold_rows"):
+                    # A display-only suffix does not revoke emphasis that was
+                    # verified against the original, unchanged row.
+                    fields["bold_rows"] = tuple((index, tuple(displayed[index]))
+                        for index, expected in table.bold_rows
+                        if 0 <= index < len(rows) and tuple(rows[index]) == tuple(expected))
+                tables[table_index] = replace(table, **fields)
+        paragraphs = block.text.split("\n\n") if block.text else []
+        if needs_note and REVIEW_NOTE not in paragraphs:
+            paragraphs.append(REVIEW_NOTE)
+        blocks.append(replace(block, rows=primary, extra_tables=tuple(tables),
+                              text="\n\n".join(paragraphs)))
+    return replace(draft, blocks=tuple(blocks))
 
 
 def verify_originals(draft):

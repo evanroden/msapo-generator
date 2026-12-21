@@ -12,6 +12,7 @@ import re
 import tempfile
 from collections import OrderedDict, defaultdict
 from copy import deepcopy
+from dataclasses import replace
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -2017,11 +2018,18 @@ def build_native_docx(draft, source_path, *, asset_loader=None, section_key=None
     from app.monthly_report_source_view_runtime import render_operation
     from app.monthly_report_text_cleanup import clean_draft
     from app.monthly_report_asset_site_scope import scope_asset_tables_to_report
+    from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
     draft, _ = clean_draft(draft)
     draft = scope_asset_tables_to_report(draft)
+    scope = draft if section_key is None else replace(draft, sections=tuple(
+        replace(section, included=section.included and section.key == section_key)
+        for section in draft.sections))
+    verify_capital_sources(scope)
     with render_operation(draft, source_view, source_path=source_path, section_key=section_key) as operation:
-        return _build_verified_native_docx(draft, source_path, asset_loader=asset_loader,
-                                           section_key=section_key, master=master, operation=operation)
+        result = _build_verified_native_docx(draft, source_path, asset_loader=asset_loader,
+                                             section_key=section_key, master=master, operation=operation)
+    verify_capital_sources(scope)
+    return result
 
 
 def _build_verified_native_docx(draft, source_path, *, asset_loader=None, section_key=None,
@@ -2118,6 +2126,10 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     ``section_key`` selects the actual logical section's contiguous native range;
     ``cover`` selects its preface. Word's section count is not used as a page map.
     """
+    # Source and asset authority was checked on the original draft by the
+    # enclosing render operation. Labels are added only to this layout view.
+    from app.monthly_report_capital_replacement import label_carried_timings_for_output
+    draft = label_carried_timings_for_output(draft)
     from app.monthly_report_native_package import passive_docx
 
     source_path = Path(source_path)

@@ -9,6 +9,7 @@ from app import monthly_report_library as library, monthly_report_sources as sou
 from app.monthly_report_capital_replacement import apply, check_binding, propose, verify_originals
 from app.monthly_report_model import ReportDraft, ReportPeriod, ReportTable, ResolvedBlock, default_sections, synthetic_profiles
 from app.monthly_report_source_scope import correct_scope
+from tests.conftest import requires_libreoffice
 
 
 @pytest.fixture
@@ -55,6 +56,48 @@ def test_reviewed_replacement_updates_exact_site_in_both_tables_and_reopens(case
     assert sources.source_bytes(draft.profile, draft.sources[0]) == raw
     with pytest.raises(ValueError, match='current report'):
         apply(changed, candidate, confirmed=True)
+
+
+def test_previously_labeled_value_can_be_reconciled_with_new_evidence(case):
+    draft, _ = case
+    updated = []
+    for block in draft.blocks:
+        table = block.extra_tables[0]
+        first = tuple(value + ' (needs review)' if index == 3 else value
+                      for index, value in enumerate(table.rows[0]))
+        updated.append(replace(block, source='Last month',
+                               extra_tables=(replace(table, rows=(first, *table.rows[1:])),)))
+    draft = replace(draft, blocks=tuple(updated))
+    candidate, = propose(draft)[0]
+    changed = apply(draft, candidate, confirmed=True)
+    assert rows(changed, 'end_of_life')[0][3] == '2041'
+    assert rows(changed, 'end_of_life')[1][3] == '2032'
+    assert check_binding(changed) == ''
+    verify_originals(changed)
+
+
+@requires_libreoffice
+def test_generated_labeled_report_can_be_reimported_and_reconciled(case, tmp_path):
+    from app.monthly_report_docx import generate_report
+    from app.monthly_report_setup import new_month_draft
+    from test_monthly_report_capital_source_replay import import_source
+
+    draft, _ = case
+    block = next(b for b in draft.blocks if b.key == 'end_of_life')
+    carried = replace(draft, blocks=(replace(block, source='Last month'),), sources=())
+    package = generate_report(carried, acknowledged_fingerprint=carried.fingerprint)
+    previous_report = tmp_path / 'synthetic-prior-report.docx'
+    previous_report.write_bytes(package.docx)
+    imported = import_source(previous_report, draft.profile, draft.period)
+    next_month = new_month_draft(imported, ReportPeriod(2026, 12))
+    next_month = replace(next_month, sources=draft.sources)
+    candidate, = propose(next_month)[0]
+    corrected = apply(next_month, candidate, confirmed=True)
+    assert check_binding(corrected) == ''
+    verify_originals(corrected)
+    years = [cell for block in corrected.blocks if block.key in ('capital_renewal', 'end_of_life')
+             for table in block.extra_tables for row in table.rows for cell in row]
+    assert '2041' in years and '2032 (needs review)' in years
 
 
 def test_changed_source_scope_or_row_invalidates_review(case):
@@ -144,7 +187,132 @@ def test_carried_schedule_is_flagged_without_rewriting_prior_report(case):
     assert unchanged_month == next_month
 
 
-from tests.conftest import requires_libreoffice
+@requires_libreoffice
+def test_carried_timing_is_labeled_in_preview_word_and_pdf_without_changing_saved_data(case):
+    import fitz
+    from app.monthly_report_docx import generate_report
+    from app.monthly_report_preview import section_preview_docx
+    from app.monthly_report_setup import new_month_draft
+
+    draft, _ = case
+    initial_candidate, = propose(draft)[0]
+    prior_review = apply(draft, initial_candidate, confirmed=True)
+    carried = new_month_draft(prior_review, ReportPeriod(2026, 12))
+    candidate, = propose(carried)[0]
+    reviewed = apply(carried, candidate, confirmed=True)
+    before = library.shared_draft_dict(reviewed)
+    preview = section_preview_docx(reviewed, 'capital')
+    package = generate_report(reviewed, acknowledged_fingerprint=reviewed.fingerprint)
+    assert package.pdf, package.pdf_error
+    for raw in (preview, package.docx):
+        document = Document(BytesIO(raw))
+        table_rows = [[cell.text for cell in row.cells] for table in document.tables for row in table.rows]
+        north = [row for row in table_rows if len(row) == 5 and row[0] == draft.profile.facilities[0].title and row[2] == 'PUMP-A']
+        south = [row for row in table_rows if len(row) == 5 and row[0] == draft.profile.facilities[1].title and row[2] == 'PUMP-A']
+        assert north and south
+        assert all(row[3] == '2041' for row in north)
+        assert all(row[3] == '2032 (needs review)' for row in south)
+    with fitz.open(stream=package.pdf, filetype='pdf') as pdf:
+        text = ' '.join(page.get_text() for page in pdf)
+    assert '2032 (needs review)' in ' '.join(text.split())
+    assert library.shared_draft_dict(reviewed) == before
+    assert rows(reviewed, 'end_of_life')[1][3] == '2032'
+    assert rows(draft, 'end_of_life')[0][3] == '2031'
+
+
+@requires_libreoffice
+def test_headerless_carried_continuation_labels_each_timing(case):
+    import pymupdf
+    from app.monthly_report_docx import generate_report
+
+    draft, _ = case
+    block = next(b for b in draft.blocks if b.key == 'end_of_life')
+    table = block.extra_tables[0]
+    first = replace(table, rows=table.rows[:1], reference='synthetic:first')
+    continuation = ReportTable((), table.rows[1:], 'synthetic:continuation')
+    block = replace(block, source='Last month', extra_tables=(first, continuation))
+    draft = replace(draft, blocks=(block,), sources=())
+    original = library.shared_draft_dict(draft)
+    package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
+    assert package.pdf, package.pdf_error
+    words = ' '.join(cell.text for table in Document(BytesIO(package.docx)).tables for row in table.rows for cell in row.cells)
+    with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
+        pdf_text = ' '.join(' '.join(page.get_text().split()) for page in pdf)
+    for text in (words, pdf_text):
+        assert '2031 (needs review)' in text and '2032 (needs review)' in text
+    assert library.shared_draft_dict(draft) == original
+
+
+@requires_libreoffice
+def test_identical_rows_at_different_site_bands_do_not_share_review(case):
+    from app.monthly_report_capital_replacement import carried_unverified
+    from app.monthly_report_docx import generate_report
+
+    draft, _ = case
+    block = next(b for b in draft.blocks if b.key == 'end_of_life')
+    north, south = (facility.title for facility in draft.profile.facilities)
+    table = ReportTable(('Item', 'Asset', 'End of Useful Life'), (
+        (north, '', ''), ('7', 'PUMP-A', '2031'),
+        (south, '', ''), ('7', 'PUMP-A', '2041'),), 'synthetic:site-bands')
+    draft = replace(draft, blocks=(replace(block, source='Last month', extra_tables=(table,)),))
+    candidate, = propose(draft)[0]
+    reviewed = apply(draft, candidate, confirmed=True)
+    assert carried_unverified(reviewed)
+    package = generate_report(reviewed, acknowledged_fingerprint=reviewed.fingerprint)
+    document = Document(BytesIO(package.docx))
+    items = [row.cells[2].text for table in document.tables for row in table.rows
+             if len(row.cells) == 3 and row.cells[1].text == 'PUMP-A']
+    assert items == ['2041', '2041 (needs review)']
+
+
+@requires_libreoffice
+def test_unknown_schedule_schema_gets_a_visible_review_note(case):
+    import pymupdf
+    from app.monthly_report_docx import generate_report
+    from app.monthly_report_preview import section_preview_docx
+
+    draft, _ = case
+    block = next(b for b in draft.blocks if b.key == 'end_of_life')
+    table = block.extra_tables[0]
+    table = replace(table, columns=('Facility', 'Item', 'Asset', 'Life through', 'Notes'))
+    block = replace(block, source='Last month', extra_tables=(table,))
+    draft = replace(draft, blocks=(block,), sources=())
+    before = library.shared_draft_dict(draft)
+    preview = section_preview_docx(draft, 'capital')
+    package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
+    assert package.pdf, package.pdf_error
+    note = 'This carried asset schedule needs review before its replacement timings can be relied upon.'
+    for word in (preview, package.docx):
+        document = Document(BytesIO(word))
+        assert note in '\n'.join(paragraph.text for paragraph in document.paragraphs)
+        values = [cell.text for table in document.tables for row in table.rows for cell in row.cells]
+        assert '2031' in values and '2032' in values
+    with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
+        text = ' '.join(' '.join(page.get_text().split()) for page in pdf)
+    assert note in text
+    assert library.shared_draft_dict(draft) == before
+
+
+@requires_libreoffice
+def test_review_label_preserves_approved_row_emphasis(case):
+    from app.monthly_report_docx import generate_report
+    from app.monthly_report_model import EmphasizedTable
+
+    draft, _ = case
+    block = next(b for b in draft.blocks if b.key == 'end_of_life')
+    table = block.extra_tables[0]
+    emphasized = EmphasizedTable(table.columns, table.rows, table.reference,
+                                 bold_rows=((0, table.rows[0]),))
+    block = replace(block, source='Last month', extra_tables=(emphasized,))
+    draft = replace(draft, blocks=(block,), sources=())
+    package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
+    document = Document(BytesIO(package.docx))
+    north = next(row for table in document.tables for row in table.rows
+                 if len(row.cells) == 5 and row.cells[2].text == 'PUMP-A'
+                 and row.cells[0].text == draft.profile.facilities[0].title)
+    assert north.cells[3].text == '2031 (needs review)'
+    assert any(run.bold is True for paragraph in north.cells[3].paragraphs for run in paragraph.runs)
+    assert block.extra_tables[0].bold_rows == ((0, table.rows[0]),)
 
 
 @requires_libreoffice
@@ -195,6 +363,88 @@ st.session_state['draft'] = draft
 
 
 from test_monthly_report_capital_source_replay import source as native_capital_source
+
+
+@requires_libreoffice
+def test_native_unknown_schedule_schema_displays_review_note(native_capital_source):
+    import pymupdf
+    from app.monthly_report_native_layout import build_native_docx
+    from app.monthly_report_setup import new_month_draft
+    from app.pdf_converter import convert_to_pdf
+
+    path, original, prior = native_capital_source
+    block = next(b for b in prior.blocks if b.key == 'end_of_life')
+    table = block.extra_tables[0]
+    table = replace(table, columns=('Facility', 'Asset', 'Life through', 'Source status'),
+                    rows=tuple(tuple(value if column != 2 else year for column, value in enumerate(row))
+                               for row, year in zip(table.rows, ('2031', '2032'))))
+    prior = replace(prior, blocks=tuple(replace(b, extra_tables=(table,)) if b.key == block.key else b
+                                        for b in prior.blocks))
+    draft = new_month_draft(prior, ReportPeriod(2026, 10))
+    saved = library.shared_draft_dict(draft)
+    word = build_native_docx(draft, path, section_key='capital')
+    note = 'This carried asset schedule needs review before its replacement timings can be relied upon.'
+    document = Document(BytesIO(word))
+    assert note in '\n'.join(paragraph.text for paragraph in document.paragraphs)
+    cells = [cell.text for table in document.tables for row in table.rows for cell in row.cells]
+    assert '2031' in cells and '2032' in cells
+    output = path.parent / 'synthetic-unknown-capital.docx'
+    output.write_bytes(word)
+    with pymupdf.open(convert_to_pdf(output)) as pdf:
+        text = ' '.join(' '.join(page.get_text().split()) for page in pdf)
+    assert note in text
+    assert library.shared_draft_dict(draft) == saved and path.read_bytes() == original
+
+
+@requires_libreoffice
+def test_native_capital_labels_only_unreviewed_carried_year_in_word_and_pdf(native_capital_source, monkeypatch):
+    import pymupdf
+    from app import monthly_report_native_layout as native_layout
+    from app.monthly_report_setup import new_month_draft
+    from app.pdf_converter import convert_to_pdf
+
+    path, original, prior = native_capital_source
+    block = next(b for b in prior.blocks if b.key == 'end_of_life')
+    table = block.extra_tables[0]
+    prior_rows = tuple(tuple(value if column != 2 else year for column, value in enumerate(row))
+                       for row, year in zip(table.rows, ('2031', '2032')))
+    prior = replace(prior, blocks=tuple(
+        replace(b, extra_tables=(replace(table, rows=prior_rows),)) if b.key == block.key else b
+        for b in prior.blocks))
+    draft = new_month_draft(prior, ReportPeriod(2026, 10))
+    raw = ('Facility,Item,Asset,End of Useful Life,Replacement Date\n'
+           f'{draft.profile.facilities[0].title},7,CH-001,2041,2026-08-05\n').encode()
+    content, _ = sources.ingest(draft.profile, 'synthetic-replacement.csv', raw)
+    source = correct_scope(replace(content.source, classification='Capital renewal'), draft.profile,
+                           (draft.profile.facilities[0].key,))
+    draft = replace(draft, sources=(*draft.sources, source),
+                    sections=tuple(replace(s, included=s.key == 'capital') for s in draft.sections))
+    candidate, = propose(draft)[0]
+    reviewed = apply(draft, candidate, confirmed=True)
+    saved = library.shared_draft_dict(reviewed)
+    word = native_layout.build_native_docx(reviewed, path, section_key='capital')
+    all_rows = [[cell.text for cell in row.cells] for table in Document(BytesIO(word)).tables for row in table.rows]
+    first, = (row for row in all_rows if len(row) == 4 and row[1] == 'CH-001')
+    second, = (row for row in all_rows if len(row) == 4 and row[1] == 'CH-002')
+    assert first[2] == '2041'
+    assert second[2] == '2032 (needs review)'
+    output = path.parent / 'synthetic-capital-review-status.docx'
+    output.write_bytes(word)
+    with pymupdf.open(convert_to_pdf(output)) as pdf:
+        text = ' '.join(' '.join(page.get_text().split()) for page in pdf)
+    assert '2041' in text and '2032 (needs review)' in text
+    assert library.shared_draft_dict(reviewed) == saved
+    assert path.read_bytes() == original
+    evidence = tuple(dict.fromkeys(sources._original_candidates(reviewed.profile, source.sha256, '.csv')))
+    render = native_layout._build_verified_native_docx
+    def remove_evidence_after_render(*args, **kwargs):
+        result = render(*args, **kwargs)
+        for candidate in evidence:
+            candidate.unlink(missing_ok=True)
+        return result
+    monkeypatch.setattr(native_layout, '_build_verified_native_docx', remove_evidence_after_render)
+    with pytest.raises(ValueError, match='unavailable'):
+        native_layout.build_native_docx(reviewed, path, section_key='capital')
 
 
 @requires_libreoffice

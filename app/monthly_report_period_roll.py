@@ -400,7 +400,7 @@ def merge_period_checked_import(existing, incoming, previous, *, source_period, 
             roll_block_labels(block, period, incoming.period), incoming.period,
             incoming.sources, retained=retained, source_period=period)
         from app.monthly_report_capital_replacement import mark_carried
-        return mark_carried(result, period, incoming.period)
+        return mark_carried(result, period, incoming.period, sections=incoming.sections)
 
     prior_projection = None
     if previous is not None and cover_periods:

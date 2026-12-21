@@ -735,6 +735,11 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
         return build_native_docx(draft, source, asset_loader=asset_loader, master=is_master(draft.profile), source_view=source_view)
     if source_view is not None:
         raise ValueError("A compatibility source view requires its pinned original native design.")
+    # Display review status on carried timing cells without changing the
+    # source-bound report or its audit records. Native layouts add the same
+    # labels after their own source validation.
+    from app.monthly_report_capital_replacement import label_carried_timings_for_output
+    draft = label_carried_timings_for_output(draft)
     document = Document(SHELL_PATH)
     # Override the shell's stock blue theme without modifying the content-free
     # shell or importing any private branding into git.
