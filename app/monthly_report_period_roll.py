@@ -396,9 +396,11 @@ def merge_period_checked_import(existing, incoming, previous, *, source_period, 
     from app.monthly_report_start_replay import merge_starting_drafts
 
     def project(block, retained=None, *, period=source_period):
-        return drop_earlier_dated_items(
+        result = drop_earlier_dated_items(
             roll_block_labels(block, period, incoming.period), incoming.period,
             incoming.sources, retained=retained, source_period=period)
+        from app.monthly_report_capital_replacement import mark_carried
+        return mark_carried(result, period, incoming.period)
 
     prior_projection = None
     if previous is not None and cover_periods:

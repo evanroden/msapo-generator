@@ -158,12 +158,21 @@ def _annual_work_order_month_cells(key, table):
 
 
 def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck, ...]:
+    from app.monthly_report_capital_replacement import check_binding as capital_binding, carried_unverified
+    capital_problem = capital_binding(draft)
+    capital_unverified = carried_unverified(draft)
     from app.monthly_report_text_cleanup import clean_draft
     draft, _ = clean_draft(draft)  # template leftovers and bad characters never warn
     from app.monthly_report_asset_site_scope import asset_scope_issues, scope_asset_tables_to_report
     asset_site_problems = asset_scope_issues(draft)
     draft = scope_asset_tables_to_report(draft)  # other campuses' asset rows never warn either
     checks = []
+    if capital_problem:
+        checks.append(ReportCheck("capital_replacement_source", capital_problem, True, "end_of_life"))
+    if capital_unverified:
+        checks.append(ReportCheck("capital_replacement_unverified",
+            "Some replacement timings have not been checked against reviewed replacement evidence for this report.",
+            False, "end_of_life"))
     for problem in asset_site_problems:
         checks.append(ReportCheck("asset_site_scope", problem, True, "end_of_life"))
     from app.monthly_report_receivable_intake import check_review_binding

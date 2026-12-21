@@ -1548,6 +1548,9 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                              key=f"{prefix}_proposal_review_{identity}_{position}"):
                     block = clear_proposal_row_review(block, identity, row)
         blocks[spec.key] = block
+    if section.key == "capital":
+        from app.monthly_report_capital_replacement_ui import render_replacement_review
+        draft, blocks = render_replacement_review(draft, blocks, prefix)
     from app.monthly_report_clear_section import CLEARABLE, render_clear_buttons
     if section.key in CLEARABLE:
         before, original = blocks, draft
