@@ -92,6 +92,8 @@ def test_real_purchase_editor_reopens_without_another_analysis(tmp_path, monkeyp
     next(button for button in app.button if button.label == "Load synthetic quote").click().run()
     requester = next(item for item in app.text_input if item.label == "Your name (Requester / Asset Manager) *")
     requester.set_value("Synthetic Requester").run()
+    next(item for item in app.text_input if item.label == "Vendor quote number (optional)").set_value(
+        "SYN-009").run()
     assert not app.exception
     metadata, attachments = codec.capture(app.session_state.filtered_state)
     store.save(SCOPE, "purchase", metadata, attachments, expected_revision=0)
@@ -103,4 +105,5 @@ def test_real_purchase_editor_reopens_without_another_analysis(tmp_path, monkeyp
     fresh.run()
     assert not fresh.exception
     assert next(item for item in fresh.text_input if item.label == "Your name (Requester / Asset Manager) *").value == "Synthetic Requester"
+    assert next(item for item in fresh.text_input if item.label == "Vendor quote number (optional)").value == "SYN-009"
     assert fresh.session_state["uploaded_file_bytes"] == app.session_state["uploaded_file_bytes"]

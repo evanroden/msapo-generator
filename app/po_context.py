@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Mapping
 
+from app.quote_reference import selected_quote_reference
 from app.vendor_identity import is_operator_vendor_name
 from app import contracts
 from app.config import (
@@ -435,6 +436,7 @@ def _document_signature(
     *,
     vendor: str = "",
     scope: str = "",
+    quote_reference: str = "",
 ) -> str:
     """Fingerprint of everything the generated MSAPO PDF is built from.
 
@@ -451,12 +453,6 @@ def _document_signature(
     Adding a field that does NOT affect the document is merely annoying -- it
     forces a needless regeneration.
 
-    Note that ``vendor`` here is the operator's CORRECTED vendor, while the
-    template currently prints ``analysis.vendor_name``. Correcting the vendor
-    therefore invalidates the PDF and forces a regeneration that does not
-    actually change the vendor line. Reported; do not "fix" it by dropping
-    vendor from this payload, which would only hide the divergence.
-
     web_ui imports this private name directly. It is private by convention only.
     """
     payload = {
@@ -468,6 +464,9 @@ def _document_signature(
         "inclusions": inclusions,
         "exclusions": exclusions,
     }
+    # Preserve legacy signatures when there is no quote reference.
+    if quote_reference:
+        payload["quote_reference"] = quote_reference
     # sort_keys makes the digest independent of dict insertion order, and
     # ensure_ascii=False keeps a vendor name with an accent hashing to the same
     # value on both sides. Change either and every previously generated PDF
@@ -785,6 +784,7 @@ def build_po_context(
         str(getattr(analysis, "vendor_name", "") or ""),
     )
     quote_text = _state_text(state, "quote_text")
+    quote_reference = selected_quote_reference(state, token, quote_text)
     # Must match web_ui's computation EXACTLY -- same 12-character slice, same
     # "ignore" error handler. The handler is not tidiness: OCR of a scanned
     # quote regularly yields lone surrogates, and utf-8 without "ignore" raises
@@ -808,6 +808,7 @@ def build_po_context(
         exclusions,
         vendor=vendor,
         scope=scope,
+        quote_reference=quote_reference,
     )
     stored_document_signature = _state_text(state, "scope_pdf_signature")
     scope_pdf_bytes = state.get("scope_pdf_bytes")

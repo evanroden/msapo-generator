@@ -168,6 +168,47 @@ def test_paste_reference_is_selected_snapshot_and_workflow_return_keeps_correcti
     assert app.session_state["po_workspace_identity"] == identity
 
 
+def test_quote_number_comes_from_active_quote_and_edits_replace_generated_form(
+        isolated_purchase, monkeypatch):
+    from app.workflow_state import PASTE_MODE
+    _, generated = isolated_purchase
+    monkeypatch.setattr(web_ui, "analyze_quote", lambda text: web_ui._build_test_analysis())
+    app = sample_app()
+    next(w for w in app.radio if w.label == "Quote source").set_value(PASTE_MODE).run()
+    next(w for w in app.text_area if w.label == "Paste the full vendor quote text").set_value(
+        "Synthetic Vendor\nQuote Number: Q-0042\nReplace and test the pump.").run()
+    quote_field = lambda: next(w for w in app.text_input if w.label == "Vendor quote number (optional)")
+    assert not app.exception
+    assert quote_field().value == "Q-0042"
+    next(w for w in app.text_input if w.label == "Your name (Requester / Asset Manager) *").set_value(
+        "Synthetic Reviewer").run()
+    next(w for w in app.button if w.label == "Generate both files and Smartsheet link").click().run()
+    assert not app.exception
+    assert generated[-1]["quote_reference"] == "Q-0042"
+    assert build_po_context(app.session_state.filtered_state).ready
+
+    quote_field().set_value("CORRECTED-3").run()
+    assert "scope_pdf_bytes" not in app.session_state
+    next(w for w in app.button if w.label == "Generate both files and Smartsheet link").click().run()
+    assert generated[-1]["quote_reference"] == "CORRECTED-3"
+    assert build_po_context(app.session_state.filtered_state).ready
+
+    quote_field().set_value("").run()
+    app.segmented_control[0].set_value("Expense reimbursement").run()
+    app.segmented_control[0].set_value("Purchase order").run()
+    assert not app.exception
+    assert quote_field().value == ""  # A deliberate clear is not re-suggested.
+
+    next(w for w in app.text_area if w.label == "Paste the full vendor quote text").set_value(
+        "Another Synthetic Vendor\nQuote #: NEW-777\nInspect the equipment.").run()
+    assert not app.exception
+    assert quote_field().value == "NEW-777"  # Never reuse the previous quote's field.
+    next(w for w in app.text_area if w.label == "Paste the full vendor quote text").set_value(
+        "Quote # A-1\nQuote # B-2\nInspect the equipment.").run()
+    assert not app.exception
+    assert quote_field().value == ""  # Conflicting source references need review.
+
+
 def _page_button(app, name, where='top'):
     return next(button for button in app.button
                 if button.key == f'form_page_{name}_purchase_{where}')

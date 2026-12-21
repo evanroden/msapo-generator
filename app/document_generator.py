@@ -140,6 +140,7 @@ def _append_scope_content(
     facility_display: str | None = None,
     facility_address_display: str | None = None,
     vendor_display: str | None = None,
+    quote_reference: str = "",
 ) -> None:
     """
     Append scope content after the sentinel paragraph.
@@ -170,6 +171,12 @@ def _append_scope_content(
     run = p.add_run(f"Vendor: {vendor}")
     run.bold = True
     run.font.size = Pt(11)
+
+    from app.quote_reference import normalize_quote_reference
+
+    quote_reference = normalize_quote_reference(quote_reference)
+    if quote_reference:
+        doc.add_paragraph(f"Vendor quote number: {quote_reference}")
 
     doc.add_paragraph("")  # spacer
 
@@ -264,6 +271,7 @@ def generate_docx(
     facility_display: str | None = None,
     facility_address_display: str | None = None,
     vendor_display: str | None = None,
+    quote_reference: str = "",
 ) -> Path:
     """
     Open the MSAPO template, preserve everything at the top, and insert
@@ -299,6 +307,7 @@ def generate_docx(
         facility_display=facility_display,
         facility_address_display=facility_address_display,
         vendor_display=vendor_display,
+        quote_reference=quote_reference,
     )
 
     # ── Build output filename ─────────────────────────────────────────
@@ -334,6 +343,7 @@ def build_msapo_pdf(
     facility_display: str | None = None,
     facility_address_display: str | None = None,
     vendor_display: str | None = None,
+    quote_reference: str = "",
 ) -> bytes:
     """Render the official MSAPO form to PDF bytes for the PO attachment.
 
@@ -366,6 +376,7 @@ def build_msapo_pdf(
             facility_display=facility_display,
             facility_address_display=facility_address_display,
             vendor_display=vendor_display,
+            quote_reference=quote_reference,
         )
         pdf_path = convert_to_pdf(docx_path)
         payload = pdf_path.read_bytes()

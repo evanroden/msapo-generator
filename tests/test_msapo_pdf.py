@@ -106,6 +106,24 @@ def test_document_uses_reviewed_facility_address_and_vendor_overrides():
     assert "Crosby-Brownlie" not in text
 
 
+@pytest.mark.parametrize("reference", ["Q-0042", ""])
+def test_quote_number_is_optional_and_printed_after_vendor(reference):
+    path = generate_docx(_analysis(), [], [], vendor_display="Synthetic Vendor",
+                         quote_reference=reference)
+    try:
+        doc = Document(str(path))
+        paragraphs = [p.text for p in doc.paragraphs]
+        assert doc.tables  # The official MSAPO exhibit table remains present.
+        if reference:
+            vendor_index = paragraphs.index("Vendor: Synthetic Vendor")
+            assert paragraphs[vendor_index + 1] == "Vendor quote number: Q-0042"
+            assert paragraphs.count("Vendor quote number: Q-0042") == 1
+        else:
+            assert not any("Vendor quote number:" in p for p in paragraphs)
+    finally:
+        path.unlink(missing_ok=True)
+
+
 def test_renderer_failure_is_reported_rather_than_returning_junk(monkeypatch):
     """A renderer that 'succeeds' without producing a PDF must not pass through.
 
@@ -141,6 +159,7 @@ def test_end_to_end_render_produces_a_pdf_and_leaves_no_intermediates():
         inclusions=["Labor and materials"],
         exclusions=["After-hours work"],
         facility_display="Rochester General Hospital",
+        quote_reference="Q-0042",
     )
 
     assert payload.startswith(b"%PDF-")
@@ -152,6 +171,7 @@ def test_end_to_end_render_produces_a_pdf_and_leaves_no_intermediates():
         text = "\n".join(page.get_text() for page in document)
     assert "MSAPO" in text
     assert "REVIEWED scope the operator approved" in text
+    assert text.count("Vendor quote number: Q-0042") == 1
     assert "RAW analysis scope" not in text
 
     after = {p.name for p in Path(OUTPUT_DIR).iterdir()}
