@@ -354,3 +354,247 @@ def test_new_month_marks_prior_review_as_needing_confirmation(case):
     assert not carried_unverified(reconfirmed)
     verify_originals(reconfirmed)
     assert rows(reviewed, 'end_of_life')[0][3] == '2041'
+
+
+@requires_libreoffice
+def test_mounted_capital_preview_retires_cached_page_when_source_disappears(case, monkeypatch):
+    from app import monthly_report_section_preview_ui as ui
+    from app.monthly_report_preview import preview_section
+    from app.monthly_report_preview_store import STORE
+    from app.monthly_report_sources import _original_candidates
+    from streamlit.testing.v1 import AppTest
+    draft, _ = case
+    candidate, = propose(draft)[0]
+    draft = apply(draft, candidate, confirmed=True)
+    app = AppTest.from_string('''
+import streamlit as st
+from app import monthly_report_section_preview_ui as ui
+from app.monthly_report_preview import section_preview_fingerprint
+from app.monthly_report_preview_store import STORE
+prefix = 'capital-mounted'
+draft = st.session_state.draft
+if st.session_state.seed:
+    state = ui._ordered_preview_state(prefix)
+    fingerprint = section_preview_fingerprint(draft, 'capital')
+    state['visible']['capital'] = True
+    ui._register_preview_request(state, 'capital', fingerprint, draft, {}, 'Capital')
+    ticket = STORE.put(state['owner'], st.session_state.generated)
+    st.session_state.owner, st.session_state.ticket = state['owner'], ticket
+    state['cache']['capital'] = {'fingerprint': fingerprint, 'ticket': ticket, 'capital_source_scope': draft}
+ui._render_ordered_preview('capital', prefix, 'Capital')
+''', default_timeout=30)
+    seen = []
+    monkeypatch.setattr(ui, 'render_view', lambda **kw: seen.append(kw))
+    app.session_state.draft = draft
+    app.session_state.generated = preview_section(draft, 'capital')
+    app.session_state.seed = True
+    app.run()
+    assert not app.exception and seen[-1]['images']
+    ticket, owner = app.session_state.ticket, app.session_state.owner
+    for path in _original_candidates(draft.profile, draft.sources[0].sha256, '.csv'):
+        path.unlink(missing_ok=True)
+    app.session_state.seed = False
+    app.run()
+    assert not app.exception and seen[-1]['ticket'] is None and not seen[-1]['images']
+    assert not STORE.available(owner, ticket)
+    assert app.warning
+
+
+@requires_libreoffice
+def test_review_gallery_does_not_paint_after_capital_source_disappears_during_decode(case, monkeypatch):
+    from app import monthly_report_review_preview_ui as ui
+    from app.monthly_report_preview import preview_section
+    from app.monthly_report_preview_store import STORE
+    from app.monthly_report_sources import _original_candidates
+    from streamlit.testing.v1 import AppTest
+    draft, _ = case
+    candidate, = propose(draft)[0]
+    draft = apply(draft, candidate, confirmed=True)
+    copies = [path for path in _original_candidates(draft.profile, draft.sources[0].sha256, '.csv') if path.exists()]
+    assert copies
+    owner = 'capital-review-raster-race'
+    ticket = STORE.put(owner, preview_section(draft, 'capital'))
+    decode = STORE.pages
+    decoded = []
+    def remove_while_decoding(*args, **kwargs):
+        result = decode(*args, **kwargs)
+        if not decoded:
+            for path in copies:
+                path.unlink()
+        decoded.extend(result)
+        return result
+    monkeypatch.setattr(ui.STORE, 'pages', remove_while_decoding)
+    app = AppTest.from_string('''
+import streamlit as st
+from app import monthly_report_review_preview_ui as ui
+prefix = 'capital-review-race'
+draft, ticket, owner = st.session_state.draft, st.session_state.ticket, st.session_state.owner
+current = {'ticket': ticket, 'capital_source_scope': draft}
+st.session_state[prefix + '_review_draft_preview'] = current
+st.session_state.painted = ui._show_ticket(st.container(), owner, current, draft, prefix, stale=False)
+''', default_timeout=30)
+    app.session_state.draft, app.session_state.ticket, app.session_state.owner = draft, ticket, owner
+    app.run()
+    assert not app.exception and decoded and app.session_state.painted is False
+    assert not app.get('imgs') and not STORE.available(owner, ticket)
+    assert 'capital-review-race_review_draft_preview' not in app.session_state
+    assert app.warning
+
+
+def test_cached_downloads_retire_after_reviewed_capital_source_disappears(case):
+    from app.monthly_report_sources import _original_candidates
+    from streamlit.testing.v1 import AppTest
+    draft, _ = case
+    candidate, = propose(draft)[0]
+    draft = apply(draft, candidate, confirmed=True)
+    app = AppTest.from_string('''
+import streamlit as st
+from app.monthly_report_output_ui import retire_unverifiable_capital_package
+prefix = 'capital-output'
+st.session_state.setdefault(prefix + '_package', 'synthetic-package')
+st.session_state.retired = retire_unverifiable_capital_package(prefix, None, st.session_state.draft,
+    st.session_state.get(prefix + '_package'))
+''')
+    app.session_state.draft = draft
+    app.run()
+    assert not app.exception and not app.session_state.retired
+    for path in _original_candidates(draft.profile, draft.sources[0].sha256, '.csv'):
+        path.unlink(missing_ok=True)
+    app.run()
+    assert not app.exception and app.session_state.retired
+    assert 'capital-output_package' not in app.session_state
+    assert any('downloads were retired' in warning.value for warning in app.warning)
+
+
+def test_finished_pdf_callback_rejects_disappearing_capital_source(case, monkeypatch):
+    from types import SimpleNamespace
+    from app import reference_preview
+    from app.monthly_report_sources import _original_candidates
+    from streamlit.testing.v1 import AppTest
+    import streamlit as st
+    draft, _ = case
+    candidate, = propose(draft)[0]
+    draft = apply(draft, candidate, confirmed=True)
+    def capture(**kw):
+        st.session_state.saved_callback = kw['is_current']
+        st.session_state.callback_current = kw['is_current']()
+    monkeypatch.setattr(reference_preview, 'render_reference', capture)
+    app = AppTest.from_string('''
+import streamlit as st
+from app.monthly_report_output_ui import render_current_session_pdf_preview
+package, draft = st.session_state.package, st.session_state.draft
+if st.session_state.get('check_next'):
+    st.session_state.callback_current = st.session_state.saved_callback()
+else:
+    st.session_state['capital_package'] = package
+    render_current_session_pdf_preview(package, draft, 'capital', session_scope='synthetic-session')
+''')
+    app.session_state.package = SimpleNamespace(fingerprint=draft.fingerprint, docx=b'synthetic docx',
+                                               pdf=b'%PDF-synthetic', pdf_name='synthetic.pdf')
+    app.session_state.draft = draft
+    app.run()
+    assert not app.exception and app.session_state.callback_current
+    for path in _original_candidates(draft.profile, draft.sources[0].sha256, '.csv'):
+        path.unlink(missing_ok=True)
+    app.session_state.check_next = True
+    app.run()
+    assert not app.exception and not app.session_state.callback_current
+
+
+@requires_libreoffice
+def test_new_conflicting_source_retires_previous_section_ticket(case):
+    from app.monthly_report_preview import preview_section
+    from app.monthly_report_preview_store import STORE
+    from streamlit.testing.v1 import AppTest
+    draft, _ = case
+    candidate, = propose(draft)[0]
+    draft = apply(draft, candidate, confirmed=True)
+    raw = (b'Facility,Item,Asset,End of Useful Life,Replacement Date\n'
+           b'Demo North,7,PUMP-A,2043,2026-09-01\n')
+    content, _ = sources.ingest(draft.profile, 'synthetic-new-conflict.csv', raw)
+    other = correct_scope(replace(content.source, classification='Capital renewal'), draft.profile, ('north',))
+    contested = replace(draft, sources=(*draft.sources, other))
+    app = AppTest.from_string('''
+import streamlit as st
+from app import monthly_report_section_preview_ui as ui
+from app.monthly_report_preview import section_preview_fingerprint
+from app.monthly_report_preview_store import STORE
+prefix = 'capital-new-conflict'
+draft = st.session_state.draft
+if st.session_state.seed:
+    state = ui._ordered_preview_state(prefix)
+    fingerprint = section_preview_fingerprint(draft, 'capital')
+    state['visible']['capital'] = True
+    ui._register_preview_request(state, 'capital', fingerprint, draft, {}, 'Capital')
+    ticket = STORE.put(state['owner'], st.session_state.generated)
+    st.session_state.owner, st.session_state.ticket = state['owner'], ticket
+    state['cache']['capital'] = {'fingerprint': fingerprint, 'ticket': ticket, 'capital_source_scope': draft}
+else:
+    ui.render_ordered_section_preview(draft, 'capital', {}, prefix)
+''', default_timeout=30)
+    app.session_state.draft = draft
+    app.session_state.generated = preview_section(draft, 'capital')
+    app.session_state.seed = True
+    app.run()
+    assert not app.exception and STORE.available(app.session_state.owner, app.session_state.ticket)
+    app.session_state.draft, app.session_state.seed = contested, False
+    app.run()
+    assert not app.exception and app.warning
+    assert not STORE.available(app.session_state.owner, app.session_state.ticket)
+
+
+def test_free_text_is_not_promoted_as_an_equipment_item_identifier(case):
+    draft, _ = case
+    raw = (b'Facility,Item,Asset,End of Useful Life,Replacement Date\n'
+           b'Demo North,Unreviewed long free text,PUMP-A,2041,2026-08-05\n')
+    content, _ = sources.ingest(draft.profile, 'synthetic-free-text.csv', raw)
+    source = correct_scope(replace(content.source, classification='Capital renewal'), draft.profile, ('north',))
+    assert propose(replace(draft, sources=(source,)))[0] == ()
+
+
+@requires_libreoffice
+def test_replacement_evidence_does_not_attach_unreviewed_source_columns(case):
+    import zipfile
+    import pymupdf
+    from app.monthly_report_docx import generate_report
+    draft, _ = case
+    raw = (b'Facility,Item,Asset,End of Useful Life,Replacement Date,Private note,Quoted price\n'
+           b'Demo North,7,PUMP-A,2041,2026-08-05,PRIVATE-SYNTHETIC-CANARY,"$47,321.93"\n')
+    content, _ = sources.ingest(draft.profile, 'synthetic-private-columns.csv', raw)
+    source = correct_scope(replace(content.source, classification='Capital renewal'), draft.profile, ('north',))
+    draft = replace(draft, sources=(source,))
+    candidate, = propose(draft)[0]
+    changed = apply(draft, candidate, confirmed=True)
+    package = generate_report(changed, acknowledged_fingerprint=changed.fingerprint)
+    assert package.docx and package.pdf, package.pdf_error
+    with zipfile.ZipFile(BytesIO(package.docx)) as word:
+        content_parts = b' '.join(word.read(name) for name in word.namelist()
+                                  if name.startswith('word/') and name.endswith('.xml'))
+    assert b'PRIVATE-SYNTHETIC-CANARY' not in content_parts and b'47,321.93' not in content_parts
+    with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
+        text = ' '.join(page.get_text() for page in pdf)
+    assert 'PRIVATE-SYNTHETIC-CANARY' not in text and '47,321.93' not in text
+    assert '2041' in text
+
+
+@pytest.mark.parametrize('legacy_marker', ['profile-default', 'omission-marker'])
+def test_reincluded_capital_section_still_checks_source(case, legacy_marker):
+    from app.monthly_report_capital_replacement import has_bound_replacement
+    from app.monthly_report_sources import _original_candidates
+    draft, _ = case
+    if legacy_marker == 'profile-default':
+        draft = replace(draft, profile=replace(draft.profile, excluded_sections=('capital',)))
+    else:
+        draft = replace(draft, omitted_sections=('capital',))
+    # The current section is included, which is what the renderer uses.
+    assert next(s for s in draft.sections if s.key == 'capital').included
+    candidate, = propose(draft)[0]
+    reviewed = apply(draft, candidate, confirmed=True)
+    assert has_bound_replacement(reviewed)
+    for path in _original_candidates(draft.profile, draft.sources[0].sha256, '.csv'):
+        path.unlink(missing_ok=True)
+    with pytest.raises(ValueError, match='unavailable'):
+        verify_originals(reviewed)
+    omitted = replace(reviewed, sections=tuple(replace(section, included=False) for section in reviewed.sections))
+    assert not has_bound_replacement(omitted)
+    verify_originals(omitted)

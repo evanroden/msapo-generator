@@ -22,6 +22,7 @@ MAX_SOURCE_BYTES = 20 * 1024 * 1024
 MAX_ROWS = 5000
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _YEAR = re.compile(r"(?:19|20|21)[0-9]{2}\Z")
+_ITEM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,79}\Z")
 _UNKNOWN = frozenset({"", "unknown", "not established", "not verified", "pending", "tbd"})
 _ROLES = {
     "site": {"facility", "facilityname", "site", "sitename", "campus"},
@@ -62,8 +63,10 @@ def _site(profile, value):
 
 
 def _active(draft):
+    # Rendering follows each current section's included flag. A profile's
+    # excluded list is only its starting default and can be re-enabled in
+    # this report; using that old default here would bypass source checks.
     return {spec.key for section in draft.sections if section.included
-            and section.key not in draft.omitted_sections and section.key not in draft.profile.excluded_sections
             for spec in section.blocks}
 
 
@@ -176,11 +179,14 @@ def _source_rows(draft, source):
             or not scope or scope["kind"] != "sites"):
         return ()
     path = _existing_original_path(draft.profile, source.sha256, source.suffix)
-    if path.stat().st_size > MAX_SOURCE_BYTES:
-        raise ValueError("Replacement evidence is too large for row review. Export the relevant sheet as a smaller file.")
-    # Bound the read itself too: an original may change after stat().
-    with path.open("rb") as stream:
-        raw = stream.read(MAX_SOURCE_BYTES + 1)
+    try:
+        if path.stat().st_size > MAX_SOURCE_BYTES:
+            raise ValueError("Replacement evidence is too large for row review. Export the relevant sheet as a smaller file.")
+        # Bound the read itself too: an original may change after stat().
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_SOURCE_BYTES + 1)
+    except OSError as exc:
+        raise ValueError("A reviewed replacement source is unavailable. Restore it or review another source.") from exc
     if len(raw) > MAX_SOURCE_BYTES:
         raise ValueError("Replacement evidence is too large for row review. Export the relevant sheet as a smaller file.")
     if sha256(raw).hexdigest() != source.sha256:
@@ -202,8 +208,8 @@ def _source_rows(draft, source):
             site = _site(draft.profile, row[roles["site"]])
             item, asset = str(row[roles["item"]]).strip(), str(row[roles["asset"]]).strip()
             year, effective = str(row[roles["year"]]).strip(), str(row[roles["date"]]).strip()
-            if (site not in scope["facilities"] or not item or not asset
-                    or len(item) > 120 or len(asset) > 200):
+            if (site not in scope["facilities"] or not _ITEM.fullmatch(item) or not asset
+                    or len(asset) > 200):
                 continue
             location = locations[index] if locations else f"{table.name} parsed record {index + 1}"
             try:
@@ -354,6 +360,16 @@ def _active_records(draft):
         yield block, tuple(latest.values())
 
 
+def has_bound_replacement(draft):
+    """Whether a visible report section depends on a replacement receipt."""
+    if not isinstance(draft, ReportDraft):
+        return False
+    active = _active(draft)
+    return any(block.key in active and block.source != "Omit"
+               and any(isinstance(ref, str) and ref.startswith(PREFIX) for ref in block.references)
+               for block in draft.blocks)
+
+
 def apply(draft, candidate, *, confirmed, conflict_confirmed=False):
     """Apply one reviewed proposal atomically to all exact matching report rows."""
     if confirmed is not True or not isinstance(candidate, Candidate) or candidate.draft_fingerprint != draft.fingerprint:
@@ -493,6 +509,8 @@ def carried_unverified(draft):
 
 def verify_originals(draft):
     """Verify source bytes at output boundaries; no report or source writes."""
+    if not has_bound_replacement(draft):
+        return
     problem = check_binding(draft)
     if problem:
         raise ValueError(problem)

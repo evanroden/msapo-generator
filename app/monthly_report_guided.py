@@ -2956,6 +2956,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 record_shared_save(prefix, package)
                 try:
                     open_issues, pending_proposals = inherited_metadata_for_save()
+                    from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
+                    verify_capital_sources(draft)
                     saved = library.save_snapshot(draft, expected_revision=current_revision, assets=tuple(assets.items()), entered_editor=prepared,
                                                   open_issues=open_issues,
                                                   pending_proposals=pending_proposals)
@@ -2980,6 +2982,9 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                     save_status.shared_saved(saved.revision)
                 except (ValueError, OSError) as exc:
                     record_shared_save(prefix, package, error=str(exc))
+            from app.monthly_report_output_ui import retire_unverifiable_capital_package
+            if retire_unverifiable_capital_package(prefix, _rich_text_scope(prefix), draft, package):
+                package = None
             if package is None:
                 from app.monthly_report_output_ui import outdated_output_status
                 outdated_output_status(prefix, _rich_text_scope(prefix), draft)
@@ -2999,6 +3004,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                     if matches_retry(output_retries["save"], package, retry_scope, retry_revision) and not conflict and prepared.strip():
                         try:
                             open_issues, pending_proposals = inherited_metadata_for_save()
+                            from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
+                            verify_capital_sources(draft)
                             saved = library.save_snapshot(draft, expected_revision=current_revision, assets=tuple(assets.items()), entered_editor=prepared,
                                 open_issues=open_issues,
                                 pending_proposals=pending_proposals)
