@@ -447,9 +447,11 @@ def exercise_save_next_after_scroll(browser, name, url, original, *, keyboard=Fa
         settled(page, "v=>v.decisions===2")
         expect(picker).to_have_value(re.compile(r"A3:F3\s+·\s+Needs review$"))
         expect(reading).to_have_value("32")
+        form = reading.locator('xpath=ancestor::*[@data-testid="stForm"][1]')
+        # Wait for the one-shot focus transition before interacting with the
+        # newly mounted form, including on a narrow pointer/touch layout.
+        expect(form).to_be_focused()
         if keyboard:
-            form = reading.locator('xpath=ancestor::*[@data-testid="stForm"][1]')
-            expect(form).to_be_focused()
             page.keyboard.press("Tab")
             expect(page.get_by_role("textbox", name="Equipment", exact=True)).to_be_focused()
         page.get_by_role("button", name="Mark reading ready", exact=True).click()
@@ -482,6 +484,37 @@ def exercise_save_next_after_scroll(browser, name, url, original, *, keyboard=Fa
     finally:
         context.tracing.stop(path=str(out / "trace.zip"))
         context.close()
+
+
+def exercise_focus_guard(browser):
+    """A new pointer/key interaction cancels an outstanding autofocus."""
+    import ast
+
+    source = ast.parse((ROOT / "app/monthly_report_inspection_review_ui.py").read_text())
+    html = next(ast.literal_eval(node.value) for node in source.body
+                if isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == "_FOCUS_NEXT_FORM"
+                        for target in node.targets))
+    script = html.removeprefix("<script>").removesuffix("</script>")
+    page = browser.new_page()
+    try:
+        for interaction in ("none", "pointerdown", "keydown"):
+            page.set_content('<div data-testid="stExpander"><div data-testid="stForm">'
+                             '<input aria-label="Reading"></div></div>')
+            focused = page.evaluate("""([source, interaction]) => new Promise(resolve => {
+                const owner = document.querySelector('[data-testid=stExpander]');
+                const script = document.createElement('script'); script.textContent = source;
+                owner.appendChild(script);
+                if (interaction === 'pointerdown')
+                    document.body.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}));
+                if (interaction === 'keydown')
+                    document.body.dispatchEvent(new KeyboardEvent('keydown', {bubbles:true, key:'Tab'}));
+                requestAnimationFrame(() => requestAnimationFrame(() =>
+                    resolve(document.activeElement?.getAttribute('data-testid') || document.activeElement?.tagName)));
+            })""", [script, interaction])
+            assert focused == ("stForm" if interaction == "none" else "BODY"), interaction
+    finally:
+        page.close()
 
 
 def main():
@@ -517,6 +550,7 @@ def main():
                     for name in ("chromium", "webkit"):
                         browser = getattr(playwright, name).launch(headless=True)
                         try:
+                            exercise_focus_guard(browser)
                             exercise(browser, name, url, originals)
                             exercise_named(browser, name, url, named_input())
                             exercise_distinct(browser, name, url, distinct_input())

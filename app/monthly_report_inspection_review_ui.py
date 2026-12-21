@@ -17,14 +17,29 @@ _FOCUS_NEXT_FORM = r"""<script>
     const owner = marker?.closest('[data-testid="stExpander"]');
     if (!owner) return;
     let attempts = 0;
+    let cancelled = false;
+    const cleanup = () => {
+        document.removeEventListener('pointerdown', cancel, true);
+        document.removeEventListener('keydown', cancel, true);
+    };
+    const cancel = () => { cancelled = true; cleanup(); };
+    // A new interaction may begin before its target acquires focus, especially
+    // on touch devices. Never move focus while that interaction is in flight.
+    document.addEventListener('pointerdown', cancel, true);
+    document.addEventListener('keydown', cancel, true);
     const apply = () => {
-        if (!marker.isConnected || !owner.isConnected || ++attempts > 120) return;
-        if (document.activeElement && document.activeElement !== document.body) return;
+        if (cancelled || !marker.isConnected || !owner.isConnected || ++attempts > 120) {
+            cleanup(); return;
+        }
+        if (document.activeElement && document.activeElement !== document.body) {
+            cleanup(); return;
+        }
         const forms = [...owner.querySelectorAll('[data-testid="stForm"]')].filter(form =>
             !form.closest('[data-stale="true"], [inert]') &&
             form.querySelector('input[aria-label="Reading"]'));
         if (forms.length !== 1) { requestAnimationFrame(apply); return; }
         forms[0].setAttribute('tabindex', '-1');
+        cleanup();
         forms[0].focus({preventScroll:true});
     };
     requestAnimationFrame(apply);
