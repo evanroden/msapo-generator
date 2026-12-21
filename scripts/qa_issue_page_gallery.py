@@ -29,6 +29,14 @@ BETA = "synthetic-beta-equipment.pdf"
 ISSUES = ".st-key-epc_pair_monthly_issues"
 
 
+def open_paged_issues(page):
+    """Use the real page selector, including after a browser reload."""
+    picker = page.get_by_role("combobox", name="Report page").first
+    expect(picker).to_be_visible(timeout=45000)
+    picker.click()
+    page.get_by_role("option", name=re.compile(r"Equipment Performance Issues")).click()
+
+
 def source_pdf(label, pages):
     with pymupdf.open() as document:
         for number in range(1, pages + 1):
@@ -199,7 +207,10 @@ def browser_task(browser_type, name):
     output = qa.OUT / name
     output.mkdir(parents=True, exist_ok=True)
     alpha, beta = source_pdf("alpha", 5), source_pdf("beta", 2)
+    from app.monthly_report_paged_editor import available as paged_available
+    paged = paged_available()
     record = {"synthetic_only": True, "actual_route": "Monthly QA prefill, native file upload and issue editor",
+              "editor": "paged" if paged else "scrolling",
               "inputs": {ALPHA: sha256(alpha).hexdigest(), BETA: sha256(beta).hexdigest()},
               "steps": [], "choices": [], "external": external, "errors": errors,
               "limits": ["No physical-device or production acceptance", "This journey checks selection and previews, not the separate report output gate"]}
@@ -209,7 +220,11 @@ def browser_task(browser_type, name):
         # QA captions live inside the collapsed "QA details" disclosure.
         live.open_qa_details(page)
         expect(page.get_by_text(re.compile(r"^QA fixture state: known-value prefill"))).to_be_visible(timeout=90000)
-        expect(page.get_by_role("textbox", name="Activity summary", exact=True)).to_be_visible(timeout=45000)
+        if paged:
+            page.get_by_role("button", name="Sources", exact=True).click()
+            expect(page.get_by_test_id("stFileUploader").filter(has_text="Add source files")).to_be_visible(timeout=45000)
+        else:
+            expect(page.get_by_role("textbox", name="Activity summary", exact=True)).to_be_visible(timeout=45000)
         opener = page.get_by_role("button", name="Manage source files", exact=True)
         if opener.count():
             opener.click()
@@ -220,6 +235,8 @@ def browser_task(browser_type, name):
         ])
         expect(page.get_by_role("combobox", name="File to review", exact=True)).to_be_visible(timeout=45000)
         page.get_by_role("button", name="Done with source files", exact=True).click()
+        if paged:
+            open_paged_issues(page)
         issue = page.locator(ISSUES)
         qa.scroll_pair(page, ISSUES)
         open_gallery(issue)
@@ -282,6 +299,10 @@ def browser_task(browser_type, name):
         # Reload the real product session; its existing snapshot/recovery path
         # must restore the exact selected associations, without test injection.
         page.reload(wait_until="domcontentloaded")
+        if paged:
+            expect(page.get_by_role("combobox", name="Report page").first).to_be_visible(timeout=45000)
+            if not page.locator(ISSUES).count():
+                open_paged_issues(page)
         issue = page.locator(ISSUES)
         # The reload re-renders the whole app; the issues pair (and its
         # multiselect) does not exist until that render lands, ~5s on a
