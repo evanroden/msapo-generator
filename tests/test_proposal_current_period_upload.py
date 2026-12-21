@@ -159,6 +159,38 @@ def test_unqualified_date_on_a_future_quote_is_held_for_review(tmp_path, monkeyp
     assert not reader_page_plan((content,), 'proposals', profile=profile, period=PERIOD)[2]
 
 
+def test_word_quote_hold_explains_that_other_table_rows_need_review(tmp_path, monkeypatch):
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path / 'data'))
+    monkeypatch.setattr(ai, 'ANTHROPIC_API_KEY', '')
+    monkeypatch.setattr(ai, 'cached', lambda *args: None)
+    profile = synthetic_profiles()[0]
+    document = Document()
+    document.add_heading('QUOTATION', 1)
+    document.add_paragraph('Quote Date: 2026-12-03')
+    table = document.add_table(rows=2, cols=3)
+    for target, values in zip(table.rows, (('Facility', 'Scope', 'Status'),
+                                           (profile.facilities[0].title, FUTURE, 'Pending'))):
+        for cell, value in zip(target.cells, values):
+            cell.text = value
+    stream = BytesIO()
+    document.save(stream)
+    raw = stream.getvalue()
+    stream.seek(0)
+    stream.name = 'synthetic-future-quote.docx'
+    monkeypatch.setattr(upload_ui.st, 'file_uploader', lambda *args, **kwargs: [stream])
+    section = next(section for section in default_sections() if section.key == 'proposals')
+    draft = ReportDraft(profile, PERIOD, 'Synthetic Reviewer', (section,),
+                        (ResolvedBlock('proposals', 'This month'),))
+    app = AppTest.from_string(UPLOAD_APP, default_timeout=20)
+    app.session_state['draft'] = draft
+    app.run()
+    assert not app.exception
+    assert not app.session_state['draft'].blocks[0].rows
+    assert any('Other table rows in this file also need review' in warning.value for warning in app.warning)
+    source, = app.session_state['draft'].sources
+    assert sources.source_bytes(profile, source) == raw
+
+
 def test_manifest_credits_only_the_eligible_source_row_when_output_cells_match(tmp_path, monkeypatch):
     monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path / 'data'))
     profile = synthetic_profiles()[0]

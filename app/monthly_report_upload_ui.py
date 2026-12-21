@@ -2500,9 +2500,11 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
                     "source because their date is later than this report, unclear, or their "
                     "site needs review. Review the original before adding any of them.")
             if pages:
+                other_tables = (" Other table rows in this file also need review before automatic inclusion."
+                                if content.source.suffix not in {'.csv', '.xlsx'} else '')
                 st.warning(
                     f"{content.source.filename}: {len(pages)} quote page(s) have a later or "
-                    "unclear quote date and remain in the source for review.")
+                    "unclear quote date and remain in the source for review." + other_tables)
     for notice in structured.reader_notices(scoped, destination):
         st.warning(notice)
     scoped = structured.reader_sources(scoped, destination)
