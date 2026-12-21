@@ -164,7 +164,7 @@ def _reset_report_preview_identity(state, identity):
         _discard(state, entry)
     for entry in tuple(state.get('last_good', {}).values()):
         _discard(state, entry)
-    for field in ('wanted', 'queue', 'cache', 'requests', 'last_good',
+    for field in ('wanted', 'queue', 'cache', 'requests', 'last_good', 'capacity_waiting',
                   'visible', 'page_requests', 'ready_after', 'timers',
                   'generations', 'request_generations', 'source_revisions'):
         state[field] = {}
@@ -185,7 +185,7 @@ def _sync_preview_order(state, order):
         cancel_queued_preview((state['owner'], section))
         for field in ('cache', 'last_good'):
             _discard(state, state.get(field, {}).pop(section, {}))
-        for field in ('wanted', 'queue', 'requests', 'visible', 'page_requests',
+        for field in ('wanted', 'queue', 'requests', 'visible', 'page_requests', 'capacity_waiting',
                       'ready_after', 'timers', 'generations', 'request_generations', 'source_revisions'):
             state.get(field, {}).pop(section, None)
     state['preparing'] = tuple(key for key in state.get('preparing', ())
@@ -405,8 +405,11 @@ def _advance_preview_queue(state):
                            if source_prefetch else state.get('running_request'))
                 if request is not None and eligible(state, section):
                     state['queue'].setdefault(section, request)
+                    state.setdefault('capacity_waiting', {})[section] = (
+                        prepared_fingerprint, prepared_generation)
                     state['retry_after'] = monotonic() + 2
             else:
+                state.get('capacity_waiting', {}).pop(section, None)
                 queued = state['queue'].get(section)
                 if queued and queued[0] == prepared_fingerprint:
                     state['queue'].pop(section, None)
@@ -529,6 +532,14 @@ def _pending(state, section):
                 state.get('running') and state['running'][0] == section))
 
 
+def _waiting_for_capacity(state, section):
+    """Only the current queued revision may report an admission wait."""
+    return (section in state.get('queue', {}) and
+            state.get('capacity_waiting', {}).get(section) == (
+                state.get('wanted', {}).get(section),
+                state.get('generations', {}).get(section, 0)))
+
+
 def _current_page_request(state, section, ticket=None):
     """Only acknowledge a viewport for this revision AND exact PDF ticket.
 
@@ -591,16 +602,20 @@ def _retry_preview(prefix, section):
     _enqueue_visible(state, section)
 
 
-def _preview_status(*, pending=False, pages=0, stale=False, failed=False):
+def _preview_status(*, pending=False, pages=0, stale=False, failed=False, capacity_wait=False):
     """One state per pane; a stale last-good image must never look current."""
     if failed:
         return "Preview unavailable — retry"
     if stale:
+        if pending and capacity_wait:
+            return "Showing older preview — latest changes not shown · Waiting for capacity"
         return ("Showing older preview — latest changes not shown · Updating…"
                 if pending else
                 "Showing older preview — latest changes not shown · Retry preview")
     if pages:
         return f"Current · {pages} page" + ("s" if pages != 1 else "")
+    if pending and capacity_wait:
+        return "Waiting for capacity — retrying automatically"
     return "Updating preview…" if pending else ""
 
 
@@ -625,6 +640,7 @@ def _render_ordered_preview(section_key, prefix, title):
     _enqueue_visible(state, section_key)
     _advance_preview_queue(state)
     pending = _pending(state, section_key)
+    capacity_wait = pending and _waiting_for_capacity(state, section_key)
     entry = _current_entry(state, section_key)
     # The containing section and workspace reference already name this pane.
     # Keep its current/updating state in the viewer instead of adding another
@@ -632,7 +648,7 @@ def _render_ordered_preview(section_key, prefix, title):
     images, ticket = (), None
     stale = False
     error = ""
-    status = _preview_status(pending=pending)
+    status = _preview_status(pending=pending, capacity_wait=capacity_wait)
     if entry and entry.get('error'):
         error = entry['error']
     if entry and not entry.get('error'):
@@ -643,7 +659,7 @@ def _render_ordered_preview(section_key, prefix, title):
         if older and STORE.available(state['owner'], older.get('ticket')):
             ticket = older['ticket']
             stale = True
-            status = _preview_status(pending=pending, stale=True)
+            status = _preview_status(pending=pending, stale=True, capacity_wait=capacity_wait)
         elif older:
             _discard(state, state['last_good'].pop(section_key))
 
@@ -756,6 +772,7 @@ def _register_preview_request(state, section_key, fingerprint, draft, assets, ti
             section_key, state.get('generations', {}).get(section_key, 0))
         return
     # A revised request supersedes this pane's queued (not yet running) render.
+    state.get('capacity_waiting', {}).pop(section_key, None)
     cancel_queued_preview((state['owner'], section_key))
     source_revision = source_revision_identity(draft)
     old_revision = state.setdefault('source_revisions', {}).get(section_key)
