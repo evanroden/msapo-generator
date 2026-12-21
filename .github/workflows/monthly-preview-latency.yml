@@ -22,6 +22,7 @@ on:
       - 'scripts/qa_preview_stall_observer.py'
       - 'tests/test_workspace_browser_observations.py'
       - 'scripts/qa_issue_page_gallery.py'
+      - 'app/monthly_report_source_manager_ui.py'
       # Helpers the browser journey imports.
       - 'scripts/image_decode.py'
       - 'scripts/click_retry.py'
@@ -56,6 +57,7 @@ on:
       - 'scripts/qa_preview_stall_observer.py'
       - 'tests/test_workspace_browser_observations.py'
       - 'scripts/qa_issue_page_gallery.py'
+      - 'app/monthly_report_source_manager_ui.py'
       - 'scripts/image_decode.py'
       - 'scripts/click_retry.py'
       - '.github/workflows/monthly-preview-latency.yml'
