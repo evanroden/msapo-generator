@@ -54,7 +54,7 @@ def preserve_po_draft(state: MutableMapping[str, Any]) -> None:
         "gcat_", "gcost_", "asset_", "inc_", "exc_", "scope_", "desc_",
         "total_", "sub_", "tax_", "vendor_", "contact_", "cemail_", "instructions_",
         "requester_", "job_number_", "request_type_", "original_po_",
-        "purchase_route_", "show_optional_",
+        "purchase_route_", "show_optional_", "quote_ref_",
     )
     for key, value in list(state.items()):
         if key in ("quote_input_mode", "pasted_quote_text") or (
