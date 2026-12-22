@@ -1,117 +1,65 @@
-name: Source verification bundle
+name: One-off synthetic skipped controls
 
 on:
   workflow_dispatch:
-  push:
-    branches-ignore: [main]
-    paths: ['.github/workflows/source-verification-bundle.yml']
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  source-bundle:
+  synthetic-controls:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ccb620ffa876af01ce33859c3369a26e2c631953
           persist-credentials: false
-      - name: Archive exact committed source without credentials or runtime files
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/source-verification"
-          git archive --format=zip --prefix=source/ --output="$RUNNER_TEMP/source-verification/source.zip" HEAD
-          python - <<'PY'
-          import hashlib
-          import json
-          import os
-          from pathlib import Path
-          import subprocess
-          from zipfile import ZipFile
-
-          def git(*args):
-              return subprocess.check_output(['git', *args])
-
-          target = Path(os.environ['RUNNER_TEMP']) / 'source-verification'
-          archive = target / 'source.zip'
-          entries = []
-          for record in git('ls-tree', '-rz', 'HEAD').split(b'\0'):
-              if not record:
-                  continue
-              metadata, path = record.split(b'\t', 1)
-              mode, kind, oid = metadata.decode().split()
-              if kind != 'blob' or mode not in {'100644', '100755'}:
-                  raise SystemExit('Unsupported tracked entry; no incomplete bundle published')
-              entries.append({'path': path.decode(), 'mode': mode, 'blob_sha': oid})
-          with ZipFile(archive) as package:
-              actual = {item.filename for item in package.infolist() if not item.is_dir()}
-              expected = {'source/' + item['path'] for item in entries}
-              if actual != expected:
-                  raise SystemExit('Archive and Git tree differ')
-              for item in entries:
-                  data = package.read('source/' + item['path'])
-                  blob = b'blob ' + str(len(data)).encode() + b'\0' + data
-                  if hashlib.sha1(blob).hexdigest() != item['blob_sha']:
-                      raise SystemExit('Archive bytes differ from tracked blob')
-          manifest = {
-              'schema_version': 1,
-              'commit': git('rev-parse', 'HEAD').decode().strip(),
-              'tree': git('rev-parse', 'HEAD^{tree}').decode().strip(),
-              'archive_bytes': archive.stat().st_size,
-              'archive_sha256': hashlib.sha256(archive.read_bytes()).hexdigest(),
-              'entries': entries,
-              'scope': 'Tracked public repository source only; no .git, credentials, runtime data or owner originals. This bundle is not acceptance evidence or an external originals archive.',
-          }
-          (target / 'SOURCE_MANIFEST.json').write_text(json.dumps(manifest, indent=2) + '\n')
-          PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: source-verification-bundle
-          path: ${{ runner.temp }}/source-verification/
-          retention-days: 7
-          if-no-files-found: error
-  offline-runtime-wheels:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      - name: Verify exact diagnostic head
+        run: test "$(git rev-parse HEAD)" = ccb620ffa876af01ce33859c3369a26e2c631953
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
-      - name: Download locked binary runtime packages without executing app code
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned synthetic test dependencies
+        timeout-minutes: 20
         run: |
-          python -m pip download --only-binary=:all: --dest "$RUNNER_TEMP/offline-runtime-wheels" -r requirements.lock
-      - name: Record dependency byte identities and interpreter boundary
+          sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          python -m pip install -r requirements-dev.lock playwright==1.58.0 PyYAML==6.0.2
+          python scripts/patch_streamlit_frontend.py
+          python scripts/patch_streamlit_date_input.py
+          python -m playwright install --with-deps chromium webkit
+      - name: Run previously dependency-skipped synthetic controls
+        timeout-minutes: 7
+        env:
+          EPC_REQUIRE_PICTURE_BROWSER: '1'
         run: |
+          set -euo pipefail
+          python -m pytest -q -rs --junitxml="$RUNNER_TEMP/qa1726-skipped-controls.xml" \
+            tests/test_monthly_paged_editor.py::test_native_picker_protects_only_an_activated_selection_until_outcome \
+            tests/test_picture_group_browser.py \
+            tests/test_monthly_picker_delivery_diagnostics.py \
+            tests/test_monthly_qa_detail_owner_browser.py \
+            tests/test_azure_config_check.py::test_render_env_reads_render_yaml_like_a_yaml_parser
           python - <<'PY'
-          import hashlib
-          import json
           import os
           from pathlib import Path
-          import platform
-          import subprocess
-          target = Path(os.environ['RUNNER_TEMP']) / 'offline-runtime-wheels'
-          manifest = {
-              'schema_version': 1,
-              'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
-              'python_version': platform.python_version(),
-              'requirements_sha256': hashlib.sha256(Path('requirements.lock').read_bytes()).hexdigest(),
-              'scope': 'Offline Linux Python 3.13 verification dependencies; production and existing CI use Python 3.12. Download identity is not execution or renderer acceptance.',
-              'wheels': [{'name': p.name, 'bytes': p.stat().st_size, 'sha256': hashlib.sha256(p.read_bytes()).hexdigest()} for p in sorted(target.glob('*.whl'))],
-          }
-          (target / 'WHEELS_MANIFEST.json').write_text(json.dumps(manifest, indent=2) + '\n')
+          from xml.etree import ElementTree
+          report = Path(os.environ['RUNNER_TEMP']) / 'qa1726-skipped-controls.xml'
+          cases = list(ElementTree.parse(report).iter('testcase'))
+          if len(cases) < 5 or any(case.find(tag) is not None for case in cases for tag in ('skipped', 'failure', 'error')):
+              raise SystemExit('Synthetic controls were skipped, failed, or missing')
+          print(f'All {len(cases)} selected synthetic controls passed without skips.')
           PY
-      - uses: actions/upload-artifact@v4
+      - name: Retain synthetic test receipt
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: offline-runtime-wheels-python313
-          path: ${{ runner.temp }}/offline-runtime-wheels/
+          name: qa1726-skipped-controls
+          path: ${{ runner.temp }}/qa1726-skipped-controls.xml
+          if-no-files-found: warn
           retention-days: 7
-          if-no-files-found: error
