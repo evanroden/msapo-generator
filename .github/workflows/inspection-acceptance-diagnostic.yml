@@ -27,6 +27,7 @@ concurrency:
 
 jobs:
   synthetic-webkit:
+    if: ${{ github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -74,6 +75,7 @@ jobs:
           if-no-files-found: error
 
   synthetic-grid-hydration:
+    if: ${{ github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -111,3 +113,70 @@ jobs:
           path: test-artifacts/inspection-grid-hydration/
           retention-days: 7
           if-no-files-found: ignore
+
+  synthetic-stale-binding-one-off:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      FONTCONFIG_FILE: ${{ github.workspace }}/runtime/fonts.conf
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Check pinned product base and diagnostic-only diff
+        run: |
+          test "$(git rev-parse HEAD^)" = "6ad9fd2ee6df3e1bc15909d468e75ca76863eb08"
+          git diff --exit-code HEAD^ HEAD -- app/ scripts/patch_streamlit_frontend.py scripts/streamlit_*.py requirements*.lock
+          test "$(git diff --name-only HEAD^ HEAD | LC_ALL=C sort)" = "$(printf '%s\n' \
+            .github/workflows/inspection-acceptance-diagnostic.yml \
+            scripts/inspection_stale_diagnostic.py scripts/qa_inspection_stale_diagnostic.py \
+            tests/fixtures/workspaces/inspection_stale_diagnostic.py tests/test_inspection_stale_diagnostic.py | LC_ALL=C sort)"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked synthetic tools
+        id: install
+        timeout-minutes: 25
+        run: |
+          sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          python -m pip install -r requirements-dev.lock playwright==1.58.0
+          python scripts/patch_streamlit_frontend.py
+          python scripts/patch_streamlit_date_input.py
+          python -m playwright install --with-deps webkit
+      - name: Check redaction and binding controls
+        id: unit
+        run: python -m pytest -q tests/test_inspection_stale_diagnostic.py tests/test_inspection_acceptance_diagnostic.py
+      - name: Observe ordinary WebKit review and separation
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.unit.outcome == 'success' }}
+        run: python scripts/qa_inspection_stale_diagnostic.py --browser webkit --case stale-normal
+      - name: Check synthetic scope mismatch
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.unit.outcome == 'success' }}
+        run: python scripts/qa_inspection_stale_diagnostic.py --browser webkit --case stale-scope
+      - name: Check synthetic source-triple mismatch
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.unit.outcome == 'success' }}
+        run: python scripts/qa_inspection_stale_diagnostic.py --browser webkit --case stale-sources
+      - name: Check synthetic proposal mismatch
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.unit.outcome == 'success' }}
+        run: python scripts/qa_inspection_stale_diagnostic.py --browser webkit --case stale-fingerprint
+      - name: Check real UI guard with synthetic scope mismatch
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.unit.outcome == 'success' }}
+        run: python scripts/qa_inspection_stale_diagnostic.py --browser webkit --case guard-scope
+      - name: Check real UI guard with synthetic source mismatch
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.unit.outcome == 'success' }}
+        run: python scripts/qa_inspection_stale_diagnostic.py --browser webkit --case guard-sources
+      - name: Retain redacted synthetic event records only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inspection-stale-redacted-${{ github.run_attempt }}
+          path: |
+            test-artifacts/inspection-stale-diagnostic/**/server-events.json
+            test-artifacts/inspection-stale-diagnostic/**/browser-events.json
+          retention-days: 7
+          if-no-files-found: warn
