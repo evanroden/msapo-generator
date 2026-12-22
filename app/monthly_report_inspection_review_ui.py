@@ -19,6 +19,19 @@ _SUBMIT_GUARD = r"""<script>
 (() => {
     const key = '__enfraInspectionSubmitGuard';
     if (window[key]) return;
+    // A picker can show the new reading while the previous form is still
+    // visible in Streamlit's stale transition. Keep its layout and any field
+    // already being edited, but do not let a new focus/gesture enter its inputs.
+    const staleFields = document.createElement('style');
+    staleFields.textContent = `
+        [data-testid="stForm"]:has([data-enfra-inspection-token])
+            [data-stale="true"] :is(input, textarea):not(:focus),
+        [data-stale="true"] [data-testid="stForm"]:has([data-enfra-inspection-token])
+            :is(input, textarea):not(:focus),
+        [data-testid="stForm"]:has([data-enfra-inspection-token])[data-stale="true"]
+            :is(input, textarea):not(:focus) { visibility: hidden; }
+    `;
+    document.head.append(staleFields);
     const stats = {queued:0, delivered:0, cancelled:0};
     window[key] = {stats};
     const actions = new Set(['Mark reading ready', 'Mark ready and review next', 'Leave reading out']);
