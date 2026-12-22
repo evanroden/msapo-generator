@@ -1,9 +1,73 @@
 """Diagnostics refuse unmarked or non-disposable report storage."""
 import tempfile
+from pathlib import Path
 
 import pytest
 
 from scripts.inspection_acceptance_diagnostic import require_diagnostic_root, validate_observations
+
+
+WORKFLOW = Path('.github/workflows/inspection-acceptance-diagnostic.yml')
+SETUP = """      - name: Install locked synthetic test tools
+        timeout-minutes: 45
+        run: |
+          sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc fonts-dejavu-core fonts-crosextra-carlito fonts-crosextra-caladea
+          python -m pip install -r requirements-dev.lock playwright==1.58.0
+          python scripts/patch_streamlit_frontend.py
+          python scripts/patch_streamlit_date_input.py
+          python -m playwright install --with-deps chromium webkit
+          python -m pytest -q tests/test_inspection_acceptance_diagnostic.py
+"""
+JOURNEY = """      - name: Run the existing uninstrumented inspection journey
+        timeout-minutes: 11
+        run: |
+          python scripts/ci_native_test_budget.py --minutes 10 <<'NATIVE_TEST'
+          python scripts/qa_inspection_review_browser.py
+          NATIVE_TEST
+"""
+OBSERVER = """      - name: Observe normal and controlled synthetic acceptance
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: python scripts/qa_inspection_acceptance_diagnostic.py
+"""
+
+
+def validate_workflow(text):
+    assert text.count(SETUP) == text.count(JOURNEY) == text.count(OBSERVER) == 1
+    assert text.index(SETUP) < text.index(JOURNEY) < text.index(OBSERVER)
+    assert '    timeout-minutes: 75\n' in text
+    assert '      - \'tests/test_inspection_acceptance_diagnostic.py\'\n' in text
+    assert 'uses: actions/cache@v4' not in text
+    assert 'Dir::Cache::Archives' not in text
+    assert 'continue-on-error' not in text
+    assert "if: always()" in text and 'if-no-files-found: error' in text
+
+
+def test_ci_setup_retains_trust_and_both_inspection_controls():
+    validate_workflow(WORKFLOW.read_text())
+
+
+@pytest.mark.parametrize(('old', 'new'), [
+    ('sudo python3 scripts/ci_ubuntu_mirror_priority.py', 'true'),
+    ('sudo apt-get update -qq', 'sudo apt-get update --allow-unauthenticated'),
+    ('sudo apt-get install -y --no-install-recommends',
+     'sudo apt-get install -y --allow-unauthenticated --no-install-recommends'),
+    ('python -m playwright install --with-deps chromium webkit',
+     'python -m playwright install chromium'),
+    ('python scripts/qa_inspection_review_browser.py', 'true'),
+    ('python scripts/qa_inspection_acceptance_diagnostic.py', 'true'),
+    ('--minutes 10', '--minutes 11'),
+    ('        timeout-minutes: 45', '        uses: actions/cache@v4\n        timeout-minutes: 45'),
+    ('        timeout-minutes: 45', '        continue-on-error: true\n        timeout-minutes: 45'),
+    ('if-no-files-found: error', 'if-no-files-found: warn'),
+])
+def test_ci_setup_rejects_weakened_trust_or_test_gates(old, new):
+    text = WORKFLOW.read_text()
+    assert old in text
+    with pytest.raises(AssertionError):
+        validate_workflow(text.replace(old, new, 1))
 
 
 def test_diagnostics_require_all_fixture_flags_and_a_marked_temporary_root(tmp_path, monkeypatch):
