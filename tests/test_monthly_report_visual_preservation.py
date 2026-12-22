@@ -5,6 +5,7 @@ source section, renderer failures, page pricing and prior-client scope all
 remain explicit constraints on what can enter the report.
 """
 from io import BytesIO
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -106,9 +107,10 @@ def test_diagrams_map_into_the_original_logical_section(monkeypatch):
 def test_logical_diagram_section_never_routes_to_unrelated_content(section, slot, monkeypatch):
     import app.monthly_report_visual_preservation as visuals
     inspection, portion = scene(section)
+    text = ("Synthetic staff roles and reporting lines" if section == "organization"
+            else "Synthetic maintenance work completed on site")
     monkeypatch.setattr(visuals, "preserve_word_pages",
-                        lambda _path, numbers: (WordPage(1, raster(), 640, 480,
-                            "Synthetic maintenance work completed on site", False),))
+                        lambda _path, numbers: (WordPage(1, raster(), 640, 480, text, False),))
     result = preserve_section_diagrams(Path("not-opened.docx"), inspection, portion)
     assert result["preserved_assets"][0][0] == slot == VISUAL_SLOTS[section]
 
@@ -134,16 +136,22 @@ def test_unsafe_or_unreadable_diagram_is_recoverable_not_omitted(monkeypatch, te
         preserve_section_diagrams(Path("not-opened.docx"), inspection, section)
 
 
-def test_image_only_native_diagram_is_carried_without_inventing_visual_approval(monkeypatch):
+def test_legacy_image_only_native_diagram_remains_readable_without_inventing_approval(monkeypatch):
     import app.monthly_report_visual_preservation as visuals
     inspection, section = scene()
     raw = raster()
     monkeypatch.setattr(visuals, "preserve_word_pages",
                         lambda _path, numbers: (WordPage(1, raw, 640, 480, "", False),))
-    record = preserve_section_diagrams(Path("not-opened.docx"), inspection, section)
-    assert record["word_page_records"][0]["visual_review_required"] is True
-    assert record["word_page_records"][0]["source_verified"]
-    assert record["word_page_records"][0]["reviewed"] is False
+    with pytest.raises(DiagramPreservationError, match="does not identify one"):
+        preserve_section_diagrams(Path("not-opened.docx"), inspection, section)
+    # A previously saved automatic plan remains readable, with its original
+    # unapproved image and evidence. New unlabelled pages require a role choice.
+    record = {"preserved_assets": [("org_chart", ReportImage(raw, "png", 640, 480))],
+              "word_page_records": [{"page": 1, "slot": "org_chart", "sections": (2,),
+                  "sha256": sha256(raw).hexdigest(), "text": "", "blank": False,
+                  "source_sha256": SOURCE, "source_verified": True, "reviewed": False,
+                  "visual_review_required": True}],
+              "auto_native_diagrams": True, "captured_word_sections": (2,)}
     plan = plan_for(inspection)["organization"]
     plan.update(record)
     plan.update(approved=True, unsupported_reviewed=True, questions=())

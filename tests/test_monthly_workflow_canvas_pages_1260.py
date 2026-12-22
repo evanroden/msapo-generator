@@ -234,10 +234,11 @@ from app.monthly_report_ui import _field
 canvas = ImportItem("combined-canvas", "unsupported", "word/document.xml", 8, 2, "organization",
                     note="Native Word drawing")
 section = ImportSection("organization", "Organization", (canvas,))
-plan, blocking = {}, []
+plan, blocking = {"source_sha256": "b" * 64}, []
 ui.chart_page_review(section, Path("not-opened.docx"), ReportPeriod(2026, 9), "t", _field, {}, plan, blocking)
 st.session_state["blocking"] = blocking
 st.session_state["kept_slots"] = [slot for slot, _ in plan.get("preserved_assets", ())]
+st.session_state["review_plan"] = plan
 """
 
 
@@ -261,3 +262,105 @@ def test_combined_page_review_has_no_default_destination(monkeypatch):
     assert not app.exception
     assert app.session_state["kept_slots"] == ["after_hours_workflow"]
     assert any("Check page 1" in item for item in app.session_state["blocking"])
+
+
+def test_unlabelled_page_is_retained_for_explicit_role_choice(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from app import monthly_report_word_pages_ui as ui
+    page = WordPage(1, _png("teal"), 640, 480, "", False)
+    monkeypatch.setattr(ui, "preserve_word_pages", lambda _path, sections: (page,))
+    app = AppTest.from_string(CHART_REVIEW_APP, default_timeout=60)
+    app.run()
+    next(b for b in app.button if b.label == "Show original chart pages").click().run()
+    next(c for c in app.checkbox if c.label == "Use complete pages for this section").check().run()
+    next(c for c in app.checkbox if c.label == "Include page 1").check().run()
+    assert not app.exception
+    radio = next(r for r in app.radio if r.label == "Use this page as")
+    assert radio.value is None
+    assert "Choose what page 1 is used as before including it." in app.session_state["blocking"]
+    assert app.session_state["kept_slots"] == []
+    radio.set_value("business_hours_workflow").run()
+    assert app.session_state["kept_slots"] == ["business_hours_workflow"]
+    assert any("Check page 1" in message for message in app.session_state["blocking"])
+    next(c for c in app.checkbox if c.label.startswith("Page 1 matches the original")).check().run()
+    assert not app.exception and not app.session_state["blocking"]
+    reviewed = app.session_state["review_plan"]
+    assert reviewed["word_page_records"][0]["reviewed"] is True
+    assert reviewed["word_page_records"][0]["slot"] == "business_hours_workflow"
+    canvas = ImportItem("combined-canvas", "unsupported", "word/document.xml", 8, 2, "organization",
+                        note="Native Word drawing")
+    inspection = DocxInspection(SOURCE, (canvas,), (), (), 2)
+    plan = automatic_section_plans(inspection, StartingReportAnalysis((), "same", (), (), ()))["organization"]
+    plan.update(reviewed)
+    plan.update(approved=True, questions=())
+    mapped, _ = build_starting_import(Path("not-opened.docx"), inspection, (plan,))
+    blocks = {block.key: block for block in mapped.blocks}
+    selected = blocks["business_hours_workflow"]
+    assert len(selected.asset_hashes) == 1 and dict(mapped.assets)[selected.asset_hashes[0]] == page.data
+    assert "org_chart" not in blocks or not blocks["org_chart"].asset_hashes
+    from app.monthly_report_asset_review import pending_asset_indexes
+    assert not pending_asset_indexes(selected), "The explicit visual review binds this exact picture."
+    for changes in ({"reviewed": False}, {"reviewed": "yes"},
+                    {"text": "Vendor quote: Price $1,234.56"},
+                    {"text": "Bank routing number: 123456789; wire transfer"},
+                    {"sha256": "0" * 64}, {"source_sha256": "0" * 64},
+                    {"sections": (99,)}, {"page": 0}):
+        bad = {**plan, "word_page_records": [{**plan["word_page_records"][0], **changes}]}
+        with pytest.raises(ValueError, match="not safely preserved"):
+            build_starting_import(Path("not-opened.docx"), inspection, (bad,))
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('', ''),
+    ('Synthetic unlabeled process diagram', ''),
+    ('Synthetic organization chart', 'org_chart'),
+    ('Synthetic staff roles and reporting lines', 'org_chart'),
+    ('Contact Matrix\nSynthetic contacts', 'contact_matrix'),
+    ('Business hours outage procedure\nSynthetic steps', 'business_hours_workflow'),
+    ('After-hours outage procedure\nSynthetic steps', 'after_hours_workflow'),
+])
+def test_new_automatic_role_suggestions_require_page_evidence(text, expected):
+    assert visuals.organization_page_slot(text, require_evidence=True) == expected
+
+
+@requires_libreoffice
+def test_explicit_image_only_workflow_reaches_word_and_pdf_once(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from zipfile import ZipFile
+    import pymupdf
+    from app.monthly_report_docx import ReportImage, generate_report
+    from app.monthly_report_model import BlockSpec, ReportDraft, ReportPeriod, SectionSpec, synthetic_profiles
+
+    monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path / 'data'))
+    canvas = ImportItem('canvas', 'unsupported', 'word/document.xml', 8, 2, 'organization',
+                        note='Native Word drawing')
+    inspection = DocxInspection(SOURCE, (canvas,), (), (), 2)
+    raw = _png('teal')
+    expected_pixels = Image.open(BytesIO(raw)).convert('RGB').tobytes()
+    record = {'page': 1, 'slot': 'business_hours_workflow', 'sections': (2,),
+              'sha256': sha256(raw).hexdigest(), 'text': '', 'blank': False, 'reviewed': True,
+              'source_sha256': SOURCE}
+    plan = automatic_section_plans(inspection, StartingReportAnalysis((), 'same', (), (), ()))['organization']
+    plan.update(page_layout=True, preserved_assets=[('business_hours_workflow', ReportImage(raw, 'png', 640, 480))],
+                word_page_records=[record], unsupported_reviewed=True, approved=True, questions=())
+    mapped, _ = build_starting_import(Path('not-opened.docx'), inspection, (plan,))
+    section = SectionSpec('organization', '1', 'Organization', (BlockSpec('business_hours_workflow', 'image_page'),))
+    draft = ReportDraft(synthetic_profiles()[0], ReportPeriod(2026, 9), 'Synthetic reviewer',
+                        (section,), mapped.blocks, synthetic=True)
+    package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint,
+                              asset_loader=dict(mapped.assets).__getitem__)
+    assert package.docx and package.pdf, package.pdf_error
+    with ZipFile(BytesIO(package.docx)) as archive:
+        assert any(archive.read(name) == raw for name in archive.namelist() if name.startswith('word/media/'))
+    placements = []
+    with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
+        for page in pdf:
+            for image in page.get_images():
+                rectangles = page.get_image_rects(image[0])
+                if not rectangles:
+                    continue
+                decoded = Image.open(BytesIO(pdf.extract_image(image[0])['image'])).convert('RGB')
+                if decoded.size == (640, 480) and decoded.tobytes() == expected_pixels:
+                    placements.extend((page.rect, rect) for rect in rectangles)
+    assert len(placements) == 1
+    assert placements[0][0].width > placements[0][0].height
