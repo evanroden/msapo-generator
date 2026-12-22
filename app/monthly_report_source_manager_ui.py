@@ -43,6 +43,16 @@ def _source_status_caption(states, pending):
             (f" · {attention} need details" if attention else ""))
 
 
+def _source_summary_label(ids, cards, selected):
+    """Make hidden, nonselected corrections discoverable without repeating them."""
+    attention = sum(bool(cards[identity].needs_correction and cards[identity].reason)
+                    for identity in ids if identity != selected and identity in cards)
+    label = f"File summaries ({len(ids)})"
+    if attention:
+        label += f" · {attention} {'other needs' if attention == 1 else 'others need'} details"
+    return label
+
+
 def _statuses(draft, blocks, prefix):
     evidence = prefix + "_evidence"
     return source_manager_status(replace(draft, blocks=tuple(blocks.values())),
@@ -267,8 +277,8 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
             from app.monthly_report_source_card_summary import source_card_evidence, batch_summary
             current = replace(draft, blocks=tuple(blocks.values()))
             cards = {item.source_id: item for item in _statuses(current, blocks, prefix)}
-            summary = batch_summary(source_card_evidence(ordered[identity], cards[identity], current)
-                                    for identity in ids if identity in cards)
+            summary = batch_summary((source_card_evidence(ordered[identity], cards[identity], current)
+                                     for identity in ids if identity in cards), include_attention=False)
             if len(summary) > 1 or len(ids) > 1:
                 with st.container(key=prefix + "_source_batch_summary", border=True):
                     st.markdown("**What was read**")
@@ -277,7 +287,8 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
             # Keep every card available, but do not put a long batch between
             # the file selector and its editor. The separate disclosure stays
             # mounted on reruns, keeping later form paths stable in this layout.
-            with st.expander(f"File summaries ({len(ids)})", expanded=False):
+            with st.expander(_source_summary_label(ids, cards, selected), expanded=False,
+                             key=prefix + "_source_summaries"):
                 for identity in ids:
                     item = cards.get(identity)
                     if item is None:
