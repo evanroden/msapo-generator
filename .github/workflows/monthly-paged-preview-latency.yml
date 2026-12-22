@@ -48,6 +48,9 @@ on:
       - 'app/monthly_report_master_successor*.py'
       - 'tests/fixtures/workspaces/monthly_app.py'
       - 'scripts/qa_monthly_paged_preview_browser_latency.py'
+      - 'scripts/qa_preview_wait_diagnostics.py'
+      - 'scripts/qa_preview_wait_diagnostics_browser.py'
+      - 'tests/test_qa_preview_wait_diagnostics.py'
       - 'scripts/qa_monthly_paged_preview_compare.py'
       - 'tests/test_monthly_paged_preview_compare.py'
       - '.github/workflows/monthly-paged-preview-latency.yml'
@@ -70,6 +73,9 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements-dev.lock
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Install pinned app and real browser/renderer dependencies
         timeout-minutes: 20
         run: |
@@ -83,10 +89,13 @@ jobs:
       - name: Focused owner/revision, store and stale-worker correctness
         timeout-minutes: 6
         run: |
-          python -m pytest -q             tests/test_monthly_latency_stage_receipt.py             tests/test_monthly_preview_latency_lifecycle.py             tests/test_monthly_report_preview_resources.py             tests/test_monthly_report_preview_store.py             tests/test_monthly_report_section_assembly_cache.py
+          python -m pytest -q             tests/test_monthly_latency_stage_receipt.py             tests/test_monthly_preview_latency_lifecycle.py             tests/test_monthly_report_preview_resources.py             tests/test_monthly_report_preview_store.py             tests/test_monthly_report_section_assembly_cache.py             tests/test_qa_preview_wait_diagnostics.py
       - name: Verify off-screen current and next previews in both browser engines
         timeout-minutes: 5
         run: python scripts/qa_monthly_offscreen_preview.py
+      - name: Verify bounded synthetic failure diagnostics in both browser engines
+        timeout-minutes: 2
+        run: python -m scripts.qa_preview_wait_diagnostics_browser
       - name: Measure actual source upload/gallery and real section first decoded image
         timeout-minutes: 12
         env:
