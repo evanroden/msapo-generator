@@ -334,7 +334,7 @@ def source_manifest(draft, source, content=None):
                 columns, block_rows = use[2]
                 remaining = Counter(tuple(row) for row in block_rows)
                 for table_number, row_number, mapped in mapped_row_origins(
-                        content, use[1], columns):
+                        content, use[1], columns, profile=draft.profile, period=draft.period):
                     if remaining[tuple(mapped)] <= 0:
                         continue
                     remaining[tuple(mapped)] -= 1
