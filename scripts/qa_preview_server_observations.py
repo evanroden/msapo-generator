@@ -1,6 +1,6 @@
 """Synthetic-fixture-only preview queue observations; never import in production.
 
-Events carry random scope-incarnation aliases and allowlisted counts/booleans,
+Events carry opaque process-local scope-incarnation aliases and allowlisted counts/booleans,
 never report fields, identifiers, fingerprints, paths or exception text.
 They are observations, not scheduling or publication decisions.
 """
