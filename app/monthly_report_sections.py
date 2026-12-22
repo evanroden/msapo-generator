@@ -298,15 +298,29 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                     and tuple(record.get("sections", ())) == tuple(plan.get("captured_word_sections", ()))
                     and all(number > 0 for number in record.get("sections", ()))
                 )
+                manual_sections = tuple(sorted({item.word_section for item in sections[plan["key"]].items
+                                                if item.part == "word/document.xml"}))
+                manual_image_review = (
+                    not auto and record.get("reviewed") is True
+                    and record.get("source_sha256") == inspection.sha256
+                    and plan.get("source_sha256") == inspection.sha256
+                    and type(record.get("page")) is int and record["page"] > 0
+                    and bool(manual_sections) and all(type(number) is int and number > 0 for number in manual_sections)
+                    and tuple(record.get("sections", ())) == manual_sections
+                )
                 if auto and plan["key"] == "organization" and slot != organization_page_slot(text):
                     raise ValueError("A diagram page was not safely preserved. Review it again in its original report section.")
+                # A manual complete-page choice can retain image-only art
+                # after the explicit current, complete and price-free visual
+                # check. The section confirmation binds that exact image.
                 if (slot not in allowed or record.get("slot") != slot or record.get("sha256") != digest
                         or not (record.get("reviewed") or source_proved)
                         or record.get("blank") or placeholder_matches(text)
                         or kind in ("pricing", "legal", "signature", "blank")
                         or (auto and record.get("visual_review_required") is not (kind == "review"))
                         or (kind == "review" and not (
-                            auto and source_proved and record.get("visual_review_required") is True))):
+                            auto and source_proved and record.get("visual_review_required") is True
+                            or manual_image_review))):
                     raise ValueError("A diagram page was not safely preserved. Review it again in its original report section.")
                 ref = digest + ".png"
                 if ref not in assets:

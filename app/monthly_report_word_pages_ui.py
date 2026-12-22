@@ -63,7 +63,7 @@ def chart_page_review(section, path, period, prefix, field, old, plan, blocking)
                     # someone chooses its slot before it can be kept.
                     slot = st.radio("Use this page as", slots, format_func=readable_label, horizontal=True,
                                         key=field(page_key + "_slot", choices.get(
-                                            page.number, organization_page_slot(page.text) or None)))
+                                            page.number, organization_page_slot(page.text, require_evidence=True) or None)))
                     if slot is None:
                         blocking.append(f"Choose what page {page.number} is used as before including it.")
                         continue
@@ -76,7 +76,8 @@ def chart_page_review(section, path, period, prefix, field, old, plan, blocking)
                 plan["preserved_assets"].append((slot, ReportImage(page.data, "png", page.width, page.height)))
                 plan["word_page_records"].append({"page": page.number, "slot": slot, "sections": sections,
                                                   "sha256": hashlib.sha256(page.data).hexdigest(),
-                                                  "text": page.text, "blank": page.blank, "reviewed": checked})
+                                                  "text": page.text, "blank": page.blank, "reviewed": checked,
+                                                  "source_sha256": plan.get("source_sha256", "")})
         if not plan["preserved_assets"]:
             blocking.append("Check at least one complete page, or turn off complete pages to use individual pictures and text.")
         plan["unsupported_reviewed"] = bool(plan["preserved_assets"]) and not blocking

@@ -872,7 +872,7 @@ def _starting_review_sections(sections, plans, diagram_failures):
                 and not (section.key == "other" and plan.get("source_site_relation") in ("same", "subset"))
                 and not plan.get("period_review_items")):
             continue
-        if (section.key in diagram_failures and questions
+        if (section.key != "organization" and section.key in diagram_failures and questions
                 and all(q.startswith("A Word diagram or image") for q in questions)):
             continue
         pending.append(section)
@@ -1517,7 +1517,8 @@ def render_section_setup(contract, period, prepared, field, *, state=None, ident
             if not any(i.kind == "unsupported" for i in section.items):
                 continue
             plan = plans.get(section.key, {})
-            if plan.get("auto_native_diagrams") or plan.get("new_assets"):
+            if (plan.get("auto_native_diagrams") or plan.get("new_assets")
+                    or plan.get("page_layout") and plan.get("unsupported_reviewed")):
                 continue
             if any(i.id in analysis.older_items for i in section.items
                    if i.kind == "unsupported"):
