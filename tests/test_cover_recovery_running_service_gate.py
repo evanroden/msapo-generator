@@ -5,6 +5,26 @@ import pytest
 from scripts.qa_cover_recovery_service import assert_resources, unchanged, same_content, MIB
 
 
+def test_review_gate_requires_the_current_picture_fingerprint():
+    from dataclasses import asdict, replace
+    from app.monthly_report_asset_review import approve_all_assets
+    from app.monthly_report_model import ResolvedBlock
+    from scripts.qa_cover_recovery_service import reviewed_cover
+
+    first = 'a' * 64 + '.png'
+    second = 'b' * 64 + '.png'
+    unreviewed = ResolvedBlock('cover_photo', 'Replace once', asset_hashes=(first,))
+    state = {'working': {'cover': asdict(unreviewed)}}
+    assert not reviewed_cover(state, first)
+    approved = approve_all_assets(unreviewed)
+    state = {'working': {'cover': asdict(approved)}}
+    assert reviewed_cover(state, first)
+    assert not reviewed_cover(state, second)
+    changed = replace(approved, asset_hashes=(second,))
+    assert not reviewed_cover({'working': {'cover': asdict(changed)}}, second)
+    assert not reviewed_cover({'working': {'cover': {}}}, first)
+
+
 def measurement():
     return {'memory.max':str(512*MIB),'memory.swap.max':'0','cpu.max':'50000 100000',
             'memory.peak':str(400*MIB),'memory.events':'low 0\nhigh 0\nmax 0\noom 0\noom_kill 0'}
