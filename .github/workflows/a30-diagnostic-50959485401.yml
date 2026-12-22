@@ -35,3 +35,34 @@ jobs:
                   raise SystemExit("Not a synthetic result")
               print(name, json.dumps(value, sort_keys=True))
           PY
+
+      - name: Locate the failing synthetic browser action
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import zipfile
+          from pathlib import Path
+          paths = list(Path("evidence").rglob("chromium-trace.zip"))
+          if len(paths) != 1:
+              raise SystemExit("Expected one synthetic Chromium trace")
+          with zipfile.ZipFile(paths[0]) as archive:
+              traces = [name for name in archive.namelist() if name.endswith(".trace")]
+              if not traces:
+                  raise SystemExit("No trace events")
+              events = []
+              for trace in traces:
+                  for line in archive.read(trace).splitlines():
+                      try:
+                          event = json.loads(line)
+                      except ValueError:
+                          continue
+                      if event.get("type") not in ("before", "after"):
+                          continue
+                      params = event.get("params") or {}
+                      events.append({key: event.get(key) for key in ("type", "apiName", "method", "callId", "error", "stack") if event.get(key)} | {
+                          key: params.get(key) for key in ("selector", "expression") if params.get(key)
+                      })
+              for event in events[-50:]:
+                  print(json.dumps(event, sort_keys=True)[:1800])
+          PY
