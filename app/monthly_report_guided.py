@@ -2369,8 +2369,12 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         predicted_numbered = {section.key: section for section in display_sections(predicted)}
         render_section_summary(predicted, prefix)
         section_choices = {}
-        if paged:
-            sources_active = page == paged_editor.SOURCES
+        sources_active = paged and page == paged_editor.SOURCES
+        retain_source_correction = (paged and page == paged_editor.REVIEW
+                                    and st.session_state.get(prefix + "_source_resident_forms"))
+        # Park the source buffer for the Sources/Review correction round trip.
+        # Do not put the source widget tree in unrelated section editors.
+        if sources_active or retain_source_correction:
             if not sources_active:
                 st.html('<style>[data-testid="stLayoutWrapper"]:has(> '
                         '.st-key-monthly_paged_source_workspace){display:none}</style>')
@@ -2384,13 +2388,12 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 with st.expander("Copilot prompt (optional)"):
                     st.caption("Copy into Microsoft 365 Copilot with your work account. This sends nothing.")
                     render_copilot_copy(start_prompt, "monthly_start")
-                if sources_active or st.session_state.get(prefix + "_source_resident_forms"):
-                    if sources_active:
-                        _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines)
-                    from app.monthly_report_source_manager_ui import render_guided_source_manager
-                    draft, blocks = render_guided_source_manager(
-                        draft, blocks, prefix, field, _apply_prepared, _keep_missing_sources,
-                        assets=assets, parked=not sources_active)
+                if sources_active:
+                    _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines)
+                from app.monthly_report_source_manager_ui import render_guided_source_manager
+                draft, blocks = render_guided_source_manager(
+                    draft, blocks, prefix, field, _apply_prepared, _keep_missing_sources,
+                    assets=assets, parked=not sources_active)
         if paged and page != paged_editor.COVER:
             with st.sidebar.expander("Report design and artwork"):
                 from app.monthly_report_designs_ui import render_design_status, render_apply_master_design
