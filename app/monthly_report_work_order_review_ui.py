@@ -88,7 +88,8 @@ def apply_request(draft, content, request):
         from app.monthly_report_maintenance_workflow import publish
         return publish(draft, old, expected_revision=request["expected"],
             expected_blocks=request["blocks"], index=request["group"],
-            confirmed=values.get("confirmed") is True)
+            confirmed=values.get("confirmed") is True,
+            partial_confirmed=values.get("partial_confirmed") is True)
     elif action == "maintenance_remove":
         from app.monthly_report_maintenance_workflow import remove
         return remove(draft, old, expected_revision=request["expected"],

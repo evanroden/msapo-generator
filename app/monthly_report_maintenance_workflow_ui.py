@@ -2,7 +2,7 @@
 import streamlit as st
 
 from app.monthly_report_model import ResolvedBlock
-from app.monthly_report_maintenance_workflow import preview
+from app.monthly_report_maintenance_workflow import partial_withheld_sites, preview
 from app.monthly_report_non_pm_maintenance import FIELD_HEADERS, _norm
 
 
@@ -47,6 +47,12 @@ def render(draft, blocks, bundle, index, local, base, request_key, queue):
             for row in candidates], hide_index=True)
         if projection.needs_review:
             st.info(f'{len(projection.needs_review)} candidate(s) need a decision before inclusion.')
+        withheld = partial_withheld_sites(draft, projection)
+        if withheld:
+            labels = [site.title for site in draft.profile.facilities if site.key in withheld]
+            st.info('Rows from this source table for these sites will be held until reviewed: ' + ', '.join(labels) +
+                    '. Those rows stay out of both destinations. Activity will show the hold. '
+                    'Other source tables still need their own review.')
         selected = st.selectbox('Maintenance row to review', range(len(candidates)),
             format_func=lambda n: f'Source row {candidates[n].original.row_number} · {candidates[n].work_order}',
             key=local + '_maintenance_row')
@@ -79,16 +85,23 @@ def render(draft, blocks, bundle, index, local, base, request_key, queue):
             st.form_submit_button('Classify unclassified performers', on_click=queue,
                 args=(request_key, {**base, 'action': 'maintenance_classify', 'group': index},
                       (('site', site_key), ('performer', performer_key), ('confirmed', confirm_key))))
-        if projection.onsite_table:
-            st.caption(f'{len(projection.onsite_table.rows)} onsite row(s) will be added to Maintenance.')
-        if projection.vendor_activity_table:
-            st.caption(f'{len(projection.vendor_activity_table.rows)} vendor/leased row(s) will be added to Activity.')
+        inclusion = (None if projection.needs_review and withheld is None else
+                     preview(draft, bundle, index, withheld_sites=withheld) if withheld else projection)
+        if inclusion and inclusion.onsite_table:
+            st.caption(f'{len(inclusion.onsite_table.rows)} onsite row(s) will be added to Maintenance.')
+        if inclusion and inclusion.vendor_activity_table:
+            st.caption(f'{len(inclusion.vendor_activity_table.rows)} vendor/leased row(s) will be added to Activity.')
         with st.form(local + '_maintenance_publish'):
             confirm_key = local + '_maintenance_publish_confirm'
             st.checkbox('I reviewed the completed non-PM rows and their destinations', key=confirm_key)
+            fields = [('confirmed', confirm_key)]
+            if withheld:
+                partial_key = local + '_maintenance_partial_confirm'
+                st.checkbox('Include only sites without unresolved rows in this table; leave the other sites for review', key=partial_key)
+                fields.append(('partial_confirmed', partial_key))
             expected = {key: blocks.get(key, ResolvedBlock(key, 'This month')).fingerprint
                         for key in ('work_orders', 'service_calls')}
             st.form_submit_button('Include reviewed Maintenance and vendor work',
-                disabled=bool(projection.needs_review), on_click=queue,
+                disabled=bool(projection.needs_review and withheld is None), on_click=queue,
                 args=(request_key, {**base, 'action': 'maintenance_publish', 'group': index, 'blocks': expected},
-                      (('confirmed', confirm_key),)))
+                      tuple(fields)))

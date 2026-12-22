@@ -3,7 +3,18 @@ from dataclasses import asdict, replace
 import json
 
 from app.monthly_report_model import ReportTable, ResolvedBlock, used_block_keys
+from app.monthly_report_content_policy import table_has_pricing
 from app.monthly_report_non_pm_maintenance import PERFORMER_CHOICES, project_completed_non_pm
+
+_WITHHELD_COLUMNS = ('Facility', 'Work-order source review status')
+
+
+def _included_block_keys(draft):
+    """Honor both section switches and persisted exclusions, even in stale drafts."""
+    excluded = set(draft.omitted_sections) | set(draft.profile.excluded_sections)
+    return used_block_keys(draft) & {block.key for section in draft.sections
+                                     if section.included and section.key not in excluded
+                                     for block in section.blocks}
 
 
 def _table(value):
@@ -35,14 +46,26 @@ def validate_state(state):
             or any(not isinstance(publication.get(key), str) or not publication[key]
                    for key in ('review_revision', 'corrections_revision'))
             or not isinstance(publication.get('tables'), list)
-            or not 1 <= len(publication['tables']) <= 2):
+            or not 1 <= len(publication['tables']) <= 3):
+        raise ValueError('Invalid saved Maintenance publication.')
+    withheld = publication.get('withheld_sites', [])
+    if (not isinstance(withheld, list) or len(withheld) > 100
+            or any(not isinstance(site, str) or not site or len(site) > 256 for site in withheld)
+            or len(set(withheld)) != len(withheld)):
         raise ValueError('Invalid saved Maintenance publication.')
     tables = []
     for entry in publication['tables']:
         if not isinstance(entry, dict) or entry.get('destination') not in ('work_orders', 'service_calls'):
             raise ValueError('Invalid saved Maintenance publication.')
         tables.append((entry['destination'], _table(entry.get('table'))))
-    if len({key for key, _ in tables}) != len(tables):
+    if withheld:
+        notices = [(key, table) for key, table in tables if table.columns == _WITHHELD_COLUMNS]
+        if len(notices) != 1 or notices[0][0] != 'work_orders':
+            raise ValueError('Missing withheld-site status.')
+        regular = [(key, table) for key, table in tables if table.columns != _WITHHELD_COLUMNS]
+        if len({key for key, _ in regular}) != len(regular):
+            raise ValueError('Repeated Maintenance publication destination.')
+    elif len({key for key, _ in tables}) != len(tables):
         raise ValueError('Repeated Maintenance publication destination.')
     return tuple(tables)
 
@@ -56,7 +79,7 @@ def _state(bundle, index):
     return json.loads(json.dumps(state, ensure_ascii=False))
 
 
-def preview(draft, bundle, index, *, state=None):
+def preview(draft, bundle, index, *, state=None, withheld_sites=frozenset()):
     from app import monthly_report_work_order_review_flow as flow
     flow._validate(draft, bundle)
     if (bundle['kind'] != 'workorders' or type(index) is not int
@@ -71,7 +94,39 @@ def preview(draft, bundle, index, *, state=None):
     if selected['group_index'] != index:
         raise ValueError('The Maintenance review belongs to another source table.')
     return project_completed_non_pm(review, draft.profile, draft.period,
-        expected_revision=review.revision, corrections=selected['corrections'])
+        expected_revision=review.revision, corrections=selected['corrections'],
+        withheld_sites=withheld_sites)
+
+
+def partial_withheld_sites(draft, projection):
+    """Return whole sites to hold, or None if partial inclusion is unsafe.
+
+    An unscoped candidate could belong to any site, so it prevents partial
+    publication. Holding the entire site also prevents an incomplete group of
+    candidate rows from appearing to represent that site.
+    """
+    if not projection.needs_review:
+        return frozenset()
+    sites = {site.key for site in draft.profile.facilities}
+    if any(row.site not in sites for row in projection.needs_review):
+        return None
+    withheld = frozenset(row.site for row in projection.needs_review)
+    if not any(row.site not in withheld and row.disposition in ('onsite', 'vendor_activity')
+               for row in projection.candidates):
+        return None
+    return withheld
+
+
+def _incoming_tables(draft, projection, withheld):
+    result = [(key, table) for key, table in (
+        ('service_calls', projection.onsite_table), ('work_orders', projection.vendor_activity_table)) if table]
+    if withheld:
+        rows = tuple((site.title, 'Rows from this work-order source table are withheld pending review.')
+                     for site in draft.profile.facilities if site.key in withheld)
+        if table_has_pricing(_WITHHELD_COLUMNS, rows, work_orders=True):
+            raise ValueError('The held-site status needs a price-free facility name before inclusion.')
+        result.append(('work_orders', ReportTable(_WITHHELD_COLUMNS, rows, projection.source_reference)))
+    return tuple(result)
 
 
 def correct(draft, bundle, *, index, row_key, changes):
@@ -108,17 +163,19 @@ def classify_unknown(draft, bundle, *, index, site, performer, confirmed):
     return value
 
 
-def publish(draft, bundle, *, expected_revision, expected_blocks, index, confirmed):
+def publish(draft, bundle, *, expected_revision, expected_blocks, index, confirmed, partial_confirmed=False):
     from app import monthly_report_work_order_review_flow as flow
     from app.monthly_report_row_review_receipts import decoded
     if confirmed is not True:
         raise ValueError('Confirm the reviewed completed non-PM work before inclusion.')
     state = _state(bundle, index)
     projection = preview(draft, bundle, index, state=state)
+    withheld = partial_withheld_sites(draft, projection)
     if projection.needs_review:
-        raise ValueError('Resolve every candidate needing review before including Maintenance or vendor Activity rows.')
-    incoming = tuple((key, table) for key, table in (
-        ('service_calls', projection.onsite_table), ('work_orders', projection.vendor_activity_table)) if table)
+        if partial_confirmed is not True or withheld is None:
+            raise ValueError('Resolve every candidate needing review before including Maintenance or vendor Activity rows.')
+        projection = preview(draft, bundle, index, state=state, withheld_sites=withheld)
+    incoming = _incoming_tables(draft, projection, withheld)
     if not incoming:
         raise ValueError('No completed non-PM work remains for this report month.')
     blocks = {block.key: block for block in draft.blocks}
@@ -128,11 +185,11 @@ def publish(draft, bundle, *, expected_revision, expected_blocks, index, confirm
             raise ValueError('A destination table changed. Reopen this review before adding work.')
     for key, _ in incoming:
         current = blocks.get(key, ResolvedBlock(key, 'This month'))
-        if key not in used_block_keys(draft) or current.source == 'Omit':
+        if key not in _included_block_keys(draft) or current.source == 'Omit':
             raise ValueError('Include the destination section before adding reviewed work.')
         blocks[key] = current
     active_ids = {(row.site, row.work_order.casefold()) for row in projection.candidates
-                  if row.disposition in ('onsite', 'vendor_activity')}
+                  if row.site not in withheld and row.disposition in ('onsite', 'vendor_activity')}
     for raw in draft.source_row_reviews:
         other = decoded(raw)
         if other.get('scope') != bundle['scope']:
@@ -169,6 +226,8 @@ def publish(draft, bundle, *, expected_revision, expected_blocks, index, confirm
     state['publication'] = {'review_revision': review.revision,
         'corrections_revision': flow.revision(state['corrections']),
         'tables': [{'destination': key, 'table': asdict(table)} for key, table in incoming]}
+    if withheld:
+        state['publication']['withheld_sites'] = sorted(withheld)
     value = flow.decoded(flow.encoded(bundle))
     value['maintenance_projection'] = state
     result = flow.store_bundle(draft, value, expected_revision=expected_revision)
@@ -214,7 +273,7 @@ def check_binding(draft):
     from app import monthly_report_work_order_review_flow as flow
     from app.monthly_report_row_review_receipts import decoded
     blocks = {block.key: block for block in draft.blocks}
-    included = used_block_keys(draft)
+    included = _included_block_keys(draft)
     for raw in draft.source_row_reviews:
         try:
             value = json.loads(raw)
@@ -233,6 +292,10 @@ def check_binding(draft):
                       and key in blocks and blocks[key].source != 'Omit']
             if not active:
                 continue
+            if state['publication'].get('withheld_sites') and not any(
+                    key == 'work_orders' and table.columns == _WITHHELD_COLUMNS for key, table in active):
+                return ('The Activity status for held sites is omitted while reviewed Maintenance remains included. '
+                        'Include Activity or remove those Maintenance rows before generating.')
             flow._validate(draft, value)
             group = value['groups'][state['group_index']]
             review = flow.restored_group(value, group)
@@ -241,6 +304,15 @@ def check_binding(draft):
                     or flow.revision(state['corrections']) != publication['corrections_revision']
                     or any(blocks[key].extra_tables.count(table) != 1 for key, table in active)):
                 raise ValueError('Maintenance evidence changed')
+            if publication.get('withheld_sites'):
+                projection = preview(draft, value, state['group_index'], state=state)
+                withheld = partial_withheld_sites(draft, projection)
+                if withheld is None or sorted(withheld) != publication['withheld_sites']:
+                    raise ValueError('Withheld Maintenance scope changed')
+                subset = preview(draft, value, state['group_index'], state=state, withheld_sites=withheld)
+                expected = _incoming_tables(draft, subset, withheld)
+                if tables != expected:
+                    raise ValueError('Withheld Maintenance rows changed')
         except (ValueError, KeyError, TypeError, IndexError, AttributeError):
             return 'The Maintenance source, decisions or included rows changed. Reopen the work-order review before generating.'
     return None

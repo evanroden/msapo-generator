@@ -125,6 +125,7 @@ def project_completed_non_pm(
     expected_revision: str,
     corrections: Mapping[str, Mapping[str, str]] | None = None,
     site_performer_rules: Mapping[str, Mapping[str, str]] | None = None,
+    withheld_sites: frozenset[str] = frozenset(),
 ) -> MaintenanceProjection:
     """Return editable source-bound proposals, never automatic approval.
 
@@ -140,6 +141,8 @@ def project_completed_non_pm(
     if review.kind != "records":
         raise ValueError("Maintenance requires individual work-order records, not a summary grid.")
     allowed = {site.key: site.title for site in profile.facilities}
+    if not isinstance(withheld_sites, frozenset) or not withheld_sites <= allowed.keys():
+        raise ValueError("Withheld sites must belong to this report.")
     if {key for key, _ in review.allowed_sites} != set(allowed):
         raise ValueError("Maintenance review belongs to a different site profile.")
     corrections = corrections or {}
@@ -274,6 +277,8 @@ def project_completed_non_pm(
     onsite = []
     vendor = []
     for row in candidates:
+        if row.site in withheld_sites:
+            continue
         if row.disposition == "onsite":
             location = row.area
             if len(allowed) > 1:
