@@ -276,6 +276,30 @@ jobs:
                                        "outcome": up.get("type")})
               print("HISTORY_GESTURES", label, json.dumps(gestures, sort_keys=True))
           PY
+
+      - name: Retrieve incident draft test results
+        uses: actions/download-artifact@v4
+        with:
+          name: pytest-results
+          run-id: 50959485541
+          github-token: ${{ github.token }}
+          path: incident-tests
+      - name: Explain incident draft test skips
+        shell: bash
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          files = list(Path("incident-tests").rglob("*.xml"))
+          if len(files) != 1: raise SystemExit("Expected one pytest report")
+          count = 0
+          for case in ET.parse(files[0]).getroot().iter("testcase"):
+              for skip in case.findall("skipped"):
+                  count += 1
+                  print("INCIDENT_SKIP", case.get("classname"), case.get("name"),
+                        skip.get("message"), (skip.text or "").strip())
+          print("INCIDENT_SKIP_COUNT", count)
+          PY
   skipped-main-cases:
     if: github.sha == 'c9d3a11047406662df1635ee2dde18669eef9c91'
     name: Exact-main browser and parser skip follow-up
