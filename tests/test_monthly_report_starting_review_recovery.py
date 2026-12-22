@@ -113,6 +113,46 @@ def test_dedicated_recovery_suppresses_only_its_own_exclusive_question(
     assert plans == {"issues": {"approved": approved, "questions": questions}}
 
 
+def test_organization_role_chooser_remains_reachable_after_auto_preservation_failure():
+    from app.monthly_report_section_ui import _starting_review_sections
+    from app.monthly_report_sections import ImportSection
+    section = ImportSection("organization", "Organization", ())
+    plan = {"approved": False, "questions": ("A Word diagram or image needs preservation.",)}
+    assert _starting_review_sections((section,), {"organization": plan},
+                                     {"organization": "The page needs a role choice."}) == (section,)
+
+
+def test_image_only_organization_role_can_be_chosen_and_saved(monkeypatch, tmp_path):
+    from app import monthly_report_visual_preservation as preservation, monthly_report_word_pages_ui as pages_ui
+    from app.monthly_report_word_pages import WordPage
+    picture = BytesIO()
+    Image.new('RGB', (640, 480), 'teal').save(picture, 'PNG')
+    page = WordPage(1, picture.getvalue(), 640, 480, '', False)
+    monkeypatch.setattr(preservation, 'preserve_word_pages', lambda *_: (page,))
+    monkeypatch.setattr(pages_ui, 'preserve_word_pages', lambda *_: (page,))
+    path, _ = drawing_report(tmp_path, 'organization', priced=False)
+    original = path.read_bytes()
+    app = start_app(monkeypatch, tmp_path, path)
+    assert continue_button(app).disabled
+    next(button for button in app.button if button.label == 'Show original chart pages').click().run()
+    next(widget for widget in app.checkbox if widget.label == 'Use complete pages for this section').check().run()
+    next(widget for widget in app.checkbox if widget.label == 'Include page 1').check().run()
+    role = next(widget for widget in app.radio if widget.label == 'Use this page as')
+    assert role.value is None
+    role.set_value('business_hours_workflow').run()
+    next(widget for widget in app.checkbox if widget.label.startswith('Page 1 matches the original')).check().run()
+    app.run()
+    assert not app.exception and not continue_button(app).disabled
+    assert not any('does not identify one' in warning.value for warning in app.warning)
+    continue_button(app).click().run()
+    assert not app.exception and not app.error
+    profile = synthetic_profiles()[0]
+    draft = library.load_imported_draft(profile.contract, profile.key)
+    assert any(block.key == 'business_hours_workflow' and block.asset_hashes for block in draft.blocks)
+    assert not any(block.key == 'org_chart' and block.asset_hashes for block in draft.blocks)
+    assert library.imported_original(profile.contract, profile.key).read_bytes() == original
+
+
 def test_section_status_matches_current_approval_on_first_choice(monkeypatch, tmp_path):
     """First settled Leave out shows Ready without an extra rerun.
 
