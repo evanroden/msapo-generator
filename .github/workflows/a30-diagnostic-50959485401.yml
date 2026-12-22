@@ -217,6 +217,40 @@ jobs:
           print("HISTORY_PROBE", json.dumps(result.get("history_click_probe"), sort_keys=True)[:12000])
           print("HISTORY_ERRORS", json.dumps(result.get("browser_errors"), sort_keys=True))
           PY
+
+      - name: Retrieve synthetic current-main history evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: monthly-history-browser-evidence
+          run-id: 50955911682
+          github-token: ${{ github.token }}
+          path: main-history-evidence
+      - name: Compare synthetic current-main layout movement
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          for label, root in (("main", Path("main-history-evidence")),
+                              ("inspection", Path("history-evidence"))):
+              paths = [p for p in root.rglob("results.json") if p.parent.name == "playwright-webkit"]
+              if len(paths) != 1:
+                  raise SystemExit(f"{label}: expected one WebKit result")
+              evidence = json.loads(paths[0].read_text())
+              if evidence.get("synthetic_only") is not True:
+                  raise SystemExit(f"{label}: not synthetic")
+              largest = 0.0
+              measured = 0
+              for action in evidence.get("history_activations", []):
+                  samples = action.get("diagnostic", {}).get("samples", [])
+                  for a, b in zip(samples, samples[1:]):
+                      if (a.get("summary") == b.get("summary") and a.get("scrollTop") == b.get("scrollTop")
+                          and a.get("rect") and b.get("rect")):
+                          measured += 1
+                          largest = max(largest, abs(a["rect"][1] - b["rect"][1]))
+              print("HISTORY_COMPARE", label, "result", evidence.get("result"),
+                    "same-scroll-transitions", measured, "largest-shift-px", round(largest, 2))
+          PY
   skipped-main-cases:
     if: github.sha == 'c9d3a11047406662df1635ee2dde18669eef9c91'
     name: Exact-main browser and parser skip follow-up
