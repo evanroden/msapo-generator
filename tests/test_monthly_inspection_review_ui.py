@@ -367,3 +367,15 @@ def test_review_is_reachable_from_the_real_source_manager(monkeypatch, tmp_path)
     activity = next(block for block in draft.blocks if block.key == "activity_summary")
     assert activity.extra_tables[0].rows[0][1:] == ("DRIVE-1", "2026-09-12", "24", "Hz", "Inspected")
     assert review.check_binding(draft) is None
+
+
+def test_ready_grid_reservation_uses_scoped_safe_keys_and_bounded_visible_rows():
+    from app.monthly_report_inspection_review_ui import _ready_grid_layout
+
+    key, one = _ready_grid_layout("scope.a", 1)
+    other, five = _ready_grid_layout("scope-a", 5)
+    assert key != other
+    assert key.startswith("inspection_ready_grid_")
+    assert set(key.removeprefix("inspection_ready_grid_")) <= set("0123456789abcdef")
+    assert one < five < _ready_grid_layout("scope.a", 10)[1]
+    assert _ready_grid_layout("scope.a", 10)[1] == _ready_grid_layout("scope.a", 50)[1]

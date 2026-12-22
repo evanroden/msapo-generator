@@ -162,6 +162,13 @@ _SUBMIT_GUARD = r"""<script>
 </script>"""
 
 
+def _ready_grid_layout(key, count):
+    # Hashing keeps the scoped selector safe and distinct even when widget
+    # prefixes contain punctuation that Streamlit normalizes in CSS classes.
+    owner = "inspection_ready_grid_" + sha256(key.encode("utf-8")).hexdigest()
+    return owner, (72 + 34 * min(count, 10)) / 16
+
+
 def _submit_guard_token(draft, bundle, selected_key, chosen_key):
     value = (draft.fingerprint, bundle['scope'], bundle['source_fingerprint'],
              review.revision(bundle), selected_key, chosen_key)
@@ -390,14 +397,22 @@ def render(draft, blocks, prefix, contents, selected):
         if ready:
             show_parameter = any(group.options[0][0].parameter for group in ready)
             st.caption("These readings have no detected conflicts. Check them before accepting them together.")
-            st.dataframe([{"Site": sites.get(group.identity[0], group.identity[0]), "Equipment": group.identity[1],
-                           "Date": group.identity[2],
-                           **({"Measurement": group.options[0][0].parameter} if show_parameter else {}),
-                           "Reading": group.options[0][0].reading,
-                           "Unit": group.options[0][0].unit, "Note": group.options[0][0].note,
-                           "Sources": "; ".join(names.get(row.source_id, "Source") + " · " + row.location
-                                                for row in group.options[0])}
-                          for group in ready], hide_index=True, width="stretch")
+            # Streamlit loads its data-grid JavaScript asynchronously. Reserve
+            # the grid's natural visible-row space before its first paint to
+            # prevent its hydration from shifting an in-flight pointer target.
+            # This is a minimum only: the grid keeps its own responsive sizing,
+            # scrolling, keyboard behavior, and complete set of rows.
+            grid_key, min_height_rem = _ready_grid_layout(key, len(ready))
+            st.html(f'<style>.st-key-{grid_key}{{min-height:{min_height_rem:g}rem}}</style>')
+            with st.container(key=grid_key):
+                st.dataframe([{"Site": sites.get(group.identity[0], group.identity[0]), "Equipment": group.identity[1],
+                               "Date": group.identity[2],
+                               **({"Measurement": group.options[0][0].parameter} if show_parameter else {}),
+                               "Reading": group.options[0][0].reading,
+                               "Unit": group.options[0][0].unit, "Note": group.options[0][0].note,
+                               "Sources": "; ".join(names.get(row.source_id, "Source") + " · " + row.location
+                                                    for row in group.options[0])}
+                              for group in ready], hide_index=True, width="stretch")
             if st.button(f"Accept these {len(ready)} readings", key=key + "_accept_" + review.revision(bundle)[:16]):
                 try:
                     updated = review.accept_matching(draft, contents, bundle,
