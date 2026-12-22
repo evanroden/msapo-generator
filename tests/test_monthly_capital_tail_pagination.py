@@ -5,6 +5,7 @@ from io import BytesIO
 import re
 
 from docx import Document
+from docx.enum.section import WD_ORIENT
 from docx.shared import Inches, Pt
 import pymupdf
 import pytest
@@ -82,6 +83,62 @@ def test_unbounded_or_merged_tail_keeps_its_existing_page_behavior(case):
         _format_table(table, True)
     assert not keep_compact_final_rows_together(table, header_rows=1, usable_height_twips=usable)
     assert not any(p.paragraph_format.keep_with_next for c in table.rows[-2].cells for p in c.paragraphs)
+
+
+@requires_libreoffice
+@pytest.mark.parametrize('case', ('natural', 'landscape', 'merged', 'long'))
+def test_multipage_controls_preserve_rows_headers_and_page_geometry(tmp_path, monkeypatch, case):
+    """A necessary continuation remains readable, including in other geometries."""
+    monkeypatch.setattr(pdf_converter, 'OUTPUT_DIR', tmp_path)
+    doc, table, usable = _table(60)
+    if case == 'landscape':
+        section = doc.sections[0]
+        section.orientation = WD_ORIENT.LANDSCAPE
+        section.page_width, section.page_height = section.page_height, section.page_width
+        usable = (section.page_height - section.top_margin - section.bottom_margin) // 635
+    elif case == 'merged':
+        table.rows[-1].cells[1].merge(table.rows[-1].cells[2])
+    elif case == 'long':
+        table.rows[-1].cells[1].text = 'Long synthetic description ' * 12
+        _format_table(table, True)
+
+    before = tmp_path / 'before.docx'
+    after = tmp_path / 'after.docx'
+    original_table = table._tbl.xml
+    original_cells = [[cell.text for cell in row.cells] for row in table.rows]
+    doc.save(before)
+    applied = keep_compact_final_rows_together(table, header_rows=1, usable_height_twips=usable)
+    assert applied is (case in ('natural', 'landscape'))
+    if not applied:
+        assert table._tbl.xml == original_table
+    doc.save(after)
+
+    expected = [f'ID-{n:02}' for n in range(60)]
+    page_ids = []
+    for path in (before, after):
+        word = Document(path)
+        assert [[cell.text for cell in row.cells] for row in word.tables[0].rows] == original_cells
+        assert [row.cells[0].text for row in word.tables[0].rows[1:]] == expected
+        pdf_path = pdf_converter.convert_to_pdf(path)
+        try:
+            with pymupdf.open(pdf_path) as pdf:
+                pages = [page.get_text() for page in pdf]
+                ids = [re.findall(r'ID-\d{2}', text) for text in pages]
+                assert len(pages) > 1
+                assert [item for page in ids for item in page] == expected
+                assert all('Equipment' in text and 'Status' in text for text in pages)
+                assert all(f'Equipment {n:02}' in '\n'.join(pages) for n in range(59))
+                assert all((page.rect.width > page.rect.height) == (case == 'landscape') for page in pdf)
+                for page in pdf:
+                    for x0, y0, x1, y1, *_ in page.get_text('words'):
+                        assert page.rect.contains(pymupdf.Rect(x0, y0, x1, y1))
+                page_ids.append(ids)
+        finally:
+            pdf_path.unlink(missing_ok=True)
+    # The control already has a populated continuation; grouping its last pair
+    # must not create a lone row or move/drop/duplicate data in these examples.
+    assert len(page_ids[0][-1]) > 1
+    assert len(page_ids[1][-1]) > 1
 
 
 def test_generic_capital_preview_and_word_apply_the_same_tail_rule(tmp_path, monkeypatch):
