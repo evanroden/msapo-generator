@@ -505,6 +505,30 @@ def correct_replay_source_scope(page):
     sites = details.locator('[data-testid="stMultiSelect"]').filter(has_text="Source sites")
     combo = sites.get_by_role("combobox")
     expect(combo).to_be_focused()
+    # A source correction must preserve its native unsent date across the
+    # exact Sources -> Review -> same Sources route, without approving it.
+    from scripts.qa_monthly_source_lazy_browser import same_date, type_date
+    date = details.get_by_test_id("stDateInput").locator("input")
+    expect(date).to_have_value("")
+    type_date(page, date, "2026/09/23", "replay source correction draft date")
+    expect(working).to_have_text("QA working report SHA256: " + before)
+    expect(durable).to_have_text("QA durable report SHA256: " + before)
+    page.get_by_role("link", name="Return to review", exact=True).filter(visible=True).press("Enter")
+    expect(review).to_be_visible(timeout=25000)
+    warning_target = correction.get_by_role("button", name="Correct site", exact=True)
+    expect(warning_target).to_be_visible()
+    warning_target.click()
+    expect(combo).to_be_focused(timeout=25000)
+    expect(date).to_have_value(same_date("2026/09/23"))
+    expect(working).to_have_text("QA working report SHA256: " + before)
+    expect(durable).to_have_text("QA durable report SHA256: " + before)
+    checkpoint("unsent source date survives returning to Review", True)
+    # Restore the fixture's original input before its independent site-only
+    # submit below. No extra report edit or approval is made by this check.
+    date.press("ControlOrMeta+a")
+    date.press("Backspace")
+    date.press("Tab")
+    expect(date).to_have_value("")
     combo.fill("Demo North")
     expect(combo).to_have_value("Demo North")
     page.get_by_role("option", name="Demo North", exact=True).click()
