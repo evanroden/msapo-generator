@@ -31,6 +31,7 @@ from scripts import blank_start
 from scripts import click_retry
 from scripts import image_decode
 from scripts.qa_monthly_picker_delivery import CLIENT_INIT as PICKER_CLIENT_INIT, PickerDelivery
+from scripts.qa_preview_wait_diagnostics import capture_preview_wait, capture_preview_server_receipt
 from scripts.workspace_browser_observations import CLIENT_INIT, CLIENT_SNAPSHOT
 from scripts.qa_large_source_pdf import _large_source_pdf
 
@@ -406,6 +407,7 @@ def _exercise(browser_type, engine):
     records = []
     try:
         for sequence in range(3):
+            before_generation = None
             context = browser.new_context(viewport={"width": 1365, "height": 900})
             context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": URL}])
             external = []
@@ -703,7 +705,9 @@ def _exercise(browser_type, engine):
                 # Keep what the browser saw; a failed run writes no browser.json.
                 failure = dict(diagnostics, error=str(exc)[:2000], url=page.url,
                                app_root_mounted=page.locator(blank_start.APP_ROOT).count() > 0,
-                               picker_delivery=delivery.failure_evidence(page))
+                               picker_delivery=delivery.failure_evidence(page),
+                               preview_wait=capture_preview_wait(page, before_generation))
+                failure['preview_server_last_fragment'] = capture_preview_server_receipt(page)
                 (OUT / f"{engine}-{sequence + 1}-failure.json").write_text(
                     json.dumps(failure, indent=2, sort_keys=True) + "\n")
                 # The fixture contains only synthetic data. Keep pager evidence
@@ -715,6 +719,7 @@ def _exercise(browser_type, engine):
                         "nodes => nodes.map(n => ({page:n.getAttribute('data-epc-monthly-surface'), "
                         "retired: Boolean(n.closest('[data-epc-retired-monthly]'))}))"),
                 }, sort_keys=True), flush=True)
+                print("Synthetic preview wait state: " + json.dumps(failure['preview_wait'], sort_keys=True), flush=True)
                 raise
             finally:
                 context.close()
@@ -765,6 +770,7 @@ def main():
         (Path(directory) / "monthly-dom-synthetic-only.marker").write_text("synthetic-monthly-dom-v1")
         env = dict(os.environ, EPC_DATA_DIR=directory, EPC_MONTHLY_DOM_FIXTURE="1",
                    EPC_MONTHLY_PAGED_EDITOR="1",
+                   EPC_MONTHLY_PREVIEW_SERVER_OBSERVER="1",
                    ANTHROPIC_API_KEY="", SMARTSHEET_API_MODE="disabled", PYTHONDONTWRITEBYTECODE="1")
         env.pop("EPC_MONTHLY_DOM_APPTEST", None)
         qa.URL = URL
@@ -802,6 +808,10 @@ def main():
                 except subprocess.TimeoutExpired:
                     server.kill()
                     server.wait(timeout=5)
+                snapshot_path = Path(directory) / 'qa-preview-server-observer.json'
+                if snapshot_path.is_file():
+                    import shutil
+                    shutil.copyfile(snapshot_path, OUT / 'uncapped-server-preview.json')
     (OUT / "browser.json").write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
     print(json.dumps(evidence, indent=2, sort_keys=True), flush=True)
 
