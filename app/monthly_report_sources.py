@@ -411,6 +411,23 @@ def _native_site_evidence(source, profile, *, tables=()):
     return next(iter(evidence.values()))
 
 
+_WATER_ANALYTES = tuple(re.compile(r"\b" + term + r"\b") for term in (
+    "conductivity", "hardness", "alkalinity", "inhibitor", "cycles(?: of concentration)?",
+    "(?:free |total )?chlorine", "bromine", "phosphate", "sulfite", "molybdate", "orp", "tds"))
+_WATER_LAB = (re.compile(r"\blegionella\b"), re.compile(r"\b(?:cfu|colony)\b"),
+              re.compile(r"\b(?:date collected|sample(?:d| id| location)?)\b"))
+
+
+def _water_panel(sample: str) -> bool:
+    """Three or more distinct water chemistry analytes, read case-folded."""
+    return sum(1 for pattern in _WATER_ANALYTES if pattern.search(sample)) >= 3
+
+
+def _water_lab_result(sample: str) -> bool:
+    """A Legionella culture result with its sample record."""
+    return all(pattern.search(sample) for pattern in _WATER_LAB)
+
+
 def suggest_facts(source: ReportSource, profile: ReportProfile, *, tables=()) -> ReportSource:
     text = "\n".join(source.page_texts)
     from app.monthly_report_vendor_passages import passage_notice
@@ -457,6 +474,14 @@ def suggest_facts(source: ReportSource, profile: ReportProfile, *, tables=()) ->
     if titled and [kind for kind, terms in patterns
                    if any(term in title_text for term in terms)] in ([], [titled]):
         hits = [titled]
+    # An untitled water treatment service report reads as both a water report
+    # and a service report. Several distinct water chemistry analytes decide
+    # it: a pump or VFD service report may mention one reading, not a panel.
+    # A lab result for Legionella names no other type at all.
+    if not titled and set(hits) == {"Water treatment", "Vendor service"} and _water_panel(sample):
+        hits = ["Water treatment"]
+    elif not hits and _water_lab_result(sample):
+        hits = ["Water treatment"]
     classification = hits[0] if len(hits) == 1 else "Reference only"
     if not hits and source.suffix in ocr.SUPPORTED_IMAGE_SUFFIXES:
         classification = "Improvement / training photo"
