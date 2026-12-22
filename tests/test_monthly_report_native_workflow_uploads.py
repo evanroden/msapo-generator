@@ -31,6 +31,9 @@ def _artwork():
         for color, size in (((.2, .3, .5), (780, 420)), ((.7, .3, .5), (680, 570))):
             page = doc.new_page(width=size[0], height=size[1])
             page.draw_rect(page.rect + (10, 10, -10, -10), fill=color)
+            if page.number == 0:
+                page.insert_text((40, 55), 'Location\nSynthetic Lab Room\nService Date\n11/16/2026',
+                                 color=(1, 1, 1))
         pdf = doc.tobytes()
     png = BytesIO()
     Image.new('RGB', (700, 400), '#35a761').save(png, format='PNG')
@@ -128,6 +131,8 @@ def test_pinned_master_keeps_chapter_numbers_panels_and_each_uploaded_workflow_p
     with pymupdf.open(tmp_path / 'built.pdf') as pdf:
         combined = '\n'.join(page.get_text() for page in pdf)
         assert 'Former report content' not in combined
+        # Labels inside an uploaded workflow stay in its artwork, not report text.
+        assert 'Synthetic Lab Room' not in combined
         assert 'Section 7: Water Treatment Reports' in combined
         assert 'Section 9: Priority Capital Renewal List' in combined
         pages = [p for p in pdf if p.get_image_info()]
