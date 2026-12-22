@@ -48,15 +48,85 @@ async def settled(page, predicate):
     assert await page.get_by_test_id('stException').count() == 0
 
 
-async def case(browser, url, server_log, out, rows, width, font_scale, mixed=False, keyboard=False):
+async def check_touch_scroll(context, page, grid, rect, count):
+    """Exercise trusted Chromium touch swipes in the native grid viewport."""
+    session = await context.new_cdp_session(page)
+    main = page.get_by_test_id('stMain')
+    outer = await main.evaluate('node => node.scrollTop')
+
+    async def scroll_info():
+        return await grid.evaluate("""e => [...e.querySelectorAll('*')]
+            .filter(n => n.scrollWidth > n.clientWidth + 100 || n.scrollHeight > n.clientHeight + 100)
+            .map(n => ({top:n.scrollTop, ymax:n.scrollHeight-n.clientHeight,
+                       left:n.scrollLeft, xmax:n.scrollWidth-n.clientWidth}))
+            .sort((a,b) => b.ymax-a.ymax || b.xmax-a.xmax)[0]""")
+
+    async def swipe(x, y, dx, dy):
+        await session.send('Input.dispatchTouchEvent', {'type':'touchStart', 'touchPoints':[{'x':x, 'y':y}]})
+        for step in range(1, 13):
+            await session.send('Input.dispatchTouchEvent', {'type':'touchMove',
+                'touchPoints':[{'x':x + dx * step/12, 'y':y + dy * step/12}]})
+            await page.wait_for_timeout(15)
+        await session.send('Input.dispatchTouchEvent', {'type':'touchEnd', 'touchPoints':[]})
+        await page.wait_for_timeout(80)
+
+    info = await scroll_info()
+    assert info
+    if count > 10:
+        assert info['ymax'] > 100
+        for _ in range(15):
+            await swipe(rect['x'] + rect['width']/2, rect['y'] + min(rect['height']-40, 300), 0, -240)
+            info = await scroll_info()
+            if info['top'] >= info['ymax'] - 1:
+                break
+        assert info['top'] >= info['ymax'] - 1
+    assert info['xmax'] > 100
+    for _ in range(25):
+        await swipe(rect['x'] + rect['width']-25, rect['y'] + rect['height'] * .65, -180, 0)
+        info = await scroll_info()
+        if info['left'] >= info['xmax'] - 1:
+            break
+    print('Synthetic touch end:', info, flush=True)
+    assert info['left'] >= info['xmax'] - 1
+    assert await main.evaluate('node => node.scrollTop') == outer
+    await session.detach()
+
+
+async def case(browser, url, server_log, out, rows, width, font_scale, mixed=False, keyboard=False, mobile=False):
     name = 'mixed-normal' if mixed else 'named-normal'
     count = 1 if mixed else rows
     offset = server_log.stat().st_size
-    context = await browser.new_context(viewport={'width': width, 'height': 900})
+    context = await browser.new_context(viewport={'width': width, 'height': 900}, has_touch=mobile, is_mobile=mobile)
     await context.add_cookies([{'name': 'epc_device_id', 'value': secrets.token_hex(16), 'url': url},
                                {'name': 'qa_accept_case', 'value': name, 'url': url}])
     gate, requested = asyncio.Event(), asyncio.Event()
     external = []
+    geometry = {}
+
+    async def measure(label):
+        # Only numbers and fixed labels from the isolated synthetic DOM. This
+        # is an observation, not a condition for changing product behavior.
+        geometry[label] = await page.evaluate(r"""() => {
+          const owners = [...document.querySelectorAll('[class*=st-key-inspection_ready_grid_]')].slice(0, 3);
+          const panel = [...document.querySelectorAll('[data-testid=stExpander]')].find(n => n.querySelector('summary')?.textContent.includes('Inspection measurements'));
+          const skeleton = panel?.querySelector('[data-testid=stSkeleton]');
+          const owner = owners.length === 1 ? owners[0] : skeleton?.parentElement || null;
+          const rect = node => { const r = node.getBoundingClientRect();
+            return [r.x, r.y, r.width, r.height].map(v => Math.round(v * 100) / 100); };
+          const ancestors = []; let current = owner;
+          for (let i=0; current && i<6; i++, current=current.parentElement)
+            ancestors.push({rect: rect(current), minHeight: getComputedStyle(current).minHeight,
+                            display: getComputedStyle(current).display});
+          const token = owner && [...owner.classList].find(c => c.startsWith('st-key-inspection_ready_grid_'));
+          const styles = [...document.querySelectorAll('style')].slice(0, 512);
+          const matches = token ? styles.filter(s => s.textContent.includes('.' + token + '{')) : [];
+          return {time: performance.now(), ownerCount: owners.length, nativeFallback: !!skeleton, ancestors,
+                  rulePresent: matches.length > 0, matchingStyles: matches.length,
+                  matchingSheetCount: matches.filter(s => s.sheet !== null).length,
+                  selectorMatches: !!token && owner.matches('.' + token),
+                  scroll: document.querySelector('[data-testid=stMain]')?.scrollTop ?? null,
+                  run: document.querySelector('[data-testid=stApp]')?.dataset.testScriptState || null};
+        }""")
 
     async def route(request):
         target = urlparse(request.request.url)
@@ -100,6 +170,7 @@ async def case(browser, url, server_log, out, rows, width, font_scale, mixed=Fal
         # Record the actual native gesture and revision; server checks below
         # must report a single confirmed acceptance for that same revision.
         box = await button.bounding_box()
+        await measure('after_box')
         state = await page.evaluate("() => ({run:document.querySelector('[data-testid=stApp]').dataset.testScriptState, scroll:document.querySelector('[data-testid=stMain]').scrollTop})")
         assert state['run'] == 'notRunning'
         if keyboard:
@@ -107,8 +178,26 @@ async def case(browser, url, server_log, out, rows, width, font_scale, mixed=Fal
             grid = panel.get_by_test_id('stDataFrame')
             await grid.wait_for(timeout=30000)
             canvas = grid.locator('canvas[tabindex="0"]').first
+            assert int(await grid.locator('[role=grid]').get_attribute('aria-rowcount')) == count + 1
+            if mobile:
+                await grid.scroll_into_view_if_needed()
+                rect = await grid.bounding_box()
+                await page.touchscreen.tap(rect['x'] + rect['width'] / 2,
+                                           rect['y'] + min(rect['height'] / 2, 75))
+                # WebKit exposes touch tap but not a native swipe in Playwright.
+                # Chromium's CDP sends real touch input to the browser. This is
+                # a simulation and does not replace a physical iPhone check.
+                if browser.browser_type.name == 'chromium':
+                    await check_touch_scroll(context, page, grid, rect, count)
             await canvas.focus()
             await page.keyboard.press('ArrowDown')
+            await page.keyboard.press('Control+End')
+            if count > 10:
+                scroll = await grid.evaluate("""e => [...e.querySelectorAll('*')]
+                    .filter(n => n.scrollHeight > n.clientHeight + 100)
+                    .map(n => ({top:n.scrollTop, max:n.scrollHeight-n.clientHeight}))
+                    .sort((a,b) => b.max-a.max)[0]""")
+                assert scroll and scroll['top'] >= scroll['max'] - 1
             assert await canvas.evaluate('(node) => document.activeElement === node')
             await button.focus()
             await page.keyboard.press('Enter')
@@ -126,6 +215,7 @@ async def case(browser, url, server_log, out, rows, width, font_scale, mixed=Fal
             return
         await page.mouse.move(box['x'] + box['width']/2, box['y'] + box['height']/2)
         await page.mouse.down()
+        await measure('after_pointerdown')
         gate.set()
         grid = panel.get_by_test_id('stDataFrame')
         await grid.wait_for(timeout=30000)
@@ -133,6 +223,7 @@ async def case(browser, url, server_log, out, rows, width, font_scale, mixed=Fal
         # Let the hydrated grid complete its normal layout, not an artificial
         # replacement. The second frame catches a layout scheduled at paint.
         await page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        await measure('after_hydration')
         after = await button.bounding_box()
         end_state = await page.evaluate("() => ({run:document.querySelector('[data-testid=stApp]').dataset.testScriptState, scroll:document.querySelector('[data-testid=stMain]').scrollTop})")
         assert end_state == state
@@ -166,6 +257,7 @@ async def case(browser, url, server_log, out, rows, width, font_scale, mixed=Fal
     finally:
         gate.set()
         out.mkdir(parents=True, exist_ok=True)
+        (out / 'geometry.json').write_text(json.dumps(geometry, indent=2), encoding='utf-8')
         await context.tracing.stop(path=str(out / 'trace.zip'))
         await context.close()
 
@@ -207,7 +299,8 @@ async def main(engine):
                         for rows, width, scale, mixed in [(1, 1280, 1, True), (5, 1280, 1, False),
                                                           (15, 390, 1.25, False), (50, 390, 1.5, False)]:
                             await case(browser, url, log_path, out / f'{engine}-{rows}-{width}', rows, width, scale, mixed)
-                        await case(browser, url, log_path, out / f'{engine}-keyboard', 5, 390, 1, keyboard=True)
+                        await case(browser, url, log_path, out / f'{engine}-phone-50', 50, 390, 1.5, keyboard=True, mobile=True)
+                        await case(browser, url, log_path, out / f'{engine}-phone-1', 1, 390, 2, keyboard=True, mobile=True)
                     finally:
                         await browser.close()
             finally:
