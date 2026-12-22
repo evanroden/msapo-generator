@@ -169,7 +169,15 @@ def _names_earlier_month(text, source_period, requested):
     if periods:
         return all(p < requested for p in periods)
     name = calendar.month_name[source_period[1]]
-    return name != "May" and re.search(rf"\b{name}\b", text) is not None
+    # May is also a common verb; preserve the existing conservative
+    # exception for bare occurrences. Explicit dates are handled above.
+    if name == "May":
+        return False
+    variants = (name, calendar.month_abbr[source_period[1]])
+    if source_period[1] == 9:
+        variants += ("Sept",)
+    return re.search(r"\b(?:" + "|".join(map(re.escape, variants)) + r")\b",
+                     text, re.IGNORECASE) is not None
 
 
 # A source cover can be one month behind unfinished work. A *planned* event
@@ -262,6 +270,7 @@ def analyze_starting_report(inspection, profile, period, known_sites=(), *, conf
     else:
         relation = "unknown"
     current, older, uncertain, prospective, prior_capital_notes = [], [], [], [], []
+    prior_outside_monthly = set()
     requested = (period.year, period.month)
     report_periods = cover_report_periods(inspection)
     if confirmed_period is not None:
@@ -327,6 +336,7 @@ def analyze_starting_report(inspection, profile, period, known_sites=(), *, conf
                     and not source_text_role(item)
                     and _names_earlier_month(item.text, source_period, requested)):
                 uncertain.append(item.id)
+                prior_outside_monthly.add(item.id)
             continue
         # Explicit source examples, author instructions, and placeholders are
         # not evidence of completed work even when their cells contain this
@@ -357,7 +367,7 @@ def analyze_starting_report(inspection, profile, period, known_sites=(), *, conf
     # A scheduled-only source table also needs review, without removing rows.
     period_review = tuple(i.id for i in inspection.items if (
         source_period and source_period < requested and
-        ((i.kind == "text" and i.id in uncertain and not current
+        ((i.kind == "text" and i.id in uncertain and (not current or i.id in prior_outside_monthly)
           and not source_text_role(i))
          or (i.kind in ("text", "table") and i.id in prospective))))
     return StartingReportAnalysis(sites, relation, tuple(current), tuple(older), tuple(uncertain),
