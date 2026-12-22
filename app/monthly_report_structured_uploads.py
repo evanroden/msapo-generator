@@ -128,7 +128,35 @@ def _output_role(destination, title):
     return ""
 
 
-def mapped_rows(content, destination, table_columns=None):
+def _proposal_row_hold(columns, row, profile, period):
+    """Hold an explicitly future/unclear quote date or an unscoped site row.
+
+    The date of a source as a whole is not an event date: a later document
+    may corroborate earlier work. Only typed dates on this particular proposal
+    row can establish that its quote is future or needs a person's review.
+    """
+    from app.monthly_report_start_proposals import (
+        _DATE_NAME, _DATE_SKIP, _PLACEHOLDERS, _date_state, _name, _row_belongs,
+    )
+    if period is not None:
+        state = _date_state(columns, row, period)
+        if state != "ok":
+            return "future" if state == "future" else "date"
+        # A named quote/issue date that is explicitly blank or unknown is not
+        # evidence that the row was issued by the report month. With no date
+        # column at all, retain the existing source-level review path.
+        for index, column in enumerate(columns):
+            name = _name(column)
+            if _DATE_NAME.search(name) and not _DATE_SKIP.search(name):
+                value = row[index] if index < len(row) else ""
+                if _name(value) in _PLACEHOLDERS:
+                    return "date"
+    if profile is not None and not _row_belongs(columns, row, profile):
+        return "site"
+    return ""
+
+
+def mapped_rows(content, destination, table_columns=None, *, profile=None, period=None):
     """Preserve the selected design's native columns, with no speculative prices.
 
     Known semantic fields use weighted source-column matches. Unrecognized
@@ -137,10 +165,11 @@ def mapped_rows(content, destination, table_columns=None):
     a five/six-column Word table, truncate Status, or relabel a price as Scope.
     """
     return tuple(dict.fromkeys(row for _table, _row, row in
-                               mapped_row_origins(content, destination, table_columns)))
+                               mapped_row_origins(content, destination, table_columns,
+                                                  profile=profile, period=period)))
 
 
-def mapped_row_origins(content, destination, table_columns=None):
+def mapped_row_origins(content, destination, table_columns=None, *, profile=None, period=None):
     """Mapped rows with the exact source table/row each one came from."""
     from app.monthly_report_followups import _DECISIONS, proposal_decision_titles
     requested = tuple(table_columns or COLUMNS[destination])
@@ -206,6 +235,9 @@ def mapped_row_origins(content, destination, table_columns=None):
         if not any(indexes[n] is not None for n in required_positions):
             continue
         for row_number, original in enumerate(table.rows, 1):
+            if (destination == "proposals" and (profile is not None or period is not None)
+                    and _proposal_row_hold(table.columns, original, profile, period)):
+                continue
             row = tuple(str(original[n]).strip() if n is not None and n < len(original)
                         else "" for n in indexes)
             if len(decision_indexes) > 1:
@@ -226,6 +258,72 @@ def mapped_row_origins(content, destination, table_columns=None):
             if scope and not _amount_only_description(scope) and not contains_price("\n".join(row)):
                 rows.append((table_number, row_number, row))
     return tuple(rows)
+
+
+def proposal_row_holds(content, profile, period, table_columns=None):
+    """Return source coordinates and reasons for mappable rows kept for review."""
+    tables = native_tables(content)
+    held = []
+    for table_number, row_number, _ in mapped_row_origins(content, "proposals", table_columns):
+        table = tables[table_number - 1]
+        reason = _proposal_row_hold(table.columns, table.rows[row_number - 1], profile, period)
+        if reason:
+            held.append((table_number, row_number, reason))
+    return tuple(held)
+
+
+_QUOTE_DATE_LINE = re.compile(
+    r"(?im)^[ \t]*(?:(?:quote|quotation|proposal|bid)[ \t]+"
+    r"(?:date|dated|issued(?:[ \t]+on)?)|date[ \t]+of[ \t]+"
+    r"(?:quote|quotation|proposal|bid))[ \t]*(?:[:=][ \t]*|\r?\n[ \t]*)([^\r\n]+)")
+_QUOTE_GENERIC_DATE_LINE = re.compile(r"(?im)^[ \t]*date[ \t]*(?:[:=][ \t]*|\r?\n[ \t]*)([^\r\n]+)")
+
+
+def proposal_page_holds(content, period):
+    """Hold explicitly dated quote pages that cannot be assigned to this month.
+
+    This reads a labeled quote date on the page itself, not an incidental date,
+    filename, or future date from an unrelated document in the same batch.
+    """
+    if period is None:
+        return ()
+    held = []
+    for number, text in enumerate(content.source.page_texts, 1):
+        matches = tuple(_QUOTE_DATE_LINE.finditer(text))
+        if not matches and content.source.classification == "Proposal / quote":
+            # A date-only label on a quote may describe the document rather
+            # than an earlier event. Hold it for review when it is later; a
+            # specific quote-date label takes precedence when both exist.
+            matches = tuple(_QUOTE_GENERIC_DATE_LINE.finditer(text))
+        for match in matches:
+            reason = _proposal_row_hold(("Quote Date",), (match.group(1),), None, period)
+            if reason:
+                held.append((number, reason))
+                break
+    return tuple(held)
+
+
+def _proposal_held_pages(contents, destination, profile, period, table_columns=None):
+    """Do not let an external reader or a stale result bypass row holds."""
+    if destination != "proposals" or (profile is None and period is None):
+        return frozenset()
+    result = set()
+    for content in contents:
+        result.update((content.source.id, number)
+                      for number, _ in proposal_page_holds(content, period))
+        held = proposal_row_holds(content, profile, period, table_columns)
+        if not held:
+            continue
+        # Spreadsheet page identities correspond to worksheets. For Word and
+        # other sources the table/page relationship is not necessarily known;
+        # hold those pages for review rather than guessing their coordinates.
+        if (content.source.suffix in {".csv", ".xlsx"}
+                and len(content.tables) == len(content.source.page_texts)):
+            result.update((content.source.id, table) for table, _, _ in held)
+        else:
+            result.update((content.source.id, number)
+                          for number in range(1, len(content.source.page_texts) + 1))
+    return frozenset(result)
 
 
 _EVENT_START = re.compile(r"^\s*(\d{4}-\d{2}-\d{2})\s*\|")
@@ -1165,7 +1263,7 @@ def _merge_proposal_rows(existing_rows, extracted, table_columns, markers):
     return rows
 
 
-def native_update(contents, destination, existing=None, *, table_columns=None):
+def native_update(contents, destination, existing=None, *, table_columns=None, profile=None, period=None):
     existing = existing or ResolvedBlock(destination, "This month")
     references = list(existing.references)
     if destination == "activity_summary":
@@ -1297,7 +1395,13 @@ def native_update(contents, destination, existing=None, *, table_columns=None):
     rows = list(existing.rows)
     markers = {}
     for content in contents:
-        extracted = mapped_rows(content, destination, table_columns)
+        if (destination == "proposals" and content.source.suffix not in {".csv", ".xlsx"}
+                and proposal_page_holds(content, period)):
+            # The source's native tables do not establish a table-to-page
+            # relationship. Keep the original for review instead of mapping a
+            # row from the wrong physical quote page.
+            continue
+        extracted = mapped_rows(content, destination, table_columns, profile=profile, period=period)
         merged = (_merge_proposal_rows(rows, extracted, table_columns, markers)
                   if destination == "proposals" else None)
         rows = merged if merged is not None else [*rows, *extracted]
@@ -1354,7 +1458,8 @@ def reader_request(profile, contents, destination, page_refs=None, table_columns
     eligible = set(choose_reader_pages(
         profile, contents, destination, period=period, corrections=corrections,
         accepted_pages=accepted_pages,
-        native_mapped=_native_reader_page_pairs(contents, destination, table_columns)))
+        native_mapped=(_native_reader_page_pairs(contents, destination, table_columns)
+                       | _proposal_held_pages(contents, destination, profile, period, table_columns))))
     selected = set(page_refs) & eligible if page_refs is not None else eligible
     if not selected:
         # Every page was excluded by policy or already mapped natively. There
@@ -1431,6 +1536,7 @@ def reader_update(contents, destination, value, existing=None, *, table_columns=
         if existing is not None and any(
             reference.startswith(f"{pair[0]}:{pair[1]}:")
             for reference in existing.references))
+    held_pages = _proposal_held_pages(contents, destination, profile, period, table_columns)
     admitted = (set(choose_reader_pages(
         profile, contents, destination, period=period, corrections=corrections,
         accepted_pages=accepted_pages, native_mapped=native_mapped))
@@ -1472,7 +1578,8 @@ def reader_update(contents, destination, value, existing=None, *, table_columns=
         # excluding on that would drop real Activity.
         page_role = classify_page(by_id[source.id], number)
         chosen = (corrections or {}).get((source.id, number, source.sha256))
-        if (page_role.ambiguous and chosen != destination
+        if ((source.id, number) in held_pages
+                or page_role.ambiguous and chosen != destination
                 or page_role.rule in ("page heading", "native table columns")
                 and page_role.destinations and destination not in page_role.destinations
                 or (source.id, number) in accepted_pages
@@ -1556,7 +1663,8 @@ def reader_page_plan(contents, destination, page_refs=None, *, profile=None, tab
     eligible = tuple(choose_reader_pages(
         profile, contents, destination, period=period, corrections=corrections,
         accepted_pages=accepted_pages,
-        native_mapped=_native_reader_page_pairs(contents, destination, table_columns)))
+        native_mapped=(_native_reader_page_pairs(contents, destination, table_columns)
+                       | _proposal_held_pages(contents, destination, profile, period, table_columns))))
     if page_refs is not None:
         requested = tuple(page_refs)
         if any(not isinstance(ref, (tuple, list)) or len(ref) != 2

@@ -2479,7 +2479,7 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
     if fresh:
         additions[destination] = structured.native_update(
             fresh, destination, additions.get(destination, blocks.get(destination)),
-            table_columns=table_columns)
+            table_columns=table_columns, profile=profile, period=period)
         remember(additions[destination], contents)
         st.session_state[local_key + "_native_ids"] = tuple(processed | {c.source.id for c in fresh})
     # A successful reading consumed these unchanged source bytes. Saving a
@@ -2488,6 +2488,23 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
     completed_ids = set(st.session_state.get(local_key + "_completed_ids", ()))
     scoped = tuple(c for c in contents if c.source.id in picked_ids
                    and c.source.id not in completed_ids and activity_input(c))
+    if destination == "proposals":
+        for content in contents:
+            if content.source.id not in picked_ids:
+                continue
+            held = structured.proposal_row_holds(content, profile, period, table_columns)
+            pages = structured.proposal_page_holds(content, period)
+            if held:
+                st.warning(
+                    f"{content.source.filename}: {len(held)} proposal row(s) remain in the "
+                    "source because their date is later than this report, unclear, or their "
+                    "site needs review. Review the original before adding any of them.")
+            if pages:
+                other_tables = (" Other table rows in this file also need review before automatic inclusion."
+                                if content.source.suffix not in {'.csv', '.xlsx'} else '')
+                st.warning(
+                    f"{content.source.filename}: {len(pages)} quote page(s) have a later or "
+                    "unclear quote date and remain in the source for review." + other_tables)
     for notice in structured.reader_notices(scoped, destination):
         st.warning(notice)
     scoped = structured.reader_sources(scoped, destination)
