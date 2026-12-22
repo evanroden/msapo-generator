@@ -412,10 +412,12 @@ def exercise_distinct(browser, name, url, original, *, keyboard=False):
             output[kind] = path.read_bytes()
         doc = Document(BytesIO(output["Word"]))
         cells = [cell.text for table in doc.tables for row in table.rows for cell in row.cells]
-        assert cells.count("DRIVE-4") == 2 and "31" in cells and "32" in cells
+        assert cells.count("DRIVE-4") == 2 and all(value in cells for value in
+            ("31", "32", "First reading", "Second reading"))
         with pymupdf.open(stream=output["PDF"], filetype="pdf") as document:
             text = "\n".join(page.get_text() for page in document)
-        assert text.count("DRIVE-4") == 2 and "31" in text and "32" in text
+        assert text.count("DRIVE-4") == 2 and all(value in text for value in
+            ("31", "32", "First reading", "Second reading"))
         assert not errors and not external
     except Exception:
         page.screenshot(path=str(out / "first-failure.png"), full_page=True)
@@ -578,7 +580,8 @@ def exercise_submit_guard(browser):
       data-enfra-inspection-defaults='{"Reading":"32"}'></span>
       <input aria-label="Reading" value="32"><button type="submit">Mark reading ready</button></form>
       </details><button id="outside">Other action</button></div>'''
-    for scenario in ('deliver', 'scope', 'hydration', 'input', 'outside', 'untrusted', 'preedit', 'partial'):
+    for scenario in ('deliver', 'scope', 'hydration', 'input', 'outside', 'untrusted', 'preedit',
+                     'partial', 'duplicate', 'stale', 'timeout', 'hidden', 'keyboard'):
         page = browser.new_page()
         try:
             page.set_content(markup)
@@ -605,18 +608,30 @@ def exercise_submit_guard(browser):
                 button.click()
                 assert page.evaluate('window.submissions') == 1
                 continue
-            button.click()
+            if scenario == 'keyboard':
+                button.focus()
+                page.keyboard.press('Enter')
+            else:
+                button.click()
             assert page.evaluate('window.__enfraInspectionSubmitGuard.stats.queued') == 1
             if scenario == 'scope':
                 page.evaluate("document.querySelector('[data-enfra-inspection-token]').setAttribute('data-enfra-inspection-token', 'b'.repeat(64))")
             elif scenario == 'hydration':
                 page.evaluate("document.querySelector('input').value = '33'")
+            elif scenario == 'duplicate':
+                page.evaluate("let m=document.querySelector('[data-enfra-inspection-token]'); m.parentNode.appendChild(m.cloneNode())")
+            elif scenario == 'stale':
+                page.evaluate("document.querySelector('[data-testid=stForm]').setAttribute('data-stale', 'true')")
+            elif scenario == 'timeout':
+                page.evaluate("Object.defineProperty(performance, 'now', {value:() => 1e9})")
+            elif scenario == 'hidden':
+                page.evaluate("Object.defineProperty(document, 'visibilityState', {configurable:true, value:'hidden'})")
             elif scenario == 'input':
                 page.get_by_role('textbox', name='Reading').fill('33')
             elif scenario == 'outside':
                 page.locator('#outside').click()
             page.evaluate("document.querySelector('[data-testid=stApp]').setAttribute('data-test-script-state', 'notRunning')")
-            if scenario in ('deliver', 'untrusted', 'preedit'):
+            if scenario in ('deliver', 'untrusted', 'preedit', 'keyboard'):
                 page.wait_for_function('window.__enfraInspectionSubmitGuard.stats.delivered === 1')
                 assert page.evaluate('window.submissions') == 1
                 assert page.evaluate('window.submittedReading') == ('31.5' if scenario == 'preedit' else '32')
@@ -626,6 +641,10 @@ def exercise_submit_guard(browser):
                 expect(page.locator('[data-enfra-inspection-notice]')).to_contain_text('choose the action again')
                 # No stale action is replayed; the user may decide again after
                 # inspecting the current form, and that click submits once.
+                if scenario == 'stale':
+                    page.evaluate("document.querySelector('[data-testid=stForm]').removeAttribute('data-stale')")
+                if scenario == 'hidden':
+                    page.evaluate("Object.defineProperty(document, 'visibilityState', {configurable:true, value:'visible'})")
                 button.click()
                 assert page.evaluate('window.submissions') == 1
         finally:

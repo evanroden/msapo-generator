@@ -24,7 +24,6 @@ _SUBMIT_GUARD = r"""<script>
     const actions = new Set(['Mark reading ready', 'Mark ready and review next', 'Leave reading out']);
     const edited = new WeakMap();
     let pending = null;
-    let noticeTimer = null;
     const state = () => document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state');
     const fresh = node => Boolean(node?.isConnected && !node.closest('[data-stale="true"], [inert]'));
     const snapshot = form => JSON.stringify([...form.querySelectorAll('input,textarea,select')]
@@ -48,7 +47,6 @@ _SUBMIT_GUARD = r"""<script>
         });
     }
     function notice(message, dismiss) {
-        clearTimeout(noticeTimer);
         let node = document.querySelector('[data-enfra-inspection-notice]');
         if (!message) { node?.remove(); return; }
         if (!node) {
@@ -59,15 +57,22 @@ _SUBMIT_GUARD = r"""<script>
             node.style.cssText = 'position:fixed;right:1rem;bottom:1rem;z-index:2147483000;max-width:24rem;padding:.75rem 1rem;background:#fff;color:#173d38;border:1px solid #72938c;border-radius:.4rem;box-shadow:0 2px 12px #0002';
             document.body.appendChild(node);
         }
-        node.textContent = message;
-        if (dismiss) noticeTimer = setTimeout(() => node.remove(), 8000);
+        node.replaceChildren(document.createTextNode(message));
+        if (dismiss) {
+            const close = document.createElement('button');
+            close.type = 'button';
+            close.textContent = 'Dismiss';
+            close.style.cssText = 'margin-left:.75rem;color:inherit;background:transparent;border:0;text-decoration:underline;cursor:pointer';
+            close.addEventListener('click', () => node.remove());
+            node.appendChild(close);
+        }
     }
     function cancel(job) {
         if (pending !== job) return;
         pending = null;
         edited.delete(job.form);
         stats.cancelled++;
-        notice('The reading changed while loading. Check it and choose the action again.', true);
+        notice('The action was not saved while the reading was loading. Check it and choose the action again.', true);
     }
     function candidate(job) {
         const markers = [...document.querySelectorAll('[data-enfra-inspection-token]')]
@@ -112,7 +117,7 @@ _SUBMIT_GUARD = r"""<script>
         const owner = form.closest('[data-testid="stExpander"]');
         const heading = owner?.querySelector('summary')?.textContent || '';
         if (!marker && !heading.includes('Inspection measurements')) return;
-        if (state() === 'notRunning') return;
+        if (state() === 'notRunning') { notice('', false); return; }
         event.preventDefault();
         event.stopImmediatePropagation();
         if (!event.isTrusted) return;
