@@ -721,6 +721,88 @@ def test_new_month_marks_prior_review_as_needing_confirmation(case):
 
 
 @requires_libreoffice
+@pytest.mark.parametrize('lost', ['original', 'request', 'generation', 'fingerprint', 'during_decode'])
+def test_large_reviewed_capital_preview_stays_bounded_and_requires_current_source(case, monkeypatch, lost):
+    """A large scoped request must not evict its own ticket or outlive its source."""
+    from app import monthly_report_section_preview_ui as ui
+    from app.monthly_report_preview import preview_section
+    from app.monthly_report_preview_store import STORE
+    from app.monthly_report_sources import _original_candidates
+    from streamlit.testing.v1 import AppTest
+
+    draft, raw = case
+    candidate, = propose(draft)[0]
+    draft = apply(draft, candidate, confirmed=True)
+    generated = preview_section(draft, 'capital')
+    blocks = tuple(replace(block, text=block.text + '\n\n' +
+                           'Synthetic independent operator note. ' * 9000)
+                   if block.key == 'capital_renewal' else block for block in draft.blocks)
+    draft = replace(draft, blocks=blocks)
+    assert len(str(draft)) > ui.ORDERED_CACHE_BYTES
+    monkeypatch.setattr(ui, 'preview_section', lambda *args, **kwargs: generated)
+    app = AppTest.from_string('''
+import streamlit as st
+from app import monthly_report_section_preview_ui as ui
+from app.monthly_report_preview import section_preview_fingerprint
+prefix = 'capital-large-mounted'
+draft = st.session_state.draft
+if st.session_state.get('seed'):
+    state = ui._ordered_preview_state(prefix)
+    fingerprint = section_preview_fingerprint(draft, 'capital')
+    state['visible']['capital'] = True
+    ui._register_preview_request(state, 'capital', fingerprint, draft, {}, 'Capital')
+    scoped = state['requests']['capital'][1]
+    entry = ui._build_preview_entry(scoped, 'capital', {}, 'Capital', state['owner'], release_slot=False)
+    state['cache']['capital'] = {'fingerprint': fingerprint, **entry}
+    st.session_state.owner, st.session_state.ticket = state['owner'], entry['ticket']
+    ui._bound_ordered_preview_cache(state)
+elif st.session_state.get('drop_request'):
+    ui._ordered_preview_state(prefix)['requests'].pop('capital', None)
+elif st.session_state.get('change_generation'):
+    state = ui._ordered_preview_state(prefix)
+    state['request_generations']['capital'] += 1
+elif st.session_state.get('change_fingerprint'):
+    ui._ordered_preview_state(prefix)['wanted']['capital'] = 'different-revision'
+ui._render_ordered_preview('capital', prefix, 'Capital')
+''', default_timeout=30)
+    seen = []
+    monkeypatch.setattr(ui, 'render_view', lambda **kw: seen.append(kw))
+    app.session_state.draft, app.session_state.seed = draft, True
+    app.run()
+    assert not app.exception and seen[-1]['images'] and seen[-1]['status'].startswith('Current')
+    ticket, owner = app.session_state.ticket, app.session_state.owner
+    assert STORE.available(owner, ticket)
+    app.session_state.seed = False
+    app.run()
+    assert not app.exception and seen[-1]['ticket'] == ticket and seen[-1]['images']
+    copies = [path for path in _original_candidates(draft.profile, draft.sources[0].sha256, '.csv') if path.exists()]
+    assert copies
+    if lost == 'original':
+        for path in copies:
+            path.unlink()
+    elif lost == 'request':
+        app.session_state.drop_request = True
+    elif lost == 'generation':
+        app.session_state.change_generation = True
+    elif lost == 'fingerprint':
+        app.session_state.change_fingerprint = True
+    else:
+        decode = STORE.pages
+        def remove_during_decode(*args, **kwargs):
+            result = decode(*args, **kwargs)
+            for path in copies:
+                path.unlink(missing_ok=True)
+            return result
+        monkeypatch.setattr(STORE, 'pages', remove_during_decode)
+    app.run()
+    assert not app.exception and seen[-1]['ticket'] is None and not seen[-1]['images']
+    assert not STORE.available(owner, ticket)
+    assert app.warning
+    if lost in ('original', 'during_decode'):
+        copies[0].write_bytes(raw)
+
+
+@requires_libreoffice
 def test_mounted_capital_preview_retires_cached_page_when_source_disappears(case, monkeypatch):
     from app import monthly_report_section_preview_ui as ui
     from app.monthly_report_preview import preview_section
