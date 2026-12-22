@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/mobile-sidebar.yml'
       - 'scripts/qa_mobile_sidebar.py'
+      - 'scripts/ci_ubuntu_mirror_priority.py'
+      - 'tests/test_ci_ubuntu_mirror_priority.py'
+      - 'tests/test_ci_sidebar_install.py'
       - 'app/web_ui.py'
       - 'app/monthly_report_guided.py'
       - 'app/monthly_report_admin_ui.py'
@@ -15,6 +18,9 @@ on:
     paths:
       - '.github/workflows/mobile-sidebar.yml'
       - 'scripts/qa_mobile_sidebar.py'
+      - 'scripts/ci_ubuntu_mirror_priority.py'
+      - 'tests/test_ci_ubuntu_mirror_priority.py'
+      - 'tests/test_ci_sidebar_install.py'
       - 'app/web_ui.py'
       - 'app/monthly_report_guided.py'
       - 'app/monthly_report_admin_ui.py'
@@ -30,7 +36,7 @@ concurrency:
 jobs:
   mobile-sidebar:
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,7 +45,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.lock
       - name: Install locked application and touch browser runtimes
-        timeout-minutes: 25
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
           sudo apt-get update -qq
