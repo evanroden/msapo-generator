@@ -303,7 +303,7 @@ def test_carried_schedule_is_flagged_without_rewriting_prior_report(case):
 
 @requires_libreoffice
 def test_carried_timing_is_labeled_in_preview_word_and_pdf_without_changing_saved_data(case):
-    import fitz
+    import pymupdf
     from app.monthly_report_docx import generate_report
     from app.monthly_report_preview import section_preview_docx
     from app.monthly_report_setup import new_month_draft
@@ -326,7 +326,7 @@ def test_carried_timing_is_labeled_in_preview_word_and_pdf_without_changing_save
         assert north and south
         assert all(row[3] == '2041' for row in north)
         assert all(row[3] == '2032 (needs review)' for row in south)
-    with fitz.open(stream=package.pdf, filetype='pdf') as pdf:
+    with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
         text = ' '.join(page.get_text() for page in pdf)
     assert '2032 (needs review)' in ' '.join(text.split())
     assert library.shared_draft_dict(reviewed) == before
@@ -431,7 +431,7 @@ def test_review_label_preserves_approved_row_emphasis(case):
 
 @requires_libreoffice
 def test_replacement_visible_in_preview_word_and_pdf(case):
-    import fitz
+    import pymupdf
     from app.monthly_report_docx import generate_report
     from app.monthly_report_preview import section_preview_docx
     draft, _ = case
@@ -447,7 +447,7 @@ def test_replacement_visible_in_preview_word_and_pdf(case):
         assert '2031' not in text
         paragraphs = '\n'.join(p.text for p in document.paragraphs)
         assert 'reviewed replacement record effective 2026-08-05' in paragraphs
-    with fitz.open(stream=package.pdf, filetype='pdf') as pdf:
+    with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
         text = '\n'.join(page.get_text() for page in pdf)
     assert '2041' in text and '2032' in text and '2031' not in text
     assert 'reviewed replacement record effective 2026-08-05' in ' '.join(text.split())
