@@ -313,6 +313,7 @@ def test_unlabelled_page_is_retained_for_explicit_role_choice(monkeypatch):
 @pytest.mark.parametrize('text,expected', [
     ('', ''),
     ('Synthetic unlabeled process diagram', ''),
+    ('Synthetic organization chart', 'org_chart'),
     ('Synthetic staff roles and reporting lines', 'org_chart'),
     ('Contact Matrix\nSynthetic contacts', 'contact_matrix'),
     ('Business hours outage procedure\nSynthetic steps', 'business_hours_workflow'),

@@ -298,8 +298,10 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                     and tuple(record.get("sections", ())) == tuple(plan.get("captured_word_sections", ()))
                     and all(number > 0 for number in record.get("sections", ()))
                 )
-                manual_sections = tuple(sorted({item.word_section for item in sections[plan["key"]].items
-                                                if item.part == "word/document.xml"}))
+                source_section = sections.get(plan["key"])
+                manual_sections = (tuple(sorted({item.word_section for item in source_section.items
+                                                 if item.part == "word/document.xml"}))
+                                   if source_section else ())
                 manual_image_review = (
                     not auto and record.get("reviewed") is True
                     and record.get("source_sha256") == inspection.sha256

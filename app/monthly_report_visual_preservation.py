@@ -63,7 +63,7 @@ def organization_page_slot(text, *, require_evidence=False):
         return "after_hours_workflow"
     if day:
         return "business_hours_workflow"
-    if "organizationalchart" in compact or "orgchart" in compact:
+    if "organizationalchart" in compact or "organizationchart" in compact or "orgchart" in compact:
         return "org_chart"
     if "criticaleventsprotocol" in compact and ("outageplan" in compact or "shutdownplan" in compact):
         return ""
