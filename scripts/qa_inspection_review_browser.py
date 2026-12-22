@@ -89,6 +89,36 @@ def settled(page, predicate):
     return json.loads(page.locator("[data-inspection-receipt]").get_attribute("data-inspection-receipt"))
 
 
+# This is the appended disposable-fixture output oracle, not the production
+# Generate action. Streamlit can report notRunning while controls above it are
+# still skeletons; their hydration can move the helper during a native click.
+OUTPUT_READY = r'''wanted => {
+    if (!['127.0.0.1', 'localhost'].includes(location.hostname)) return false;
+    const element = document.querySelector('[data-inspection-receipt]');
+    const main = document.querySelector('[data-testid="stMain"]');
+    if (!element || !main || document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state') !== 'notRunning') return false;
+    let receipt;
+    try { receipt = JSON.parse(element.getAttribute('data-inspection-receipt')); } catch { return false; }
+    if (receipt.fingerprint !== wanted.fingerprint || receipt.revision !== wanted.revision ||
+        !receipt.valid || !receipt.originals_valid) return false;
+    const inFlow = node => node.isConnected && [...node.getClientRects()].some(r => r.width > 0 && r.height > 0) &&
+        getComputedStyle(node).visibility !== 'hidden';
+    const button = [...main.querySelectorAll('button')].find(node => node.textContent.trim() === 'Generate synthetic Word and PDF');
+    return !!button && !button.disabled && inFlow(button) &&
+        ![...main.querySelectorAll('[data-testid="stSkeleton"]')].some(inFlow);
+}'''
+
+
+def click_ready_synthetic_output(page, receipt):
+    """Wait for the exact fixture state, then perform one ordinary output click."""
+    deadline = time.monotonic() + 30
+    page.wait_for_function(OUTPUT_READY, arg={key: receipt[key] for key in ('fingerprint', 'revision')}, timeout=30000)
+    remaining = (deadline - time.monotonic()) * 1000
+    if remaining <= 0:
+        raise TimeoutError('Synthetic inspection output readiness exhausted click deadline')
+    page.get_by_role('button', name='Generate synthetic Word and PDF', exact=True).click(timeout=remaining)
+
+
 def select(page, label, text):
     control = page.get_by_role("combobox", name=label, exact=True)
     picker = page.get_by_test_id("stSelectbox").filter(has=control)
@@ -214,7 +244,7 @@ def exercise(browser, name, url, originals):
         page.set_viewport_size({"width": 545, "height": 757})
         page.reload(wait_until="domcontentloaded")
         assert settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint") == baseline
-        page.get_by_role("button", name="Generate synthetic Word and PDF", exact=True).click()
+        click_ready_synthetic_output(page, baseline)
         output = {}
         for kind in ("Word", "PDF"):
             button = page.get_by_role("button", name="Download synthetic " + kind, exact=True)
@@ -281,7 +311,7 @@ def exercise_named(browser, name, url, original):
         baseline = settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint")
         page.reload(wait_until="domcontentloaded")
         assert settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint") == baseline
-        page.get_by_role("button", name="Generate synthetic Word and PDF", exact=True).click()
+        click_ready_synthetic_output(page, baseline)
         output = {}
         for kind in ("Word", "PDF"):
             button = page.get_by_role("button", name="Download synthetic " + kind, exact=True)
@@ -359,7 +389,7 @@ def exercise_distinct(browser, name, url, original, *, keyboard=False):
         baseline = settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint")
         page.reload(wait_until="domcontentloaded")
         assert settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint") == baseline
-        page.get_by_role("button", name="Generate synthetic Word and PDF", exact=True).click()
+        click_ready_synthetic_output(page, baseline)
         output = {}
         for kind in ("Word", "PDF"):
             button = page.get_by_role("button", name="Download synthetic " + kind, exact=True)
@@ -465,7 +495,7 @@ def exercise_save_next_after_scroll(browser, name, url, original, *, keyboard=Fa
         included = settled(page, "v=>v.tables.length===1 && v.valid")
         assert {row[3] for row in included["tables"][0]["rows"]} == {"31.5", "32"}
         if not keyboard:
-            page.get_by_role("button", name="Generate synthetic Word and PDF", exact=True).click()
+            click_ready_synthetic_output(page, included)
             output = {}
             for kind in ("Word", "PDF"):
                 download = page.get_by_role("button", name="Download synthetic " + kind, exact=True)
