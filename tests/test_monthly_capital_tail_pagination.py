@@ -86,12 +86,15 @@ def test_unbounded_or_merged_tail_keeps_its_existing_page_behavior(case):
 
 
 @requires_libreoffice
-@pytest.mark.parametrize('case', ('natural', 'landscape', 'merged', 'long'))
-def test_multipage_controls_preserve_rows_headers_and_page_geometry(tmp_path, monkeypatch, case):
+@pytest.mark.parametrize(('case', 'row_count'), (
+    ('natural', 60), ('landscape', 64), ('landscape_lone_hosted', 60),
+    ('landscape_lone_local', 57), ('merged', 60), ('long', 60),
+))
+def test_multipage_controls_preserve_rows_headers_and_page_geometry(tmp_path, monkeypatch, case, row_count):
     """A necessary continuation remains readable, including in other geometries."""
     monkeypatch.setattr(pdf_converter, 'OUTPUT_DIR', tmp_path)
-    doc, table, usable = _table(60)
-    if case == 'landscape':
+    doc, table, usable = _table(row_count)
+    if case.startswith('landscape'):
         section = doc.sections[0]
         section.orientation = WD_ORIENT.LANDSCAPE
         section.page_width, section.page_height = section.page_height, section.page_width
@@ -108,12 +111,12 @@ def test_multipage_controls_preserve_rows_headers_and_page_geometry(tmp_path, mo
     original_cells = [[cell.text for cell in row.cells] for row in table.rows]
     doc.save(before)
     applied = keep_compact_final_rows_together(table, header_rows=1, usable_height_twips=usable)
-    assert applied is (case in ('natural', 'landscape'))
+    assert applied is (case == 'natural' or case.startswith('landscape'))
     if not applied:
         assert table._tbl.xml == original_table
     doc.save(after)
 
-    expected = [f'ID-{n:02}' for n in range(60)]
+    expected = [f'ID-{n:02}' for n in range(row_count)]
     page_ids = []
     for path in (before, after):
         word = Document(path)
@@ -127,18 +130,23 @@ def test_multipage_controls_preserve_rows_headers_and_page_geometry(tmp_path, mo
                 assert len(pages) > 1
                 assert [item for page in ids for item in page] == expected
                 assert all('Equipment' in text and 'Status' in text for text in pages)
-                assert all(f'Equipment {n:02}' in '\n'.join(pages) for n in range(59))
-                assert all((page.rect.width > page.rect.height) == (case == 'landscape') for page in pdf)
+                assert all(f'Equipment {n:02}' in '\n'.join(pages) for n in range(row_count - 1))
+                assert all((page.rect.width > page.rect.height) == case.startswith('landscape') for page in pdf)
                 for page in pdf:
                     for x0, y0, x1, y1, *_ in page.get_text('words'):
                         assert page.rect.contains(pymupdf.Rect(x0, y0, x1, y1))
                 page_ids.append(ids)
         finally:
             pdf_path.unlink(missing_ok=True)
-    # The control already has a populated continuation; grouping its last pair
-    # must not create a lone row or move/drop/duplicate data in these examples.
-    assert len(page_ids[0][-1]) > 1
-    assert len(page_ids[1][-1]) > 1
+    # The ordinary controls start with a populated continuation. The 60-row
+    # landscape fixture has a lone row with the hosted renderer and the
+    # 57-row fixture with the local renderer. Other versions may already fit
+    # a pair; both outcomes must finish with the final pair together.
+    distributions = [[len(page) for page in ids] for ids in page_ids]
+    if not case.startswith('landscape_lone'):
+        assert len(page_ids[0][-1]) > 1, f'before/after rows per page: {distributions}'
+    assert len(page_ids[1][-1]) > 1, f'before/after rows per page: {distributions}'
+    assert page_ids[1][-1][-2:] == expected[-2:], f'before/after rows per page: {distributions}'
 
 
 def test_generic_capital_preview_and_word_apply_the_same_tail_rule(tmp_path, monkeypatch):
