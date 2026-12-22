@@ -258,10 +258,20 @@ def _labeled_service_date(text):
     Multiple distinct or invalid values in the chosen label class stay
     unresolved rather than silently choosing a possibly historical day.
     """
-    for labels in ("service date|completed date|inspection date|visit date",
+    # Bare label lines are trusted only when every bare date field on the
+    # page holds a readable date; "Completion Date / Invalid date" means the
+    # form's dates are in doubt and stay unresolved.
+    bare = re.findall(r"(?im)^[ \t]*[a-z][a-z &/]{0,30}\bdate[ \t]*\r?\n[ \t]*([^\r\n]{1,160})", text)
+    bare_ok = all(len(_HEADER_DATE.findall(" ".join(value.split()))) == 1 for value in bare)
+    for labels in ("service date|completed date|inspection date|visit date|date collected|collection date",
                    "report date|date"):
         values = re.findall(
             r"(?im)^[ \t]*(?:" + labels + r")[ \t]*[:=][ \t]*([^\r\n]{1,160})", text)
+        # Form PDFs often print a field's label on its own line and the value
+        # on the next one. Only a line that is the bare label counts.
+        values += [value for value in re.findall(
+            r"(?im)^[ \t]*(?:" + labels + r")[ \t]*\r?\n[ \t]*([^\r\n]{1,160})", text)
+            if bare_ok and len(_HEADER_DATE.findall(" ".join(value.split()))) == 1]
         if not values:
             continue
         dates = []
@@ -389,6 +399,15 @@ def _native_site_evidence(source, profile, *, tables=()):
         ):
             if match[1].strip():
                 record(match[1].strip())
+        # A bare label line with its value on the next line. Only a value that
+        # names a known site counts here; an unknown name is not evidence of
+        # another site, because a form's next line can be any field.
+        for match in re.finditer(
+            r"(?im)^[ \t]*(?:facility|site|building|location|service (?:site|location))"
+            r"[ \t]*\r?\n[ \t]*([^\r\n]{1,160})", text
+        ):
+            if norm(match[1]) in names:
+                record(match[1].strip(), canonical=True)
         # Physical mastheads occupy their own line, not prose around a name.
         # A contract-qualified heading also identifies an out-of-scope site
         # even when the active profile lacks that site's aliases entirely.
