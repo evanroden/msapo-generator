@@ -470,6 +470,7 @@ def exercise_save_next_after_scroll(browser, name, url, original, *, keyboard=Fa
         reading = page.get_by_role("textbox", name="Reading", exact=True)
         expect(reading).to_have_value("31")
         reading.fill("31.5")
+        expect(reading).to_have_value("31.5")
         picker.scroll_into_view_if_needed()
         picker.click()
         expect(picker).to_have_attribute("aria-expanded", "true")
@@ -647,6 +648,36 @@ def exercise_submit_guard(browser):
                 and any(isinstance(target, ast.Name) and target.id == '_SUBMIT_GUARD'
                         for target in node.targets))
     script = html.removeprefix('<script>').removesuffix('</script>')
+    # The exact hosted WebKit failure edited a stale Reading input before the
+    # current input mounted. Check that the old control remains in layout and
+    # keeps any existing edit, but a new gesture reaches only the fresh input.
+    stale_page = browser.new_page()
+    try:
+        stale_page.set_content('''<div data-testid="stForm" id="old-form">
+          <span data-enfra-inspection-token="old"></span>
+          <div id="old-owner"><input aria-label="Reading" value="31"></div></div>
+          <div data-testid="stForm" id="new-form">
+            <span data-enfra-inspection-token="new"></span>
+            <div><input aria-label="Reading" value="31"></div></div>
+          <div data-testid="stForm"><div data-stale="true">
+            <input aria-label="Unrelated" value="untouched"></div></div>''')
+        stale_page.add_script_tag(content=script)
+        old = stale_page.locator('#old-form input')
+        old.fill('30.9')
+        stale_page.locator('#old-owner').evaluate("node => node.dataset.stale = 'true'")
+        expect(old).to_be_focused()
+        expect(old).to_have_value('30.9')
+        old.blur()
+        expect(old).to_be_hidden()
+        expect(stale_page.get_by_role('textbox', name='Unrelated')).to_be_visible()
+        reading = stale_page.get_by_role('textbox', name='Reading', exact=True)
+        expect(reading).to_have_count(1)
+        reading.fill('31.5')
+        expect(stale_page.locator('#new-form input')).to_have_value('31.5')
+        expect(old).to_have_value('30.9')
+        assert old.evaluate("node => node.getBoundingClientRect().height > 0")
+    finally:
+        stale_page.close()
     markup = '''<div data-testid="stApp" data-test-script-state="running">
       <details open data-testid="stExpander"><summary>Inspection measurements</summary>
       <form data-testid="stForm"><span hidden data-enfra-inspection-token="'''+('a' * 64)+'''"
