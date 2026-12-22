@@ -167,7 +167,7 @@ def _resident_source_forms(prefix, available, requested, selected, opened, neede
 
 
 def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, keep_missing, *,
-                                 assets=None, table_columns=None):
+                                 assets=None, table_columns=None, parked=False):
     """One stable source workspace; hiding never retires buffered native forms."""
     from html import escape
     from hashlib import sha256
@@ -233,7 +233,8 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
         else:
             sources, additions = draft.sources, {}
         draft = replace(draft, sources=keep_missing(prefix, sources))
-        draft = _render_saved_source_reuse(draft, prefix, field, visible=opened)
+        with st.container(key=prefix + "_source_reuse_slot"):
+            draft = _render_saved_source_reuse(draft, prefix, field, visible=opened and not parked)
         if additions:
             from app.monthly_report_guided import merge_blocks, _advance_rich_text_receipt
             for key, block in additions.items():
@@ -332,7 +333,7 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
                                 for suffix in ("", "--site", "--date")), unsafe_allow_html=True)
                         continue
                     def source_preview(source_id=source.id):
-                        if not opened or selected != source_id or st.session_state.get(prefix + "_source_review_context") != source_id:
+                        if parked or not opened or selected != source_id or st.session_state.get(prefix + "_source_review_context") != source_id:
                             return
                         content = next((item for item in contents if item.source.id == source_id), None)
                         if content is None:
