@@ -1,10 +1,186 @@
 """Explicit inspection-source review in the existing source manager."""
 from dataclasses import replace
+from hashlib import sha256
+from html import escape
+import json
 
 import streamlit as st
 
 from app.monthly_report_inspection_measurements import offers_review
 from app import monthly_report_inspection_review as review
+
+
+# A selection rerun can display the new form before the server has finished
+# registering it. A click in that interval can otherwise disappear, or reach
+# a form whose other fields are still changing. Defer only a real user action
+# on this review form, and only while its exact scope and values stay intact.
+# The original server-side source, revision and review checks still run.
+_SUBMIT_GUARD = r"""<script>
+(() => {
+    const key = '__enfraInspectionSubmitGuard';
+    if (window[key]) return;
+    const stats = {queued:0, delivered:0, cancelled:0};
+    window[key] = {stats};
+    const actions = new Set(['Mark reading ready', 'Mark ready and review next', 'Leave reading out']);
+    const edited = new WeakMap();
+    let pending = null;
+    const state = () => document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state');
+    const fresh = node => Boolean(node?.isConnected && !node.closest('[data-stale="true"], [inert]'));
+    const snapshot = form => JSON.stringify([...form.querySelectorAll('input,textarea,select')]
+        .filter(node => node.type !== 'hidden')
+        .map(node => [node.getAttribute('aria-label') || node.name || '', node.type || '',
+                      node.value, Boolean(node.checked)]));
+    function matchesRenderedFields(marker, form, token) {
+        let defaults;
+        try { defaults = JSON.parse(marker.getAttribute('data-enfra-inspection-defaults')); }
+        catch (_) { return false; }
+        if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) return false;
+        const keys = Object.keys(defaults);
+        if (!keys.length) return false;
+        const controls = [...form.querySelectorAll('input,textarea')];
+        return keys.every(label => {
+            const matching = controls.filter(node => node.getAttribute('aria-label') === label);
+            const record = edited.get(form);
+            const changed = record?.marker === marker && record.token === token && record.labels.has(label);
+            return matching.length === 1 && typeof defaults[label] === 'string' &&
+                (changed || matching[0].value === defaults[label]);
+        });
+    }
+    function notice(message, dismiss) {
+        let node = document.querySelector('[data-enfra-inspection-notice]');
+        if (!message) { node?.remove(); return; }
+        if (!node) {
+            node = document.createElement('div');
+            node.setAttribute('data-enfra-inspection-notice', '');
+            node.setAttribute('role', 'status');
+            node.setAttribute('aria-live', 'polite');
+            node.style.cssText = 'position:fixed;right:1rem;bottom:1rem;z-index:2147483000;max-width:24rem;padding:.75rem 1rem;background:#fff;color:#173d38;border:1px solid #72938c;border-radius:.4rem;box-shadow:0 2px 12px #0002';
+            document.body.appendChild(node);
+        }
+        node.replaceChildren(document.createTextNode(message));
+        if (dismiss) {
+            const close = document.createElement('button');
+            close.type = 'button';
+            close.textContent = 'Dismiss';
+            close.style.cssText = 'margin-left:.75rem;color:inherit;background:transparent;border:0;text-decoration:underline;cursor:pointer';
+            close.addEventListener('click', () => node.remove());
+            node.appendChild(close);
+        }
+    }
+    function cancel(job) {
+        if (pending !== job) return;
+        pending = null;
+        edited.delete(job.form);
+        stats.cancelled++;
+        notice('The action was not saved while the reading was loading. Check it and choose the action again.', true);
+    }
+    function candidate(job) {
+        const markers = [...document.querySelectorAll('[data-enfra-inspection-token]')]
+            .filter(marker => marker.getAttribute('data-enfra-inspection-token') === job.token && fresh(marker));
+        if (markers.length !== 1) return null;
+        const form = markers[0].closest('[data-testid="stForm"]');
+        if (!fresh(form) || snapshot(form) !== job.values ||
+            !matchesRenderedFields(markers[0], form, job.token)) return null;
+        const buttons = [...form.querySelectorAll('button')].filter(button =>
+            fresh(button) && !button.disabled && button.textContent.trim() === job.action);
+        return buttons.length === 1 ? buttons[0] : null;
+    }
+    function wait(job) {
+        if (pending !== job) return;
+        if (document.visibilityState === 'hidden' || performance.now() > job.deadline) { cancel(job); return; }
+        if (state() !== 'notRunning') { setTimeout(() => wait(job), 40); return; }
+        requestAnimationFrame(() => {
+            if (pending !== job) return;
+            if (state() !== 'notRunning') { setTimeout(() => wait(job), 40); return; }
+            const button = candidate(job);
+            if (!button) { cancel(job); return; }
+            requestAnimationFrame(() => {
+                if (pending !== job) return;
+                if (state() !== 'notRunning') { setTimeout(() => wait(job), 40); return; }
+                if (candidate(job) !== button) { cancel(job); return; }
+                pending = null;
+                edited.delete(job.form);
+                stats.delivered++;
+                notice('', false);
+                // The user already chose this action; the scope, fields and target
+                // are still identical. The normal form submit performs all checks.
+                button.click();
+            });
+        });
+    }
+    document.addEventListener('click', event => {
+        const button = event.target?.closest?.('button');
+        const action = button?.textContent?.trim();
+        const form = button?.closest?.('[data-testid="stForm"]');
+        if (!form || !actions.has(action)) return;
+        const marker = form.querySelector('[data-enfra-inspection-token]');
+        const owner = form.closest('[data-testid="stExpander"]');
+        const heading = owner?.querySelector('summary')?.textContent || '';
+        if (!marker && !heading.includes('Inspection measurements')) return;
+        if (state() === 'notRunning') { notice('', false); return; }
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.isTrusted) return;
+        if (pending) cancel(pending);
+        const token = marker?.getAttribute('data-enfra-inspection-token');
+        if (!marker || !/^[0-9a-f]{64}$/.test(token || '') || button.disabled ||
+            !matchesRenderedFields(marker, form, token)) {
+            notice('The reading is still loading. Check it and choose the action again.', true);
+            stats.cancelled++;
+            return;
+        }
+        const job = {token, action, form, values:snapshot(form), deadline:performance.now() + 10000};
+        pending = job;
+        stats.queued++;
+        notice('Finishing the selected reading…', false);
+        setTimeout(() => wait(job), 0);
+    }, true);
+    document.addEventListener('input', event => {
+        if (!event.isTrusted) return;
+        const form = event.target?.closest?.('[data-testid="stForm"]');
+        const marker = form?.querySelector('[data-enfra-inspection-token]');
+        const token = marker?.getAttribute('data-enfra-inspection-token');
+        const label = event.target?.getAttribute?.('aria-label');
+        if (form && marker && token && label) {
+            let record = edited.get(form);
+            if (!record || record.marker !== marker || record.token !== token) {
+                record = {marker, token, labels:new Set()};
+                edited.set(form, record);
+            }
+            record.labels.add(label);
+        }
+    }, true);
+    for (const type of ['pointerdown', 'keydown', 'input']) {
+        document.addEventListener(type, event => {
+            if (!pending || !event.isTrusted) return;
+            // A new gesture or edit supersedes a waiting action. The original
+            // pointer/key event happens before its click and never reaches here.
+            cancel(pending);
+        }, true);
+    }
+})();
+</script>"""
+
+
+def _ready_grid_height(count):
+    """Give the native grid a stable viewport while its browser module loads.
+
+    Streamlit owns the viewport and its keyboard/touch scrolling. Its height
+    grows for up to ten entries; every row remains available in the grid.
+    """
+    return max(160, 80 + 34 * min(count, 10))
+
+
+def _submit_guard_token(draft, bundle, selected_key, chosen_key):
+    value = (draft.fingerprint, bundle['scope'], bundle['source_fingerprint'],
+             review.revision(bundle), selected_key, chosen_key)
+    return sha256(json.dumps(value, separators=(',', ':')).encode('utf-8')).hexdigest()
+
+
+def _submit_guard_marker(token, defaults):
+    return ('<span hidden data-enfra-inspection-token="' + token
+            + '" data-enfra-inspection-defaults="' + escape(json.dumps(defaults), quote=True)
+            + '"></span>')
 
 
 # Focus the newly selected form after an explicit save-and-next action. Focusing
@@ -34,9 +210,18 @@ _FOCUS_NEXT_FORM = r"""<script>
         if (document.activeElement && document.activeElement !== document.body) {
             cleanup(); return;
         }
-        const forms = [...owner.querySelectorAll('[data-testid="stForm"]')].filter(form =>
-            !form.closest('[data-stale="true"], [inert]') &&
-            form.querySelector('input[aria-label="Reading"]'));
+        const fresh = node => node && !node.closest('[data-stale="true"], [inert]');
+        const forms = [...owner.querySelectorAll('[data-testid="stForm"]')].filter(form => {
+            const readings = form.querySelectorAll('input[aria-label="Reading"]');
+            const receipts = form.querySelectorAll('[data-enfra-inspection-token]');
+            const fields = form.querySelectorAll('input, textarea, select');
+            // Streamlit can retain an unmarked form wrapper while making its
+            // individual children stale. The new receipt follows the fields;
+            // neither an outgoing reading nor an outgoing receipt identifies
+            // the current form. Never hide or mutate either form here.
+            return fresh(form) && readings.length === 1 && receipts.length === 1 &&
+                fresh(readings[0]) && fresh(receipts[0]) && [...fields].every(fresh);
+        });
         if (forms.length !== 1) { requestAnimationFrame(apply); return; }
         forms[0].setAttribute('tabindex', '-1');
         cleanup();
@@ -121,12 +306,19 @@ def render(draft, blocks, prefix, contents, selected):
             current = sorted([[item.source.id, item.source.sha256, item.source.fingerprint] for item in contents])
             stale = bundle["scope"] != review.scope(draft) or bundle["sources"] != current
         if not bundle or stale:
-            if stale:
-                st.warning("The report or source files changed. The earlier review and any included table are retained until you review the current files.")
-            if st.button("Review current inspection files", key=key + "_start"):
+            start_area = st.empty()
+            with start_area.container():
+                if stale:
+                    st.warning("The report or source files changed. The earlier review and any included table are retained until you review the current files.")
+                start = st.button("Review current inspection files", key=key + "_start")
+            if start:
                 try:
                     draft, bundle = _restart_review(draft, contents, bundle)
                     st.session_state[prefix + "_period_editor_refresh"] = True
+                    # Retire the completed start UI before streaming reading
+                    # controls. The post-commit rerun must not remove this
+                    # button from above an already visible click target.
+                    start_area.empty()
                 except (ValueError, OSError) as exc:
                     st.warning(str(exc))
                     return draft, blocks
@@ -177,10 +369,16 @@ def render(draft, blocks, prefix, contents, selected):
                 plan = st.session_state.get(plan_key)
                 if isinstance(plan, tuple) and len(plan) == 2 and plan[0] == stamp:
                     st.dataframe(plan[1], hide_index=True, width="stretch")
-                    checked = st.checkbox("I checked these changes against the original inspection evidence",
-                                          key=key + "_edit_confirm_" + stamp)
-                    if st.button("Keep reviewed inspection changes", key=key + "_edit_accept_" + stamp,
-                                 disabled=not checked):
+                    # Submit the confirmation and action together. A separate
+                    # checkbox rerun could still be in flight when the user
+                    # clicked the enabled button, losing the review action.
+                    with st.form(key + "_edit_review_form_" + stamp):
+                        checked = st.checkbox("I checked these changes against the original inspection evidence",
+                                              key=key + "_edit_confirm_" + stamp)
+                        accept = st.form_submit_button("Keep reviewed inspection changes")
+                    if accept and not checked:
+                        st.warning("Check the confirmation after comparing these changes with the original inspection evidence.")
+                    elif accept:
                         try:
                             draft = review.accept_edited_tables(draft, contents, bundle,
                                 expected_revision=review.revision(bundle), expected_block=block.fingerprint,
@@ -208,7 +406,8 @@ def render(draft, blocks, prefix, contents, selected):
                            "Unit": group.options[0][0].unit, "Note": group.options[0][0].note,
                            "Sources": "; ".join(names.get(row.source_id, "Source") + " · " + row.location
                                                 for row in group.options[0])}
-                          for group in ready], hide_index=True, width="stretch")
+                          for group in ready], hide_index=True, width="stretch",
+                         height=_ready_grid_height(len(ready)))
             if st.button(f"Accept these {len(ready)} readings", key=key + "_accept_" + review.revision(bundle)[:16]):
                 try:
                     updated = review.accept_matching(draft, contents, bundle,
@@ -302,11 +501,18 @@ def render(draft, blocks, prefix, contents, selected):
                 editable = not chosen.issues or review.correctable(chosen)
                 prior = current["values"] if current and current["included"] and current["choice"] == chosen_key else None
                 values = {}
+                defaults = {}
                 for field, label in (("equipment", "Equipment"), ("reading", "Reading"),
                                      ("unit", "Unit"), ("note", "Note")):
-                    values[field] = st.text_input(label, value=prior[field] if prior else getattr(chosen, field),
+                    defaults[label] = prior[field] if prior else getattr(chosen, field)
+                    values[field] = st.text_input(label, value=defaults[label],
                                                   disabled=not editable, max_chars=500)
                 values["date"] = chosen.date
+                # The marker follows every field and precedes the buttons, so a
+                # partly streamed replacement cannot claim the new form token.
+                token = _submit_guard_token(draft, bundle, selected_key, chosen_key)
+                st.html(_submit_guard_marker(token, defaults) + _SUBMIT_GUARD,
+                        unsafe_allow_javascript=True)
                 include = st.form_submit_button("Mark reading ready", disabled=not editable)
                 include_next = (st.form_submit_button("Mark ready and review next", disabled=not editable)
                                 if next_unreviewed else False)

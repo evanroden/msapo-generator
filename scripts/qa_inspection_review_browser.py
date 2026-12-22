@@ -89,6 +89,36 @@ def settled(page, predicate):
     return json.loads(page.locator("[data-inspection-receipt]").get_attribute("data-inspection-receipt"))
 
 
+# This is the appended disposable-fixture output oracle, not the production
+# Generate action. Streamlit can report notRunning while controls above it are
+# still skeletons; their hydration can move the helper during a native click.
+OUTPUT_READY = r'''wanted => {
+    if (!['127.0.0.1', 'localhost'].includes(location.hostname)) return false;
+    const element = document.querySelector('[data-inspection-receipt]');
+    const main = document.querySelector('[data-testid="stMain"]');
+    if (!element || !main || document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state') !== 'notRunning') return false;
+    let receipt;
+    try { receipt = JSON.parse(element.getAttribute('data-inspection-receipt')); } catch { return false; }
+    if (receipt.fingerprint !== wanted.fingerprint || receipt.revision !== wanted.revision ||
+        !receipt.valid || !receipt.originals_valid) return false;
+    const inFlow = node => node.isConnected && [...node.getClientRects()].some(r => r.width > 0 && r.height > 0) &&
+        getComputedStyle(node).visibility !== 'hidden';
+    const button = [...main.querySelectorAll('button')].find(node => node.textContent.trim() === 'Generate synthetic Word and PDF');
+    return !!button && !button.disabled && inFlow(button) &&
+        ![...main.querySelectorAll('[data-testid="stSkeleton"]')].some(inFlow);
+}'''
+
+
+def click_ready_synthetic_output(page, receipt):
+    """Wait for the exact fixture state, then perform one ordinary output click."""
+    deadline = time.monotonic() + 30
+    page.wait_for_function(OUTPUT_READY, arg={key: receipt[key] for key in ('fingerprint', 'revision')}, timeout=30000)
+    remaining = (deadline - time.monotonic()) * 1000
+    if remaining <= 0:
+        raise TimeoutError('Synthetic inspection output readiness exhausted click deadline')
+    page.get_by_role('button', name='Generate synthetic Word and PDF', exact=True).click(timeout=remaining)
+
+
 def select(page, label, text):
     control = page.get_by_role("combobox", name=label, exact=True)
     picker = page.get_by_test_id("stSelectbox").filter(has=control)
@@ -198,10 +228,15 @@ def exercise(browser, name, url, originals):
         settled(page, "v=>!v.valid && v.tables.some(t=>t.rows.some(r=>r[1]==='DRIVE-1' && r[3]==='27'))")
         page.get_by_role("button", name="Review inspection table changes", exact=True).click()
         keep = page.get_by_role("button", name="Keep reviewed inspection changes", exact=True)
-        expect(keep).to_be_disabled()
+        # An unchecked submit cannot approve the edited table.
+        keep.click()
+        expect(page.get_by_text("Check the confirmation after comparing these changes with the original inspection evidence.", exact=True)).to_be_visible()
+        settled(page, "v=>!v.valid && v.tables.some(t=>t.rows.some(r=>r[1]==='DRIVE-1' && r[3]==='27'))")
         label = "I checked these changes against the original inspection evidence"
         page.get_by_text(label, exact=True).click()
         expect(page.get_by_role("checkbox", name=label, exact=True)).to_be_checked()
+        # Submit immediately: the checkbox is part of this action, not an
+        # earlier rerun whose completion can race this click in WebKit.
         keep.click()
         settled(page, "v=>v.valid && v.tables.some(t=>t.rows.some(r=>r[1]==='DRIVE-1' && r[3]==='27'))")
         page.get_by_role("button", name="Save synthetic report", exact=True).click()
@@ -209,7 +244,7 @@ def exercise(browser, name, url, originals):
         page.set_viewport_size({"width": 545, "height": 757})
         page.reload(wait_until="domcontentloaded")
         assert settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint") == baseline
-        page.get_by_role("button", name="Generate synthetic Word and PDF", exact=True).click()
+        click_ready_synthetic_output(page, baseline)
         output = {}
         for kind in ("Word", "PDF"):
             button = page.get_by_role("button", name="Download synthetic " + kind, exact=True)
@@ -276,7 +311,7 @@ def exercise_named(browser, name, url, original):
         baseline = settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint")
         page.reload(wait_until="domcontentloaded")
         assert settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint") == baseline
-        page.get_by_role("button", name="Generate synthetic Word and PDF", exact=True).click()
+        click_ready_synthetic_output(page, baseline)
         output = {}
         for kind in ("Word", "PDF"):
             button = page.get_by_role("button", name="Download synthetic " + kind, exact=True)
@@ -306,7 +341,8 @@ def exercise_distinct(browser, name, url, original, *, keyboard=False):
     out = OUT / (name + ("-distinct-keyboard" if keyboard else "-distinct"))
     out.mkdir(parents=True, exist_ok=True)
     context = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
-    context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": url}])
+    context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": url},
+                         {"name": "inspection_slow_selection", "value": "1", "url": url}])
     errors, external = [], []
     def route(request):
         parsed = urlparse(request.request.url)
@@ -343,8 +379,18 @@ def exercise_distinct(browser, name, url, original, *, keyboard=False):
             else:
                 select(page, "Reading to review", location)
             expect(page.get_by_role("textbox", name="Reading", exact=True)).to_have_value(reading)
+            if index == 3:
+                # The disposable fixture deliberately holds the selection
+                # rerun open after streaming these real form controls.
+                expect(page.get_by_role("textbox", name="Note", exact=True)).to_have_value("Second reading")
+                expect(page.get_by_test_id("stApp")).to_have_attribute("data-test-script-state", "running")
+                before_guard = page.evaluate("window.__enfraInspectionSubmitGuard.stats.queued")
             page.get_by_role("button", name="Mark reading ready", exact=True).click()
+            if index == 3:
+                page.wait_for_function("n=>window.__enfraInspectionSubmitGuard.stats.queued===n+1", arg=before_guard)
             settled(page, f"v=>v.decisions==={index}")
+            if index == 3:
+                assert page.evaluate("window.__enfraInspectionSubmitGuard.stats.delivered") >= 1
             expect(picker).to_have_value(re.compile(rf"{re.escape(location)}\s+·\s+Reviewed$"))
             expect(picker).to_have_attribute("id", picker_id)
         page.get_by_role("button", name="Add reviewed inspection tables to Activity", exact=True).click()
@@ -354,7 +400,7 @@ def exercise_distinct(browser, name, url, original, *, keyboard=False):
         baseline = settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint")
         page.reload(wait_until="domcontentloaded")
         assert settled(page, "v=>v.revision===1 && v.saved_fingerprint===v.fingerprint") == baseline
-        page.get_by_role("button", name="Generate synthetic Word and PDF", exact=True).click()
+        click_ready_synthetic_output(page, baseline)
         output = {}
         for kind in ("Word", "PDF"):
             button = page.get_by_role("button", name="Download synthetic " + kind, exact=True)
@@ -366,10 +412,12 @@ def exercise_distinct(browser, name, url, original, *, keyboard=False):
             output[kind] = path.read_bytes()
         doc = Document(BytesIO(output["Word"]))
         cells = [cell.text for table in doc.tables for row in table.rows for cell in row.cells]
-        assert cells.count("DRIVE-4") == 2 and "31" in cells and "32" in cells
+        assert cells.count("DRIVE-4") == 2 and all(value in cells for value in
+            ("31", "32", "First reading", "Second reading"))
         with pymupdf.open(stream=output["PDF"], filetype="pdf") as document:
             text = "\n".join(page.get_text() for page in document)
-        assert text.count("DRIVE-4") == 2 and "31" in text and "32" in text
+        assert text.count("DRIVE-4") == 2 and all(value in text for value in
+            ("31", "32", "First reading", "Second reading"))
         assert not errors and not external
     except Exception:
         page.screenshot(path=str(out / "first-failure.png"), full_page=True)
@@ -460,7 +508,7 @@ def exercise_save_next_after_scroll(browser, name, url, original, *, keyboard=Fa
         included = settled(page, "v=>v.tables.length===1 && v.valid")
         assert {row[3] for row in included["tables"][0]["rows"]} == {"31.5", "32"}
         if not keyboard:
-            page.get_by_role("button", name="Generate synthetic Word and PDF", exact=True).click()
+            click_ready_synthetic_output(page, included)
             output = {}
             for kind in ("Word", "PDF"):
                 download = page.get_by_role("button", name="Download synthetic " + kind, exact=True)
@@ -500,7 +548,8 @@ def exercise_focus_guard(browser):
     try:
         for interaction in ("none", "pointerdown", "keydown"):
             page.set_content('<div data-testid="stExpander"><div data-testid="stForm">'
-                             '<input aria-label="Reading"></div></div>')
+                             '<input aria-label="Reading"><span data-enfra-inspection-token="synthetic"></span>'
+                             '</div></div>')
             focused = page.evaluate("""([source, interaction]) => new Promise(resolve => {
                 const owner = document.querySelector('[data-testid=stExpander]');
                 const script = document.createElement('script'); script.textContent = source;
@@ -515,6 +564,164 @@ def exercise_focus_guard(browser):
             assert focused == ("stForm" if interaction == "none" else "BODY"), interaction
     finally:
         page.close()
+
+
+def exercise_focus_freshness(browser):
+    """Mixed stale children and late receipts cannot send focus to an old form."""
+    import ast
+
+    source = ast.parse((ROOT / "app/monthly_report_inspection_review_ui.py").read_text())
+    html = next(ast.literal_eval(node.value) for node in source.body
+                if isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == "_FOCUS_NEXT_FORM"
+                        for target in node.targets))
+    script = html.removeprefix("<script>").removesuffix("</script>")
+    page = browser.new_page()
+    try:
+        for waiting in ("none", "reading", "receipt", "field", "ambiguous"):
+            page.set_content('''<div data-testid="stExpander">
+              <div id="old" data-testid="stForm">
+                <div data-stale="true"><input aria-label="Reading" value="unsent old edit"></div>
+                <div data-stale="true"><span data-enfra-inspection-token="old"></span></div>
+              </div>
+              <div id="current" data-testid="stForm">
+                <div id="other-field-owner" data-stale="false"><input aria-label="Equipment" value="new equipment"></div>
+                <div id="reading-owner" data-stale="false"><input aria-label="Reading" value="new reading"></div>
+                <div id="receipt-owner" data-stale="false"><span data-enfra-inspection-token="new"></span></div>
+              </div></div>''')
+            state = page.evaluate("""([source, waiting]) => new Promise(resolve => {
+                const owner = document.querySelector('[data-testid=stExpander]');
+                const old = document.querySelector('#old');
+                if (waiting === 'reading') document.querySelector('#reading-owner').dataset.stale = 'true';
+                if (waiting === 'receipt') document.querySelector('#receipt-owner').dataset.stale = 'true';
+                if (waiting === 'field') document.querySelector('#other-field-owner').dataset.stale = 'true';
+                if (waiting === 'ambiguous') old.querySelectorAll('[data-stale]').forEach(n => n.dataset.stale = 'false');
+                const script = document.createElement('script'); script.textContent = source; owner.appendChild(script);
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                    const before = document.activeElement?.id || document.activeElement?.tagName;
+                    if (waiting === 'reading') document.querySelector('#reading-owner').dataset.stale = 'false';
+                    if (waiting === 'receipt') document.querySelector('#receipt-owner').dataset.stale = 'false';
+                    if (waiting === 'field') document.querySelector('#other-field-owner').dataset.stale = 'false';
+                    if (waiting === 'ambiguous') old.querySelectorAll('[data-stale]').forEach(n => n.dataset.stale = 'true');
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve({
+                        before, after:document.activeElement?.id || document.activeElement?.tagName,
+                        oldValue:old.querySelector('input').value,
+                        oldHidden:old.hidden || old.hasAttribute('inert') || getComputedStyle(old).display === 'none',
+                    })));
+                }));
+            })""", [script, waiting])
+            assert state['before'] == ('current' if waiting == 'none' else 'BODY'), (waiting, state)
+            assert state['after'] == 'current', (waiting, state)
+            assert state['oldValue'] == 'unsent old edit' and not state['oldHidden'], (waiting, state)
+            assert page.get_by_role('textbox', name='Reading', exact=True).count() == 2
+        # A person editing the outgoing form keeps their focus and value; the
+        # helper does not disable, hide, replay or move any of its controls.
+        page.set_content('''<div data-testid="stExpander">
+          <div id="old" data-testid="stForm"><div data-stale="true">
+            <input aria-label="Reading"><button id="old-action">Review old value</button></div>
+            <div data-stale="true"><span data-enfra-inspection-token="old"></span></div></div>
+          <div id="current" data-testid="stForm"><input aria-label="Reading" value="new reading">
+            <span data-enfra-inspection-token="new"></span></div></div>''')
+        old_input = page.locator('#old input')
+        old_input.fill('unsent user edit')
+        page.evaluate("""source => new Promise(resolve => {
+            const script = document.createElement('script'); script.textContent = source;
+            document.querySelector('[data-testid=stExpander]').appendChild(script);
+            requestAnimationFrame(() => requestAnimationFrame(resolve));
+        })""", script)
+        expect(old_input).to_be_focused()
+        expect(old_input).to_have_value('unsent user edit')
+        assert page.get_by_role('textbox', name='Reading', exact=True).count() == 2
+        page.keyboard.press('Tab')
+        expect(page.locator('#old-action')).to_be_focused()
+    finally:
+        page.close()
+
+
+def exercise_submit_guard(browser):
+    """A fast real click is deferred only for the same scope and values."""
+    import ast
+    source = ast.parse((ROOT / 'app/monthly_report_inspection_review_ui.py').read_text())
+    html = next(ast.literal_eval(node.value) for node in source.body
+                if isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == '_SUBMIT_GUARD'
+                        for target in node.targets))
+    script = html.removeprefix('<script>').removesuffix('</script>')
+    markup = '''<div data-testid="stApp" data-test-script-state="running">
+      <details open data-testid="stExpander"><summary>Inspection measurements</summary>
+      <form data-testid="stForm"><span hidden data-enfra-inspection-token="'''+('a' * 64)+'''"
+      data-enfra-inspection-defaults='{"Reading":"32"}'></span>
+      <input aria-label="Reading" value="32"><button type="submit">Mark reading ready</button></form>
+      </details><button id="outside">Other action</button></div>'''
+    for scenario in ('deliver', 'scope', 'hydration', 'input', 'outside', 'untrusted', 'preedit',
+                     'partial', 'duplicate', 'stale', 'timeout', 'hidden', 'keyboard'):
+        page = browser.new_page()
+        try:
+            page.set_content(markup)
+            page.evaluate("""() => { window.submissions = 0; window.submittedReading = '';
+                document.querySelector('form').addEventListener('submit', e => {
+                    e.preventDefault(); window.submissions++; window.submittedReading = document.querySelector('input').value;
+                }); }""")
+            page.add_script_tag(content=script)
+            button = page.get_by_role('button', name='Mark reading ready', exact=True)
+            if scenario == 'untrusted':
+                button.evaluate('button => button.click()')
+                assert page.evaluate('window.submissions') == 0
+                assert page.evaluate('window.__enfraInspectionSubmitGuard.stats.queued') == 0
+            if scenario == 'preedit':
+                page.get_by_role('textbox', name='Reading').fill('31.5')
+            if scenario == 'partial':
+                # A half-rendered field was never edited by the reviewer.
+                page.evaluate("document.querySelector('input').value = '31'")
+                button.click()
+                assert page.evaluate('window.__enfraInspectionSubmitGuard.stats.queued') == 0
+                assert page.evaluate('window.submissions') == 0
+                expect(page.locator('[data-enfra-inspection-notice]')).to_contain_text('choose the action again')
+                page.evaluate("document.querySelector('input').value = '32'; document.querySelector('[data-testid=stApp]').setAttribute('data-test-script-state', 'notRunning')")
+                button.click()
+                assert page.evaluate('window.submissions') == 1
+                continue
+            if scenario == 'keyboard':
+                button.focus()
+                page.keyboard.press('Enter')
+            else:
+                button.click()
+            assert page.evaluate('window.__enfraInspectionSubmitGuard.stats.queued') == 1
+            if scenario == 'scope':
+                page.evaluate("document.querySelector('[data-enfra-inspection-token]').setAttribute('data-enfra-inspection-token', 'b'.repeat(64))")
+            elif scenario == 'hydration':
+                page.evaluate("document.querySelector('input').value = '33'")
+            elif scenario == 'duplicate':
+                page.evaluate("let m=document.querySelector('[data-enfra-inspection-token]'); m.parentNode.appendChild(m.cloneNode())")
+            elif scenario == 'stale':
+                page.evaluate("document.querySelector('[data-testid=stForm]').setAttribute('data-stale', 'true')")
+            elif scenario == 'timeout':
+                page.evaluate("Object.defineProperty(performance, 'now', {value:() => 1e9})")
+            elif scenario == 'hidden':
+                page.evaluate("Object.defineProperty(document, 'visibilityState', {configurable:true, value:'hidden'})")
+            elif scenario == 'input':
+                page.get_by_role('textbox', name='Reading').fill('33')
+            elif scenario == 'outside':
+                page.locator('#outside').click()
+            page.evaluate("document.querySelector('[data-testid=stApp]').setAttribute('data-test-script-state', 'notRunning')")
+            if scenario in ('deliver', 'untrusted', 'preedit', 'keyboard'):
+                page.wait_for_function('window.__enfraInspectionSubmitGuard.stats.delivered === 1')
+                assert page.evaluate('window.submissions') == 1
+                assert page.evaluate('window.submittedReading') == ('31.5' if scenario == 'preedit' else '32')
+            else:
+                page.wait_for_function('window.__enfraInspectionSubmitGuard.stats.cancelled === 1')
+                assert page.evaluate('window.submissions') == 0
+                expect(page.locator('[data-enfra-inspection-notice]')).to_contain_text('choose the action again')
+                # No stale action is replayed; the user may decide again after
+                # inspecting the current form, and that click submits once.
+                if scenario == 'stale':
+                    page.evaluate("document.querySelector('[data-testid=stForm]').removeAttribute('data-stale')")
+                if scenario == 'hidden':
+                    page.evaluate("Object.defineProperty(document, 'visibilityState', {configurable:true, value:'visible'})")
+                button.click()
+                assert page.evaluate('window.submissions') == 1
+        finally:
+            page.close()
 
 
 def main():
@@ -551,6 +758,8 @@ def main():
                         browser = getattr(playwright, name).launch(headless=True)
                         try:
                             exercise_focus_guard(browser)
+                            exercise_focus_freshness(browser)
+                            exercise_submit_guard(browser)
                             exercise(browser, name, url, originals)
                             exercise_named(browser, name, url, named_input())
                             exercise_distinct(browser, name, url, distinct_input())
