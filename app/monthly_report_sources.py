@@ -877,6 +877,28 @@ def _cached_empty_formula_strings(raw: bytes, worksheet_path: str | None) -> fro
     return frozenset(found)
 
 
+# Names of worksheets one parse left unread, for the upload's notice.
+_OVERSIZED_SHEETS: ContextVar[list | None] = ContextVar("oversized_worksheets", default=None)
+
+
+def _over_sheet_budget(rows: int, columns: int) -> bool:
+    return rows > MAX_TABLE_ROWS or columns > 200 or rows * columns > MAX_TABLE_CELLS
+
+
+def _used_extent(sheet) -> tuple[int, int]:
+    """Last row and column holding a value, streamed without keeping rows.
+
+    Excel often records a formatted range far past the data. The declared
+    dimension then overstates the cells to review by thousands of rows.
+    """
+    last_row = last_column = 0
+    for number, row in enumerate(sheet.iter_rows(values_only=True), 1):
+        filled = [index for index, value in enumerate(row, 1) if value not in (None, "")]
+        if filled:
+            last_row, last_column = number, max(last_column, filled[-1])
+    return last_row, last_column
+
+
 def _spreadsheet(raw: bytes, suffix: str) -> tuple[SourceTable, ...]:
     if suffix == ".csv":
         encoding = _csv_unicode_encoding(raw)
@@ -923,19 +945,24 @@ def _spreadsheet(raw: bytes, suffix: str) -> tuple[SourceTable, ...]:
         if len(workbook.worksheets) > MAX_WORKSHEETS:
             raise ValueError(f"Workbook exceeds {MAX_WORKSHEETS:,} worksheets; upload the required sheets separately.")
         preserve_currency_number_types(workbook)
-        tables, total = [], 0
+        tables, total, oversized = [], 0, []
         for sheet, formula_sheet in zip(workbook.worksheets, formula_workbook.worksheets):
-            if (sheet.max_row and sheet.max_row > MAX_TABLE_ROWS
-                    or sheet.max_column and sheet.max_column > 200
-                    or (sheet.max_row or 0) * (sheet.max_column or 0) > MAX_TABLE_CELLS):
-                raise ValueError("Worksheet dimensions exceed the review budget.")
-            if total + (sheet.max_row or 0) * (sheet.max_column or 0) > MAX_TABLE_CELLS:
+            rows, columns = sheet.max_row or 0, sheet.max_column or 0
+            if _over_sheet_budget(rows, columns):
+                rows, columns = _used_extent(sheet)
+                if _over_sheet_budget(rows, columns):
+                    # One oversized sheet no longer refuses the whole workbook;
+                    # it is left unread and named, and the others are reviewed.
+                    oversized.append(sheet.title)
+                    continue
+            if total + rows * columns > MAX_TABLE_CELLS:
                 raise ValueError("Workbook cells exceed the total review budget.")
             missing, missing_count, cached_empty = [], 0, None
 
-            def records():
+            def records(rows=rows, columns=columns):
                 nonlocal missing_count, cached_empty
-                for row, formula_row in zip(sheet.iter_rows(), formula_sheet.iter_rows()):
+                bounds = {"max_row": rows, "max_col": columns} if rows and columns else {}
+                for row, formula_row in zip(sheet.iter_rows(**bounds), formula_sheet.iter_rows(**bounds)):
                     converted = []
                     for cell, original in zip(row, formula_row):
                         value = cell.value
@@ -964,14 +991,19 @@ def _spreadsheet(raw: bytes, suffix: str) -> tuple[SourceTable, ...]:
                         raise ValueError(f"Worksheet {sheet.title} has no trusted cached formula values ({places}); recalculate and save the original workbook.") from exc
                     continue
                 raise
-            total += (sheet.max_row or 0) * (sheet.max_column or 0)
+            total += rows * columns
             if total > MAX_TABLE_CELLS:
                 raise ValueError("Workbook cells exceed the total review budget.")
             tables.append(replace(table, hidden=sheet.sheet_state != "visible",
                                   missing_formula_cache_count=missing_count,
                                   missing_formula_cache_cells=tuple(missing)))
         if not tables:
+            if oversized:
+                raise ValueError("Worksheet dimensions exceed the review budget.")
             raise ValueError("Workbook has no nonempty worksheets.")
+        named = _OVERSIZED_SHEETS.get()
+        if named is not None:
+            named.extend(oversized)
         return tuple(tables)
     except (XMLParseError, XMLSyntaxError) as exc:
         raise ValueError("Workbook XML could not be read. Export a fresh XLSX or CSV copy.") from exc
@@ -1472,10 +1504,18 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
         elif suffix == ".txt":
             page_texts = [raw.decode("utf-8-sig")]
         elif suffix in (".csv", ".xlsx"):
-            tables = _spreadsheet(raw, suffix)
+            oversized = []
+            token = _OVERSIZED_SHEETS.set(oversized)
+            try:
+                tables = _spreadsheet(raw, suffix)
+            finally:
+                _OVERSIZED_SHEETS.reset(token)
             page_texts = ["\n".join(["\t".join(t.columns), *("\t".join(r) for r in t.rows)]) for t in tables]
             if suffix == ".xlsx":
                 notices.append("Workbook values use stored formula results; formulas are never executed. Missing cached results remain blank.")
+                if oversized:
+                    notices.append("Worksheets too large to review were not read: " + ", ".join(oversized)
+                                   + ". Upload the rows you need from them as a separate CSV or smaller workbook.")
                 hidden = [table.name for table in tables if table.hidden]
                 if hidden:
                     notices.append("Hidden worksheets retained for explicit review, not automatic totals: "
