@@ -142,7 +142,11 @@ def mentioned_periods(text):
         if month == 9:
             variants += r"|Sept\.?"
         for match in re.finditer(
-                rf"\b(?:{variants})\s+(?:\d{{1,2}},?\s+)?(20\d{{2}})\b",
+                rf"\b(?:{variants})\s+(?:\d{{1,2}}(?:st|nd|rd|th)?,?\s+)?(20\d{{2}})\b",
+                text, re.IGNORECASE):
+            periods.add((int(match[1]), month))
+        for match in re.finditer(
+                rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{variants})\s+(20\d{{2}})\b",
                 text, re.IGNORECASE):
             periods.add((int(match[1]), month))
     for match in re.finditer(r"\b(20\d{2})[-/](0?[1-9]|1[0-2])(?:[-/]\d{1,2})?\b", text):
@@ -162,24 +166,36 @@ def _names_earlier_month(text, source_period, requested):
     """True when text names the source report's month or any earlier date.
 
     A bare month word ("October vendor evidence") has no year, so it is only
-    read against the source report's own cover month. "May" is skipped
-    because it is also an ordinary word.
+    read against the source report's own cover month. Bare "May" without
+    a day is skipped because it is also an ordinary word.
     """
     periods = mentioned_periods(text)
-    if periods:
+    if any(p < requested for p in periods):
         # A current-month mention does not make the older part of the same
         # paragraph current. Keep mixed-period text together for review.
-        return any(p < requested for p in periods)
+        return True
+    # A yearless month/day can also be a ratio; this is only a reason to
+    # review the text, not an inferred event date or completion.
+    if re.search(rf"(?<![\w/\\.\-])0?{source_period[1]}/(?:0?[1-9]|[12]\d|3[01])(?![\w/\\.\-])", text):
+        return True
     name = calendar.month_name[source_period[1]]
-    # May is also a common verb; preserve the existing conservative
-    # exception for bare occurrences. Explicit dates are handled above.
-    if name == "May":
-        return False
     variants = (name, calendar.month_abbr[source_period[1]])
     if source_period[1] == 9:
         variants += ("Sept",)
-    return re.search(r"\b(?:" + "|".join(map(re.escape, variants)) + r")\b",
-                     text, re.IGNORECASE) is not None
+    month = r"(?:" + "|".join(map(re.escape, variants)) + r")"
+    # A year-qualified future/current occurrence is not a bare reference to
+    # the source month. A separate bare occurrence still needs review even
+    # when the same paragraph also names a current or future explicit date.
+    undated = re.sub(rf"\b{month}\.?(?:\s+\d{{1,2}}(?:st|nd|rd|th)?,?)?\s+20\d{{2}}\b", " ", text,
+                     flags=re.IGNORECASE)
+    undated = re.sub(rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+{month}\.?\s+20\d{{2}}\b", " ", undated,
+                     flags=re.IGNORECASE)
+    if name == "May":
+        # A bare "may" is commonly a verb; a day beside the month still
+        # identifies the earlier source month for review.
+        day = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
+        return re.search(rf"\b(?:May\s+{day}|{day}\s+May)\b", undated, re.IGNORECASE) is not None
+    return re.search(rf"\b{month}\b", undated, re.IGNORECASE) is not None
 
 
 # A source cover can be one month behind unfinished work. A *planned* event

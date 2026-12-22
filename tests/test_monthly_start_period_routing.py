@@ -162,8 +162,30 @@ def test_month_check_preserves_may_ambiguity_and_mixed_months():
 
     assert not _names_earlier_month('Teams may proceed.', (2026, 5), (2026, 6))
     assert _names_earlier_month('Work completed in May 2026.', (2026, 5), (2026, 6))
+    assert _names_earlier_month('May 15 vendor service; June 2026 follow-up.',
+                                (2026, 5), (2026, 6))
+    assert _names_earlier_month('15th May vendor service; June 2026 follow-up.',
+                                (2026, 5), (2026, 6))
+    assert _names_earlier_month('05/15 vendor service; June 2026 follow-up.',
+                                (2026, 5), (2026, 6))
+    assert not _names_earlier_month('05/15/2027 planned inspection.',
+                                    (2026, 5), (2026, 6))
+    assert not _names_earlier_month('May 15, 2027 planned inspection.',
+                                    (2026, 5), (2026, 6))
+    assert not _names_earlier_month('May 15th, 2027 planned inspection.',
+                                    (2026, 5), (2026, 6))
+    assert not _names_earlier_month('15th May 2027 planned inspection.',
+                                    (2026, 5), (2026, 6))
+    assert _names_earlier_month('May 15th, 2026 service; June 2026 follow-up.',
+                                (2026, 5), (2026, 6))
+    assert _names_earlier_month('15th May 2026 service; June 2026 follow-up.',
+                                (2026, 5), (2026, 6))
     assert _names_earlier_month('November 2026 work, planned after October 2026.',
                                 (2026, 10), (2026, 11))
+    assert _names_earlier_month('october vendor service; November 2026 inspection.',
+                                (2026, 10), (2026, 11))
+    assert not _names_earlier_month('October 2027 planned inspection.',
+                                    (2026, 10), (2026, 11))
 
 
 def test_mixed_period_standing_section_text_remains_in_review():
