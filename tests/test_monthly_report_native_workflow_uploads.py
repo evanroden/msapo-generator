@@ -127,10 +127,15 @@ def test_pinned_master_keeps_chapter_numbers_panels_and_each_uploaded_workflow_p
         check=True, capture_output=True, timeout=45)
     with pymupdf.open(tmp_path / 'built.pdf') as pdf:
         combined = '\n'.join(page.get_text() for page in pdf)
+        assert 'Former report content' not in combined
         assert 'Section 7: Water Treatment Reports' in combined
         assert 'Section 9: Priority Capital Renewal List' in combined
         pages = [p for p in pdf if p.get_image_info()]
-        assert len(pages) == 3 and pdf[pages[-1].number + 1].rect.width < pdf[pages[-1].number + 1].rect.height
+        assert len(pages) == 3
+        # Each uploaded part has its own page, with no blank separator.
+        assert [p.number for p in pages] == list(range(pages[0].number, pages[0].number + 3))
+        following_page = pdf[pages[-1].number + 1]
+        assert following_page.rect.width < following_page.rect.height
         boxes = []
         for p in pages:
             assert p.rect.width > p.rect.height
