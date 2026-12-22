@@ -35,6 +35,7 @@ from app.ocr import SUPPORTED_IMAGE_SUFFIXES, _MAX_PIXELS_PER_FRAME
 from app.monthly_report_image_upload import image_upload_limit
 from app.monthly_report_cover_images import image_byte_limit, image_size_error, check_cover_headroom, cover_codec_header
 from app.monthly_report_checks import preflight
+from app.monthly_report_capital_replacement import source_read_session
 from app.monthly_report_model import ReportDraft, display_sections, fold_continuation_tables, included_sections, report_filename, used_block_keys, used_asset_references
 
 
@@ -657,6 +658,7 @@ def _keep_capital_tail(document, table, header_rows):
     keep_compact_final_rows_together(table, header_rows=header_rows, usable_height_twips=usable_height)
 
 
+@source_read_session()
 def assemble_docx(draft: ReportDraft, *, acknowledged_fingerprint: str = "",
                   asset_loader: Callable[[str], bytes] | None = None, source_view=None) -> bytes:
     from app.monthly_report_section_control import verify_custom_page_scope
@@ -668,10 +670,14 @@ def assemble_docx(draft: ReportDraft, *, acknowledged_fingerprint: str = "",
     if any(not c.blocking for c in checks) and acknowledged_fingerprint != draft.fingerprint:
         raise ValueError("Acknowledge the warnings for this version of the report.")
     from app.monthly_report_inspection_review import verify_output_sources
+    from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
     from app.monthly_report_source_scope import verify_incident_originals
     verify_output_sources(draft)
+    verify_capital_sources(draft)
+    verify_incident_originals(draft)
     output = _build_docx(draft, asset_loader=asset_loader, source_view=source_view)
     verify_output_sources(draft)
+    verify_capital_sources(draft)
     verify_incident_originals(draft)
     return output
 
@@ -734,6 +740,11 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
         return build_native_docx(draft, source, asset_loader=asset_loader, master=is_master(draft.profile), source_view=source_view)
     if source_view is not None:
         raise ValueError("A compatibility source view requires its pinned original native design.")
+    # Display review status on carried timing cells without changing the
+    # source-bound report or its audit records. Native layouts add the same
+    # labels after their own source validation.
+    from app.monthly_report_capital_replacement import label_carried_timings_for_output
+    draft = label_carried_timings_for_output(draft)
     document = Document(SHELL_PATH)
     # Override the shell's stock blue theme without modifying the content-free
     # shell or importing any private branding into git.
@@ -1033,6 +1044,7 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
     return _save(document)
 
 
+@source_read_session()
 def generate_report(draft: ReportDraft, *, acknowledged_fingerprint: str = "",
                     asset_loader: Callable[[str], bytes] | None = None, source_view=None,
                     reuse_owner: str | None = None, reuse_asset_versions=()) -> ReportPackage:
@@ -1103,6 +1115,8 @@ def _generate_verified_report(draft, *, acknowledged_fingerprint, asset_loader, 
     from app.monthly_report_inspection_review import verify_output_sources
     from app.monthly_report_source_scope import verify_incident_originals
     verify_output_sources(draft)
+    from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
+    verify_capital_sources(draft)
     verify_incident_originals(draft)
     return ReportPackage(docx, pdf, report_filename(draft, "docx"), report_filename(draft, "pdf"), draft.fingerprint, error,
                          source_view.receipt_sha256 if source_view is not None else "",
@@ -1110,6 +1124,7 @@ def _generate_verified_report(draft, *, acknowledged_fingerprint, asset_loader, 
                          operation.art_digest, notice, generated_contents)
 
 
+@source_read_session()
 def retry_report_pdf(draft: ReportDraft, package: ReportPackage, *, source_view=None) -> ReportPackage:
     """Retry conversion without assembly/save; verify generated page caches."""
     if package.fingerprint != draft.fingerprint:
@@ -1117,6 +1132,8 @@ def retry_report_pdf(draft: ReportDraft, package: ReportPackage, *, source_view=
     from app.monthly_report_inspection_review import verify_output_sources
     from app.monthly_report_source_scope import verify_incident_originals
     verify_output_sources(draft)
+    from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
+    verify_capital_sources(draft)
     verify_incident_originals(draft)
     from app.monthly_report_source_view_runtime import cache_identity, render_operation
     # Preserve the legacy cached no-work path only when no scoped evidence
@@ -1131,6 +1148,7 @@ def retry_report_pdf(draft: ReportDraft, package: ReportPackage, *, source_view=
             with render_operation(draft, source_view) as operation:
                 result = _retry_verified_report_pdf(draft, package, operation)
                 verify_output_sources(draft)
+                verify_capital_sources(draft)
                 verify_incident_originals(draft)
                 return result
     except monthly_render_jobs.RenderBusy as exc:

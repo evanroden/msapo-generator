@@ -17,6 +17,7 @@ from app.monthly_report_model import (
     BlockSpec, Facility, ReportDraft, ReportPeriod, ReportProfile,
     ReportTable, ResolvedBlock, SectionSpec,
 )
+from tests.conftest import requires_libreoffice
 
 CONTRACT = "Synthetic asset site scope"
 NORTH = Facility("north", "North Campus", ("NC",))
@@ -97,11 +98,171 @@ def test_single_site_filters_a_campus_column_table(sites):
     assert rows == [("North Campus", "CSV-101", "2027"), ("", "Unattributed spare", "")]
 
 
+def test_headerless_continuations_keep_the_parent_site_column(sites):
+    head = ReportTable(("Facility", "Asset", "Expected replacement timing"), (
+        ("South Campus", "SOUTH-1", "2031"),
+    ), "synthetic:first")
+    continuation = ReportTable((), (
+        ("South Campus", "SOUTH-2", "2032"),
+        ("North Campus", "NORTH-1", "2033"),
+    ), "synthetic:continuation")
+    block = asset_block(extra_tables=(head, continuation))
+    original = draft_for([NORTH], block)
+    scoped = scope_asset_tables_to_report(original).blocks[0]
+    assert scoped.rows == ()
+    assert scoped.extra_tables[0].columns == head.columns
+    assert scoped.extra_tables[0].rows == ()
+    assert scoped.extra_tables[1].rows == (("North Campus", "NORTH-1", "2033"),)
+    assert original.blocks[0] == block
+
+
+def test_headerless_continuation_keeps_the_parent_campus_band(sites):
+    head = ReportTable(("Item", "Asset", "End of Useful Life"), (
+        ("NORTH CAMPUS", "", ""), ("1", "NORTH-1", "2030"),
+        ("SOUTH CAMPUS", "", ""), ("2", "SOUTH-1", "2031"),
+    ))
+    continuation = ReportTable((), (
+        ("3", "SOUTH-2", "2032"), ("NORTH CAMPUS", "", ""), ("4", "NORTH-2", "2033"),
+    ))
+    scoped = scope_asset_tables_to_report(draft_for([NORTH], asset_block(extra_tables=(head, continuation)))).blocks[0]
+    all_rows = [row for table in scoped.extra_tables for row in table.rows]
+    assert ("1", "NORTH-1", "2030") in all_rows
+    assert ("4", "NORTH-2", "2033") in all_rows
+    assert not any("SOUTH" in str(cell) for row in all_rows for cell in row)
+
+
+def test_duplicate_rows_keep_the_selected_site_fragment(sites):
+    duplicate = ("7", "Shared identifier", "2030")
+    head = ReportTable(("Item", "Asset", "End of Useful Life"), (
+        ("SOUTH CAMPUS", "", ""), duplicate), "synthetic:first")
+    continuation = ReportTable((), (("NORTH CAMPUS", "", ""), duplicate), "synthetic:continuation")
+    scoped = scope_asset_tables_to_report(draft_for([NORTH], asset_block(extra_tables=(head, continuation)))).blocks[0]
+    assert scoped.extra_tables[0].reference == 'synthetic:first' and scoped.extra_tables[0].rows == ()
+    assert scoped.extra_tables[1].reference == 'synthetic:continuation'
+    assert scoped.extra_tables[1].rows == (("NORTH CAMPUS", "", ""), duplicate)
+
+
+def test_capital_timing_table_scopes_rows_without_changing_recommendations(sites):
+    timing = ReportTable(("Facility", "Asset", "End of Useful Life"), (
+        ("North Campus", "NORTH-1", "2031"), ("South Campus", "SOUTH-1", "2032")))
+    recommendations = ReportTable(("Facility", "Priority", "Recommendation"), (
+        ("North Campus", "1", "Keep this recommendation"),))
+    section = SectionSpec("capital", "9", "Priority Capital Renewal List", (
+        BlockSpec("capital_renewal", "table"),))
+    block = ResolvedBlock("capital_renewal", "Last month", extra_tables=(timing, recommendations))
+    draft = replace(draft_for([NORTH], block), sections=(section,))
+    scoped = scope_asset_tables_to_report(draft).blocks[0]
+    assert scoped.extra_tables[0].rows == (("North Campus", "NORTH-1", "2031"),)
+    assert scoped.extra_tables[1] == recommendations
+    assert draft.blocks[0] == block
+
+
+def test_missing_site_in_a_continuation_still_blocks_output(sites):
+    from app.monthly_report_checks import preflight
+    head = ReportTable(("Facility", "Asset", "Expected replacement timing"), (
+        ("North Campus", "NORTH-1", "2031"),))
+    continuation = ReportTable((), (("", "Unattributed asset", "2032"),))
+    draft = draft_for([NORTH], asset_block(extra_tables=(head, continuation)))
+    assert any(check.code == 'asset_site_scope' and check.blocking for check in preflight(draft))
+
+
+@requires_libreoffice
+def test_continuation_site_scope_reaches_preview_word_and_pdf(sites):
+    from io import BytesIO
+    import pymupdf
+    from docx import Document
+    from app.monthly_report_docx import generate_report
+    from app.monthly_report_preview import section_preview_docx
+
+    head = ReportTable(("Facility", "Asset", "Expected replacement timing"), (
+        ("South Campus", "SOUTH-1", "2031"),))
+    continuation = ReportTable((), (
+        ("South Campus", "SOUTH-2", "2032"),
+        ("North Campus", "NORTH-1", "2033")))
+    draft = draft_for([NORTH], asset_block(extra_tables=(head, continuation)))
+    preview = section_preview_docx(draft, 'capital')
+    package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
+    assert package.pdf, package.pdf_error
+    for word in (preview, package.docx):
+        text = ' '.join(cell.text for table in Document(BytesIO(word)).tables for row in table.rows for cell in row.cells)
+        assert text.count('NORTH-1') == 1 and 'SOUTH-1' not in text and 'SOUTH-2' not in text
+        assert 'Expected replacement timing' in text
+    with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
+        text = ' '.join(page.get_text() for page in pdf)
+    assert text.count('NORTH-1') == 1 and 'SOUTH-1' not in text and 'SOUTH-2' not in text
+
+
+@requires_libreoffice
+def test_native_continuation_does_not_render_another_site(sites, tmp_path):
+    from io import BytesIO
+    import pymupdf
+    from docx import Document
+    from app.monthly_report_native_layout import build_native_docx
+    from app.pdf_converter import convert_to_pdf
+
+    original = Document()
+    original.add_heading('North Campus', 0)
+    original.add_paragraph('Monthly Report November 2026')
+    original.add_heading('9 Priority Capital Renewal List', 1)
+    original.add_heading('Asset End of Useful Life Schedule', 2)
+    table = original.add_table(rows=2, cols=3)
+    for row, values in zip(table.rows, (("Facility", "Asset", "Expected replacement timing"),
+                                       ("North Campus", "OLD", "2028"))):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    source = tmp_path / 'synthetic-design.docx'
+    original.save(source)
+    before = source.read_bytes()
+    head = ReportTable(("Facility", "Asset", "Expected replacement timing"), (
+        ("South Campus", "SOUTH-1", "2031"),))
+    continuation = ReportTable((), (
+        ("South Campus", "SOUTH-2", "2032"), ("North Campus", "NORTH-1", "2033")))
+    draft = draft_for([NORTH], asset_block(extra_tables=(head, continuation)))
+    word = build_native_docx(draft, source, section_key='capital')
+    text = ' '.join(cell.text for table in Document(BytesIO(word)).tables for row in table.rows for cell in row.cells)
+    assert 'NORTH-1' in text and 'SOUTH-1' not in text and 'SOUTH-2' not in text
+    output = tmp_path / 'synthetic-scoped.docx'
+    output.write_bytes(word)
+    with pymupdf.open(convert_to_pdf(output)) as pdf:
+        text = ' '.join(page.get_text() for page in pdf)
+    assert 'NORTH-1' in text and 'SOUTH-1' not in text and 'SOUTH-2' not in text
+    assert source.read_bytes() == before
+
+
 def test_block_rows_with_facility_column_filter_the_same_way(sites):
     block = asset_block(rows=(("North Campus", "CSV-101", "2027"),
                               ("South Campus", "CSC-202", "2026")))
     scoped = scope_asset_tables_to_report(draft_for([NORTH], block)).blocks[0]
     assert list(scoped.rows) == [("North Campus", "CSV-101", "2027")]
+
+
+def test_scoping_extra_tables_does_not_replace_primary_rows(sites):
+    primary = (("North Campus", "PRIMARY-NORTH", "2030"),
+               ("South Campus", "PRIMARY-SOUTH", "2031"))
+    extra = ReportTable(("Facility", "Asset", "Expected replacement timing"), (
+        ("North Campus", "EXTRA-NORTH", "2032"), ("South Campus", "EXTRA-SOUTH", "2033")))
+    block = asset_block(rows=primary, extra_tables=(extra,))
+    scoped = scope_asset_tables_to_report(draft_for([NORTH], block)).blocks[0]
+    assert scoped.rows == (("North Campus", "PRIMARY-NORTH", "2030"),)
+    assert scoped.extra_tables[0].rows == (("North Campus", "EXTRA-NORTH", "2032"),)
+
+
+def test_scoping_keeps_emphasis_on_the_same_physical_row(sites):
+    from io import BytesIO
+    from docx import Document
+    from app.monthly_report_docx import assemble_docx
+    from app.monthly_report_model import EmphasizedTable
+
+    values = (("South Campus", "SOUTH-1", "2031"), ("North Campus", "NORTH-1", "2032"))
+    table = EmphasizedTable(("Facility", "Asset", "Expected replacement timing"), values,
+                            bold_rows=((1, values[1]),))
+    draft = draft_for([NORTH], replace(asset_block(extra_tables=(table,)), source='Last month'))
+    word = Document(BytesIO(assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint)))
+    north = next(row for table in word.tables for row in table.rows
+                 if len(row.cells) == 3 and row.cells[1].text == 'NORTH-1')
+    assert north.cells[2].text == '2032 (needs review)'
+    assert any(run.bold is True for paragraph in north.cells[1].paragraphs for run in paragraph.runs)
+    assert draft.blocks[0].extra_tables[0].bold_rows == ((1, values[1]),)
 
 
 def test_multi_site_report_keeps_each_selected_site(sites):
@@ -115,6 +276,15 @@ def test_multi_site_report_keeps_each_selected_site(sites):
     scoped = scope_asset_tables_to_report(draft).blocks[0]
     rows = table_text(scoped.extra_tables[0])
     assert not any("SOUTH" in row[0] or row[0] in ("4", "5") for row in rows)
+
+
+def test_equal_site_counts_do_not_authorize_a_different_campus(sites, monkeypatch):
+    from app import monthly_report_asset_site_scope as scope
+    monkeypatch.setattr(scope, '_known_facilities', lambda profile: (NORTH, SOUTH))
+    extra = Facility('extra', 'Extra Campus')
+    draft = draft_for([NORTH, extra], asset_block(extra_tables=(CAMPUS_COLUMN,)), scope_type='multi_site')
+    scoped = scope_asset_tables_to_report(draft).blocks[0]
+    assert not any(row[0] == 'South Campus' for table in scoped.extra_tables for row in table.rows)
 
 
 def test_contiguous_item_range_in_intro_follows_the_kept_rows(sites):

@@ -1560,6 +1560,9 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                              key=f"{prefix}_proposal_review_{identity}_{position}"):
                     block = clear_proposal_row_review(block, identity, row)
         blocks[spec.key] = block
+    if section.key == "capital":
+        from app.monthly_report_capital_replacement_ui import render_replacement_review
+        draft, blocks = render_replacement_review(draft, blocks, prefix)
     from app.monthly_report_clear_section import CLEARABLE, render_clear_buttons
     if section.key in CLEARABLE:
         before, original = blocks, draft
@@ -2965,6 +2968,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 record_shared_save(prefix, package)
                 try:
                     open_issues, pending_proposals = inherited_metadata_for_save()
+                    from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
+                    verify_capital_sources(draft)
                     saved = library.save_snapshot(draft, expected_revision=current_revision, assets=tuple(assets.items()), entered_editor=prepared,
                                                   open_issues=open_issues,
                                                   pending_proposals=pending_proposals)
@@ -2992,6 +2997,9 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             from app.monthly_report_output_ui import retire_unverifiable_incident_package
             if retire_unverifiable_incident_package(prefix, _rich_text_scope(prefix), draft, package):
                 package = None
+            from app.monthly_report_output_ui import retire_unverifiable_capital_package
+            if retire_unverifiable_capital_package(prefix, _rich_text_scope(prefix), draft, package):
+                package = None
             if package is None:
                 from app.monthly_report_output_ui import outdated_output_status
                 outdated_output_status(prefix, _rich_text_scope(prefix), draft)
@@ -3011,6 +3019,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                     if matches_retry(output_retries["save"], package, retry_scope, retry_revision) and not conflict and prepared.strip():
                         try:
                             open_issues, pending_proposals = inherited_metadata_for_save()
+                            from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
+                            verify_capital_sources(draft)
                             saved = library.save_snapshot(draft, expected_revision=current_revision, assets=tuple(assets.items()), entered_editor=prepared,
                                 open_issues=open_issues,
                                 pending_proposals=pending_proposals)

@@ -20,6 +20,7 @@ from app.monthly_report_render_compat import rendering_docx
 from app import monthly_report_library as library, pdf_converter
 from app import monthly_report_render_jobs as monthly_render_jobs
 from app.monthly_report_checks import preflight
+from app.monthly_report_capital_replacement import source_read_session
 from app.monthly_report_docx import _build_docx, _save, normalize_report_image
 from app.monthly_report_model import COVER_ASSET_KEYS, display_sections
 from app.monthly_report_size_limits import limit_bytes
@@ -75,6 +76,7 @@ _REVIEW_CODES = {
 
 
 @measured("report_preview_total_including_queue")
+@source_read_session()
 def preview_report(draft, asset_loader=None, *, source_view=None, ticket_only=False):
     """Full review preview; ticket_only is exclusively for private raster-on-read stores."""
     with monthly_render_jobs.work_slot(preview=True, review=True, wait_seconds=10):
@@ -84,12 +86,15 @@ def preview_report(draft, asset_loader=None, *, source_view=None, ticket_only=Fa
 
 def _preview_report(draft, asset_loader=None, *, source_view=None, ticket_only=False):
     from app.monthly_report_source_view_runtime import render_operation, preview_fingerprint
+    from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
+    verify_capital_sources(draft)
     with render_operation(draft, source_view) as operation:
         fingerprint = preview_fingerprint(draft)
         result = _preview_verified_report(draft, asset_loader, source_view=operation.view,
                                           fingerprint=fingerprint, ticket_only=ticket_only)
         if preview_fingerprint(draft) != fingerprint:
             raise ValueError('The source-view preview evidence changed during conversion; no output was published.')
+        verify_capital_sources(draft)
         return result
 
 
@@ -268,6 +273,8 @@ def section_preview_fingerprint(draft, section_key):
     """
     from app.monthly_report_source_view_runtime import cache_identity, source_revision_identity
     scope, section = _section_scope(draft, section_key)
+    from app.monthly_report_capital_replacement import verify_originals
+    verify_originals(scope)
     from app.monthly_report_source_scope import verify_incident_originals
     verify_incident_originals(scope)
     source_identity = cache_identity(draft, allow_legacy_hint=True)
@@ -376,12 +383,17 @@ def _slice_document_sections(raw, first, count, *, trailing=0):
 
 
 @measured("section_docx_assembly")
+@source_read_session()
 def section_preview_docx(draft, section_key, asset_loader=None, *, source_view=None):
     """Private unfinished preview input, never an approved client download."""
     from app.monthly_report_source_view_runtime import render_operation
     scope, _ = _section_scope(draft, section_key)
+    from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
+    verify_capital_sources(scope)
     with render_operation(scope, source_view, section_key=section_key) as operation:
-        return _section_preview_docx(draft, section_key, asset_loader, source_view=operation.view)
+        result = _section_preview_docx(draft, section_key, asset_loader, source_view=operation.view)
+    verify_capital_sources(scope)
+    return result
 
 
 def _section_preview_docx(draft, section_key, asset_loader=None, *, source_view=None):
@@ -455,6 +467,7 @@ def _section_preview_docx(draft, section_key, asset_loader=None, *, source_view=
 
 
 @measured("section_preview_total_including_queue")
+@source_read_session()
 def preview_section(draft, section_key, asset_loader=None, *, source_view=None,
                     owner=None, revision=None, is_current=None):
     """High-quality, section-only preview with cancellable waiting admission."""
@@ -467,12 +480,15 @@ def preview_section(draft, section_key, asset_loader=None, *, source_view=None,
 def _preview_section(draft, section_key, asset_loader=None, *, source_view=None):
     from app.monthly_report_source_view_runtime import render_operation
     scope, _ = _section_scope(draft, section_key)
+    from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
+    verify_capital_sources(scope)
     with render_operation(scope, source_view, section_key=section_key) as operation:
         fingerprint = section_preview_fingerprint(draft, section_key)
         result = _preview_verified_section(draft, section_key, asset_loader,
                                            source_view=operation.view, fingerprint=fingerprint)
         if section_preview_fingerprint(draft, section_key) != fingerprint:
             raise ValueError('The source-view preview evidence changed during conversion; no output was published.')
+        verify_capital_sources(scope)
         return result
 
 

@@ -70,9 +70,15 @@ def _build_preview_entry(draft, section_key, assets, title, owner=None,
                 STORE.discard(owner, ticket)
                 return {'busy': True}
         from app.monthly_report_source_scope import has_incident_excerpt
+        from app.monthly_report_capital_replacement import has_bound_replacement
         entry = {'ticket': ticket, 'pages': ticket.pages}
         if has_incident_excerpt(draft):
             entry['incident_source_scope'] = draft
+        if has_bound_replacement(draft):
+            # The registered request already owns the scoped draft. Keeping a
+            # second copy in this bounded ticket cache can evict the preview
+            # when a report has a large source ledger or Capital narrative.
+            entry['requires_capital_originals'] = True
         return entry
     except RenderBusy:
         return {'busy': True}
@@ -152,8 +158,9 @@ def _remember_previous_preview(state, section, entry):
     """
     if not isinstance(entry.get('ticket'), PreviewTicket):
         return
-    if entry.get('incident_source_scope') is not None:
-        # A prior incident revision must never be a fallback for new prose.
+    if (entry.get('incident_source_scope') is not None or entry.get('requires_capital_originals')
+            or entry.get('capital_source_scope') is not None):
+        # Source-bound content must never be a fallback for a new revision.
         _discard(state, entry)
         return
     old = state.setdefault('last_good', {})
@@ -663,9 +670,40 @@ def _incident_fragment_scope(state, section):
     return request[1] if request is not None else None
 
 
+def _capital_fragment_scope(state, section):
+    from app.monthly_report_capital_replacement import has_bound_replacement
+    request = state.get('requests', {}).get(section)
+    fingerprint = state.get('wanted', {}).get(section)
+    generation = state.get('generations', {}).get(section)
+    current = (request[1] if request and request[0] == fingerprint
+               and generation == state.get('request_generations', {}).get(section)
+               else None)
+    entry = state.get('cache', {}).get(section, {})
+    if (entry.get('requires_capital_originals') or entry.get('capital_source_scope') is not None):
+        if entry.get('fingerprint') != fingerprint or not has_bound_replacement(current):
+            raise ValueError('A reviewed replacement source or preview request changed. '
+                             'Review that asset again before creating files.')
+    return current
+
+
+def _retire_capital_on_preview_error(state, draft, section):
+    from app.monthly_report_capital_replacement import has_bound_replacement
+    try:
+        scope, _ = _section_scope(draft, section)
+    except Exception:
+        try:
+            scope = _capital_fragment_scope(state, section)
+        except ValueError:
+            _retire_incident_section_ticket(state, section)
+            return
+    if has_bound_replacement(scope):
+        _retire_incident_section_ticket(state, section)
+
+
 def _render_ordered_preview(section_key, prefix, title):
     state = _ordered_preview_state(prefix)
     from app.monthly_report_source_scope import INCIDENT_EXCERPT_STALE, has_incident_excerpt, verify_incident_originals
+    from app.monthly_report_capital_replacement import has_bound_replacement, verify_originals as verify_capital_sources
     incident_scope = _incident_fragment_scope(state, section_key)
     source_error = ''
     if has_incident_excerpt(incident_scope):
@@ -675,8 +713,23 @@ def _render_ordered_preview(section_key, prefix, title):
             _retire_incident_section_ticket(state, section_key)
             source_error = INCIDENT_EXCERPT_STALE
     if not source_error:
+        try:
+            capital_scope = _capital_fragment_scope(state, section_key)
+            if has_bound_replacement(capital_scope):
+                verify_capital_sources(capital_scope)
+        except (ValueError, OSError) as exc:
+            _retire_incident_section_ticket(state, section_key)
+            source_error = str(exc)
+    if not source_error:
         _enqueue_visible(state, section_key)
         _advance_preview_queue(state)
+        # A just-adopted ticket must still be tied to the exact request.
+        if state['cache'].get(section_key, {}).get('requires_capital_originals'):
+            try:
+                _capital_fragment_scope(state, section_key)
+            except ValueError as exc:
+                _retire_incident_section_ticket(state, section_key)
+                source_error = str(exc)
     pending = not source_error and _pending(state, section_key)
     capacity_wait = pending and _waiting_for_capacity(state, section_key)
     entry = None if source_error else _current_entry(state, section_key)
@@ -739,6 +792,16 @@ def _render_ordered_preview(section_key, prefix, title):
                         _retire_incident_section_ticket(state, section_key)
                         ticket = None
                         source_error = error = INCIDENT_EXCERPT_STALE
+                        pending = False
+                if ticket:
+                    try:
+                        capital_scope = _capital_fragment_scope(state, section_key)
+                        if has_bound_replacement(capital_scope):
+                            verify_capital_sources(capital_scope)
+                    except (ValueError, OSError) as exc:
+                        _retire_incident_section_ticket(state, section_key)
+                        ticket = None
+                        source_error = error = str(exc)
                         pending = False
                 if ticket:
                     images = raster
@@ -876,6 +939,7 @@ def render_ordered_section_preview(draft, section_key, assets, prefix):
             return None
         fingerprint = section_preview_fingerprint(draft, section_key)
     except Exception:
+        _retire_capital_on_preview_error(state, draft, section_key)
         st.warning('The section preview is unavailable. Your edits are still here.')
         return None
     _register_preview_request(state, section_key, fingerprint, draft, assets, title)
@@ -927,6 +991,7 @@ def reconcile_preview_requests(draft, assets, prefix):
         try:
             fingerprint = section_preview_fingerprint(draft, section.key)
         except Exception:
+            _retire_capital_on_preview_error(state, draft, section.key)
             continue
         _register_preview_request(state, section.key, fingerprint, draft, assets, section.title)
     refresh_preparation(state)
