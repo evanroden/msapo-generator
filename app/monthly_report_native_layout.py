@@ -2348,6 +2348,11 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 preserved_contents_nodes.add(found[0])
             else:
                 raise NativeLayoutError("A rendition resolution is outside native cover/contents scope.")
+    # Bind a closed, empty geometry panel before source caption metadata is
+    # removed. Its caption is only a selector and is not carried into output.
+    from app.monthly_report_layout_divider_panels import layout_only_divider_panel
+    master_divider_panels = {node for node in document.element.body
+                             if master and layout_only_divider_panel(node)}
     _clear_source_drawing_metadata(document)
     if master:
         _remove_unapproved_master_watermark_text(document)
@@ -2719,6 +2724,21 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     for previous in range(position, heading_position):
                         section_by_pos[previous] = section_by_pos[heading_position]
                     break
+    # Explicit, empty layout-only divider panels may accompany a proved
+    # master section heading. Do not promote authored report tables or
+    # rely on color alone. Only the immediately adjacent panels qualify.
+    if master_divider_panels:
+        for heading_position in tuple(headings):
+            if not heading_position:
+                continue
+            key = section_by_pos.get(heading_position)
+            if not key or key == 'cover':
+                continue
+            position = heading_position - 1
+            while position > 0 and original[position - 1] in master_divider_panels:
+                headings.add(position)
+                section_by_pos[position] = key
+                position -= 1
     # Content the user explicitly mapped from an unrecognized source heading
     # ("Where should this content appear?") belongs to its chosen section.
     # When that section has no recognized span of its own, adopt the
@@ -3150,6 +3170,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     ]
     # Approved workflow occurrences have the same exact-output ownership as
     # charts. Source-only diagrams can never acquire a current alt description.
+    workflow_captions = {}
+    uploaded_workflow_pages = set()
     organization_workflow_roots = [
         (original[item.position - 1], image_proofs[item.id][0])
         for item in inspection.items
@@ -3441,6 +3463,9 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         images = []
         image_indexes = []
         if block.org_nodes:
+            from app.monthly_report_workflow_uploads import WORKFLOW_KEYS
+            if block.key in WORKFLOW_KEYS:
+                raise NativeLayoutError('Outage workflows must be uploaded screenshots or PDFs from the asset manager.')
             from app.monthly_report_visuals import org_groups, org_page
             images = [org_page(block.org_nodes, n) for n in range(len(org_groups(block.org_nodes)))]
         elif block.asset_hashes:
@@ -3537,6 +3562,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     organization_contact_diagram_roots.append(clone)
                 elif block.key in ("business_hours_workflow", "after_hours_workflow"):
                     organization_workflow_roots.append((clone, block.key))
+                    uploaded_workflow_pages.add(clone)
                 if not source_page:
                     emitted_photo_roots.add(page_plan._root(clone))
                     unused_document_anchors.discard(anchor)
@@ -3555,6 +3581,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                         style_document_caption(Paragraph(caption, document._body))
                     clone.addnext(caption)
                     page_plan.emitted(caption, clone, kind="caption")
+                    if block.key in ("business_hours_workflow", "after_hours_workflow"):
+                        workflow_captions[clone] = caption
                     last = caption
             # A document page did not consume a photo frame. Remove only its
             # now-unused, boundary-free cleared anchor after all photos had a
@@ -3849,7 +3877,12 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         document, draft, original, headings, section_by_pos)
     remove_orphaned_leading_separator(document, page_plan, original, removed_org_headings)
     from app.monthly_report_native_organization_balance import balance_organization
-    current_workflows = tuple(node for node, _ in workflow_nodes)
+    from app.monthly_report_native_workflow_pages import set_uploaded_workflow_pages
+    handled_workflows = set_uploaded_workflow_pages(document, (node for node, _ in workflow_nodes),
+                                                    workflow_captions)
+    if uploaded_workflow_pages - handled_workflows:
+        raise NativeLayoutError("A reviewed outage workflow page could not be isolated safely. Review this report's workflow upload before generating.")
+    current_workflows = tuple(node for node, _ in workflow_nodes if node not in handled_workflows)
     current_matrices = tuple(node for node in organization_contact_diagram_roots
                              if node.getparent() is body)
     balance_organization(document, page_plan,
