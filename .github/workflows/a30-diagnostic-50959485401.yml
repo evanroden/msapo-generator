@@ -1,0 +1,37 @@
+name: Diagnose synthetic A30 artifact
+on:
+  push:
+    branches: [codex/a30-artifact-diagnose-50959485401]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Retrieve original synthetic browser evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: a30-source-lazy-browser-1
+          run-id: 50959485401
+          github-token: ${{ github.token }}
+          path: evidence
+      - name: Print synthetic engine result
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          root = Path("evidence")
+          for name in ("results.json", "chromium.json", "webkit.json"):
+              paths = list(root.rglob(name))
+              if len(paths) != 1:
+                  raise SystemExit(f"{name}: expected one result, found {len(paths)}")
+              value = json.loads(paths[0].read_text())
+              if name != "results.json" and value.get("synthetic") is not True:
+                  raise SystemExit(f"{name}: not a synthetic result")
+              if name == "results.json" and value.get("synthetic") is not True:
+                  raise SystemExit("Not a synthetic result")
+              print(name, json.dumps(value, sort_keys=True))
+          PY
