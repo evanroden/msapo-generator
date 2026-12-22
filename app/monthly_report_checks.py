@@ -203,6 +203,12 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
     if len(set(keys)) != len(keys):
         checks.append(ReportCheck("duplicate_blocks", "Block identities must be unique.", True))
     blocks = {b.key: b for b in draft.blocks}
+    from app.monthly_report_workflow_uploads import WORKFLOW_KEYS
+    for key in sorted(WORKFLOW_KEYS & used_block_keys(draft)):
+        block = blocks.get(key)
+        if block and block.source != 'Omit' and block.org_nodes:
+            checks.append(ReportCheck('workflow_artwork',
+                'Replace the editable workflow with screenshots or a PDF supplied by the asset manager.', True, key))
     # Names and contract labels are identifiers, not evidence that work happened
     # on a date. Keep price/placeholder checks but omit month review for these.
     texts = [("report_identity", draft.profile.title), ("report_identity", draft.prepared_by),
