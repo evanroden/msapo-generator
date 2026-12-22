@@ -72,7 +72,7 @@ def _build_preview_entry(draft, section_key, assets, title, owner=None,
         from app.monthly_report_source_scope import has_incident_excerpt
         entry = {'ticket': ticket, 'pages': ticket.pages}
         if has_incident_excerpt(draft):
-            entry['incident_source_scope'] = draft
+            entry['requires_incident_originals'] = True
         return entry
     except RenderBusy:
         return {'busy': True}
@@ -152,7 +152,7 @@ def _remember_previous_preview(state, section, entry):
     """
     if not isinstance(entry.get('ticket'), PreviewTicket):
         return
-    if entry.get('incident_source_scope') is not None:
+    if entry.get('requires_incident_originals'):
         # A prior incident revision must never be a fallback for new prose.
         _discard(state, entry)
         return
@@ -656,27 +656,45 @@ def _retire_incident_section_ticket(state, section):
 def _incident_fragment_scope(state, section):
     # The request may outlive the main app rerun. Guard at the same place
     # that serializes raster pages, including already-prepared cache hits.
-    entry = state.get('cache', {}).get(section, {})
-    if entry.get('incident_source_scope') is not None:
-        return entry['incident_source_scope']
     request = state.get('requests', {}).get(section)
-    return request[1] if request is not None else None
+    fingerprint = state.get('wanted', {}).get(section)
+    generation = state.get('generations', {}).get(section)
+    current_scope = (request[1] if request and request[0] == fingerprint
+                     and generation == state.get('request_generations', {}).get(section)
+                     else None)
+    entry = state.get('cache', {}).get(section, {})
+    if entry.get('requires_incident_originals'):
+        from app.monthly_report_source_scope import INCIDENT_EXCERPT_STALE, has_incident_excerpt
+        # The exact request already owns the immutable scoped draft. Store
+        # only a flag beside the ticket so large source metadata cannot evict
+        # a valid preview. No matching, incident-bearing request means no paint.
+        if entry.get('fingerprint') != fingerprint or not has_incident_excerpt(current_scope):
+            raise ValueError(INCIDENT_EXCERPT_STALE)
+    return current_scope
 
 
 def _render_ordered_preview(section_key, prefix, title):
     state = _ordered_preview_state(prefix)
     from app.monthly_report_source_scope import INCIDENT_EXCERPT_STALE, has_incident_excerpt, verify_incident_originals
-    incident_scope = _incident_fragment_scope(state, section_key)
     source_error = ''
-    if has_incident_excerpt(incident_scope):
-        try:
+    try:
+        incident_scope = _incident_fragment_scope(state, section_key)
+        if has_incident_excerpt(incident_scope):
             verify_incident_originals(incident_scope)
-        except (ValueError, OSError):
-            _retire_incident_section_ticket(state, section_key)
-            source_error = INCIDENT_EXCERPT_STALE
+    except (ValueError, OSError):
+        _retire_incident_section_ticket(state, section_key)
+        source_error = INCIDENT_EXCERPT_STALE
     if not source_error:
         _enqueue_visible(state, section_key)
         _advance_preview_queue(state)
+        # Advancing can adopt a result after the initial scope check. A
+        # ticket published in this call must also have its exact request.
+        if state['cache'].get(section_key, {}).get('requires_incident_originals'):
+            try:
+                _incident_fragment_scope(state, section_key)
+            except ValueError:
+                _retire_incident_section_ticket(state, section_key)
+                source_error = INCIDENT_EXCERPT_STALE
     pending = not source_error and _pending(state, section_key)
     capacity_wait = pending and _waiting_for_capacity(state, section_key)
     entry = None if source_error else _current_entry(state, section_key)
@@ -732,14 +750,15 @@ def _render_ordered_preview(section_key, prefix, title):
             ticket = None
         else:
             if raster:
-                if has_incident_excerpt(incident_scope):
-                    try:
+                try:
+                    incident_scope = _incident_fragment_scope(state, section_key)
+                    if has_incident_excerpt(incident_scope):
                         verify_incident_originals(incident_scope)
-                    except (ValueError, OSError):
-                        _retire_incident_section_ticket(state, section_key)
-                        ticket = None
-                        source_error = error = INCIDENT_EXCERPT_STALE
-                        pending = False
+                except (ValueError, OSError):
+                    _retire_incident_section_ticket(state, section_key)
+                    ticket = None
+                    source_error = error = INCIDENT_EXCERPT_STALE
+                    pending = False
                 if ticket:
                     images = raster
             else:

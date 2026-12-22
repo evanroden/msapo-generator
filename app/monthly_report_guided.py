@@ -1302,10 +1302,10 @@ def _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines):
         if (matches and (request["expected"] == current.fingerprint or captured_expected)
                 and not _pending_rich_text_edit(prefix, current)):
             if request["text"] not in current.text:
-                refs = current.references
-                if request.get("incident_review"):
-                    from app.monthly_report_source_scope import clear_dormant_incident_references
-                    refs = clear_dormant_incident_references(current)
+                from app.monthly_report_source_scope import clear_dormant_incident_references
+                # Any explicit source acceptance can restart an empty block.
+                # The helper preserves unrelated and still-active references.
+                refs = clear_dormant_incident_references(current)
                 updated = replace(current, source="This month",
                     text="\n\n".join(filter(None, (current.text, request["text"]))),
                     references=tuple(dict.fromkeys((*refs, request["reference"],
