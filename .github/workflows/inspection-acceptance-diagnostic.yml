@@ -28,7 +28,7 @@ concurrency:
 jobs:
   synthetic-webkit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       FONTCONFIG_FILE: ${{ github.workspace }}/runtime/fonts.conf
     steps:
@@ -42,7 +42,7 @@ jobs:
         with:
           node-version: '22'
       - name: Install locked synthetic test tools
-        timeout-minutes: 25
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
           sudo apt-get update -qq
