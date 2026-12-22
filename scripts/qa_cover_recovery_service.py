@@ -250,6 +250,36 @@ def _wait(page, *, after=0, status=None, revision=None):
     return json.loads(page.locator(RECEIPT).last.get_attribute('data-cover-service-receipt'))
 
 
+def reviewed_cover(state, reference):
+    """The saved receipt must approve this exact selected picture, not a prior one."""
+    from app.monthly_report_asset_review import asset_reviewed
+    from app.monthly_report_library import block_from_dict
+    try:
+        block = block_from_dict(state['working']['cover'])
+        return len(block.asset_hashes) == 1 and block.asset_hashes[0] == reference and asset_reviewed(block, 0)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
+def wait_for_picture_review(page, *, after, reference):
+    # An unrelated preview rerun can advance the receipt sequence after a
+    # trusted click, before the picture-review event has been applied. Do not
+    # save the shared version until the selected picture's review is durable.
+    page.wait_for_function("""w => {
+ const es=document.querySelectorAll('[data-cover-service-receipt]');
+ if(!es.length)return false;
+ const s=JSON.parse(es[es.length-1].dataset.coverServiceReceipt);
+ const c=s.working?.cover;
+ return s.sequence>w.after && c?.asset_hashes?.length===1 && c.asset_hashes[0]===w.reference &&
+ c.client_asset_reviews?.length>0 && JSON.stringify(s.working)===JSON.stringify(s.durable) &&
+ document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state')==='notRunning';
+ }""", arg={'after':after, 'reference':reference}, timeout=120000)
+    result = wait(page, after=after)
+    if not reviewed_cover(result, reference):
+        raise AssertionError('The selected picture review did not match its exact saved fingerprint.')
+    return result
+
+
 def panel(page):
     return page.locator('.st-key-epc_pair_monthly_cover').get_by_test_id('stExpander').filter(
         has=page.locator('summary').get_by_text('Change cover photograph', exact=True))
@@ -492,7 +522,7 @@ def main(args):
                         'button', name='Review and download', exact=True).click()
                 review=page.get_by_role('button',name='Confirm this picture is ready (unless left for correction)',exact=True)
                 review.click()
-                used=wait(page,after=used['sequence'])
+                used=wait_for_picture_review(page,after=used['sequence'],reference=derivative)
                 # Save normal shared versions so failure checks protect actual history.
                 history=page.get_by_test_id('stExpander').filter(has=page.locator('summary').get_by_text('Shared report history',exact=True))
                 if not history.evaluate("n => n.matches('details') ? n.open : n.querySelector('details').open"):

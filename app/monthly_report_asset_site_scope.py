@@ -58,6 +58,9 @@ def asset_scope_issues(draft):
     in the contract directory cannot safely inherit the previous campus. The
     original table is retained; this is a review gate, not a row deletion.
     """
+    from app.monthly_report_training_asset_scope import training_asset_scope_issues
+    if problems := training_asset_scope_issues(draft):
+        return problems
     from app.monthly_report_model import included_sections
     specs = {spec.key: spec for section in included_sections(draft.sections)
              for spec in section.blocks if spec.key in _ASSET_BLOCK_KEYS}
@@ -204,6 +207,8 @@ def _scoped_intro(text, tables):
 
 def scope_asset_tables_to_report(draft):
     """Render-time view: carried asset tables limited to this report's sites."""
+    from app.monthly_report_training_asset_scope import scope_training_asset_tables
+    draft = scope_training_asset_tables(draft)
     selected = {facility.key for facility in draft.profile.facilities}
     if not selected:
         return draft
