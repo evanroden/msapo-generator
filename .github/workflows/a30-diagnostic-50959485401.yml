@@ -66,3 +66,30 @@ jobs:
               for event in events[-50:]:
                   print(json.dumps(event, sort_keys=True)[:1800])
           PY
+
+      - name: Retrieve exact-main synthetic test summaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pytest-results-*
+          run-id: 50955911518
+          github-token: ${{ github.token }}
+          path: main-tests
+      - name: Explain exact-main skipped cases
+        shell: bash
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          files = list(Path("main-tests").rglob("*.xml"))
+          if len(files) < 5:
+              raise SystemExit("Expected all five main pytest reports")
+          count = 0
+          for path in sorted(files):
+              root = ET.parse(path).getroot()
+              for case in root.iter("testcase"):
+                  for skip in case.findall("skipped"):
+                      count += 1
+                      print(path.parent.name, case.get("classname"), case.get("name"),
+                            "reason:", skip.get("message") or (skip.text or "").strip())
+          print("Skipped cases:", count)
+          PY
