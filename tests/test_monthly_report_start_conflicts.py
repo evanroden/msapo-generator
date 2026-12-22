@@ -436,8 +436,10 @@ def test_explicit_page_replacement_is_never_a_pricing_waiver():
     assert any(check.code == "client_pages" and check.block_key == "org_chart" and check.blocking for check in checks)
 
 
-def test_native_preserved_single_page_gets_same_explicit_recovery(collision, monkeypatch, tmp_path):
+@pytest.mark.parametrize("labeled", [True, False])
+def test_native_preserved_single_page_gets_same_explicit_recovery(collision, monkeypatch, tmp_path, labeled):
     from app import monthly_report_visual_preservation as preservation
+    from app import monthly_report_word_pages_ui as pages_ui
     from app.monthly_report_import import inspect_docx
     from app.monthly_report_word_pages import WordPage
     from tests.test_monthly_report_word_pages import drawing_report
@@ -453,16 +455,31 @@ def test_native_preserved_single_page_gets_same_explicit_recovery(collision, mon
     data = BytesIO(); Image.new("RGB", (640, 480), "green").save(data, "PNG")
     # Stub only native conversion. Actual source inspection, section proof,
     # preserved-page records, mapping, UI, commit and replay stay real.
-    monkeypatch.setattr(preservation, "preserve_word_pages", lambda *_: (
-        WordPage(1, data.getvalue(), 640, 480, "", False),))
+    page = WordPage(1, data.getvalue(), 640, 480, "Organization Chart" if labeled else "", False)
+    monkeypatch.setattr(preservation, "preserve_word_pages", lambda *_: (page,))
+    monkeypatch.setattr(pages_ui, "preserve_word_pages", lambda *_: (page,))
     upload["raw"] = source.read_bytes(); app.run()
+    if not labeled:
+        # An image-only page has no automatic role. Choose its role and check
+        # that exact page before exercising the same collision recovery.
+        assert button(app, "Continue to this month’s updates").disabled
+        button(app, "Show original chart pages").click().run()
+        next(w for w in app.checkbox if w.label == "Use complete pages for this section").check().run()
+        next(w for w in app.checkbox if w.label == "Include page 1").check().run()
+        role = next(w for w in app.radio if w.label == "Use this page as")
+        assert role.value is None
+        role.set_value("org_chart").run()
+        next(w for w in app.checkbox if w.label.startswith("Page 1 matches")).check().run()
+        app.run()
     assert not app.exception and not app.error
     assert any(b.label == "Use incoming organization chart" for b in app.button)
     assert button(app, "Continue to this month’s updates").disabled
     plan = next(value["organization"] for key, value in app.session_state.filtered_state.items()
-                if key.endswith("_section_plans") and value.get("organization", {}).get("auto_native_diagrams"))
+                if key.endswith("_section_plans") and (value.get("organization", {}).get("auto_native_diagrams")
+                   or value.get("organization", {}).get("page_layout")))
     assert plan["preserved_assets"] and not plan.get("new_assets") and not plan.get("destinations")
-    assert len(app.image) == 2
+    # The manual path also shows the source page in its role chooser.
+    assert len(app.image) == (2 if labeled else 3)
     before = manifest(initial).read_bytes()
     button(app, "Use incoming organization chart").click().run()
     assert manifest(initial).read_bytes() == before
@@ -480,10 +497,21 @@ def test_native_preserved_single_page_gets_same_explicit_recovery(collision, mon
     monkeypatch.setattr(importer, "build_starting_import", real_import)
     assert block(saved).asset_hashes != block(initial).asset_hashes
     assert block(saved).references == (f"docx:{inspect_docx(source).sha256}:word-sections:2:page:1",)
-    assert pending_asset_indexes(block(saved)) == (0,)
+    assert pending_asset_indexes(block(saved)) == ((0,) if labeled else ())
     assert library.load_snapshot(initial.profile.contract, initial.profile.key, PERIOD).draft == initial
 
-    replayed = save_start(repeat_saved_start())
+    reopened = repeat_saved_start()
+    if not labeled:
+        # A new import session does not yet persist an ambiguous role choice;
+        # recheck it before the existing source replay can continue.
+        assert button(reopened, "Continue to this month’s updates").disabled
+        button(reopened, "Show original chart pages").click().run()
+        next(w for w in reopened.checkbox if w.label == "Use complete pages for this section").check().run()
+        next(w for w in reopened.checkbox if w.label == "Include page 1").check().run()
+        next(w for w in reopened.radio if w.label == "Use this page as").set_value("org_chart").run()
+        next(w for w in reopened.checkbox if w.label.startswith("Page 1 matches")).check().run()
+        reopened.run()
+    replayed = save_start(reopened)
     assert block(replayed) == block(saved)
 
 
