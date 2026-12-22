@@ -255,6 +255,10 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
                 st.session_state[selection_key] = ids[0]
             requested = st.selectbox("File to review", ids,
                 format_func=source_choice_labels({identity: source.filename for identity, source in ordered.items()}).get, key=selection_key)
+            selected = st.session_state.setdefault(active_key, requested)
+            if selected not in ordered:
+                selected = requested
+                st.session_state[active_key] = selected
             # Every retained file has its own actionable card, but all edits
             # continue through the one mounted native form and page workspace.
             # The Edit callback changes only the existing file selector; the
@@ -270,27 +274,27 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
                     st.markdown("**What was read**")
                     for line in summary:
                         st.caption(line)
-            for identity in ids:
-                item = cards.get(identity)
-                if item is None:
-                    continue
-                source = ordered[identity]
-                evidence = source_card_evidence(source, item, current)
-                card_key = prefix + "_source_card_" + sha256(identity.encode()).hexdigest()[:16]
-                with st.container(key=card_key, border=True):
-                    st.text(source.filename)
-                    st.caption("Type: " + evidence.source_type + " · Site evidence: " +
-                               evidence.site + " · Month evidence: " + evidence.month)
-                    st.caption("Destination: " + evidence.destination)
-                    st.caption("Contribution: " + evidence.contribution)
-                    if evidence.warning:
-                        st.warning(evidence.warning)
-                    st.button("Edit", key=card_key + "_edit", on_click=_open_manager,
-                              args=(manager_key, selection_key, identity))
-            selected = st.session_state.setdefault(active_key, requested)
-            if selected not in ordered:
-                selected = requested
-                st.session_state[active_key] = selected
+            # Keep every card available, but do not put a long batch between
+            # the file selector and its editor. The separate disclosure stays
+            # mounted on reruns, keeping later form paths stable in this layout.
+            with st.expander(f"File summaries ({len(ids)})", expanded=False):
+                for identity in ids:
+                    item = cards.get(identity)
+                    if item is None:
+                        continue
+                    source = ordered[identity]
+                    evidence = source_card_evidence(source, item, current)
+                    card_key = prefix + "_source_card_" + sha256(identity.encode()).hexdigest()[:16]
+                    with st.container(key=card_key, border=True):
+                        st.text(source.filename)
+                        st.caption("Type: " + evidence.source_type + " · Site evidence: " +
+                                   evidence.site + " · Month evidence: " + evidence.month)
+                        st.caption("Destination: " + evidence.destination)
+                        st.caption("Contribution: " + evidence.contribution)
+                        if evidence.warning and identity != selected:
+                            st.warning(evidence.warning)
+                        st.button("Edit", key=card_key + "_edit", on_click=_open_manager,
+                                  args=(manager_key, selection_key, identity))
             current = replace(draft, blocks=tuple(blocks.values()))
             included = used_source_ids(current)
             corrected = {}
@@ -375,9 +379,15 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
             selected_status = next((item for item in _statuses(draft, blocks, prefix)
                                     if item.source_id == selected), None)
             if selected_status and not _pending_source_selection(prefix):
-                # The card owns the single visible correction warning. Preserve
-                # the accepted-file summary without a permanent Needs Review.
-                if not selected_status.needs_correction and selected_status.summary:
+                # The batch cards are collapsed, so keep the selected file's
+                # actionable warning visible beside its editor as well.
+                selected_source = next((source for source in draft.sources if source.id == selected), ordered[selected])
+                if selected_status.needs_correction:
+                    warning = source_card_evidence(selected_source, selected_status,
+                        replace(draft, blocks=tuple(blocks.values()))).warning
+                    if warning:
+                        st.warning(warning)
+                elif selected_status.summary:
                     st.caption(selected_status.filename + " · " + selected_status.summary)
         else:
             selected = requested = None

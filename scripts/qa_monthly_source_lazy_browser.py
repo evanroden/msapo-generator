@@ -207,12 +207,42 @@ def exercise(browser, label):
             wait_receipt(page, lambda r: r["residents"] == 1, "opening mounts one visited source form")
             expect(page.locator('[data-testid="stDateInput"]')).to_have_count(1)
             assert page.get_by_role("combobox", name="File to review", exact=True).count() == 1
+            summaries = page.get_by_test_id("stExpander").filter(
+                has=page.get_by_text("File summaries (50)", exact=True))
+            expect(summaries).to_have_count(1)
+            assert summaries.locator("details").get_attribute("open") is None
+            assert summaries.get_by_role("button", name="Edit", exact=True, include_hidden=True).count() == 50
+            # On a narrow screen the complete card list is available by
+            # disclosure, while the selected editor follows the selector.
+            page.set_viewport_size({"width": 390, "height": 844})
+            selector_box = page.get_by_role("combobox", name="File to review", exact=True).bounding_box()
+            editor_box = page.locator('[class*="st-key-a30_managed_source_"]').filter(has_text=SOURCE_A).bounding_box()
+            assert selector_box and editor_box
+            record["steps"]["narrow_selector_to_editor_px"] = round(editor_box["y"] - selector_box["y"], 1)
+            assert editor_box["y"] - selector_box["y"] < 900
+            page.set_viewport_size({"width": 1280, "height": 900})
             record["steps"]["open_s"] = 0.0
             record["steps"]["open_wire_delta"] = {key: 0 for key in wire}
             record["steps"]["open_panel_elements"] = record["steps"]["cold_panel_elements"]
             first = date_for(page, SOURCE_A)
             type_date(page, first, "2026/09/21", "a30-first-unsubmitted")
             # The new Date is in the native unsent form and is NOT yet canonical.
+            assert receipt(page)["dates"][SOURCE_A] != "2026-09-21"
+            # Opening or closing the full list must not retire the native
+            # editor or submit its browser-only value.
+            summaries.locator("summary").focus()
+            page.keyboard.press("Enter")
+            expect(summaries.get_by_role("button", name="Edit", exact=True)).to_have_count(50)
+            last_card = summaries.locator('[class*="st-key-a30_source_card_"]').filter(has_text=SOURCE_B)
+            expect(last_card).to_have_count(1)
+            last_card.get_by_role("button", name="Edit", exact=True).click()
+            settled(page)
+            refresh(page)
+            wait_receipt(page, lambda r: r["residents"] == 2, "card edit mounts the chosen source")
+            select_file(page, SOURCE_A)
+            if summaries.locator("details").get_attribute("open") == "":
+                summaries.locator("summary").click()
+            expect(first).to_have_value(same_date("2026/09/21"))
             assert receipt(page)["dates"][SOURCE_A] != "2026-09-21"
             begin = time.monotonic()
             select_file(page, SOURCE_B)

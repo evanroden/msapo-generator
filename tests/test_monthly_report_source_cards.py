@@ -169,6 +169,9 @@ def test_wrong_site_warning_opens_native_correction_and_clears_on_one_save(monke
     # This is a source-specific warning, not a second Needs Review task.
     warnings = [item.value for item in app.warning if "Check the source facility." in item.value]
     assert len(warnings) == 1
+    summary = next(item for item in app.expander if item.label == "File summaries (1)")
+    assert not summary.proto.expanded
+    assert not any("Check the source facility." in item.value for item in summary.warning)
     _card_button(app, source.id).click().run()
     assert not app.exception
     assert select(app, "File to review").value == source.id

@@ -176,6 +176,9 @@ def test_fifty_switch_pending_unsent_form_save_close_reopen_and_route_receipts(m
     assert not app.exception
     first, last = contents[0].source, contents[-1].source
     assert mounted(app) == 1
+    summary = next(item for item in app.expander if item.label == "File summaries (50)")
+    assert not summary.proto.expanded
+    assert len([item for item in app.button if item.label == "Edit" and "_source_card_" in item.key]) == 50
     first_widget = next(w for w in app.date_input if first.id in w.key)
     identity = first_widget.id
     first_widget.set_value(date(2026, 9, 21))  # Unsubmitted browser form.
