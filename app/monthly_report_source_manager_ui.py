@@ -245,6 +245,12 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
         ordered = {source.id: source for source in draft.sources}
         ordered.update((content.source.id, content.source) for content in contents)
         ids = tuple(ordered)
+        from app.monthly_report_guided import _rich_text_scope
+        from app.monthly_report_source_expander import prune_defaults
+        manager_scope = (_rich_text_scope(prefix), draft.profile.contract, draft.profile.key,
+                         tuple(site.key for site in draft.profile.facilities), draft.period.key)
+        defaults_key = prefix + "_source_expander_defaults"
+        prune_defaults(st.session_state, defaults_key, manager_scope, ids)
         shown_page = []
         if ids:
             fresh = tuple(identity for identity in ids if identity not in before_ids)
@@ -339,7 +345,8 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
                             shown_page.append(shown)
                     corrected[source.id] = render_source_details(
                         source, draft.profile, prefix + "_evidence_" + source.id, field,
-                        artwork_keys=artwork_scope_keys(current, source.id), manager_owner=True, period=draft.period,
+                        artwork_keys=artwork_scope_keys(current, source.id), manager_owner=True,
+                        manager_scope=manager_scope, manager_defaults_key=defaults_key, period=draft.period,
                         source_preview=source_preview,
                         compact_problems=problems[source.id])
                     _remember_delivered_source_edit(prefix, source, corrected[source.id])
@@ -358,7 +365,6 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
                             st.session_state.pop(prefix + "_source_review_target", None)
                             st.session_state.pop(prefix + "_source_detail_navigation_open", None)
                     from app.monthly_report_source_detail_navigation import render_marker
-                    from app.monthly_report_guided import _rich_text_scope
                     render_marker(prefix,corrected[source.id],_rich_text_scope(prefix))
                     target = st.session_state.get(prefix + "_source_review_target")
                     if target and target[0] == selected == source.id:
