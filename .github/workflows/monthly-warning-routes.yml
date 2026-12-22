@@ -12,6 +12,9 @@ on:
       - 'scripts/workspace_warning_routes.py'
       - 'scripts/monthly_sequential_navigation.py'
       - 'tests/test_warning_routes_fixture.py'
+      - 'tests/test_ci_warning_install.py'
+      - 'tests/test_ci_ubuntu_mirror_priority.py'
+      - 'scripts/ci_ubuntu_mirror_priority.py'
       - 'tests/test_monthly_report_*navigation*.py'
       - 'tests/fixtures/workspaces/monthly_app.py'
       - '.github/workflows/monthly-warning-routes.yml'
@@ -28,6 +31,9 @@ on:
       - 'scripts/workspace_warning_routes.py'
       - 'scripts/monthly_sequential_navigation.py'
       - 'tests/test_warning_routes_fixture.py'
+      - 'tests/test_ci_warning_install.py'
+      - 'tests/test_ci_ubuntu_mirror_priority.py'
+      - 'scripts/ci_ubuntu_mirror_priority.py'
       - 'tests/fixtures/workspaces/monthly_app.py'
       - '.github/workflows/monthly-warning-routes.yml'
       - 'requirements*.lock'
@@ -42,7 +48,7 @@ concurrency:
 jobs:
   exact-warning-routes:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -51,7 +57,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.lock
       - name: Install locked app, real office rendering and both native browsers
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: |
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
           sudo apt-get update
