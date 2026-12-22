@@ -201,9 +201,18 @@ _FOCUS_NEXT_FORM = r"""<script>
         if (document.activeElement && document.activeElement !== document.body) {
             cleanup(); return;
         }
-        const forms = [...owner.querySelectorAll('[data-testid="stForm"]')].filter(form =>
-            !form.closest('[data-stale="true"], [inert]') &&
-            form.querySelector('input[aria-label="Reading"]'));
+        const fresh = node => node && !node.closest('[data-stale="true"], [inert]');
+        const forms = [...owner.querySelectorAll('[data-testid="stForm"]')].filter(form => {
+            const readings = form.querySelectorAll('input[aria-label="Reading"]');
+            const receipts = form.querySelectorAll('[data-enfra-inspection-token]');
+            const fields = form.querySelectorAll('input, textarea, select');
+            // Streamlit can retain an unmarked form wrapper while making its
+            // individual children stale. The new receipt follows the fields;
+            // neither an outgoing reading nor an outgoing receipt identifies
+            // the current form. Never hide or mutate either form here.
+            return fresh(form) && readings.length === 1 && receipts.length === 1 &&
+                fresh(readings[0]) && fresh(receipts[0]) && [...fields].every(fresh);
+        });
         if (forms.length !== 1) { requestAnimationFrame(apply); return; }
         forms[0].setAttribute('tabindex', '-1');
         cleanup();

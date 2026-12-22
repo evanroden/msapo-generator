@@ -548,7 +548,8 @@ def exercise_focus_guard(browser):
     try:
         for interaction in ("none", "pointerdown", "keydown"):
             page.set_content('<div data-testid="stExpander"><div data-testid="stForm">'
-                             '<input aria-label="Reading"></div></div>')
+                             '<input aria-label="Reading"><span data-enfra-inspection-token="synthetic"></span>'
+                             '</div></div>')
             focused = page.evaluate("""([source, interaction]) => new Promise(resolve => {
                 const owner = document.querySelector('[data-testid=stExpander]');
                 const script = document.createElement('script'); script.textContent = source;
@@ -561,6 +562,78 @@ def exercise_focus_guard(browser):
                     resolve(document.activeElement?.getAttribute('data-testid') || document.activeElement?.tagName)));
             })""", [script, interaction])
             assert focused == ("stForm" if interaction == "none" else "BODY"), interaction
+    finally:
+        page.close()
+
+
+def exercise_focus_freshness(browser):
+    """Mixed stale children and late receipts cannot send focus to an old form."""
+    import ast
+
+    source = ast.parse((ROOT / "app/monthly_report_inspection_review_ui.py").read_text())
+    html = next(ast.literal_eval(node.value) for node in source.body
+                if isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == "_FOCUS_NEXT_FORM"
+                        for target in node.targets))
+    script = html.removeprefix("<script>").removesuffix("</script>")
+    page = browser.new_page()
+    try:
+        for waiting in ("none", "reading", "receipt", "field", "ambiguous"):
+            page.set_content('''<div data-testid="stExpander">
+              <div id="old" data-testid="stForm">
+                <div data-stale="true"><input aria-label="Reading" value="unsent old edit"></div>
+                <div data-stale="true"><span data-enfra-inspection-token="old"></span></div>
+              </div>
+              <div id="current" data-testid="stForm">
+                <div id="other-field-owner" data-stale="false"><input aria-label="Equipment" value="new equipment"></div>
+                <div id="reading-owner" data-stale="false"><input aria-label="Reading" value="new reading"></div>
+                <div id="receipt-owner" data-stale="false"><span data-enfra-inspection-token="new"></span></div>
+              </div></div>''')
+            state = page.evaluate("""([source, waiting]) => new Promise(resolve => {
+                const owner = document.querySelector('[data-testid=stExpander]');
+                const old = document.querySelector('#old');
+                if (waiting === 'reading') document.querySelector('#reading-owner').dataset.stale = 'true';
+                if (waiting === 'receipt') document.querySelector('#receipt-owner').dataset.stale = 'true';
+                if (waiting === 'field') document.querySelector('#other-field-owner').dataset.stale = 'true';
+                if (waiting === 'ambiguous') old.querySelectorAll('[data-stale]').forEach(n => n.dataset.stale = 'false');
+                const script = document.createElement('script'); script.textContent = source; owner.appendChild(script);
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                    const before = document.activeElement?.id || document.activeElement?.tagName;
+                    if (waiting === 'reading') document.querySelector('#reading-owner').dataset.stale = 'false';
+                    if (waiting === 'receipt') document.querySelector('#receipt-owner').dataset.stale = 'false';
+                    if (waiting === 'field') document.querySelector('#other-field-owner').dataset.stale = 'false';
+                    if (waiting === 'ambiguous') old.querySelectorAll('[data-stale]').forEach(n => n.dataset.stale = 'true');
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve({
+                        before, after:document.activeElement?.id || document.activeElement?.tagName,
+                        oldValue:old.querySelector('input').value,
+                        oldHidden:old.hidden || old.hasAttribute('inert') || getComputedStyle(old).display === 'none',
+                    })));
+                }));
+            })""", [script, waiting])
+            assert state['before'] == ('current' if waiting == 'none' else 'BODY'), (waiting, state)
+            assert state['after'] == 'current', (waiting, state)
+            assert state['oldValue'] == 'unsent old edit' and not state['oldHidden'], (waiting, state)
+            assert page.get_by_role('textbox', name='Reading', exact=True).count() == 2
+        # A person editing the outgoing form keeps their focus and value; the
+        # helper does not disable, hide, replay or move any of its controls.
+        page.set_content('''<div data-testid="stExpander">
+          <div id="old" data-testid="stForm"><div data-stale="true">
+            <input aria-label="Reading"><button id="old-action">Review old value</button></div>
+            <div data-stale="true"><span data-enfra-inspection-token="old"></span></div></div>
+          <div id="current" data-testid="stForm"><input aria-label="Reading" value="new reading">
+            <span data-enfra-inspection-token="new"></span></div></div>''')
+        old_input = page.locator('#old input')
+        old_input.fill('unsent user edit')
+        page.evaluate("""source => new Promise(resolve => {
+            const script = document.createElement('script'); script.textContent = source;
+            document.querySelector('[data-testid=stExpander]').appendChild(script);
+            requestAnimationFrame(() => requestAnimationFrame(resolve));
+        })""", script)
+        expect(old_input).to_be_focused()
+        expect(old_input).to_have_value('unsent user edit')
+        assert page.get_by_role('textbox', name='Reading', exact=True).count() == 2
+        page.keyboard.press('Tab')
+        expect(page.locator('#old-action')).to_be_focused()
     finally:
         page.close()
 
@@ -685,6 +758,7 @@ def main():
                         browser = getattr(playwright, name).launch(headless=True)
                         try:
                             exercise_focus_guard(browser)
+                            exercise_focus_freshness(browser)
                             exercise_submit_guard(browser)
                             exercise(browser, name, url, originals)
                             exercise_named(browser, name, url, named_input())
