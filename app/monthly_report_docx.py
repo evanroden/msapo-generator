@@ -1055,10 +1055,18 @@ def _generate_report(draft, *, acknowledged_fingerprint='', asset_loader=None, s
     from app.monthly_report_source_view_runtime import render_operation
     from app.monthly_report_text_cleanup import clean_draft
     from app.monthly_report_asset_site_scope import asset_scope_issues, scope_asset_tables_to_report
+    original_fingerprint = draft.fingerprint
     draft, _ = clean_draft(draft)
     if problems := asset_scope_issues(draft):
         raise ValueError(" ".join(problems))
     draft = scope_asset_tables_to_report(draft)
+    if acknowledged_fingerprint:
+        # The warnings shown for the original draft already use this same
+        # cleaned, scoped view. Bind the acknowledgement to that view only
+        # when it names the exact original revision; a stale acknowledgement
+        # cannot become valid merely because a changed foreign row was hidden.
+        acknowledged_fingerprint = (draft.fingerprint
+                                    if acknowledged_fingerprint == original_fingerprint else '')
     with render_operation(draft, source_view) as operation:
         return _generate_verified_report(draft, acknowledged_fingerprint=acknowledged_fingerprint,
                                           asset_loader=asset_loader, operation=operation)
