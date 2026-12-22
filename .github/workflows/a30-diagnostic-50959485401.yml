@@ -375,3 +375,54 @@ jobs:
           if skipped: raise SystemExit("Skipped cases remain: " + repr(skipped))
           print("Exact incident-head picker ran without skips.")
           PY
+
+  source-manager-repeat:
+    name: Synthetic source manager repeat
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: main
+            sha: b700a0b0a1c8c22ba4c3c22a01a5f6e4f5e434be
+          - label: incident
+            sha: c949f717be77e7154658515234c0be63bb1a7d15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - name: Install the synthetic A30 harness
+        timeout-minutes: 20
+        run: |
+          sudo python3 scripts/ci_ubuntu_mirror_priority.py
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc
+          python -m pip install -r requirements-dev.lock
+          python scripts/patch_streamlit_frontend.py
+          python -m pip install playwright==1.58.0
+          python -m playwright install --with-deps chromium webkit
+      - name: Repeat source edits, Done, reopen and phone-width check
+        env:
+          ANTHROPIC_API_KEY: ''
+          SMARTSHEET_API_MODE: disabled
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          for iteration in 1 2 3; do
+            echo "Synthetic A30 run $iteration"
+            python scripts/qa_monthly_source_lazy_browser.py || exit 1
+          done
+      - name: Retain synthetic browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-manager-repeat-${{ matrix.label }}-${{ github.run_attempt }}
+          path: test-artifacts/a30-source-lazy-browser/
+          if-no-files-found: warn
+          retention-days: 7
