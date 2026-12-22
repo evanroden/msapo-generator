@@ -196,12 +196,16 @@ def _text(value):
 
 
 def _columns(columns):
-    """Use only one explicit heading for each required physical column."""
+    """Map explicit headings; a missing unit remains an unresolved row.
+
+    Site, equipment, date and reading still require unambiguous columns.
+    A missing unit is never guessed: _row marks each candidate for review.
+    """
     names = tuple(_words(value) for value in columns)
     result = {}
     for key, aliases in HEADERS.items():
         found = [index for index, name in enumerate(names) if name in aliases]
-        if len(found) > 1 or (key not in {"note", "parameter"} and not found):
+        if len(found) > 1 or (key not in {"note", "parameter", "unit"} and not found):
             return None
         result[key] = found[0] if found else None
     return result
