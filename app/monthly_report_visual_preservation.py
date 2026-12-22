@@ -33,7 +33,7 @@ VISUAL_SLOTS = {
 }
 
 
-def organization_page_slot(text):
+def organization_page_slot(text, *, require_evidence=False):
     """The organization slot a rendered Word page's own text names (#1260).
 
     Outage procedure flowcharts often arrive as drawing canvases titled
@@ -63,7 +63,7 @@ def organization_page_slot(text):
         return "after_hours_workflow"
     if day:
         return "business_hours_workflow"
-    if "organizationalchart" in compact or "orgchart" in compact:
+    if "organizationalchart" in compact or "organizationchart" in compact or "orgchart" in compact:
         return "org_chart"
     if "criticaleventsprotocol" in compact and ("outageplan" in compact or "shutdownplan" in compact):
         return ""
@@ -71,6 +71,15 @@ def organization_page_slot(text):
         return "after_hours_workflow"
     if "shutdown" in compact or "outage" in compact:
         return "business_hours_workflow"
+    if require_evidence:
+        # Unlabelled image-only pages can be a chart, contacts, or either
+        # procedure. Keep them for the complete-page chooser instead of
+        # assigning a role from their position in the organization section.
+        staff = re.search(r"\b(?:staff|team|personnel|employees?)\b", str(text), re.I)
+        reporting = re.search(r"\b(?:reporting\s+lines?|reports?\s+to|hierarchy)\b", str(text), re.I)
+        return "org_chart" if staff and reporting else ""
+    # Existing saved automatic plans are validated with their historical
+    # fallback; new suggestions and the chooser request explicit evidence.
     return "org_chart"
 
 
@@ -150,12 +159,12 @@ def preserve_section_diagrams(path, inspection, section):
         # can require a specific image review; this is not a price clearance.
         visual_review_required = kind == "review"
         digest = sha256(page.data).hexdigest()
-        slot = (organization_page_slot(page.text) if section.key == "organization"
+        slot = (organization_page_slot(page.text, require_evidence=True) if section.key == "organization"
                 else VISUAL_SLOTS[section.key])
         if not slot:
             raise DiagramPreservationError(
                 f"Page {page.number} of the original {section.title} drawing names multiple "
-                "organization roles. Prepare its complete pages and "
+                "organization roles or does not identify one. Prepare its complete pages and "
                 "choose where it goes; the original is retained. It was not dropped or assigned.")
         assets.append((slot, ReportImage(page.data, "png", page.width, page.height)))
         records.append({
