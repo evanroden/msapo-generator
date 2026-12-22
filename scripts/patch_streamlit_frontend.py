@@ -161,7 +161,7 @@ def _locked_sources(scripts):
 def _publication(sources, members, scalar_date, *, virtualizer_resize=True,
                  floating_resize=True, queued_scroll=True, latest_scroll_close=True,
                  selection_safe_close=True, no_cache_advertisements=True, instant_expander=True,
-                 tab_navigation=True, text_input_default=None, dataframe_action_owners=None, cold_source_gesture=None, textarea_default=None, date_clear_focus=None, dataframe_edit_flush=None, inspection_scroll=False):
+                 tab_navigation=True, text_input_default=None, dataframe_action_owners=None, cold_source_gesture=None, textarea_default=None, date_clear_focus=None, dataframe_edit_flush=None, inspection_scroll=None):
     # Calls reconstructing a named historical recipe must retain its bytes.
     # An unqualified publication means the current recipe, including first
     # text-input display; explicit flags still reconstruct every old version.
@@ -181,6 +181,8 @@ def _publication(sources, members, scalar_date, *, virtualizer_resize=True,
         date_clear_focus = textarea_default
     if dataframe_edit_flush is None:
         dataframe_edit_flush = date_clear_focus
+    if inspection_scroll is None:
+        inspection_scroll = dataframe_edit_flush
     if not floating_resize:
         originals = json.loads(MANIFEST_PATH.read_bytes())["members"]
         sources = {name: raw for name, raw in sources.items() if name in originals}
@@ -281,7 +283,7 @@ def _validated_publications(static_dir, installed_version):
     # generations remain fully reconstructable upgrade inputs, including all
     # immutable members and preloads. Preserve their original identity recipe.
     publications = tuple(_publication(sources, members, flag, date_clear_focus=True, dataframe_edit_flush=True, inspection_scroll=True)
-                         for flag in (False, True)) + tuple(_publication(sources, members, flag, date_clear_focus=True, dataframe_edit_flush=flush)
+                         for flag in (False, True)) + tuple(_publication(sources, members, flag, date_clear_focus=True, dataframe_edit_flush=flush, inspection_scroll=False)
                          for flush in (True, False) for flag in (False, True)) + tuple(_publication(sources, members, flag, virtualizer_resize=guard,
                                      floating_resize=floating, queued_scroll=scroll,
                                      latest_scroll_close=latest, selection_safe_close=selection,

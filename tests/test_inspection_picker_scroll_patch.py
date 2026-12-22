@@ -28,6 +28,18 @@ def test_inspection_exception_requires_existing_latest_scroll_guard():
         repair_overlay(source.read_bytes(), latest_scroll_close=False, inspection_scroll=True)
 
 
+def test_unqualified_publication_selects_current_recipe(bundle):
+    _, scripts = bundle
+    sources, members = compat._locked_sources(scripts)
+    for scalar_date in (False, True):
+        default = compat._publication(sources, members, scalar_date)
+        current = compat._publication(sources, members, scalar_date, date_clear_focus=True,
+                                      dataframe_edit_flush=True, inspection_scroll=True)
+        assert default.names == current.names
+        assert default.payloads == current.payloads
+        assert default.inspection_scroll is True
+
+
 def test_previous_frontend_generation_upgrades_without_rewriting_assets(bundle):
     root, scripts = bundle
     sources, members = compat._locked_sources(scripts)

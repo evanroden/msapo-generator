@@ -434,6 +434,9 @@ def exercise_save_next_after_scroll(browser, name, url, original, *, keyboard=Fa
         page.mouse.wheel(0, 220 if dimensions["top"] < dimensions["max"] - 20 else -220)
         page.wait_for_function("top=>document.querySelector('[data-testid=stMain]').scrollTop!==top",
                                arg=dimensions["top"], timeout=5000)
+        expect(picker).to_have_attribute("aria-expanded", "true")
+        picker.press("Escape")
+        expect(picker).to_have_attribute("aria-expanded", "false")
         action = page.get_by_role("button", name="Mark ready and review next", exact=True)
         action.scroll_into_view_if_needed()
         # Navigation and a dismissed picker must not lose an unsubmitted edit.
