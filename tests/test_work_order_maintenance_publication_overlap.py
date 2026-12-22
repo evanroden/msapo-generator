@@ -98,6 +98,64 @@ def _edit_sample_heading_and_remove_summary(draft):
     return replace(draft, blocks=tuple(block if item.key == 'work_orders' else item for item in draft.blocks))
 
 
+def _edit_sample_reference_and_heading(draft):
+    edited = _edit_sample_heading_and_remove_summary(draft)
+    block = next(block for block in edited.blocks if block.key == 'work_orders')
+    tables = tuple(replace(table, reference='Manual reference') if table.columns[0] == 'Ticket' else table
+                   for table in block.extra_tables)
+    block = replace(block, extra_tables=tables)
+    return replace(edited, blocks=tuple(block if item.key == 'work_orders' else item for item in edited.blocks))
+
+
+def _onsite_sample(draft, bundle, content):
+    review = flow.restored_group(bundle, bundle['groups'][0])
+    south = next(row for row in review.rows if row.work_order == 'S-1')
+    changed = flow.change_row(bundle, 0, south.key, {}, excluded=True)
+    draft = flow.store_bundle(draft, changed, expected_revision=flow.revision(bundle))
+    classified = classify_unknown(draft, changed, index=0, site='north', performer='ENFRA onsite', confirmed=True)
+    draft = flow.store_bundle(draft, classified, expected_revision=flow.revision(changed))
+    sample = _edit_sample_reference_and_heading(publish_sample(draft, classified))
+    return sample, flow.saved_bundle(sample, content.source.id, 'workorders')
+
+
+def test_exact_retained_sample_row_requires_review_even_if_header_and_reference_changed(tmp_path, monkeypatch):
+    draft, content, bundle, _, _ = prepared_current(tmp_path, monkeypatch)
+    sample, saved = _onsite_sample(draft, bundle, content)
+    before = sample.fingerprint
+    with pytest.raises(ValueError, match='sample rows were edited or removed'):
+        partial(sample, saved)
+    assert sample.fingerprint == before
+    assert any(table.reference == 'Manual reference' for block in sample.blocks for table in block.extra_tables)
+
+
+def test_legacy_onsite_overlap_with_edited_reference_blocks_preflight(tmp_path, monkeypatch):
+    draft, content, bundle, _, _ = prepared_current(tmp_path, monkeypatch)
+    sample, saved = _onsite_sample(draft, bundle, content)
+    with monkeypatch.context() as simulated_older:
+        simulated_older.setattr('app.monthly_report_work_order_publication_overlap.ensure_projection_safe',
+                                lambda *args, **kwargs: None)
+        old = partial(sample, saved)
+    before = old.fingerprint
+    assert 'sample rows were edited or removed' in check_binding(old)
+    from app.monthly_report_checks import preflight
+    assert any(item.code == 'maintenance_source' and item.blocking for item in preflight(old))
+    assert old.fingerprint == before
+
+
+def test_removed_sample_and_unrelated_manual_table_are_not_blocked(tmp_path, monkeypatch):
+    from app.monthly_report_model import ReportTable
+    draft, content, bundle, _, _ = prepared_current(tmp_path, monkeypatch)
+    sample = publish_sample(draft, bundle)
+    block = next(block for block in sample.blocks if block.key == 'work_orders')
+    unrelated = ReportTable(('A', 'B'), (('Unrelated manual note', 'For review'),), 'manual')
+    block = replace(block, extra_tables=(unrelated,))
+    sample = replace(sample, blocks=tuple(block if item.key == 'work_orders' else item for item in sample.blocks))
+    saved = flow.saved_bundle(sample, content.source.id, 'workorders')
+    result = partial(sample, saved)
+    assert check_binding(result) is None
+    assert unrelated in next(item for item in result.blocks if item.key == 'work_orders').extra_tables
+
+
 def test_edited_source_bound_sample_is_not_assumed_absent(tmp_path, monkeypatch):
     draft, content, bundle, _, _ = prepared_current(tmp_path, monkeypatch)
     sample = _edit_sample_heading_and_remove_summary(publish_sample(draft, bundle))

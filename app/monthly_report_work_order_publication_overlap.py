@@ -47,7 +47,7 @@ def _compare(sample_tables, projection, withheld, active_destinations):
         raise ValueError('The work-order sample and Maintenance or vendor work include the same site and work-order ID. Compare the two publications before including them together.')
 
 
-def _active_samples(draft):
+def _active_samples(draft, *, projection_tables=()):
     from app import monthly_report_work_order_review_flow as flow
     from app.monthly_report_row_review_receipts import decoded
     from app.monthly_report_maintenance_workflow import _included_block_keys
@@ -71,8 +71,16 @@ def _active_samples(draft):
         # A reviewer may have changed a heading or cell, or removed a summary.
         # Preserve those edits, but never infer disjointness while any table
         # still carries this sample's source reference, whatever its columns.
-        same_reference_table = any(table.reference in references for table in block.extra_tables)
-        if not present and not same_reference_table:
+        same_reference_table = any(table.reference in references and table not in projection_tables
+                                   for table in block.extra_tables)
+        # A reference and heading may both have been edited. Exact retained
+        # row values are evidence of a possible collision, not proof of that
+        # table's origin. Do not silently publish over the ambiguity.
+        reviewed_rows = {row for table in expected if table.columns == DETAIL_COLUMNS
+                         for row in table.rows if len(row) == len(DETAIL_COLUMNS)
+                         and row[0].strip() and row[1].strip()}
+        same_row_values = any(row in reviewed_rows for table in block.extra_tables for row in table.rows)
+        if not present and not same_reference_table and not same_row_values:
             continue
         flow._validate(draft, value)
         if len(present) != len(expected) or any(block.extra_tables.count(table) != 1 for table in expected):
@@ -125,17 +133,18 @@ def _active_projections(draft):
             subset = preview(draft, value, state['group_index'], state=state, withheld_sites=withheld)
         if tuple(tables) != _incoming_tables(draft, subset, withheld):
             raise ValueError('The included Maintenance rows no longer match their reviewed source. Review them before including other work.')
-        result.append((projection, withheld, {key for key, _ in active}))
+        result.append((projection, withheld, {key for key, _ in active},
+                       tuple(table for key, table in active if key == 'work_orders')))
     return tuple(result)
 
 
-def ensure_projection_safe(draft, projection, withheld, active_destinations):
-    for sample in _active_samples(draft):
+def ensure_projection_safe(draft, projection, withheld, active_destinations, *, projection_tables=()):
+    for sample in _active_samples(draft, projection_tables=projection_tables):
         _compare(sample, projection, withheld, active_destinations)
 
 
 def ensure_sample_safe(draft, sample_tables):
-    for projection, withheld, active in _active_projections(draft):
+    for projection, withheld, active, _ in _active_projections(draft):
         _compare(sample_tables, projection, withheld, active)
 
 
@@ -156,8 +165,9 @@ def check_existing(draft):
         projections = _active_projections(draft)
         if not projections:
             return None
-        samples = _active_samples(draft)
-        for projection, withheld, active in projections:
+        owned = tuple(table for _, _, _, tables in projections for table in tables)
+        samples = _active_samples(draft, projection_tables=owned)
+        for projection, withheld, active, _ in projections:
             for sample in samples:
                 _compare(sample, projection, withheld, active)
     except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:

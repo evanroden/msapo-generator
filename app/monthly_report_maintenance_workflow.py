@@ -188,8 +188,10 @@ def publish(draft, bundle, *, expected_revision, expected_blocks, index, confirm
         if key not in _included_block_keys(draft) or current.source == 'Omit':
             raise ValueError('Include the destination section before adding reviewed work.')
         blocks[key] = current
+    previous = validate_state(state)
     from app.monthly_report_work_order_publication_overlap import ensure_projection_safe
-    ensure_projection_safe(draft, projection, withheld, {key for key, _ in incoming})
+    ensure_projection_safe(draft, projection, withheld, {key for key, _ in incoming},
+                           projection_tables=tuple(table for key, table in previous if key == 'work_orders'))
     active_ids = {(row.site, row.work_order.casefold()) for row in projection.candidates
                   if row.site not in withheld and row.disposition in ('onsite', 'vendor_activity')}
     for raw in draft.source_row_reviews:
@@ -210,7 +212,6 @@ def publish(draft, bundle, *, expected_revision, expected_blocks, index, confirm
                                for row in old_review.rows if not row.excluded)
         if active_ids & old_ids:
             raise ValueError('Another included source already contains one of these work orders. Compare the sources before including duplicate work.')
-    previous = validate_state(state)
     for key, table in previous:
         current = blocks.get(key, ResolvedBlock(key, 'This month'))
         if current.extra_tables.count(table) != 1:
