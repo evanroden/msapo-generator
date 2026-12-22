@@ -190,6 +190,33 @@ jobs:
                       if event.get("type") == "frame-snapshot" and snap.get("snapshotName") == "before@call@517":
                           print("SNAPSHOT_HTML_HEAD", json.dumps(snap.get("html"))[:10000])
           PY
+
+      - name: Retrieve failed synthetic shared-history evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: monthly-history-browser-evidence
+          run-id: 50957481885
+          github-token: ${{ github.token }}
+          path: history-evidence
+      - name: Summarize original synthetic WebKit failure
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          paths = [path for path in Path("history-evidence").rglob("results.json")
+                   if path.parent.name == "playwright-webkit"]
+          if len(paths) != 1:
+              raise SystemExit("Expected one synthetic WebKit history result")
+          result = json.loads(paths[0].read_text())
+          if result.get("synthetic_only") is not True:
+              raise SystemExit("Refusing non-synthetic evidence")
+          print("HISTORY_PHASE", result.get("phase"))
+          print("HISTORY_FAILURE", json.dumps(result.get("failure"), sort_keys=True))
+          print("HISTORY_LAST_ACTIVATION", json.dumps(result.get("history_activations", [])[-1:], sort_keys=True)[:16000])
+          print("HISTORY_PROBE", json.dumps(result.get("history_click_probe"), sort_keys=True)[:12000])
+          print("HISTORY_ERRORS", json.dumps(result.get("browser_errors"), sort_keys=True))
+          PY
   skipped-main-cases:
     if: github.sha == 'c9d3a11047406662df1635ee2dde18669eef9c91'
     name: Exact-main browser and parser skip follow-up
