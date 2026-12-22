@@ -115,6 +115,12 @@ def emit_snapshot():
     counts = _counts()
     counts["sequence"] += 1
     observed = safe_snapshot(st.session_state, counts)
+    if os.environ.get('EPC_MONTHLY_PREVIEW_SERVER_OBSERVER') == '1':
+        from scripts.qa_preview_server_observations import session_snapshot
+        try:
+            observed['preview_server'] = session_snapshot(st.session_state)
+        except Exception:
+            observed['preview_server'] = {'available': False}
     observed["assembly_lease_active"] = jobs._WORK_SLOT.locked()
     observed["conversion_lease_active"] = jobs._SLOT.locked()
     with jobs._PRIORITY_LOCK:
