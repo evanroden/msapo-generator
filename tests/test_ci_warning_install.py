@@ -1,5 +1,6 @@
 """The warning-route CI setup retains trust and all test gates."""
 from pathlib import Path
+import re
 
 import pytest
 
@@ -24,7 +25,7 @@ def validate(text):
     assert 'uses: actions/cache@v4' not in text
     assert 'Dir::Cache::Archives' not in text
     assert 'continue-on-error' not in text
-    assert '    timeout-minutes: 100\n' in text
+    assert '    timeout-minutes: 110\n' in text
     for path in ('scripts/ci_ubuntu_mirror_priority.py',
                  'tests/test_ci_ubuntu_mirror_priority.py',
                  'tests/test_ci_warning_install.py'):
@@ -33,6 +34,17 @@ def validate(text):
 
 def test_setup_retains_package_trust_and_gates():
     validate(WORKFLOW.read_text())
+
+
+def test_warning_job_reserves_time_for_all_capped_steps_and_setup():
+    text = WORKFLOW.read_text()
+    job = re.search(r'^    timeout-minutes: (\d+)$', text, re.M)
+    steps = [int(value) for value in re.findall(r'^        timeout-minutes: (\d+)$', text, re.M)]
+    assert job is not None and steps == [45, 10, 2, 35, 9, 3]
+    # Checkout, tool setup and teardown have no individual caps here. Reserve
+    # five minutes in addition to every capped stage, rather than claiming a
+    # hard bound for those uncapped operations.
+    assert int(job.group(1)) >= sum(steps) + 5
 
 
 @pytest.mark.parametrize(('old', 'new'), [

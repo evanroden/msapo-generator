@@ -35,7 +35,7 @@ def native_steps(text):
 
 def validate_workflow(text):
     assert re.findall(r'^  ([a-z_-]+):$', text, re.M) == ['pull_request', 'push', 'exact-warning-routes']
-    assert '    timeout-minutes: 100\n' in text
+    assert '    timeout-minutes: 110\n' in text
     assert 'continue-on-error' not in text and 'RUNNER_TEMP' not in text
     assert 'msapo-native-test-budget.json' not in text
     steps = native_steps(text)
@@ -162,7 +162,7 @@ def test_aggregate_mismatch_still_refuses_without_executing(monkeypatch,tmp_path
     ('--minutes 43','--minutes 41'),
     ('timeout-minutes: 35','timeout-minutes: 36'),
     ('timeout-minutes: 9','timeout-minutes: 10'),
-    ('timeout-minutes: 100','timeout-minutes: 101'),
+    ('timeout-minutes: 110','timeout-minutes: 111'),
     ('python scripts/qa_financial_pages.py','true'),
     ('python scripts/qa_warning_routes.py','true'),
     ('if: always()','if: success()'),
