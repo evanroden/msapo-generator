@@ -13,10 +13,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: f56f843ca31dff4ae1982a5351f1da7831c56dcc
+          ref: e52c0f8e29ea1254a8b0bc779249cf2936394817
           persist-credentials: false
       - name: Verify exact diagnostic head
-        run: test "$(git rev-parse HEAD)" = f56f843ca31dff4ae1982a5351f1da7831c56dcc
+        run: test "$(git rev-parse HEAD)" = e52c0f8e29ea1254a8b0bc779249cf2936394817
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -39,7 +39,7 @@ jobs:
           EPC_REQUIRE_PICTURE_BROWSER: '1'
         run: |
           set -euo pipefail
-          python -m pytest -q -rs --junitxml="$RUNNER_TEMP/qa1721-skipped-controls.xml" \
+          python -m pytest -q -rs --junitxml="$RUNNER_TEMP/qa1724-skipped-controls.xml" \
             tests/test_monthly_paged_editor.py::test_native_picker_protects_only_an_activated_selection_until_outcome \
             tests/test_picture_group_browser.py \
             tests/test_monthly_picker_delivery_diagnostics.py \
@@ -49,7 +49,7 @@ jobs:
           import os
           from pathlib import Path
           from xml.etree import ElementTree
-          report = Path(os.environ['RUNNER_TEMP']) / 'qa1721-skipped-controls.xml'
+          report = Path(os.environ['RUNNER_TEMP']) / 'qa1724-skipped-controls.xml'
           cases = list(ElementTree.parse(report).iter('testcase'))
           if len(cases) < 5 or any(case.find(tag) is not None for case in cases for tag in ('skipped', 'failure', 'error')):
               raise SystemExit('Synthetic controls were skipped, failed, or missing')
@@ -59,7 +59,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: qa1721-skipped-controls
-          path: ${{ runner.temp }}/qa1721-skipped-controls.xml
+          name: qa1724-skipped-controls
+          path: ${{ runner.temp }}/qa1724-skipped-controls.xml
           if-no-files-found: warn
           retention-days: 7
