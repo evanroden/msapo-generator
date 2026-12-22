@@ -174,6 +174,9 @@ from scripts.workspace_text_observations import emit_text_snapshot
 from scripts.workspace_water_observations import emit_water_snapshot
 from scripts.workspace_training_observations import emit_training_snapshot
 install_synthetic_observations(base)
+if os.environ.get("EPC_MONTHLY_PREVIEW_SERVER_OBSERVER") == "1":
+    from scripts.qa_preview_server_observations import install as install_preview_server_observer
+    install_preview_server_observer(base)
 
 st.title("Synthetic actual Monthly workspace QA")
 with isolated(token):

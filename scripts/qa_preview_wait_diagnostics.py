@@ -7,6 +7,7 @@ their owning panel was identified; otherwise they are lower bounds or the
 panel is unavailable. An incomplete preview scan makes its panel state
 unavailable. Oversized layouts are not parsed and are marked truncated.
 """
+import re
 
 # The preview renderer uses an open shadow root. Restrict the traversal to the
 # existing Activity pair and report booleans/counts rather than document data.
@@ -134,3 +135,69 @@ def capture_preview_wait(page, previous_generation=None):
         return page.evaluate(SCRIPT, previous_generation)
     except Exception:
         return {"available": False}
+
+
+SERVER_RECEIPT_SCRIPT = r"""() => {
+    const walker = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT);
+    let seen = 0, node, best = null, sequence = -1;
+    while (seen < 4096 && (node = walker.nextNode())) {
+        seen++;
+        const raw = node.getAttribute('data-enfra-workspace-observations');
+        if (!raw || raw.length > 32768) continue;
+        try {
+            const value = JSON.parse(raw);
+            if (Number.isSafeInteger(value.sequence) && value.sequence > sequence && value.preview_server) {
+                best = value.preview_server;
+                sequence = value.sequence;
+            }
+        } catch (_) {}
+    }
+    return {receipt: best, browser_scan_truncated: seen === 4096};
+}"""
+
+
+def capture_preview_server_receipt(page):
+    """Return only the fixture's explicitly allowlisted last server receipt."""
+    try:
+        result = page.evaluate(SERVER_RECEIPT_SCRIPT)
+        if isinstance(result, dict) and result.get('browser_scan_truncated') is True:
+            return {'available': False, 'browser_scan_truncated': True}
+        value = result.get('receipt') if isinstance(result, dict) else None
+        if not isinstance(value, dict):
+            return {'available': False}
+        if value.get('available') is not True:
+            return {'available': False,
+                    'ambiguous_scope': value.get('ambiguous_scope') is True,
+                    'session_scan_truncated': value.get('session_scan_truncated') is True,
+                    'scope_limit_reached': value.get('scope_limit_reached') is True,
+                    'observer_busy': value.get('observer_busy') is True}
+        alias = value.get('scope_incarnation')
+        if not isinstance(alias, str) or not re.fullmatch(r'[0-9a-f]{16}', alias):
+            return {'available': False}
+        output = {'available': True, 'scope_incarnation': alias}
+        fields = ('events_truncated', 'activity_wanted', 'activity_request_registered',
+                  'activity_request_matches', 'activity_queued', 'activity_visible',
+                  'activity_running', 'activity_future_done', 'activity_future_running',
+                  'running_matches_wanted', 'running_generation_current', 'activity_cache_matches',
+                  'activity_cache_error', 'activity_last_good', 'generation_matches_request')
+        for key in fields:
+            candidate = value.get(key)
+            output[key] = candidate if type(candidate) is bool else None
+        outcome = value.get('activity_future_outcome')
+        output['activity_future_outcome'] = outcome if outcome in ('cancelled', 'exception', 'busy', 'error', 'success', 'other') else None
+        retry = value.get('retry_remaining_ms')
+        output['retry_remaining_ms'] = retry if type(retry) is int and 0 <= retry <= 120000 else None
+        queue = value.get('process_queue')
+        if isinstance(queue, dict) and queue.get('available') is True:
+            depth, visible = queue.get('depth'), queue.get('visible')
+            output['process_queue'] = {
+                'available': True,
+                'depth': depth if type(depth) is int and 0 <= depth <= 64 else None,
+                'visible': visible if type(visible) is int and 0 <= visible <= 64 else None,
+                'truncated': queue.get('truncated') if type(queue.get('truncated')) is bool else None,
+            }
+        else:
+            output['process_queue'] = {'available': False}
+        return output
+    except Exception:
+        return {'available': False}
