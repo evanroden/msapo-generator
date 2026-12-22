@@ -22,7 +22,7 @@ from app.monthly_report_content_policy import contains_price, table_has_pricing
 from app.monthly_report_model import ReportPeriod, ReportProfile, ReportTable
 from app.monthly_report_service_call_mapping import OUTPUT_COLUMNS
 from app.monthly_report_work_order_normalized import (
-    SourceRow, WorkOrderReview, restore_review, review_record,
+    SourceRow, WorkOrderReview, restore_review, review_record, source_header_positions,
 )
 
 FIELD_HEADERS = {
@@ -62,7 +62,7 @@ CLASSIFICATIONS = {
 # leased work goes to Section 2, Monthly Activity Summary.
 ONSITE_PERFORMERS = ("ENFRA onsite", "Hospital staff")
 PERFORMER_CHOICES = (*ONSITE_PERFORMERS, "Vendor/leased")
-CLOSED_DATE_HEADERS = {"closeddate", "dateclosed", "closedon", "completedon",
+CLOSED_DATE_HEADERS = {"closeddate", "dateclosed", "closedon", "completedon", "completeddate",
                        "completiondate", "completiondatetime", "datecompleted",
                        "finishdate", "finisheddate", "actualfinish", "workcompleteddate"}
 ACTIVITY_COLUMNS = (
@@ -210,8 +210,13 @@ def project_completed_non_pm(
         explicit_closed = review.mapping.completed_date is not None
         # A physically present but unmapped completion column is NOT absence.
         # A fallback in that case would silently attribute the wrong month.
-        unmapped_closed = not explicit_closed and any(
-            _norm(label) in CLOSED_DATE_HEADERS for label in review.original_columns)
+        close_columns = source_header_positions(review.original_columns, CLOSED_DATE_HEADERS)
+        unmapped_closed = not explicit_closed and bool(close_columns)
+        selected_close = (row.origin.cells[review.mapping.completed_date].strip()
+                          if explicit_closed else '')
+        competing_close = explicit_closed and any(
+            row.origin.cells[index].strip() and row.origin.cells[index].strip() != selected_close
+            for index in close_columns if index != review.mapping.completed_date)
         completion = (row.completed_date if explicit_closed else
                       "" if unmapped_closed else row.work_date)
         basis = ("closed date" if explicit_closed else
@@ -229,6 +234,8 @@ def project_completed_non_pm(
             reasons.append("Work-order identifier is missing.")
         if row.site not in allowed:
             reasons.append("Facility identity needs review.")
+        if competing_close:
+            reasons.append("Conflicting completion date columns need review.")
         if not completion:
             reasons.append("Explicit closed date is missing, invalid or unmapped."
                            if explicit_closed or unmapped_closed else

@@ -68,9 +68,11 @@ def _active_samples(draft):
         # A changed sample is not authority to assume the remaining output is
         # unrelated. Preserve manual edits and ask for explicit reconciliation.
         references = {table.reference for table in expected}
-        same_reference_details = any(table.columns == DETAIL_COLUMNS and table.reference in references
-                                     for table in block.extra_tables)
-        if not present and not same_reference_details:
+        # A reviewer may have changed a heading or cell, or removed a summary.
+        # Preserve those edits, but never infer disjointness while any table
+        # still carries this sample's source reference, whatever its columns.
+        same_reference_table = any(table.reference in references for table in block.extra_tables)
+        if not present and not same_reference_table:
             continue
         flow._validate(draft, value)
         if len(present) != len(expected) or any(block.extra_tables.count(table) != 1 for table in expected):

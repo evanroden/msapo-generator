@@ -88,6 +88,43 @@ def test_older_conflicting_draft_is_blocked_at_preflight_without_mutation(tmp_pa
     assert old.fingerprint == before
 
 
+def _edit_sample_heading_and_remove_summary(draft):
+    block = next(block for block in draft.blocks if block.key == 'work_orders')
+    detail = next(table for table in block.extra_tables if table.columns[:3] == ('Work order', 'Site', 'Work date'))
+    edited = replace(detail, columns=('Ticket', *detail.columns[1:]))
+    retained = tuple(table for table in block.extra_tables
+                     if table is not detail and table.columns[0] != 'Uploaded row sample')
+    block = replace(block, extra_tables=(*retained, edited))
+    return replace(draft, blocks=tuple(block if item.key == 'work_orders' else item for item in draft.blocks))
+
+
+def test_edited_source_bound_sample_is_not_assumed_absent(tmp_path, monkeypatch):
+    draft, content, bundle, _, _ = prepared_current(tmp_path, monkeypatch)
+    sample = _edit_sample_heading_and_remove_summary(publish_sample(draft, bundle))
+    saved = flow.saved_bundle(sample, content.source.id, 'workorders')
+    before = sample.fingerprint
+    with pytest.raises(ValueError, match='sample rows were edited or removed'):
+        partial(sample, saved)
+    assert sample.fingerprint == before
+    assert any(table.columns[0] == 'Ticket' for block in sample.blocks for table in block.extra_tables)
+
+
+def test_preflight_blocks_edited_sample_against_existing_partial(tmp_path, monkeypatch):
+    draft, content, bundle, _, _ = prepared_current(tmp_path, monkeypatch)
+    included = partial(draft, bundle)
+    saved = flow.saved_bundle(included, content.source.id, 'workorders')
+    with monkeypatch.context() as simulated_older:
+        simulated_older.setattr('app.monthly_report_work_order_publication_overlap.ensure_sample_safe',
+                                lambda *args, **kwargs: None)
+        old = publish_sample(included, saved)
+    edited = _edit_sample_heading_and_remove_summary(old)
+    before = edited.fingerprint
+    assert 'sample rows were edited or removed' in check_binding(edited)
+    from app.monthly_report_checks import preflight
+    assert any(item.code == 'maintenance_source' and item.blocking for item in preflight(edited))
+    assert edited.fingerprint == before
+
+
 def test_separate_nonoverlapping_source_can_still_publish_sample(tmp_path, monkeypatch):
     draft, _, bundle, _, _ = prepared_current(tmp_path, monkeypatch)
     included = partial(draft, bundle)
