@@ -162,8 +162,19 @@ def test_month_check_preserves_may_ambiguity_and_mixed_months():
 
     assert not _names_earlier_month('Teams may proceed.', (2026, 5), (2026, 6))
     assert _names_earlier_month('Work completed in May 2026.', (2026, 5), (2026, 6))
-    assert not _names_earlier_month('November 2026 work, planned after October 2026.',
-                                    (2026, 10), (2026, 11))
+    assert _names_earlier_month('November 2026 work, planned after October 2026.',
+                                (2026, 10), (2026, 11))
+
+
+def test_mixed_period_standing_section_text_remains_in_review():
+    mixed = item('mixed-service', 'organization',
+                 'October 2026 vendor service completed; November 2026 follow-up planned.')
+    doc = inspection(mixed)
+    result = analyze_starting_report(doc, PROFILE, PERIOD)
+    assert mixed.id in result.period_review_items
+    plan = automatic_section_plans(doc, result)['organization']
+    assert mixed.id in plan['period_review_items']
+    assert plan['review_required']
 
 
 def test_current_work_elsewhere_does_not_waive_review_of_misrouted_old_service():

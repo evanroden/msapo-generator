@@ -159,7 +159,7 @@ def mentioned_periods(text):
 
 
 def _names_earlier_month(text, source_period, requested):
-    """True when text names the source report's month or only earlier dates.
+    """True when text names the source report's month or any earlier date.
 
     A bare month word ("October vendor evidence") has no year, so it is only
     read against the source report's own cover month. "May" is skipped
@@ -167,7 +167,9 @@ def _names_earlier_month(text, source_period, requested):
     """
     periods = mentioned_periods(text)
     if periods:
-        return all(p < requested for p in periods)
+        # A current-month mention does not make the older part of the same
+        # paragraph current. Keep mixed-period text together for review.
+        return any(p < requested for p in periods)
     name = calendar.month_name[source_period[1]]
     # May is also a common verb; preserve the existing conservative
     # exception for bare occurrences. Explicit dates are handled above.
