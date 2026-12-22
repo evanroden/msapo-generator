@@ -123,3 +123,51 @@ jobs:
           for index in range(0, len(payload), 8000):
               print("SYNTHETIC_SCREENSHOT_CHUNK", payload[index:index+8000])
           PY
+
+      - name: Explain visibility in the retained synthetic DOM
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import zipfile
+          from pathlib import Path
+          trace_path, = Path("evidence").rglob("chromium-trace.zip")
+          with zipfile.ZipFile(trace_path) as archive:
+              for name in (n for n in archive.namelist() if n.endswith(".trace")):
+                  for line in archive.read(name).splitlines():
+                      try:
+                          event = json.loads(line)
+                      except ValueError:
+                          continue
+                      snap = event.get("snapshot", {})
+                      if event.get("type") != "frame-snapshot" or snap.get("snapshotName") != "before@call@517":
+                          continue
+                      print("SNAPSHOT_KEYS", sorted(snap))
+                      print("SNAPSHOT_HTML_TYPE", type(snap.get("html")).__name__)
+                      found = [0]
+                      def walk(node, ancestors):
+                          if isinstance(node, list):
+                              if node and isinstance(node[0], str):
+                                  tag = node[0]
+                                  attrs = node[1] if len(node) > 1 and isinstance(node[1], dict) else {}
+                                  desc = {"tag": tag, "attrs": {k:v for k,v in attrs.items()
+                                           if k in ("class", "style", "hidden", "open", "data-testid", "aria-hidden", "inert", "id")}}
+                                  chain = ancestors + [desc]
+                                  if attrs.get("data-testid") == "stDateInputField":
+                                      found[0] += 1
+                                      print("DATE_ANCESTORS", json.dumps(chain[-24:], sort_keys=True)[:12000])
+                                  if tag.upper() == "STYLE":
+                                      styles = " ".join(str(x) for x in node[2:] if isinstance(x, str))
+                                      if "a30_managed_source_" in styles or "a30_source_manager_panel" in styles:
+                                          print("SOURCE_STYLE", styles[:1000])
+                                  for child in node[2:]:
+                                      walk(child, chain)
+                              else:
+                                  for child in node:
+                                      walk(child, ancestors)
+                          elif isinstance(node, dict):
+                              for child in node.values():
+                                  walk(child, ancestors)
+                      walk(snap.get("html"), [])
+                      print("DATE_INPUT_COUNT", found[0])
+          PY
