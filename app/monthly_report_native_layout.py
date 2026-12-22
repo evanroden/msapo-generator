@@ -2014,6 +2014,54 @@ def _patch_current_table_cells(element, source_item, expected, current):
     return True
 
 
+def _patch_capital_review_labels(element, source_item, expected, previous, current):
+    """Add only projected review suffixes to an exact retained source table.
+
+    Never patch a changed source table, merged cell, price-filtered table, or a
+    complex text cell. Those cases use normal rendering and its redactions.
+    """
+    from app.monthly_report_capital_replacement import REVIEW_LABEL, _columns
+
+    roles = _columns(previous.columns, ("asset", "year"))
+    if (roles is None or (previous.columns, previous.rows) != (expected.columns, expected.rows)
+            or current.columns != previous.columns or len(current.rows) != len(previous.rows)
+            or any(len(row) != len(previous.columns) for row in (*previous.rows, *current.rows))):
+        return False
+    native_rows = element.findall(qn("w:tr"))
+    if len(native_rows) != len(previous.rows) + 1 or len(source_item.rows) != len(native_rows):
+        return False
+    changes = []
+    forbidden = tuple(qn("w:" + name) for name in
+                      ("hyperlink", "drawing", "object", "pict", "tab", "br", "cr", "fldChar", "instrText"))
+    for row_index, row in enumerate(native_rows):
+        cells = row.findall(qn("w:tc"))
+        if (len(cells) != len(previous.columns) or len(source_item.rows[row_index]) != len(cells)
+                or row.find("./" + qn("w:trPr") + "/" + qn("w:gridBefore")) is not None):
+            return False
+        for column, cell in enumerate(cells):
+            if (cell.find("./" + qn("w:tcPr") + "/" + qn("w:gridSpan")) is not None
+                    or cell.find("./" + qn("w:tcPr") + "/" + qn("w:vMerge")) is not None
+                    or _text(cell) != source_item.rows[row_index][column]):
+                return False
+            if not row_index:
+                continue
+            old, new = previous.rows[row_index - 1][column], current.rows[row_index - 1][column]
+            if old == new:
+                continue
+            if column != roles["year"] or not isinstance(old, str) or new != old + REVIEW_LABEL:
+                return False
+            nodes = list(cell.iter(qn("w:t")))
+            if (len(nodes) != 1 or nodes[0].text != old
+                    or any(next(cell.iter(tag), None) is not None for tag in forbidden)):
+                return False
+            changes.append(nodes[0])
+    if not changes:
+        return False
+    for node in changes:
+        node.text += REVIEW_LABEL
+    return True
+
+
 @source_read_session()
 def build_native_docx(draft, source_path, *, asset_loader=None, section_key=None, master=False, source_view=None) -> bytes:
     """Discover saved source authority; every public operation revalidates it."""
@@ -2131,6 +2179,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     # Source and asset authority was checked on the original draft by the
     # enclosing render operation. Labels are added only to this layout view.
     from app.monthly_report_capital_replacement import label_carried_timings_for_output
+    original_draft = draft
     draft = label_carried_timings_for_output(draft)
     from app.monthly_report_native_package import passive_docx
 
@@ -2196,6 +2245,13 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     supplied_tables_by_position = {}
     retained_mixed_cells = set()
     mixed_price_headers = set()
+    capital_review_nodes = []
+    original_tables = {(block.key, table.reference): table for block in original_draft.blocks
+                       for table in block.extra_tables}
+    reference_owners = defaultdict(int)
+    for block in original_draft.blocks:
+        for table in block.extra_tables:
+            reference_owners[table.reference] += 1
     destinations = {spec.key: section.key for section in draft.sections for spec in section.blocks}
     for block in draft.blocks:
         if block.source == "Omit":
@@ -2206,6 +2262,23 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             item = native_tables.get(table.reference)
             if item is not None and item.section == destinations.get(block.key):
                 expected, removed = table_without_prices(item)
+                previous = original_tables.get((block.key, table.reference))
+                if (expected is not None and not removed and previous is not None
+                        and block.key in ("capital_renewal", "end_of_life")
+                        and reference_owners[table.reference] == 1
+                        and section_key in (None, "capital")
+                        and "capital" not in draft.omitted_sections
+                        and any(section.key == "capital" and section.included for section in draft.sections)
+                        and 0 < item.position <= len(document.element.body)):
+                    neighbors = [other for other in inspection.items
+                                 if other.part == item.part and other.position == item.position]
+                    element = document.element.body[item.position - 1]
+                    if (all(other.kind == "table" for other in neighbors) and element.tag == qn("w:tbl")
+                            and _patch_capital_review_labels(element, item, expected, previous, table)):
+                        preserved_table_refs.add(table.reference)
+                        unchanged_items.add(item.id)
+                        capital_review_nodes.append((element, element.xml))
+                        continue
                 if expected is not None and (table.columns, table.rows) == (expected.columns, expected.rows):
                     neighbors = [other for other in inspection.items
                                  if other.part == item.part and other.position == item.position]
@@ -3846,6 +3919,9 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         cover_roots, current_client_logo_nodes, draft.profile.title,
         widths=_available_widths, can_fit=title_fits,
         fit=lambda paragraph, title: _fit_cover_title(paragraph, 1, title, styles, theme_fonts))
+    for table, expected_xml in capital_review_nodes:
+        if table.getparent() is not body or table.xml != expected_xml:
+            raise NativeLayoutError("The carried asset schedule changed during rendering. Review its layout before creating this report.")
     result = BytesIO()
     document.save(result)
     # Prune image relationships which became unused after old payload removal.

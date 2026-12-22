@@ -479,6 +479,39 @@ st.session_state['draft'] = draft
 from test_monthly_report_capital_source_replay import source as native_capital_source
 
 
+def test_native_mixed_review_status_stays_bound_to_each_timing(native_capital_source):
+    from app import monthly_report_native_layout as native_layout
+    from app.monthly_report_setup import new_month_draft
+    path, original, prior = native_capital_source
+    block = next(b for b in prior.blocks if b.key == 'end_of_life')
+    table = block.extra_tables[0]
+    prior_rows = tuple(tuple(value if column != 2 else year for column, value in enumerate(row))
+                       for row, year in zip(table.rows, ('2031', '2032')))
+    prior = replace(prior, blocks=tuple(
+        replace(b, extra_tables=(replace(table, rows=prior_rows),)) if b.key == block.key else b
+        for b in prior.blocks))
+    draft = new_month_draft(prior, ReportPeriod(2026, 10))
+    raw = ('Facility,Item,Asset,End of Useful Life,Replacement Date\n'
+           f'{draft.profile.facilities[0].title},7,CH-001,2041,2026-08-05\n').encode()
+    content, _ = sources.ingest(draft.profile, 'synthetic-replacement.csv', raw)
+    source = correct_scope(replace(content.source, classification='Capital renewal'), draft.profile,
+                           (draft.profile.facilities[0].key,))
+    draft = replace(draft, sources=(*draft.sources, source),
+                    sections=tuple(replace(s, included=s.key == 'capital') for s in draft.sections))
+    candidate, = propose(draft)[0]
+    reviewed = apply(draft, candidate, confirmed=True)
+    document = Document(BytesIO(native_layout.build_native_docx(reviewed, path, section_key='capital')))
+    rows = [[cell.text for cell in row.cells] for table in document.tables for row in table.rows]
+    first, = (row for row in rows if len(row) == 4 and row[1] == 'CH-001')
+    second, = (row for row in rows if len(row) == 4 and row[1] == 'CH-002')
+    assert first[2] == '2041' and second[2] == '2032 (needs review)'
+    assert path.read_bytes() == original
+    for candidate in sources._original_candidates(reviewed.profile, source.sha256, '.csv'):
+        candidate.unlink(missing_ok=True)
+    with pytest.raises(ValueError, match='unavailable'):
+        native_layout.build_native_docx(reviewed, path, section_key='capital')
+
+
 @requires_libreoffice
 def test_native_unknown_schedule_schema_displays_review_note(native_capital_source):
     import pymupdf
