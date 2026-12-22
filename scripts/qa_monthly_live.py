@@ -472,17 +472,37 @@ def wait_for_durable_change(page, previous):
 def correct_replay_source_scope(page):
     """An explicit synthetic reviewer choice, never an extraction assertion."""
     review = page.locator('#report-review:not([data-stale="true"] *)')
-    await_editor_idle(page)
-    if not review.is_visible():
-        open_review = page.locator('.st-key-monthly_workflow_actions').get_by_role(
-            "button", name="Review and download", exact=True)
-        if open_review.is_visible():
-            open_review.click()
-    expect(review).to_be_visible(timeout=25000)
-    warning = page.locator('[data-testid="stAlert"]').filter(has_text=
-        "Establish the site scope of synthetic-activity.txt before including its content.")
-    expect(warning).to_have_count(1, timeout=25000)
-    expect(page.get_by_role("button", name="Create Word and PDF", exact=True)).to_be_disabled()
+    def open_review_alert():
+        await_editor_idle(page)
+        if not review.is_visible():
+            open_review = page.locator('.st-key-monthly_workflow_actions').get_by_role(
+                "button", name="Review and download", exact=True)
+            if open_review.is_visible():
+                open_review.click()
+        expect(review).to_be_visible(timeout=25000)
+        warning = page.locator('[data-testid="stAlert"]').filter(has_text=
+            "Establish the site scope of synthetic-activity.txt before including its content.")
+        expect(warning).to_have_count(1, timeout=25000)
+        expect(page.get_by_role("button", name="Create Word and PDF", exact=True)).to_be_disabled()
+        return warning
+
+    def correction_controls(warning):
+        correction = page.locator('[class*="st-key-monthly_source_warning_"]').filter(has=warning)
+        source_id = correction.locator('.enfra-source-warning').get_attribute('data-source-id')
+        correction.get_by_role("button", name="Correct site", exact=True).click()
+        assert source_id and re.fullmatch(r"[0-9a-f]{64}", source_id)
+        owner = page.locator('[class*="_managed_source_' + source_id + '"]')
+        details = owner.locator('[data-testid="stForm"]').filter(has=
+            page.locator('[data-testid="stMultiSelect"]').filter(has_text="Source sites"))
+        expect(details).to_be_visible(timeout=25000)
+        page.wait_for_function("() => document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'")
+        expect(details).to_have_count(1)
+        sites = details.locator('[data-testid="stMultiSelect"]').filter(has_text="Source sites")
+        combo = sites.get_by_role("combobox")
+        expect(combo).to_be_focused()
+        return correction, details, sites, combo
+
+    warning = open_review_alert()
     receipts = current_qa_detail_elements(page)
     working = report_fingerprint(receipts, "working")
     durable = report_fingerprint(receipts, "durable")
@@ -492,25 +512,17 @@ def correct_replay_source_scope(page):
     # The source text intentionally has no printed site. For this synthetic
     # journey the reviewer chooses Demo North explicitly; the original TXT
     # stays unchanged and the later 18/18 check still verifies its byte digest.
-    correction = page.locator('[class*="st-key-monthly_source_warning_"]').filter(has=warning)
-    source_id = correction.locator('.enfra-source-warning').get_attribute('data-source-id')
-    correction.get_by_role("button", name="Correct site", exact=True).click()
-    assert source_id and re.fullmatch(r"[0-9a-f]{64}", source_id)
-    owner = page.locator('[class*="_managed_source_' + source_id + '"]')
-    details = owner.locator('[data-testid="stForm"]').filter(has=
-        page.locator('[data-testid="stMultiSelect"]').filter(has_text="Source sites"))
-    expect(details).to_be_visible(timeout=25000)
-    page.wait_for_function("() => document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'")
-    expect(details).to_have_count(1)
-    sites = details.locator('[data-testid="stMultiSelect"]').filter(has_text="Source sites")
-    combo = sites.get_by_role("combobox")
-    expect(combo).to_be_focused()
+    correction, details, sites, combo = correction_controls(warning)
     # A source correction must preserve its native unsent date across the
     # exact Sources -> Review -> same Sources route, without approving it.
-    from scripts.qa_monthly_source_lazy_browser import same_date, type_date
     date = details.get_by_test_id("stDateInput").locator("input")
     expect(date).to_have_value("")
-    type_date(page, date, "2026/09/23", "replay source correction draft date")
+    date.click()
+    date.press_sequentially("2026/09/23")
+    date.press("Tab")
+    # The native mask may redraw typed separators after a widget rerender.
+    typed_date = re.compile(r"^2026\D09\D23$")
+    expect(date).to_have_value(typed_date)
     expect(working).to_have_text("QA working report SHA256: " + before)
     expect(durable).to_have_text("QA durable report SHA256: " + before)
     page.get_by_role("link", name="Return to review", exact=True).filter(visible=True).press("Enter")
@@ -519,16 +531,19 @@ def correct_replay_source_scope(page):
     expect(warning_target).to_be_visible()
     warning_target.click()
     expect(combo).to_be_focused(timeout=25000)
-    expect(date).to_have_value(same_date("2026/09/23"))
+    expect(date).to_have_value(typed_date)
     expect(working).to_have_text("QA working report SHA256: " + before)
     expect(durable).to_have_text("QA durable report SHA256: " + before)
     checkpoint("unsent source date survives returning to Review", True)
-    # Restore the fixture's original input before its independent site-only
-    # submit below. No extra report edit or approval is made by this check.
-    date.press("ControlOrMeta+a")
-    date.press("Backspace")
-    date.press("Tab")
-    expect(date).to_have_value("")
+    # The unsent date belongs only to this browser's form buffer. Reload
+    # the same isolated fixture before the independent site-only submission;
+    # do not submit the test date or assume the native mask supports clearing.
+    page.reload(wait_until="domcontentloaded")
+    expect(working).to_have_text("QA working report SHA256: " + before, timeout=30000)
+    expect(durable).to_have_text("QA durable report SHA256: " + before, timeout=30000)
+    warning = open_review_alert()
+    correction, details, sites, combo = correction_controls(warning)
+    expect(details.get_by_test_id("stDateInput").locator("input")).to_have_value("")
     combo.fill("Demo North")
     expect(combo).to_have_value("Demo North")
     page.get_by_role("option", name="Demo North", exact=True).click()
