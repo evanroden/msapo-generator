@@ -49,6 +49,38 @@ def button(app, label):
     return next(item for item in app.button if item.label == label)
 
 
+def test_submit_guard_token_changes_with_report_source_review_and_reading():
+    from app.monthly_report_inspection_review_ui import _submit_guard_token
+    draft = synthetic_draft(synthetic_profiles()[0], ReportPeriod(2026, 11))
+    bundle = {'scope': 'scope-a', 'source_fingerprint': 'source-a', 'decisions': []}
+    token = _submit_guard_token(draft, bundle, 'row-a', 'source-row-a')
+    assert len(token) == 64
+    assert token == _submit_guard_token(draft, bundle, 'row-a', 'source-row-a')
+    assert token != _submit_guard_token(replace(draft, period=ReportPeriod(2026, 12)), bundle, 'row-a', 'source-row-a')
+    for changed in (dict(bundle, scope='scope-b'), dict(bundle, source_fingerprint='source-b'),
+                    dict(bundle, decisions=[{'changed': True}])):
+        assert token != _submit_guard_token(draft, changed, 'row-a', 'source-row-a')
+    assert token != _submit_guard_token(draft, bundle, 'row-b', 'source-row-a')
+    assert token != _submit_guard_token(draft, bundle, 'row-a', 'source-row-b')
+
+
+def test_submit_guard_marker_escapes_source_text_in_html_attributes():
+    from html.parser import HTMLParser
+    from app.monthly_report_inspection_review_ui import _submit_guard_marker
+
+    class MarkerParser(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            self.tag, self.attrs = tag, dict(attrs)
+
+    defaults = {'Note': '</span><script>alert("synthetic")</script> & "quoted"'}
+    marker = _submit_guard_marker('a' * 64, defaults)
+    assert '<script>' not in marker
+    parser = MarkerParser()
+    parser.feed(marker)
+    assert parser.tag == 'span'
+    assert json.loads(parser.attrs['data-enfra-inspection-defaults']) == defaults
+
+
 def test_matching_sources_require_one_explicit_review_then_include(monkeypatch, tmp_path):
     row = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
     app = app_for(monkeypatch, tmp_path, (row,), (row,))

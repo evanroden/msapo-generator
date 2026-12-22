@@ -341,7 +341,8 @@ def exercise_distinct(browser, name, url, original, *, keyboard=False):
     out = OUT / (name + ("-distinct-keyboard" if keyboard else "-distinct"))
     out.mkdir(parents=True, exist_ok=True)
     context = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
-    context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": url}])
+    context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": url},
+                         {"name": "inspection_slow_selection", "value": "1", "url": url}])
     errors, external = [], []
     def route(request):
         parsed = urlparse(request.request.url)
@@ -378,8 +379,18 @@ def exercise_distinct(browser, name, url, original, *, keyboard=False):
             else:
                 select(page, "Reading to review", location)
             expect(page.get_by_role("textbox", name="Reading", exact=True)).to_have_value(reading)
+            if index == 3:
+                # The disposable fixture deliberately holds the selection
+                # rerun open after streaming these real form controls.
+                expect(page.get_by_role("textbox", name="Note", exact=True)).to_have_value("Second reading")
+                expect(page.get_by_test_id("stApp")).to_have_attribute("data-test-script-state", "running")
+                before_guard = page.evaluate("window.__enfraInspectionSubmitGuard.stats.queued")
             page.get_by_role("button", name="Mark reading ready", exact=True).click()
+            if index == 3:
+                page.wait_for_function("n=>window.__enfraInspectionSubmitGuard.stats.queued===n+1", arg=before_guard)
             settled(page, f"v=>v.decisions==={index}")
+            if index == 3:
+                assert page.evaluate("window.__enfraInspectionSubmitGuard.stats.delivered") >= 1
             expect(picker).to_have_value(re.compile(rf"{re.escape(location)}\s+·\s+Reviewed$"))
             expect(picker).to_have_attribute("id", picker_id)
         page.get_by_role("button", name="Add reviewed inspection tables to Activity", exact=True).click()
@@ -552,6 +563,75 @@ def exercise_focus_guard(browser):
         page.close()
 
 
+def exercise_submit_guard(browser):
+    """A fast real click is deferred only for the same scope and values."""
+    import ast
+    source = ast.parse((ROOT / 'app/monthly_report_inspection_review_ui.py').read_text())
+    html = next(ast.literal_eval(node.value) for node in source.body
+                if isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == '_SUBMIT_GUARD'
+                        for target in node.targets))
+    script = html.removeprefix('<script>').removesuffix('</script>')
+    markup = '''<div data-testid="stApp" data-test-script-state="running">
+      <details open data-testid="stExpander"><summary>Inspection measurements</summary>
+      <form data-testid="stForm"><span hidden data-enfra-inspection-token="'''+('a' * 64)+'''"
+      data-enfra-inspection-defaults='{"Reading":"32"}'></span>
+      <input aria-label="Reading" value="32"><button type="submit">Mark reading ready</button></form>
+      </details><button id="outside">Other action</button></div>'''
+    for scenario in ('deliver', 'scope', 'hydration', 'input', 'outside', 'untrusted', 'preedit', 'partial'):
+        page = browser.new_page()
+        try:
+            page.set_content(markup)
+            page.evaluate("""() => { window.submissions = 0; window.submittedReading = '';
+                document.querySelector('form').addEventListener('submit', e => {
+                    e.preventDefault(); window.submissions++; window.submittedReading = document.querySelector('input').value;
+                }); }""")
+            page.add_script_tag(content=script)
+            button = page.get_by_role('button', name='Mark reading ready', exact=True)
+            if scenario == 'untrusted':
+                button.evaluate('button => button.click()')
+                assert page.evaluate('window.submissions') == 0
+                assert page.evaluate('window.__enfraInspectionSubmitGuard.stats.queued') == 0
+            if scenario == 'preedit':
+                page.get_by_role('textbox', name='Reading').fill('31.5')
+            if scenario == 'partial':
+                # A half-rendered field was never edited by the reviewer.
+                page.evaluate("document.querySelector('input').value = '31'")
+                button.click()
+                assert page.evaluate('window.__enfraInspectionSubmitGuard.stats.queued') == 0
+                assert page.evaluate('window.submissions') == 0
+                expect(page.locator('[data-enfra-inspection-notice]')).to_contain_text('choose the action again')
+                page.evaluate("document.querySelector('input').value = '32'; document.querySelector('[data-testid=stApp]').setAttribute('data-test-script-state', 'notRunning')")
+                button.click()
+                assert page.evaluate('window.submissions') == 1
+                continue
+            button.click()
+            assert page.evaluate('window.__enfraInspectionSubmitGuard.stats.queued') == 1
+            if scenario == 'scope':
+                page.evaluate("document.querySelector('[data-enfra-inspection-token]').setAttribute('data-enfra-inspection-token', 'b'.repeat(64))")
+            elif scenario == 'hydration':
+                page.evaluate("document.querySelector('input').value = '33'")
+            elif scenario == 'input':
+                page.get_by_role('textbox', name='Reading').fill('33')
+            elif scenario == 'outside':
+                page.locator('#outside').click()
+            page.evaluate("document.querySelector('[data-testid=stApp]').setAttribute('data-test-script-state', 'notRunning')")
+            if scenario in ('deliver', 'untrusted', 'preedit'):
+                page.wait_for_function('window.__enfraInspectionSubmitGuard.stats.delivered === 1')
+                assert page.evaluate('window.submissions') == 1
+                assert page.evaluate('window.submittedReading') == ('31.5' if scenario == 'preedit' else '32')
+            else:
+                page.wait_for_function('window.__enfraInspectionSubmitGuard.stats.cancelled === 1')
+                assert page.evaluate('window.submissions') == 0
+                expect(page.locator('[data-enfra-inspection-notice]')).to_contain_text('choose the action again')
+                # No stale action is replayed; the user may decide again after
+                # inspecting the current form, and that click submits once.
+                button.click()
+                assert page.evaluate('window.submissions') == 1
+        finally:
+            page.close()
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     port = free_port()
@@ -586,6 +666,7 @@ def main():
                         browser = getattr(playwright, name).launch(headless=True)
                         try:
                             exercise_focus_guard(browser)
+                            exercise_submit_guard(browser)
                             exercise(browser, name, url, originals)
                             exercise_named(browser, name, url, named_input())
                             exercise_distinct(browser, name, url, distinct_input())
