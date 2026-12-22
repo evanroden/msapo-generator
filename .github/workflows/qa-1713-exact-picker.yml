@@ -1,0 +1,55 @@
+name: Synthetic exact-head page picker check
+
+on:
+  push:
+    branches:
+      - codex/qa-1713-picker-15f60908
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  exact-picker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 15f6090868e7b53c97ee66e1d1bb6912c7db9c74
+      - name: Verify exact candidate
+        run: test "$(git rev-parse HEAD)" = 15f6090868e7b53c97ee66e1d1bb6912c7db9c74
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - name: Install synthetic browser dependencies
+        run: |
+          python -m pip install -r requirements-dev.lock playwright==1.58.0
+          python -m playwright install --with-deps chromium webkit
+      - name: Run picker guard in both engines; skips fail
+        env:
+          ANTHROPIC_API_KEY: ''
+          SMARTSHEET_API_MODE: disabled
+        run: |
+          python -m pytest -q --junitxml=picker-results.xml tests/test_monthly_paged_editor.py::test_native_picker_protects_only_an_activated_selection_until_outcome
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('picker-results.xml').getroot()
+          cases = list(root.iter('testcase'))
+          if len(cases) != 1 or any(case.find('skipped') is not None for case in cases):
+              raise SystemExit('Expected exactly one completed picker test; skips are failures.')
+          print('PASS exact candidate picker guard in Chromium and WebKit; zero skips')
+          PY
+      - name: Retain synthetic test receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exact-1713-picker-results
+          path: picker-results.xml
+          if-no-files-found: warn
+          retention-days: 7
