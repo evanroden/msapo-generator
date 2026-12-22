@@ -198,10 +198,15 @@ def exercise(browser, name, url, originals):
         settled(page, "v=>!v.valid && v.tables.some(t=>t.rows.some(r=>r[1]==='DRIVE-1' && r[3]==='27'))")
         page.get_by_role("button", name="Review inspection table changes", exact=True).click()
         keep = page.get_by_role("button", name="Keep reviewed inspection changes", exact=True)
-        expect(keep).to_be_disabled()
+        # An unchecked submit cannot approve the edited table.
+        keep.click()
+        expect(page.get_by_text("Check the confirmation after comparing these changes with the original inspection evidence.", exact=True)).to_be_visible()
+        settled(page, "v=>!v.valid && v.tables.some(t=>t.rows.some(r=>r[1]==='DRIVE-1' && r[3]==='27'))")
         label = "I checked these changes against the original inspection evidence"
         page.get_by_text(label, exact=True).click()
         expect(page.get_by_role("checkbox", name=label, exact=True)).to_be_checked()
+        # Submit immediately: the checkbox is part of this action, not an
+        # earlier rerun whose completion can race this click in WebKit.
         keep.click()
         settled(page, "v=>v.valid && v.tables.some(t=>t.rows.some(r=>r[1]==='DRIVE-1' && r[3]==='27'))")
         page.get_by_role("button", name="Save synthetic report", exact=True).click()

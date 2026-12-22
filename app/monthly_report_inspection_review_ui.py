@@ -177,10 +177,16 @@ def render(draft, blocks, prefix, contents, selected):
                 plan = st.session_state.get(plan_key)
                 if isinstance(plan, tuple) and len(plan) == 2 and plan[0] == stamp:
                     st.dataframe(plan[1], hide_index=True, width="stretch")
-                    checked = st.checkbox("I checked these changes against the original inspection evidence",
-                                          key=key + "_edit_confirm_" + stamp)
-                    if st.button("Keep reviewed inspection changes", key=key + "_edit_accept_" + stamp,
-                                 disabled=not checked):
+                    # Submit the confirmation and action together. A separate
+                    # checkbox rerun could still be in flight when the user
+                    # clicked the enabled button, losing the review action.
+                    with st.form(key + "_edit_review_form_" + stamp):
+                        checked = st.checkbox("I checked these changes against the original inspection evidence",
+                                              key=key + "_edit_confirm_" + stamp)
+                        accept = st.form_submit_button("Keep reviewed inspection changes")
+                    if accept and not checked:
+                        st.warning("Check the confirmation after comparing these changes with the original inspection evidence.")
+                    elif accept:
                         try:
                             draft = review.accept_edited_tables(draft, contents, bundle,
                                 expected_revision=review.revision(bundle), expected_block=block.fingerprint,

@@ -87,10 +87,14 @@ def test_edited_inspection_table_requires_explicit_review_before_rebinding(monke
     assert not app.exception and review.check_binding(app.session_state["test_draft"])
     button(app, "Review inspection table changes").click().run()
     assert not app.exception
-    assert button(app, "Keep reviewed inspection changes").disabled
     assert any(frame.value.to_dict("records")[0].get("After reading") == "25" for frame in app.dataframe)
     assert review.check_binding(app.session_state["test_draft"])
-    next(item for item in app.checkbox if item.label.startswith("I checked these changes")).check().run()
+    # Submitting without the explicit confirmation must not rebind the edit.
+    button(app, "Keep reviewed inspection changes").click().run()
+    assert not app.exception and review.check_binding(app.session_state["test_draft"])
+    assert any("Check the confirmation" in warning.value for warning in app.warning)
+    # The check and submit are one form submission, even when used quickly.
+    next(item for item in app.checkbox if item.label.startswith("I checked these changes")).check()
     button(app, "Keep reviewed inspection changes").click().run()
     assert not app.exception
     result = app.session_state["test_draft"]
