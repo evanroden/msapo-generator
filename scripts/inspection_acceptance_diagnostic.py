@@ -14,3 +14,28 @@ def require_diagnostic_root(base):
             or not root.name.startswith('inspection-diagnostic-')):
         raise ValueError('Inspection diagnostics require a dedicated disposable synthetic root.')
     require_synthetic_root(root)
+
+
+def validate_observations(events, records, expected, controlled):
+    """Reject missing instrumentation; never infer the cause of a lost click."""
+    captured = [event for event in events if event.get('phase') == 'capture' and event.get('trusted')]
+    assert {'pointerdown', 'pointerup', 'click'} <= {event.get('type') for event in captured}
+    clicks = [event for event in captured if event.get('type') == 'click'
+              and event.get('target', {}).get('kind') == 'accept'
+              and event['target'].get('count') == expected]
+    assert len(clicks) == 1
+    revision = clicks[0]['target'].get('revision', '')
+    assert len(revision) == 16
+    assert any(record.get('event') == 'button' and record.get('pressed') is True
+               and record.get('revision') == revision for record in records)
+    entries = [index for index, record in enumerate(records)
+               if record.get('event') == 'accept_enter'
+               and record.get('revision', '').startswith(revision)
+               and record.get('groups') == expected and record.get('confirmed') is True]
+    assert len(entries) == 1
+    entry = entries[0]
+    assert any(record.get('event') == 'accept_return' and record.get('decisions') == expected
+               for record in records[entry + 1:])
+    if controlled:
+        assert any(record.get('event') == 'hold_start' for record in records[:entry])
+        assert not any(record.get('event') == 'hold_end' for record in records[:entry])

@@ -3,8 +3,7 @@ import tempfile
 
 import pytest
 
-from scripts.inspection_acceptance_diagnostic import require_diagnostic_root
-from scripts.qa_inspection_acceptance_diagnostic import validate_observations
+from scripts.inspection_acceptance_diagnostic import require_diagnostic_root, validate_observations
 
 
 def test_diagnostics_require_all_fixture_flags_and_a_marked_temporary_root(tmp_path, monkeypatch):

@@ -21,6 +21,7 @@ from playwright.sync_api import expect, sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.qa_inspection_review_browser import free_port, inputs, named_input, settled
+from scripts.inspection_acceptance_diagnostic import validate_observations
 
 OUT_ROOT = ROOT / 'test-artifacts' / 'inspection-acceptance-diagnostic'
 OUT = None
@@ -111,31 +112,6 @@ OBSERVE = r'''(() => {
   };
   window.__qaAcceptStop = () => { window.__qaAcceptArmed = false; clearInterval(timer); };
 })();'''
-
-
-def validate_observations(events, records, expected, controlled):
-    """Reject missing instrumentation; never infer the cause of a lost click."""
-    captured = [event for event in events if event.get('phase') == 'capture' and event.get('trusted')]
-    assert {'pointerdown', 'pointerup', 'click'} <= {event.get('type') for event in captured}
-    clicks = [event for event in captured if event.get('type') == 'click'
-              and event.get('target', {}).get('kind') == 'accept'
-              and event['target'].get('count') == expected]
-    assert len(clicks) == 1
-    revision = clicks[0]['target'].get('revision', '')
-    assert len(revision) == 16
-    assert any(record.get('event') == 'button' and record.get('pressed') is True
-               and record.get('revision') == revision for record in records)
-    entries = [index for index, record in enumerate(records)
-               if record.get('event') == 'accept_enter'
-               and record.get('revision', '').startswith(revision)
-               and record.get('groups') == expected and record.get('confirmed') is True]
-    assert len(entries) == 1
-    entry = entries[0]
-    assert any(record.get('event') == 'accept_return' and record.get('decisions') == expected
-               for record in records[entry + 1:])
-    if controlled:
-        assert any(record.get('event') == 'hold_start' for record in records[:entry])
-        assert not any(record.get('event') == 'hold_end' for record in records[:entry])
 
 
 def oversized_dom_negative_control(browser):
