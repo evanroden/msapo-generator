@@ -83,6 +83,7 @@ class Publication:
     cold_source_gesture: bool
     textarea_default: bool
     dataframe_edit_flush: bool
+    inspection_scroll: bool
 
 
 def _references(raw):
@@ -160,7 +161,7 @@ def _locked_sources(scripts):
 def _publication(sources, members, scalar_date, *, virtualizer_resize=True,
                  floating_resize=True, queued_scroll=True, latest_scroll_close=True,
                  selection_safe_close=True, no_cache_advertisements=True, instant_expander=True,
-                 tab_navigation=True, text_input_default=None, dataframe_action_owners=None, cold_source_gesture=None, textarea_default=None, date_clear_focus=None, dataframe_edit_flush=None):
+                 tab_navigation=True, text_input_default=None, dataframe_action_owners=None, cold_source_gesture=None, textarea_default=None, date_clear_focus=None, dataframe_edit_flush=None, inspection_scroll=False):
     # Calls reconstructing a named historical recipe must retain its bytes.
     # An unqualified publication means the current recipe, including first
     # text-input display; explicit flags still reconstruct every old version.
@@ -195,7 +196,8 @@ def _publication(sources, members, scalar_date, *, virtualizer_resize=True,
         entry += b"\n;" + Path(__file__).with_name("streamlit_cold_source_gesture.js").read_bytes()
     repaired[INDEX_BUNDLE] = entry.replace(ORIGINAL, REPAIRED, 1)
     repaired[OVERLAY_BUNDLE] = repair_overlay(
-        sources[OVERLAY_BUNDLE], queued_scroll=queued_scroll, latest_scroll_close=latest_scroll_close)
+        sources[OVERLAY_BUNDLE], queued_scroll=queued_scroll, latest_scroll_close=latest_scroll_close,
+        inspection_scroll=inspection_scroll)
     if virtualizer_resize:
         repaired[VIRTUALIZER_BUNDLE] = repair_virtualizer(sources[VIRTUALIZER_BUNDLE])
     if selection_safe_close:
@@ -246,7 +248,7 @@ def _publication(sources, members, scalar_date, *, virtualizer_resize=True,
     names[INDEX_BUNDLE] = _entry_name(payloads[INDEX_BUNDLE])
     return Publication(names, payloads, scalar_date, virtualizer_resize, floating_resize, queued_scroll,
                        queued_scroll and latest_scroll_close, generation, selection_safe_close, no_cache_advertisements, instant_expander,
-                       selection_safe_close and tab_navigation, text_input_default, dataframe_action_owners, cold_source_gesture, textarea_default, dataframe_edit_flush)
+                       selection_safe_close and tab_navigation, text_input_default, dataframe_action_owners, cold_source_gesture, textarea_default, dataframe_edit_flush, inspection_scroll)
 
 
 def _legacy_variants(sources):
@@ -278,7 +280,8 @@ def _validated_publications(static_dir, installed_version):
     # The first two are current outputs. The exact previous overlay-only
     # generations remain fully reconstructable upgrade inputs, including all
     # immutable members and preloads. Preserve their original identity recipe.
-    publications = tuple(_publication(sources, members, flag, date_clear_focus=True, dataframe_edit_flush=flush)
+    publications = tuple(_publication(sources, members, flag, date_clear_focus=True, dataframe_edit_flush=True, inspection_scroll=True)
+                         for flag in (False, True)) + tuple(_publication(sources, members, flag, date_clear_focus=True, dataframe_edit_flush=flush)
                          for flush in (True, False) for flag in (False, True)) + tuple(_publication(sources, members, flag, virtualizer_resize=guard,
                                      floating_resize=floating, queued_scroll=scroll,
                                      latest_scroll_close=latest, selection_safe_close=selection,
@@ -353,6 +356,7 @@ def _receipt(publication):
             "floating_resize": publication.floating_resize,
             "queued_scroll": publication.queued_scroll,
             "latest_scroll_close": publication.latest_scroll_close,
+            "inspection_scroll": publication.inspection_scroll,
             "selection_safe_close": publication.selection_safe_close,
             "no_cache_advertisements": publication.no_cache_advertisements,
             "instant_expander": publication.instant_expander,

@@ -24,11 +24,21 @@ SCROLL_REPAIRED = SCROLL_QUEUED_ONLY.replace(
     1,
 ).replace(b"let i=r||qt.get(t.current);i&&i()};return window", b"enfraClose()};return window", 1)
 
+# Only the inspection reading picker stays open while its surrounding editor
+# scrolls. Its native floating-position updater continues to track the trigger;
+# selection, Escape, outside clicks and all other widgets keep native behavior.
+# Keep SCROLL_REPAIRED intact to recognize already published frontend graphs.
+_INSPECTION_SCROLL_GUARD = b'''const enfraOwner=t.current?.closest?.(`[class*="_inspection_review_selected"]`),enfraPanel=t.current?.closest?.(`[class*="_inspection_review_panel"]`),enfraKey=[...(enfraOwner?.classList||[])].find(k=>k.startsWith(`st-key-`)&&k.endsWith(`_inspection_review_selected`));if(enfraKey&&enfraPanel?.classList?.contains(enfraKey.slice(0,-9)+`_panel`)&&t.current?.querySelector?.(`input[role="combobox"][aria-label="Reading to review"]`))return;'''
+SCROLL_INSPECTION = SCROLL_REPAIRED.replace(
+    b"enfraClose()};return window", _INSPECTION_SCROLL_GUARD + b"enfraClose()};return window", 1)
 
-def repair_overlay(raw, *, queued_scroll=True, latest_scroll_close=True):
+
+def repair_overlay(raw, *, queued_scroll=True, latest_scroll_close=True, inspection_scroll=False):
     if (sha256(raw).hexdigest() != OVERLAY_SHA256 or raw.count(OVERLAY_ORIGINAL) != 1
             or raw.count(SCROLL_ORIGINAL) != 1):
         raise RuntimeError("Unexpected locked overlay position asset; no bytes were changed.")
     repaired = raw.replace(OVERLAY_ORIGINAL, OVERLAY_REPAIRED, 1)
-    scroll = SCROLL_REPAIRED if latest_scroll_close else SCROLL_QUEUED_ONLY
+    if inspection_scroll and (not queued_scroll or not latest_scroll_close):
+        raise RuntimeError("Inspection scrolling requires the current scroll-close repair.")
+    scroll = SCROLL_INSPECTION if inspection_scroll else SCROLL_REPAIRED if latest_scroll_close else SCROLL_QUEUED_ONLY
     return repaired.replace(SCROLL_ORIGINAL, scroll, 1) if queued_scroll else repaired
