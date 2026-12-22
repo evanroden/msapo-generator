@@ -172,7 +172,26 @@ jobs:
                       print("DATE_INPUT_COUNT", found[0])
           PY
 
+
+      - name: Inspect synthetic snapshot encoding
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import zipfile
+          from pathlib import Path
+          trace_path, = Path("evidence").rglob("chromium-trace.zip")
+          with zipfile.ZipFile(trace_path) as archive:
+              for name in (n for n in archive.namelist() if n.endswith(".trace")):
+                  for line in archive.read(name).splitlines():
+                      try: event = json.loads(line)
+                      except ValueError: continue
+                      snap = event.get("snapshot", {})
+                      if event.get("type") == "frame-snapshot" and snap.get("snapshotName") == "before@call@517":
+                          print("SNAPSHOT_HTML_HEAD", json.dumps(snap.get("html"))[:10000])
+          PY
   skipped-main-cases:
+    if: github.sha == 'c9d3a11047406662df1635ee2dde18669eef9c91'
     name: Exact-main browser and parser skip follow-up
     runs-on: ubuntu-24.04
     timeout-minutes: 35
