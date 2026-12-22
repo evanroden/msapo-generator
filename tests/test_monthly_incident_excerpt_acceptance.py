@@ -361,7 +361,8 @@ def test_explicitly_dated_incident_not_free_form_history(monkeypatch, tmp_path):
 
 @requires_libreoffice
 @pytest.mark.parametrize('lost', ['original', 'request'])
-def test_mounted_targeted_fragment_rechecks_actual_bytes_before_cached_raster(monkeypatch, tmp_path, lost):
+@pytest.mark.parametrize('legacy', [False, True])
+def test_mounted_targeted_fragment_rechecks_actual_bytes_before_cached_raster(monkeypatch, tmp_path, lost, legacy):
     from app import monthly_report_section_preview_ui as ui
     from app.monthly_report_preview_store import STORE
     from app.monthly_report_sources import _original_candidates
@@ -372,10 +373,11 @@ def test_mounted_targeted_fragment_rechecks_actual_bytes_before_cached_raster(mo
     # Render the real native PDF once; the worker boundary below isolates
     # cache accounting from the time needed to convert oversized metadata.
     generated = preview_section(draft, 'activity')
-    block = replace(draft.blocks[0], text=draft.blocks[0].text + '\n\n' +
-                    'Synthetic independent operator note. ' * 9000)
-    draft = replace(draft, blocks=(block,))
-    assert len(str(draft)) > ui.ORDERED_CACHE_BYTES
+    if not legacy:
+        block = replace(draft.blocks[0], text=draft.blocks[0].text + '\n\n' +
+                        'Synthetic independent operator note. ' * 9000)
+        draft = replace(draft, blocks=(block,))
+        assert len(str(draft)) > ui.ORDERED_CACHE_BYTES
     monkeypatch.setattr(ui, 'preview_section', lambda *args, **kwargs: generated)
     app = AppTest.from_string("""
 import streamlit as st
@@ -391,6 +393,9 @@ if st.session_state.get('seed'):
     ui._register_preview_request(state,'activity',fingerprint,draft,{},'Activity')
     scoped=state['requests']['activity'][1]
     entry=ui._build_preview_entry(scoped,'activity',{},'Activity',state['owner'],release_slot=False)
+    if st.session_state.legacy:
+        entry.pop('requires_incident_originals', None)
+        entry['incident_source_scope']=scoped
     state['cache']['activity']={'fingerprint':fingerprint,**entry}
     st.session_state.owner=state['owner']
     st.session_state.ticket=entry['ticket']
@@ -402,6 +407,7 @@ ui._render_ordered_preview('activity',prefix,'Activity')
     seen = []
     monkeypatch.setattr(ui, 'render_view', lambda **kw: seen.append(kw))
     app.session_state.draft = draft
+    app.session_state.legacy = legacy
     app.session_state.seed = True
     app.run()
     assert seen[-1]['images'] and seen[-1]['status'].startswith('Current')

@@ -591,6 +591,52 @@ def test_previous_preview_is_bounded_and_cleaned_after_success_or_report_switch(
     assert state['report_identity'][0] == 'contract-A'
 
 
+@pytest.mark.parametrize('legacy', [False, True])
+def test_incident_bound_previous_preview_is_never_a_stale_fallback(legacy):
+    with fitz.open() as document:
+        document.new_page().insert_text((50, 50), 'Synthetic reviewed incident')
+        preview = engine.ReportPreview(document.tobytes(), 1, 'test', 'September 2026')
+    owner = 'test-incident-stale-fallback'
+    ticket = ui.STORE.put(owner, preview)
+    state = {'owner': owner, 'cache': {}, 'last_good': {}, 'wanted': {'activity': 'new'},
+             'queue': {}, 'running': None}
+    entry = {'fingerprint': 'old', 'ticket': ticket}
+    entry['incident_source_scope' if legacy else 'requires_incident_originals'] = object() if legacy else True
+    ui._remember_previous_preview(state, 'activity', entry)
+    assert not state['last_good']
+    assert not ui.STORE.available(owner, ticket)
+
+
+def test_late_legacy_incident_ticket_without_request_is_retired_before_raster(monkeypatch):
+    with fitz.open() as document:
+        document.new_page().insert_text((50, 50), 'Synthetic reviewed incident')
+        preview = engine.ReportPreview(document.tobytes(), 1, 'test', 'September 2026')
+    seen = []
+    monkeypatch.setattr(ui, 'render_view', lambda **kwargs: seen.append(kwargs))
+    monkeypatch.setattr(ui, '_enqueue_visible', lambda *args: None)
+    def adopt(state):
+        state['cache']['activity'] = {'fingerprint': 'current', 'ticket': state['qa_ticket'],
+                                      'incident_source_scope': object()}
+    monkeypatch.setattr(ui, '_advance_preview_queue', adopt)
+    monkeypatch.setattr(ui.STORE, 'pages', lambda *args, **kwargs: pytest.fail('stale ticket reached raster'))
+    app = AppTest.from_string('''
+import streamlit as st
+from app import monthly_report_section_preview_ui as ui
+state = ui._ordered_preview_state('legacy-incident-late')
+state['wanted']['activity'] = 'current'
+state['visible']['activity'] = True
+state['qa_ticket'] = ui.STORE.put(state['owner'], st.session_state.preview)
+st.session_state.owner, st.session_state.ticket = state['owner'], state['qa_ticket']
+ui._render_ordered_preview('activity', 'legacy-incident-late', 'Activity')
+''', default_timeout=30)
+    app.session_state.preview = preview
+    app.run()
+    assert not app.exception
+    assert seen and seen[-1]['ticket'] is None and not seen[-1]['images']
+    assert not ui.STORE.available(app.session_state.owner, app.session_state.ticket)
+    assert app.warning
+
+
 def test_stale_result_must_not_repopulate_another_report_after_scope_change(monkeypatch):
     from concurrent.futures import Future
     from threading import BoundedSemaphore

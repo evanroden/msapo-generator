@@ -152,7 +152,7 @@ def _remember_previous_preview(state, section, entry):
     """
     if not isinstance(entry.get('ticket'), PreviewTicket):
         return
-    if entry.get('requires_incident_originals'):
+    if entry.get('requires_incident_originals') or entry.get('incident_source_scope') is not None:
         # A prior incident revision must never be a fallback for new prose.
         _discard(state, entry)
         return
@@ -663,7 +663,7 @@ def _incident_fragment_scope(state, section):
                      and generation == state.get('request_generations', {}).get(section)
                      else None)
     entry = state.get('cache', {}).get(section, {})
-    if entry.get('requires_incident_originals'):
+    if entry.get('requires_incident_originals') or entry.get('incident_source_scope') is not None:
         from app.monthly_report_source_scope import INCIDENT_EXCERPT_STALE, has_incident_excerpt
         # The exact request already owns the immutable scoped draft. Store
         # only a flag beside the ticket so large source metadata cannot evict
@@ -689,7 +689,8 @@ def _render_ordered_preview(section_key, prefix, title):
         _advance_preview_queue(state)
         # Advancing can adopt a result after the initial scope check. A
         # ticket published in this call must also have its exact request.
-        if state['cache'].get(section_key, {}).get('requires_incident_originals'):
+        incident_entry = state['cache'].get(section_key, {})
+        if incident_entry.get('requires_incident_originals') or incident_entry.get('incident_source_scope') is not None:
             try:
                 _incident_fragment_scope(state, section_key)
             except ValueError:
