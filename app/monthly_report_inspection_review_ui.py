@@ -297,12 +297,19 @@ def render(draft, blocks, prefix, contents, selected):
             current = sorted([[item.source.id, item.source.sha256, item.source.fingerprint] for item in contents])
             stale = bundle["scope"] != review.scope(draft) or bundle["sources"] != current
         if not bundle or stale:
-            if stale:
-                st.warning("The report or source files changed. The earlier review and any included table are retained until you review the current files.")
-            if st.button("Review current inspection files", key=key + "_start"):
+            start_area = st.empty()
+            with start_area.container():
+                if stale:
+                    st.warning("The report or source files changed. The earlier review and any included table are retained until you review the current files.")
+                start = st.button("Review current inspection files", key=key + "_start")
+            if start:
                 try:
                     draft, bundle = _restart_review(draft, contents, bundle)
                     st.session_state[prefix + "_period_editor_refresh"] = True
+                    # Retire the completed start UI before streaming reading
+                    # controls. The post-commit rerun must not remove this
+                    # button from above an already visible click target.
+                    start_area.empty()
                 except (ValueError, OSError) as exc:
                     st.warning(str(exc))
                     return draft, blocks
