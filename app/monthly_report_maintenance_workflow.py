@@ -188,6 +188,8 @@ def publish(draft, bundle, *, expected_revision, expected_blocks, index, confirm
         if key not in _included_block_keys(draft) or current.source == 'Omit':
             raise ValueError('Include the destination section before adding reviewed work.')
         blocks[key] = current
+    from app.monthly_report_work_order_publication_overlap import ensure_projection_safe
+    ensure_projection_safe(draft, projection, withheld, {key for key, _ in incoming})
     active_ids = {(row.site, row.work_order.casefold()) for row in projection.candidates
                   if row.site not in withheld and row.disposition in ('onsite', 'vendor_activity')}
     for raw in draft.source_row_reviews:
@@ -315,4 +317,5 @@ def check_binding(draft):
                     raise ValueError('Withheld Maintenance rows changed')
         except (ValueError, KeyError, TypeError, IndexError, AttributeError):
             return 'The Maintenance source, decisions or included rows changed. Reopen the work-order review before generating.'
-    return None
+    from app.monthly_report_work_order_publication_overlap import check_existing
+    return check_existing(draft)
