@@ -31,6 +31,7 @@ from scripts import blank_start
 from scripts import click_retry
 from scripts import image_decode
 from scripts.qa_monthly_picker_delivery import CLIENT_INIT as PICKER_CLIENT_INIT, PickerDelivery
+from scripts.qa_preview_wait_diagnostics import capture_preview_wait
 from scripts.workspace_browser_observations import CLIENT_INIT, CLIENT_SNAPSHOT
 from scripts.qa_large_source_pdf import _large_source_pdf
 
@@ -406,6 +407,7 @@ def _exercise(browser_type, engine):
     records = []
     try:
         for sequence in range(3):
+            before_generation = None
             context = browser.new_context(viewport={"width": 1365, "height": 900})
             context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": URL}])
             external = []
@@ -703,7 +705,8 @@ def _exercise(browser_type, engine):
                 # Keep what the browser saw; a failed run writes no browser.json.
                 failure = dict(diagnostics, error=str(exc)[:2000], url=page.url,
                                app_root_mounted=page.locator(blank_start.APP_ROOT).count() > 0,
-                               picker_delivery=delivery.failure_evidence(page))
+                               picker_delivery=delivery.failure_evidence(page),
+                               preview_wait=capture_preview_wait(page, before_generation))
                 (OUT / f"{engine}-{sequence + 1}-failure.json").write_text(
                     json.dumps(failure, indent=2, sort_keys=True) + "\n")
                 # The fixture contains only synthetic data. Keep pager evidence
@@ -715,6 +718,7 @@ def _exercise(browser_type, engine):
                         "nodes => nodes.map(n => ({page:n.getAttribute('data-epc-monthly-surface'), "
                         "retired: Boolean(n.closest('[data-epc-retired-monthly]'))}))"),
                 }, sort_keys=True), flush=True)
+                print("Synthetic preview wait state: " + json.dumps(failure['preview_wait'], sort_keys=True), flush=True)
                 raise
             finally:
                 context.close()
