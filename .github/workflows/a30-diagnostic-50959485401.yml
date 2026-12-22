@@ -93,3 +93,33 @@ jobs:
                             "reason:", skip.get("message") or (skip.text or "").strip())
           print("Skipped cases:", count)
           PY
+
+      - name: Inspect the synthetic first-failure screenshot and trace
+        shell: bash
+        run: |
+          python - <<'PY'
+          import base64
+          import json
+          import zipfile
+          from pathlib import Path
+          root = Path("evidence")
+          records = list(root.rglob("chromium.json"))
+          shots = list(root.rglob("chromium-first-failure.png"))
+          traces = list(root.rglob("chromium-trace.zip"))
+          if len(records) != 1 or len(shots) != 1 or len(traces) != 1:
+              raise SystemExit("Synthetic Chromium evidence is incomplete")
+          if json.loads(records[0].read_text()).get("synthetic") is not True:
+              raise SystemExit("Refusing a non-synthetic screenshot")
+          with zipfile.ZipFile(traces[0]) as archive:
+              for trace in (n for n in archive.namelist() if n.endswith(".trace")):
+                  for line in archive.read(trace).splitlines():
+                      try:
+                          event = json.loads(line)
+                      except ValueError:
+                          continue
+                      if event.get("callId") in ("call@513", "call@515", "call@517"):
+                          print("TRACE_RESULT", json.dumps(event, sort_keys=True)[:6000])
+          payload = base64.b64encode(shots[0].read_bytes()).decode("ascii")
+          for index in range(0, len(payload), 8000):
+              print("SYNTHETIC_SCREENSHOT_CHUNK", payload[index:index+8000])
+          PY
