@@ -142,7 +142,11 @@ def mentioned_periods(text):
         if month == 9:
             variants += r"|Sept\.?"
         for match in re.finditer(
-                rf"\b(?:{variants})\s+(?:\d{{1,2}},?\s+)?(20\d{{2}})\b",
+                rf"\b(?:{variants})\s+(?:\d{{1,2}}(?:st|nd|rd|th)?,?\s+)?(20\d{{2}})\b",
+                text, re.IGNORECASE):
+            periods.add((int(match[1]), month))
+        for match in re.finditer(
+                rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{variants})\s+(20\d{{2}})\b",
                 text, re.IGNORECASE):
             periods.add((int(match[1]), month))
     for match in re.finditer(r"\b(20\d{2})[-/](0?[1-9]|1[0-2])(?:[-/]\d{1,2})?\b", text):
@@ -159,17 +163,39 @@ def mentioned_periods(text):
 
 
 def _names_earlier_month(text, source_period, requested):
-    """True when text names the source report's month or only earlier dates.
+    """True when text names the source report's month or any earlier date.
 
     A bare month word ("October vendor evidence") has no year, so it is only
-    read against the source report's own cover month. "May" is skipped
-    because it is also an ordinary word.
+    read against the source report's own cover month. Bare "May" without
+    a day is skipped because it is also an ordinary word.
     """
     periods = mentioned_periods(text)
-    if periods:
-        return all(p < requested for p in periods)
+    if any(p < requested for p in periods):
+        # A current-month mention does not make the older part of the same
+        # paragraph current. Keep mixed-period text together for review.
+        return True
+    # A yearless month/day can also be a ratio; this is only a reason to
+    # review the text, not an inferred event date or completion.
+    if re.search(rf"(?<![\w/\\.\-])0?{source_period[1]}/(?:0?[1-9]|[12]\d|3[01])(?![\w/\\.\-])", text):
+        return True
     name = calendar.month_name[source_period[1]]
-    return name != "May" and re.search(rf"\b{name}\b", text) is not None
+    variants = (name, calendar.month_abbr[source_period[1]])
+    if source_period[1] == 9:
+        variants += ("Sept",)
+    month = r"(?:" + "|".join(map(re.escape, variants)) + r")"
+    # A year-qualified future/current occurrence is not a bare reference to
+    # the source month. A separate bare occurrence still needs review even
+    # when the same paragraph also names a current or future explicit date.
+    undated = re.sub(rf"\b{month}\.?(?:\s+\d{{1,2}}(?:st|nd|rd|th)?,?)?\s+20\d{{2}}\b", " ", text,
+                     flags=re.IGNORECASE)
+    undated = re.sub(rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+{month}\.?\s+20\d{{2}}\b", " ", undated,
+                     flags=re.IGNORECASE)
+    if name == "May":
+        # A bare "may" is commonly a verb; a day beside the month still
+        # identifies the earlier source month for review.
+        day = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
+        return re.search(rf"\b(?:May\s+{day}|{day}\s+May)\b", undated, re.IGNORECASE) is not None
+    return re.search(rf"\b{month}\b", undated, re.IGNORECASE) is not None
 
 
 # A source cover can be one month behind unfinished work. A *planned* event
@@ -262,6 +288,7 @@ def analyze_starting_report(inspection, profile, period, known_sites=(), *, conf
     else:
         relation = "unknown"
     current, older, uncertain, prospective, prior_capital_notes = [], [], [], [], []
+    prior_outside_monthly = set()
     requested = (period.year, period.month)
     report_periods = cover_report_periods(inspection)
     if confirmed_period is not None:
@@ -327,6 +354,7 @@ def analyze_starting_report(inspection, profile, period, known_sites=(), *, conf
                     and not source_text_role(item)
                     and _names_earlier_month(item.text, source_period, requested)):
                 uncertain.append(item.id)
+                prior_outside_monthly.add(item.id)
             continue
         # Explicit source examples, author instructions, and placeholders are
         # not evidence of completed work even when their cells contain this
@@ -357,7 +385,7 @@ def analyze_starting_report(inspection, profile, period, known_sites=(), *, conf
     # A scheduled-only source table also needs review, without removing rows.
     period_review = tuple(i.id for i in inspection.items if (
         source_period and source_period < requested and
-        ((i.kind == "text" and i.id in uncertain and not current
+        ((i.kind == "text" and i.id in uncertain and (not current or i.id in prior_outside_monthly)
           and not source_text_role(i))
          or (i.kind in ("text", "table") and i.id in prospective))))
     return StartingReportAnalysis(sites, relation, tuple(current), tuple(older), tuple(uncertain),

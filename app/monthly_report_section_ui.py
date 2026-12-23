@@ -743,8 +743,13 @@ def _approve_plan(plan, p, field, old, plans, blocking, *, quote_price_risk=Fals
                       old.get("approval_stamp") == stamp))
     # The reporting-month confirmation is owed only for work that will
     # actually populate; monthly items left out need no confirmation.
-    period_selected = [i for i in plan.get("period_review_items", ())
-                       if i in plan.get("selected", ())]
+    selected = set(plan.get("selected", ()))
+    combined = tuple(plan.get("combined_text_ids", ()))
+    # A single selected anchor can contain several original paragraphs. A
+    # month-review requirement on any included paragraph still applies.
+    if combined and combined[0] in selected:
+        selected.update(combined)
+    period_selected = [i for i in plan.get("period_review_items", ()) if i in selected]
     if period_selected and not plan.get("omit"):
         period_reviewed = st.checkbox(
             "This work belongs in " + plan.get("period_review_label", "this month"),
