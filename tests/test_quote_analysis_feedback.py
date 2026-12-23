@@ -97,6 +97,9 @@ def test_retry_keeps_the_same_source_and_redacts_failure(source, monkeypatch, tm
     # An ordinary rerun must not call the service again; only explicit Retry may.
     ui.run()
     assert len(calls) == 1
+    assert any("Reference: Q-BUSY" in element.value for element in ui.caption)
+    assert ui.button(key=next_page).disabled
+    assert ui.selectbox(key=page_picker).disabled
     next(b for b in ui.button if b.label == "Try analyzing this quote again").click().run()
     assert not ui.exception
     assert calls == [calls[0], calls[0]]
