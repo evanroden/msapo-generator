@@ -290,7 +290,7 @@ def outline(draft: ReportDraft) -> tuple[tuple[str, tuple[str, ...], int], ...]:
             return len(org_groups(block.org_nodes)) if block.org_nodes else len(tuple(picture_runs(block, draft.sources))) if spec.type == "image_grid" else len(block.asset_hashes)
         except ValueError:
             return 0  # Preflight explains the invalid chart/layout; no preview crash.
-    section_plan = included_sections(draft.sections) if native_design else _builtin_semantic_sections(draft)
+    section_plan = display_sections(draft) if native_design else _builtin_semantic_sections(draft)
     for section in section_plan:
         images = sum(image_count(b, blocks[b.key]) for b in section.blocks if b.key in blocks)
         has_other = any(blocks[b.key].text or blocks[b.key].rows or blocks[b.key].extra_tables for b in section.blocks if b.key in blocks)
@@ -871,6 +871,9 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
             placed_tables = []
             from app.monthly_report_visuals import org_groups, org_page, photo_count, photo_page
             if block.org_nodes:
+                from app.monthly_report_workflow_uploads import WORKFLOW_KEYS
+                if block.key in WORKFLOW_KEYS:
+                    raise ValueError('Outage workflows must be uploaded screenshots or PDFs from the asset manager.')
                 for index in range(len(org_groups(block.org_nodes))):
                     if index:
                         document.add_page_break()

@@ -1172,6 +1172,21 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
                 ("block" if page_actions_open else "none") + ';}</style>', unsafe_allow_html=True)
     with st.container(key=actions_key):
         from app.monthly_report_sections import readable_label
+        from app.monthly_report_workflow_uploads import WORKFLOW_KEYS, replace_uploaded_workflow
+        if spec.key in WORKFLOW_KEYS:
+            uploads = st.file_uploader('Upload workflow screenshots or PDFs',
+                                       type=['png', 'jpg', 'jpeg', 'heic', 'heif', 'webp', 'pdf'],
+                                       accept_multiple_files=True, max_upload_size=20, key=key + '_image')
+            if uploads:
+                st.caption('Use the asset manager’s artwork. Files and PDF pages keep their upload order.')
+            if uploads and st.button('Use these workflow pages in this report', key=key + '_replace'):
+                try:
+                    block = replace_uploaded_workflow(block, uploads, assets, profile=state.profile)
+                except (OSError, ValueError) as exc:
+                    st.error(str(exc))
+                else:
+                    st.success('Workflow pages updated. Review them before building the report.')
+            return block
         if spec.type == "pdf_pages":
             replacing_pages = bool(block.asset_hashes)
             with st.expander("Replace this section’s attached pages" if replacing_pages else "Add report pages"):
