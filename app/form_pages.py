@@ -99,6 +99,9 @@ class Pages:
         self.stack = ExitStack()
         self.opened: list[str] = []
         self.page = current(workflow) if self.on else ""
+        self._top = None
+        self._quote_status = None
+        self._quote_ready = False
 
     def open(self, key: str) -> None:
         if not self.on:
@@ -125,7 +128,42 @@ class Pages:
                 st.caption(message)
         self.close()
 
-    def navigation(self, where: str) -> None:
+    def _hide_closed(self) -> None:
+        hidden = "".join(f".st-key-form_page_{self.workflow}_{key}{{display:none !important}}"
+                         for key in keys(self.workflow) if key != self.page)
+        st.markdown(f"<style>{hidden}</style>", unsafe_allow_html=True)
+
+    def reserve_purchase_navigation(self) -> None:
+        """Keep a stable top slot, but publish forward controls after Scope renders."""
+        if not self.on:
+            return
+        self._hide_closed()
+        if self.page == "quote":
+            self._quote_status = st.empty()
+        self._top = st.container()
+
+    def show_quote_status(self, level: str, message: str) -> None:
+        if self._quote_status is not None:
+            getattr(self._quote_status, level)(message)
+
+    def quote_ready(self) -> None:
+        self._quote_ready = True
+
+    def render_purchase_navigation(self) -> None:
+        if self._top is None:
+            return
+        forward_ready = self.page != "quote" or self._quote_ready
+        if not forward_ready:
+            # A stale client can still deliver a click from an earlier ready
+            # quote. Do not save a departure or open an incomplete Scope page.
+            st.session_state.pop(_request_key(self.workflow), None)
+        with self._top:
+            self.navigation("top", forward_ready=forward_ready, hide_closed=False)
+        if self.page == "quote" and self._quote_ready:
+            self.show_quote_status("success", "Quote ready. Tap Next to review the scope.")
+
+    def navigation(self, where: str, *, forward_ready: bool = True,
+                   hide_closed: bool = True) -> None:
         if not self.on:
             return
         workflow, page = self.workflow, self.page
@@ -133,10 +171,8 @@ class Pages:
         index = order.index(page)
         previous = order[index - 1] if index > 0 else None
         following = order[index + 1] if index + 1 < len(order) else None
-        if where == "top":
-            hidden = "".join(f".st-key-form_page_{workflow}_{key}{{display:none !important}}"
-                             for key in order if key != page)
-            st.markdown(f"<style>{hidden}</style>", unsafe_allow_html=True)
+        if where == "top" and hide_closed:
+            self._hide_closed()
         select_key = f"form_page_select_{workflow}_{where}"
         st.session_state[select_key] = page
         with st.container(key=f"form_page_navigation_{workflow}_{where}", horizontal=True,
@@ -146,8 +182,9 @@ class Pages:
                       help=("Save this page and open " + title(workflow, previous)) if previous else None)
             st.selectbox("Form page", order, key=select_key, label_visibility="collapsed",
                          format_func=lambda key: f"{order.index(key) + 1} of {len(order)} · {title(workflow, key)}",
-                         on_change=_choose, args=(workflow, select_key))
-            st.button("Next", key=f"form_page_next_{workflow}_{where}", disabled=following is None,
+                         disabled=not forward_ready, on_change=_choose, args=(workflow, select_key))
+            st.button("Next", key=f"form_page_next_{workflow}_{where}",
+                      disabled=following is None or not forward_ready,
                       type="primary", on_click=_request, args=(workflow, following),
                       help=("Save this page and open " + title(workflow, following)) if following else None)
         if where == "top":
