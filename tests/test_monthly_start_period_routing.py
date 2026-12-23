@@ -137,3 +137,71 @@ def test_month_name_check_needs_an_earlier_source_cover():
                          cover_title_candidates=(PROFILE.facilities[0].title,
                                                  'Monthly Report November 2026'))
     assert note.id not in analyze_starting_report(doc, PROFILE, PERIOD).period_review_items
+
+
+def test_prior_month_service_wording_in_standing_section_requires_review_regardless_of_case():
+    # A misrouted excerpt must not evade the month check merely because its
+    # yearless month is lowercase or abbreviated. The original stays intact.
+    for index, text in enumerate((
+        'october vendor service: checked the pump.',
+        'OCTOBER vendor service: checked the pump.',
+        'Oct. vendor service: checked the pump.',
+    )):
+        source = item(f'old-service-{index}', 'organization', text)
+        doc = inspection(source)
+        result = analyze_starting_report(doc, PROFILE, PERIOD)
+        assert source.id in result.period_review_items
+        plan = automatic_section_plans(doc, result)['organization']
+        assert source.id in plan['period_review_items']
+        assert plan['review_required']
+        assert source.text == text
+
+
+def test_month_check_preserves_may_ambiguity_and_mixed_months():
+    from app.monthly_report_start_import import _names_earlier_month
+
+    assert not _names_earlier_month('Teams may proceed.', (2026, 5), (2026, 6))
+    assert _names_earlier_month('Work completed in May 2026.', (2026, 5), (2026, 6))
+    assert _names_earlier_month('May 15 vendor service; June 2026 follow-up.',
+                                (2026, 5), (2026, 6))
+    assert _names_earlier_month('15th May vendor service; June 2026 follow-up.',
+                                (2026, 5), (2026, 6))
+    assert _names_earlier_month('05/15 vendor service; June 2026 follow-up.',
+                                (2026, 5), (2026, 6))
+    assert not _names_earlier_month('05/15/2027 planned inspection.',
+                                    (2026, 5), (2026, 6))
+    assert not _names_earlier_month('May 15, 2027 planned inspection.',
+                                    (2026, 5), (2026, 6))
+    assert not _names_earlier_month('May 15th, 2027 planned inspection.',
+                                    (2026, 5), (2026, 6))
+    assert not _names_earlier_month('15th May 2027 planned inspection.',
+                                    (2026, 5), (2026, 6))
+    assert _names_earlier_month('May 15th, 2026 service; June 2026 follow-up.',
+                                (2026, 5), (2026, 6))
+    assert _names_earlier_month('15th May 2026 service; June 2026 follow-up.',
+                                (2026, 5), (2026, 6))
+    assert _names_earlier_month('November 2026 work, planned after October 2026.',
+                                (2026, 10), (2026, 11))
+    assert _names_earlier_month('october vendor service; November 2026 inspection.',
+                                (2026, 10), (2026, 11))
+    assert not _names_earlier_month('October 2027 planned inspection.',
+                                    (2026, 10), (2026, 11))
+
+
+def test_mixed_period_standing_section_text_remains_in_review():
+    mixed = item('mixed-service', 'organization',
+                 'October 2026 vendor service completed; November 2026 follow-up planned.')
+    doc = inspection(mixed)
+    result = analyze_starting_report(doc, PROFILE, PERIOD)
+    assert mixed.id in result.period_review_items
+    plan = automatic_section_plans(doc, result)['organization']
+    assert mixed.id in plan['period_review_items']
+    assert plan['review_required']
+
+
+def test_current_work_elsewhere_does_not_waive_review_of_misrouted_old_service():
+    old = item('old-vendor', 'organization', 'october vendor service: checked the pump.')
+    current = item('current-work', 'activity', 'November 2026 repaired the valve.', 'activity_summary')
+    result = analyze_starting_report(inspection(old, current), PROFILE, PERIOD)
+    assert current.id in result.current_items
+    assert old.id in result.period_review_items

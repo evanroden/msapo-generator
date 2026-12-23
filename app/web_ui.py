@@ -1966,6 +1966,7 @@ def main() -> None:
         with ExitStack() as presentation:
             _render_purchase_workflow(browser_token, identity, presentation, pages)
             pages.fill_missing("Add the vendor quote on page 1 first. This page fills in from it.")
+        pages.render_purchase_navigation()
     from app.workspace_save_controls import end, save_on_leave
     save_on_leave(save_controls, form_pages.leaving("purchase"))
     end(save_controls)
@@ -2008,7 +2009,7 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
     step_spine = st.empty()
     if pages.on:
         # Pages replace the step links: Back, Next and the page list open them.
-        pages.navigation("top")
+        pages.reserve_purchase_navigation()
     else:
         step_spine.markdown(po_step_spine(po_step_states()), unsafe_allow_html=True)
 
@@ -2068,6 +2069,7 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
             file_bytes = uploaded.getvalue()
             rejection = quote_upload_problem(uploaded.name, file_bytes)
             if rejection:
+                pages.show_quote_status("warning", "This quote could not be uploaded. Check the message below.")
                 clear_active_analysis(st.session_state)
                 for key in (
                     "uploaded_file_bytes", "uploaded_file_name", "extracted_text",
@@ -2095,6 +2097,7 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
                 st.session_state.get("extract_hash") != file_hash
                 and not extraction_failed
             ):
+                pages.show_quote_status("info", "Preparing your quote. Next turns on when the scope is ready.")
                 with st.spinner("Reading the quote…"):
                     try:
                         extracted = extract_text(
@@ -2157,6 +2160,13 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
         synthetic_text=st.session_state.get("quote_text", ""),
     )
 
+    if quote_text:
+        pages.show_quote_status("info", "Preparing your quote. Next turns on when the scope is ready.")
+    elif st.session_state.get("extraction_error_hash") and uploaded is not None:
+        pages.show_quote_status("warning", "This quote could not be read. Check the options below.")
+    else:
+        pages.show_quote_status("info", "Add a quote to turn on Next.")
+
     with reference:
         _render_purchase_quote_reference(identity, key="purchase_quote",
             quote_text=quote_text, quote_source=quote_source, uploaded=uploaded is not None)
@@ -2167,6 +2177,7 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
     # describing a document nobody is looking at.
     length_problem = quote_length_problem(quote_text)
     if length_problem:
+        pages.show_quote_status("warning", "The quote is too long. Check the message below.")
         clear_active_analysis(st.session_state)
         st.error("Check the quote length before continuing. " + safe_status_detail(length_problem))
         _render_footer()
@@ -2232,6 +2243,7 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
 
     analysis: QuoteAnalysis | None = st.session_state.get("analysis")
     if analysis is None:
+        pages.show_quote_status("warning", "The quote is not ready. Check the options below.")
         _render_footer()
         return
 
@@ -3305,6 +3317,7 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
     presentation.close()
     pages.navigation("bottom")
     _render_footer()
+    pages.quote_ready()
 
 
 if __name__ == "__main__":
