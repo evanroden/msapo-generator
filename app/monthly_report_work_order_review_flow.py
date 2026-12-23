@@ -621,6 +621,14 @@ def publish_bundle(draft, bundle, *, expected_revision, expected_block, include_
         updated = replace(current, source="This month", extra_tables=all_tables,
             references=tuple(dict.fromkeys((*current.references, *(t.reference for t in tables)))),
             reviewed_fingerprint="", client_reviewed_fingerprint="")
+    if bundle["kind"] == "workorders" and tables:
+        # A sample and a reviewed Maintenance projection are separate
+        # receipts, sometimes from the very same source. Never suppress or
+        # overwrite either approval to reconcile a duplicate or held site.
+        from app.monthly_report_work_order_publication_overlap import ensure_sample_safe
+        prospective = {b.key: b for b in result.blocks}
+        prospective[destination] = updated
+        ensure_sample_safe(replace(result, blocks=tuple(prospective.values())), tables)
     value = json.loads(encoded(bundle))
     value["published"] = [asdict(t) for t in tables]
     value["include_trades"] = bool(include_trades)

@@ -97,6 +97,41 @@ def test_fallback_only_when_export_lacks_closed_date_field():
     assert denied.candidates[0].date_basis == "closed-date mapping required"
 
 
+@pytest.mark.parametrize('completed', ('2026-08-30', '2026-09-06', ''))
+def test_legacy_completed_date_heading_never_falls_back_or_remaps(completed):
+    columns = tuple('Completed Date' if col == 'Closed Date' else col for col in COLUMNS)
+    legacy = fixture(columns, (row('L-1', work='2026-09-03', closed=completed),))
+    assert legacy.mapping.completed_date is None
+    saved = review_record(legacy)
+    restored = restore_review(saved)
+    before = restored.revision
+    result = project(restored)
+    assert result.onsite_table is None and result.vendor_activity_table is None
+    assert result.candidates[0].disposition == 'needs_review'
+    assert result.candidates[0].date_basis == 'closed-date mapping required'
+    assert result.candidates[0].completed_date == ''
+    assert restored.revision == before and review_record(restored) == saved
+
+
+@pytest.mark.parametrize('selected,other', [
+    ('2026-09-03', '2026-08-31'),
+    ('2026-08-31', '2026-09-03'),
+    ('', '2026-09-03'),
+])
+def test_competing_completion_columns_do_not_guess_a_service_month(selected, other):
+    # A legacy mapping may identify Closed Date but leave a physically
+    # present Completed Date outside its mapping. Both originals survive.
+    columns = (*COLUMNS, 'Completed Date')
+    values = (*row('L-2', work='2026-09-03', closed=selected), other)
+    review = fixture(columns, (values,))
+    assert review.mapping.completed_date == COLUMNS.index('Closed Date')
+    result = project(restore_review(review_record(review)))
+    assert result.onsite_table is None and result.vendor_activity_table is None
+    assert result.candidates[0].disposition == 'needs_review'
+    assert 'Conflicting completion date columns' in ' '.join(result.candidates[0].reasons)
+    assert result.candidates[0].original.cells[-1] == other
+
+
 def test_same_id_across_sites_allowed_but_same_site_duplicate_requires_review():
     two = fixture(COLUMNS, (row("0099"), row("0099", site="South")))
     result = project(two)
