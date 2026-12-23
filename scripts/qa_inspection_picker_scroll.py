@@ -40,12 +40,14 @@ def exercise(browser, url, *, keyboard):
         picker = page.get_by_role("combobox", name="Reading to review", exact=True)
         expect(picker).to_have_value(re.compile(r"A2:F2\s+·\s+Needs review$"))
         page.get_by_role("button", name="Mark reading ready", exact=True).click()
-        settled(page, "v=>v.decisions===2")
-        expect(picker).to_have_value(re.compile(r"A2:F2\s+·\s+Reviewed$"))
+        before_scroll = settled(page, "v=>v.decisions===2")
+        reviewed_value = re.compile(r"A2:F2\s+·\s+Reviewed$")
+        expect(picker).to_have_value(reviewed_value)
         picker.scroll_into_view_if_needed()
         picker.click()
         expect(picker).to_have_attribute("aria-expanded", "true")
         expect(picker).to_be_focused()
+        original_picker = picker.element_handle()
         main = page.get_by_test_id("stMain")
         scroll = main.evaluate("n=>({top:n.scrollTop,max:n.scrollHeight-n.clientHeight})")
         assert scroll["max"] > 100
@@ -54,8 +56,13 @@ def exercise(browser, url, *, keyboard):
         page.mouse.wheel(0, 90 if scroll["top"] < scroll["max"] - 100 else -90)
         page.wait_for_function("top=>document.querySelector('[data-testid=stMain]').scrollTop!==top",
                                arg=scroll["top"], timeout=5000)
+        # Remaining open is not enough: scrolling must keep the same focused
+        # native input and cannot apply or discard any report decision.
+        assert settled(page, "v=>v.decisions===2") == before_scroll
+        assert picker.evaluate("(input, original) => input === original && input.isConnected", original_picker)
         expect(picker).to_have_attribute("aria-expanded", "true")
         expect(picker).to_be_focused()
+        expect(picker).to_have_value(reviewed_value)
         option = page.get_by_role("listbox").get_by_role("option").filter(has_text="A3:F3")
         expect(option).to_be_in_viewport()
         if keyboard:
@@ -91,6 +98,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--browser", choices=("chromium", "webkit", "both"), default="both")
     args = parser.parse_args()
+    checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    expected_checkout = os.environ.get("GITHUB_SHA")
+    assert not expected_checkout or checkout == expected_checkout, (checkout, expected_checkout)
+    print(f"Synthetic inspection picker checkout: {checkout}", flush=True)
     port = free_port()
     url = f"http://127.0.0.1:{port}"
     with tempfile.TemporaryDirectory(prefix="inspection-picker-synthetic-") as directory:
@@ -104,14 +115,19 @@ def main():
                 "--server.port", str(port), "--server.headless", "true", "--browser.gatherUsageStats", "false"],
                 cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
-                for _ in range(300):
+                deadline = time.monotonic() + 45
+                while time.monotonic() < deadline:
+                    if process.poll() is not None:
+                        raise RuntimeError(f"Synthetic inspection fixture exited {process.returncode}: "
+                                           + (base / "streamlit.log").read_text(errors="replace")[-2000:])
                     try:
                         if urlopen(url + "/_stcore/health", timeout=1).status == 200:
                             break
                     except OSError:
                         time.sleep(.1)
                 else:
-                    raise RuntimeError("Synthetic fixture did not start")
+                    raise RuntimeError("Synthetic inspection fixture did not become healthy: "
+                                       + (base / "streamlit.log").read_text(errors="replace")[-2000:])
                 with sync_playwright() as playwright:
                     names = ("chromium", "webkit") if args.browser == "both" else (args.browser,)
                     for name in names:
