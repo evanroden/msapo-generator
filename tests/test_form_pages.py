@@ -20,20 +20,33 @@ def _hidden_css(app):
     return " ".join(m.value for m in app.markdown if "display:none" in m.value)
 
 
-def test_purchase_order_pages_open_without_a_quote(monkeypatch):
+def test_purchase_order_scope_opens_only_after_quote_is_ready(monkeypatch):
     monkeypatch.setenv(form_pages.ENV, "1")
     _configure_smartsheet(monkeypatch)
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=20).run()
     assert not app.exception
     assert _button(app, "Back").disabled
+    assert _button(app, "Next").disabled
+    assert app.selectbox(key="form_page_select_purchase_top").disabled
     assert "form_page_purchase_scope" in _hidden_css(app)
     assert "form_page_purchase_quote" not in _hidden_css(app)
+    assert any("Add a quote to turn on Next." in item.value for item in app.info)
+
+    # AppTest can deliver an event for a disabled control. The server must
+    # ignore it rather than open a placeholder based on an older ready view.
+    _button(app, "Next").click().run()
+    assert app.session_state["form_page_purchase"] == "quote"
+
+    _button(app, "Load synthetic quote", where=None).click().run()
+    assert not _button(app, "Next").disabled
+    assert not app.selectbox(key="form_page_select_purchase_top").disabled
+    assert any("Quote ready." in item.value for item in app.success)
     _button(app, "Next").click().run()
     assert not app.exception
     assert app.session_state["form_page_purchase"] == "scope"
     css = _hidden_css(app)
     assert "form_page_purchase_quote" in css and "form_page_purchase_scope" not in css
-    assert any("Add the vendor quote on page 1 first" in c.value for c in app.caption)
+    assert any(field.label == "Scope of Work" for field in app.text_area)
 
 
 def test_purchase_order_edits_survive_moving_between_pages(monkeypatch):
