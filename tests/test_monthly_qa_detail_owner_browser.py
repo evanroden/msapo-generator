@@ -1,5 +1,6 @@
 """Real Chromium checks for synthetic QA evidence ownership, never live data."""
 import ast
+import json
 from pathlib import Path
 import re
 
@@ -13,10 +14,14 @@ DIGEST = "a" * 64
 def live_helpers():
     # Load these exact helpers without creating the live runner's output directory.
     path = Path(__file__).resolve().parents[1] / "scripts/qa_monthly_live.py"
-    names = {"current_qa_detail_elements", "report_fingerprint"}
+    names = {"current_qa_detail_elements", "report_fingerprint", "assert_unchanged_receipts_after_switch"}
     nodes = [n for n in ast.parse(path.read_text()).body
-             if isinstance(n, ast.FunctionDef) and n.name in names]
-    namespace = {"expect": pw.expect, "re": re}
+             if ((isinstance(n, ast.FunctionDef) and n.name in names) or
+                 (isinstance(n, ast.Assign) and any(isinstance(target, ast.Name) and
+                  target.id.startswith(("QA_DETAILS_", "QA_CURRENT_DETAILS_", "QA_SWITCH_RECEIPT_"))
+                  for target in n.targets)))]
+    namespace = {"expect": pw.expect, "BrowserTimeout": pw.TimeoutError, "re": re,
+                 "json": json, "EVIDENCE": {}}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), namespace)
     return namespace
 
@@ -29,6 +34,72 @@ def panel(identity, stale="false"):
        <div class="st-key-monthly_qa_reset_probe" data-testid="stElementContainer" data-stale="false">
           <button id="{identity}" onclick="window.observed.push(this.id)">Check reset readiness</button>
        </div></details></div>'''
+
+
+@pytest.fixture
+def receipt_switch(live_helpers):
+    with pw.sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.set_content('<div data-testid="stApp" data-test-script-state="notRunning">' +
+                         panel('current') + '</div>')
+        details = live_helpers['current_qa_detail_elements'](page)
+        working = live_helpers['report_fingerprint'](details, 'working')
+        durable = live_helpers['report_fingerprint'](details, 'durable')
+
+        def check(timeout):
+            live_helpers['assert_unchanged_receipts_after_switch'](
+                page, working, durable, DIGEST, timeout=timeout)
+
+        yield page, check, live_helpers['EVIDENCE']
+        browser.close()
+
+
+def test_switch_waits_for_exact_pair_when_script_idles_before_receipts_are_current(receipt_switch):
+    page, check, evidence = receipt_switch
+    page.evaluate("""() => {
+        const captions = [...document.querySelectorAll('[data-testid="stElementContainer"]:has(p)')];
+        captions.forEach(node => node.dataset.stale = 'true');
+        setTimeout(() => captions[0].dataset.stale = 'false', 150);
+        setTimeout(() => {
+            captions[1].dataset.stale = 'false';
+            window.finished = true;
+        }, 550);
+    }""")
+    assert page.locator('[data-stale="true"]').count() == 2
+    check(3000)
+    assert page.evaluate('window.finished') is True
+    assert 'receipt_switch_failure' not in evidence
+
+
+@pytest.mark.parametrize('case, mutate, expected', [
+    ('missing', 'durable.remove()', {'current': 0, 'exact': 0}),
+    ('stale', "durable.parentElement.dataset.stale = 'true'", {'stale': 1, 'current': 0}),
+    ('wrong', "durable.textContent = 'QA durable report SHA256: ' + 'b'.repeat(64)",
+     {'current': 1, 'exact': 0}),
+    ('ambiguous', 'panel.after(panel.cloneNode(true))', {'current': 2}),
+    ('duplicate within panel', 'durable.parentElement.after(durable.parentElement.cloneNode(true))',
+     {'current': 2, 'exact': 2}),
+    ('hidden', 'panel.querySelector("details").open = false', {'current': 1, 'exact_visible': 0}),
+])
+def test_switch_fails_closed_with_metadata_only(receipt_switch, case, mutate, expected, capsys):
+    page, check, evidence = receipt_switch
+    page.evaluate(f"""() => {{
+        const panel = document.querySelector('.st-key-_qa_details_disclosure');
+        const durable = panel.querySelectorAll('p')[1];
+        {mutate};
+    }}""")
+    with pytest.raises(AssertionError, match='wait_for_fresh_pair'):
+        check(180)
+    state = evidence['receipt_switch_failure']
+    assert state['script'] == 'notRunning'
+    assert state['ready'] is False
+    assert state['current_owners'] == (2 if case == 'ambiguous' else 1)
+    assert {key: state['receipts']['durable'][key] for key in expected} == expected
+    for output in (capsys.readouterr().out, json.dumps(state)):
+        assert DIGEST not in output
+        assert 'b' * 64 not in output
+        assert 'QA durable report SHA256' not in output
 
 
 def test_unique_panel_owns_working_durable_and_native_probe(live_helpers):

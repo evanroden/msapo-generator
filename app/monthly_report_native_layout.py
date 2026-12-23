@@ -12,6 +12,7 @@ import re
 import tempfile
 from collections import OrderedDict, defaultdict
 from copy import deepcopy
+from dataclasses import replace
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -22,6 +23,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from app.image_open import open_image
+from app.monthly_report_capital_replacement import source_read_session
 from app.monthly_report_import import (
     _heading,
     _is_native_divider_background,
@@ -2012,16 +2014,72 @@ def _patch_current_table_cells(element, source_item, expected, current):
     return True
 
 
+def _patch_capital_review_labels(element, source_item, expected, previous, current):
+    """Add only projected review suffixes to an exact retained source table.
+
+    Never patch a changed source table, merged cell, price-filtered table, or a
+    complex text cell. Those cases use normal rendering and its redactions.
+    """
+    from app.monthly_report_capital_replacement import REVIEW_LABEL, _columns
+
+    roles = _columns(previous.columns, ("asset", "year"))
+    if (roles is None or (previous.columns, previous.rows) != (expected.columns, expected.rows)
+            or current.columns != previous.columns or len(current.rows) != len(previous.rows)
+            or any(len(row) != len(previous.columns) for row in (*previous.rows, *current.rows))):
+        return False
+    native_rows = element.findall(qn("w:tr"))
+    if len(native_rows) != len(previous.rows) + 1 or len(source_item.rows) != len(native_rows):
+        return False
+    changes = []
+    forbidden = tuple(qn("w:" + name) for name in
+                      ("hyperlink", "drawing", "object", "pict", "tab", "br", "cr", "fldChar", "instrText"))
+    for row_index, row in enumerate(native_rows):
+        cells = row.findall(qn("w:tc"))
+        if (len(cells) != len(previous.columns) or len(source_item.rows[row_index]) != len(cells)
+                or row.find("./" + qn("w:trPr") + "/" + qn("w:gridBefore")) is not None):
+            return False
+        for column, cell in enumerate(cells):
+            if (cell.find("./" + qn("w:tcPr") + "/" + qn("w:gridSpan")) is not None
+                    or cell.find("./" + qn("w:tcPr") + "/" + qn("w:vMerge")) is not None
+                    or _text(cell) != source_item.rows[row_index][column]):
+                return False
+            if not row_index:
+                continue
+            old, new = previous.rows[row_index - 1][column], current.rows[row_index - 1][column]
+            if old == new:
+                continue
+            if column != roles["year"] or not isinstance(old, str) or new != old + REVIEW_LABEL:
+                return False
+            nodes = list(cell.iter(qn("w:t")))
+            if (len(nodes) != 1 or nodes[0].text != old
+                    or any(next(cell.iter(tag), None) is not None for tag in forbidden)):
+                return False
+            changes.append(nodes[0])
+    if not changes:
+        return False
+    for node in changes:
+        node.text += REVIEW_LABEL
+    return True
+
+
+@source_read_session()
 def build_native_docx(draft, source_path, *, asset_loader=None, section_key=None, master=False, source_view=None) -> bytes:
     """Discover saved source authority; every public operation revalidates it."""
     from app.monthly_report_source_view_runtime import render_operation
     from app.monthly_report_text_cleanup import clean_draft
     from app.monthly_report_asset_site_scope import scope_asset_tables_to_report
+    from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
     draft, _ = clean_draft(draft)
     draft = scope_asset_tables_to_report(draft)
+    scope = draft if section_key is None else replace(draft, sections=tuple(
+        replace(section, included=section.included and section.key == section_key)
+        for section in draft.sections))
+    verify_capital_sources(scope)
     with render_operation(draft, source_view, source_path=source_path, section_key=section_key) as operation:
-        return _build_verified_native_docx(draft, source_path, asset_loader=asset_loader,
-                                           section_key=section_key, master=master, operation=operation)
+        result = _build_verified_native_docx(draft, source_path, asset_loader=asset_loader,
+                                             section_key=section_key, master=master, operation=operation)
+    verify_capital_sources(scope)
+    return result
 
 
 def _build_verified_native_docx(draft, source_path, *, asset_loader=None, section_key=None,
@@ -2118,6 +2176,11 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     ``section_key`` selects the actual logical section's contiguous native range;
     ``cover`` selects its preface. Word's section count is not used as a page map.
     """
+    # Source and asset authority was checked on the original draft by the
+    # enclosing render operation. Labels are added only to this layout view.
+    from app.monthly_report_capital_replacement import label_carried_timings_for_output
+    original_draft = draft
+    draft = label_carried_timings_for_output(draft)
     from app.monthly_report_native_package import passive_docx
 
     source_path = Path(source_path)
@@ -2182,6 +2245,13 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     supplied_tables_by_position = {}
     retained_mixed_cells = set()
     mixed_price_headers = set()
+    capital_review_nodes = []
+    original_tables = {(block.key, table.reference): table for block in original_draft.blocks
+                       for table in block.extra_tables}
+    reference_owners = defaultdict(int)
+    for block in original_draft.blocks:
+        for table in block.extra_tables:
+            reference_owners[table.reference] += 1
     destinations = {spec.key: section.key for section in draft.sections for spec in section.blocks}
     for block in draft.blocks:
         if block.source == "Omit":
@@ -2192,6 +2262,23 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             item = native_tables.get(table.reference)
             if item is not None and item.section == destinations.get(block.key):
                 expected, removed = table_without_prices(item)
+                previous = original_tables.get((block.key, table.reference))
+                if (expected is not None and not removed and previous is not None
+                        and block.key in ("capital_renewal", "end_of_life")
+                        and reference_owners[table.reference] == 1
+                        and section_key in (None, "capital")
+                        and "capital" not in draft.omitted_sections
+                        and any(section.key == "capital" and section.included for section in draft.sections)
+                        and 0 < item.position <= len(document.element.body)):
+                    neighbors = [other for other in inspection.items
+                                 if other.part == item.part and other.position == item.position]
+                    element = document.element.body[item.position - 1]
+                    if (all(other.kind == "table" for other in neighbors) and element.tag == qn("w:tbl")
+                            and _patch_capital_review_labels(element, item, expected, previous, table)):
+                        preserved_table_refs.add(table.reference)
+                        unchanged_items.add(item.id)
+                        capital_review_nodes.append((element, element.xml))
+                        continue
                 if expected is not None and (table.columns, table.rows) == (expected.columns, expected.rows):
                     neighbors = [other for other in inspection.items
                                  if other.part == item.part and other.position == item.position]
@@ -2261,6 +2348,11 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 preserved_contents_nodes.add(found[0])
             else:
                 raise NativeLayoutError("A rendition resolution is outside native cover/contents scope.")
+    # Bind a closed, empty geometry panel before source caption metadata is
+    # removed. Its caption is only a selector and is not carried into output.
+    from app.monthly_report_layout_divider_panels import layout_only_divider_panel
+    master_divider_panels = {node for node in document.element.body
+                             if master and layout_only_divider_panel(node)}
     _clear_source_drawing_metadata(document)
     if master:
         _remove_unapproved_master_watermark_text(document)
@@ -2632,6 +2724,21 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     for previous in range(position, heading_position):
                         section_by_pos[previous] = section_by_pos[heading_position]
                     break
+    # Explicit, empty layout-only divider panels may accompany a proved
+    # master section heading. Do not promote authored report tables or
+    # rely on color alone. Only the immediately adjacent panels qualify.
+    if master_divider_panels:
+        for heading_position in tuple(headings):
+            if not heading_position:
+                continue
+            key = section_by_pos.get(heading_position)
+            if not key or key == 'cover':
+                continue
+            position = heading_position - 1
+            while position > 0 and original[position - 1] in master_divider_panels:
+                headings.add(position)
+                section_by_pos[position] = key
+                position -= 1
     # Content the user explicitly mapped from an unrecognized source heading
     # ("Where should this content appear?") belongs to its chosen section.
     # When that section has no recognized span of its own, adopt the
@@ -3063,6 +3170,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     ]
     # Approved workflow occurrences have the same exact-output ownership as
     # charts. Source-only diagrams can never acquire a current alt description.
+    workflow_captions = {}
+    uploaded_workflow_pages = set()
     organization_workflow_roots = [
         (original[item.position - 1], image_proofs[item.id][0])
         for item in inspection.items
@@ -3354,6 +3463,9 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         images = []
         image_indexes = []
         if block.org_nodes:
+            from app.monthly_report_workflow_uploads import WORKFLOW_KEYS
+            if block.key in WORKFLOW_KEYS:
+                raise NativeLayoutError('Outage workflows must be uploaded screenshots or PDFs from the asset manager.')
             from app.monthly_report_visuals import org_groups, org_page
             images = [org_page(block.org_nodes, n) for n in range(len(org_groups(block.org_nodes)))]
         elif block.asset_hashes:
@@ -3450,6 +3562,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     organization_contact_diagram_roots.append(clone)
                 elif block.key in ("business_hours_workflow", "after_hours_workflow"):
                     organization_workflow_roots.append((clone, block.key))
+                    uploaded_workflow_pages.add(clone)
                 if not source_page:
                     emitted_photo_roots.add(page_plan._root(clone))
                     unused_document_anchors.discard(anchor)
@@ -3468,6 +3581,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                         style_document_caption(Paragraph(caption, document._body))
                     clone.addnext(caption)
                     page_plan.emitted(caption, clone, kind="caption")
+                    if block.key in ("business_hours_workflow", "after_hours_workflow"):
+                        workflow_captions[clone] = caption
                     last = caption
             # A document page did not consume a photo frame. Remove only its
             # now-unused, boundary-free cleared anchor after all photos had a
@@ -3762,7 +3877,12 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         document, draft, original, headings, section_by_pos)
     remove_orphaned_leading_separator(document, page_plan, original, removed_org_headings)
     from app.monthly_report_native_organization_balance import balance_organization
-    current_workflows = tuple(node for node, _ in workflow_nodes)
+    from app.monthly_report_native_workflow_pages import set_uploaded_workflow_pages
+    handled_workflows = set_uploaded_workflow_pages(document, (node for node, _ in workflow_nodes),
+                                                    workflow_captions)
+    if uploaded_workflow_pages - handled_workflows:
+        raise NativeLayoutError("A reviewed outage workflow page could not be isolated safely. Review this report's workflow upload before generating.")
+    current_workflows = tuple(node for node, _ in workflow_nodes if node not in handled_workflows)
     current_matrices = tuple(node for node in organization_contact_diagram_roots
                              if node.getparent() is body)
     balance_organization(document, page_plan,
@@ -3832,6 +3952,9 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         cover_roots, current_client_logo_nodes, draft.profile.title,
         widths=_available_widths, can_fit=title_fits,
         fit=lambda paragraph, title: _fit_cover_title(paragraph, 1, title, styles, theme_fonts))
+    for table, expected_xml in capital_review_nodes:
+        if table.getparent() is not body or table.xml != expected_xml:
+            raise NativeLayoutError("The carried asset schedule changed during rendering. Review its layout before creating this report.")
     result = BytesIO()
     document.save(result)
     # Prune image relationships which became unused after old payload removal.

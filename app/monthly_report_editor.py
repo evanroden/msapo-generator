@@ -690,6 +690,8 @@ def render_profile_workflow(browser_token: str, browser_timezone: str, field, mo
                 package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
             st.session_state[prefix + "_package"] = package
             expected_revision = st.session_state[revision_key]
+            from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
+            verify_capital_sources(draft)
             saved = library.save_snapshot(draft, expected_revision=expected_revision,
                                            open_issues=prior.open_issues if prior else (), pending_proposals=prior.pending_proposals if prior else (),
                                            assets=tuple(assets.items()), entered_editor=prepared)
@@ -701,6 +703,9 @@ def render_profile_workflow(browser_token: str, browser_timezone: str, field, mo
             record_report_preparer(browser_token, contract, profile.key, prepared)
         except (ValueError, OSError) as exc:
             st.error(f"Report or snapshot could not be saved: {exc}")
+    from app.monthly_report_output_ui import retire_unverifiable_capital_package
+    if retire_unverifiable_capital_package(prefix, None, draft, package):
+        package = None
     if package:
         st.download_button("Download DOCX", package.docx, file_name=package.docx_name,
                            key=prefix + "_docx", on_click="ignore")

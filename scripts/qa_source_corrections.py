@@ -313,6 +313,19 @@ def browser_task(browser_type, name):
         # The native callback opens the one manager even before the display
         # adapter exists. Its ordinary disclosure remains usable without that display adapter.
         site_link.click()
+        # Read the bounded cold gesture before any later source action or
+        # fixture refresh can replace the document and its observer.
+        _capture_cold_gesture_observations(page, record)
+        assert ("cold_gesture_observations" in record
+                and "cold_gesture_observation_failure" not in record), record.get("cold_gesture_observation_failure")
+        cold_gesture = record["cold_gesture_observations"]
+        assert (cold_gesture.get("stopReason") == "pointerup"
+                and cold_gesture.get("truncated") is False
+                and cold_gesture["samples"][-1].get("type") == "pointerup"
+                and cold_gesture["samples"][0].get("event", {}).get("pointerId") is not None
+                and cold_gesture["samples"][-1].get("event", {}).get("pointerId")
+                == cold_gesture["samples"][0].get("event", {}).get("pointerId")), (
+                    "Successful cold navigation requires observations through its matching pointerup.", cold_gesture)
         expect(page.get_by_role("button", name="Done with source files", exact=True)).to_be_visible()
         files = page.locator('[data-testid="stSelectbox"]').filter(has_text="File to review")
         expect(files.get_by_role("combobox")).to_have_value("synthetic-activity.txt")
@@ -419,17 +432,6 @@ def browser_task(browser_type, name):
             r"^QA comparison completed: source replay · 18/18 · action [0-9a-f]{12} · at "
         ))).to_have_count(1, timeout=25000)
 
-        _capture_cold_gesture_observations(page, record)
-        assert ("cold_gesture_observations" in record
-                and "cold_gesture_observation_failure" not in record), record.get("cold_gesture_observation_failure")
-        cold_gesture = record["cold_gesture_observations"]
-        assert (cold_gesture.get("stopReason") == "pointerup"
-                and cold_gesture.get("truncated") is False
-                and cold_gesture["samples"][-1].get("type") == "pointerup"
-                and cold_gesture["samples"][0].get("event", {}).get("pointerId") is not None
-                and cold_gesture["samples"][-1].get("event", {}).get("pointerId")
-                == cold_gesture["samples"][0].get("event", {}).get("pointerId")), (
-                    "Successful cold navigation requires observations through its matching pointerup.", cold_gesture)
         page.set_viewport_size({"width": 390, "height": 844})
         record["stage"] = "narrow reload and keyboard entry to saved source details"
         page.reload(wait_until="domcontentloaded")

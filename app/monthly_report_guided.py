@@ -1172,6 +1172,21 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
                 ("block" if page_actions_open else "none") + ';}</style>', unsafe_allow_html=True)
     with st.container(key=actions_key):
         from app.monthly_report_sections import readable_label
+        from app.monthly_report_workflow_uploads import WORKFLOW_KEYS, replace_uploaded_workflow
+        if spec.key in WORKFLOW_KEYS:
+            uploads = st.file_uploader('Upload workflow screenshots or PDFs',
+                                       type=['png', 'jpg', 'jpeg', 'heic', 'heif', 'webp', 'pdf'],
+                                       accept_multiple_files=True, max_upload_size=20, key=key + '_image')
+            if uploads:
+                st.caption('Use the asset manager’s artwork. Files and PDF pages keep their upload order.')
+            if uploads and st.button('Use these workflow pages in this report', key=key + '_replace'):
+                try:
+                    block = replace_uploaded_workflow(block, uploads, assets, profile=state.profile)
+                except (OSError, ValueError) as exc:
+                    st.error(str(exc))
+                else:
+                    st.success('Workflow pages updated. Review them before building the report.')
+            return block
         if spec.type == "pdf_pages":
             replacing_pages = bool(block.asset_hashes)
             with st.expander("Replace this section’s attached pages" if replacing_pages else "Add report pages"):
@@ -1302,10 +1317,10 @@ def _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines):
         if (matches and (request["expected"] == current.fingerprint or captured_expected)
                 and not _pending_rich_text_edit(prefix, current)):
             if request["text"] not in current.text:
-                refs = current.references
-                if request.get("incident_review"):
-                    from app.monthly_report_source_scope import clear_dormant_incident_references
-                    refs = clear_dormant_incident_references(current)
+                from app.monthly_report_source_scope import clear_dormant_incident_references
+                # Any explicit source acceptance can restart an empty block.
+                # The helper preserves unrelated and still-active references.
+                refs = clear_dormant_incident_references(current)
                 updated = replace(current, source="This month",
                     text="\n\n".join(filter(None, (current.text, request["text"]))),
                     references=tuple(dict.fromkeys((*refs, request["reference"],
@@ -1560,6 +1575,9 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                              key=f"{prefix}_proposal_review_{identity}_{position}"):
                     block = clear_proposal_row_review(block, identity, row)
         blocks[spec.key] = block
+    if section.key == "capital":
+        from app.monthly_report_capital_replacement_ui import render_replacement_review
+        draft, blocks = render_replacement_review(draft, blocks, prefix)
     from app.monthly_report_clear_section import CLEARABLE, render_clear_buttons
     if section.key in CLEARABLE:
         before, original = blocks, draft
@@ -2369,6 +2387,31 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         predicted_numbered = {section.key: section for section in display_sections(predicted)}
         render_section_summary(predicted, prefix)
         section_choices = {}
+        sources_active = paged and page == paged_editor.SOURCES
+        retain_source_correction = (paged and page == paged_editor.REVIEW
+                                    and st.session_state.get(prefix + "_source_resident_forms"))
+        # Park the source buffer for the Sources/Review correction round trip.
+        # Do not put the source widget tree in unrelated section editors.
+        if sources_active or retain_source_correction:
+            if not sources_active:
+                st.html('<style>[data-testid="stLayoutWrapper"]:has(> '
+                        '.st-key-monthly_paged_source_workspace){display:none}</style>')
+            else:
+                st.empty()  # Keep the parked workspace at the same delta path.
+            # Navigating to Review must not remount an already opened native
+            # source form. Draft inputs still belong to its browser form; this
+            # neither saves them nor mounts untouched sources off the Sources page.
+            with st.container(key="monthly_paged_source_workspace"):
+                st.subheader("Sources")
+                with st.expander("Copilot prompt (optional)"):
+                    st.caption("Copy into Microsoft 365 Copilot with your work account. This sends nothing.")
+                    render_copilot_copy(start_prompt, "monthly_start")
+                if sources_active:
+                    _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines)
+                from app.monthly_report_source_manager_ui import render_guided_source_manager
+                draft, blocks = render_guided_source_manager(
+                    draft, blocks, prefix, field, _apply_prepared, _keep_missing_sources,
+                    assets=assets, parked=not sources_active)
         if paged and page != paged_editor.COVER:
             with st.sidebar.expander("Report design and artwork"):
                 from app.monthly_report_designs_ui import render_design_status, render_apply_master_design
@@ -2419,15 +2462,6 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                         proposed_draft, proposed_assets = render_pending_cover_selection(
                             replace(draft, blocks=tuple(blocks.values())), assets, contract, period, state)
                         render_section_preview(proposed_draft, "cover", proposed_assets, prefix, deferred=True)
-        if paged and page == paged_editor.SOURCES:
-            _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines)
-            st.subheader("Sources")
-            with st.expander("Copilot prompt (optional)"):
-                st.caption("Copy into Microsoft 365 Copilot with your work account. This sends nothing.")
-                render_copilot_copy(start_prompt, "monthly_start")
-            from app.monthly_report_source_manager_ui import render_guided_source_manager
-            draft, blocks = render_guided_source_manager(
-                draft, blocks, prefix, field, _apply_prepared, _keep_missing_sources, assets=assets)
         from app.monthly_report_section_help import editor_section_title
         # Editors still render under the pre-toggle inclusion first:
         # native fields delivered with a checkbox click must reach their
@@ -2965,6 +2999,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 record_shared_save(prefix, package)
                 try:
                     open_issues, pending_proposals = inherited_metadata_for_save()
+                    from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
+                    verify_capital_sources(draft)
                     saved = library.save_snapshot(draft, expected_revision=current_revision, assets=tuple(assets.items()), entered_editor=prepared,
                                                   open_issues=open_issues,
                                                   pending_proposals=pending_proposals)
@@ -2992,6 +3028,9 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             from app.monthly_report_output_ui import retire_unverifiable_incident_package
             if retire_unverifiable_incident_package(prefix, _rich_text_scope(prefix), draft, package):
                 package = None
+            from app.monthly_report_output_ui import retire_unverifiable_capital_package
+            if retire_unverifiable_capital_package(prefix, _rich_text_scope(prefix), draft, package):
+                package = None
             if package is None:
                 from app.monthly_report_output_ui import outdated_output_status
                 outdated_output_status(prefix, _rich_text_scope(prefix), draft)
@@ -3011,6 +3050,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                     if matches_retry(output_retries["save"], package, retry_scope, retry_revision) and not conflict and prepared.strip():
                         try:
                             open_issues, pending_proposals = inherited_metadata_for_save()
+                            from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
+                            verify_capital_sources(draft)
                             saved = library.save_snapshot(draft, expected_revision=current_revision, assets=tuple(assets.items()), entered_editor=prepared,
                                 open_issues=open_issues,
                                 pending_proposals=pending_proposals)

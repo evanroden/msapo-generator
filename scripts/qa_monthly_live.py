@@ -209,20 +209,81 @@ def load_fixture(page, mode: str, *, previous_generation: str | None = None) -> 
     return state
 
 
+QA_DETAILS_OWNER = '.st-key-_qa_details_disclosure'
+QA_CURRENT_DETAILS_OWNER = QA_DETAILS_OWNER + ':not([data-stale="true"], [data-stale="true"] *)'
+QA_CURRENT_DETAILS_ELEMENT = ('[data-testid="stElementContainer"][data-stale="false"]'
+                              ':not([data-stale="true"] *)')
+
+
 def current_qa_detail_elements(page, *, timeout=25000):
     """Resolve one rendered QA owner, not outgoing Streamlit delta elements."""
-    owner = '.st-key-_qa_details_disclosure:not([data-stale="true"], [data-stale="true"] *)'
     # Keep the uniqueness condition in this live locator. A second current
     # panel can appear after the initial count but before an action/assertion.
-    unambiguous = page.locator("html").filter(has_not=page.locator(owner).nth(1))
-    panel = unambiguous.locator(owner)
+    unambiguous = page.locator("html").filter(has_not=page.locator(QA_CURRENT_DETAILS_OWNER).nth(1))
+    panel = unambiguous.locator(QA_CURRENT_DETAILS_OWNER)
     expect(panel).to_have_count(1, timeout=timeout)
-    return panel.locator('[data-testid="stElementContainer"][data-stale="false"]'
-                         ':not([data-stale="true"] *)')
+    return panel.locator(QA_CURRENT_DETAILS_ELEMENT)
 
 
 def report_fingerprint(details, kind):
     return details.get_by_text(re.compile(r"^QA " + kind + r" report SHA256: [0-9a-f]{64}$"))
+
+
+# Return presence/counts and booleans only. Neither page text nor any receipt
+# value leaves the browser through this observation, including on failure.
+QA_SWITCH_RECEIPT_STATE = """({owner, currentOwner, currentElement, expected, snapshot}) => {
+    const state = document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state');
+    const owners = [...document.querySelectorAll(owner)];
+    const current = owners.filter(node => node.matches(currentOwner));
+    const open = current.filter(node => node.querySelector('details')?.open);
+    const receipts = Object.fromEntries(['working', 'durable'].map(kind => {
+        const prefix = `QA ${kind} report SHA256: `;
+        const captions = owners.flatMap(node => [...node.querySelectorAll('p')])
+            .filter(node => node.textContent.trim().startsWith(prefix));
+        const live = captions.filter(node => current.includes(node.closest(owner)) &&
+            node.closest('[data-testid="stElementContainer"]')?.matches(currentElement));
+        const matching = live.filter(node => node.textContent.trim() === prefix + expected);
+        const visible = matching.filter(node => node.closest('details')?.open &&
+            node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0 &&
+            getComputedStyle(node).visibility === 'visible');
+        return [kind, {total: captions.length, stale: captions.filter(node =>
+            node.closest('[data-stale="true"]')).length, current: live.length,
+            exact: matching.length, exact_visible: visible.length}];
+    }));
+    const ready = state === 'notRunning' && current.length === 1 && open.length === 1 &&
+        Object.values(receipts).every(item => item.current === 1 && item.exact_visible === 1);
+    if (!snapshot) return ready;
+    return {script: ['running', 'notRunning', 'rerunRequested'].includes(state) ? state : 'unknown',
+        total_owners: owners.length, current_owners: current.length, open_current_owners: open.length,
+        receipts, ready};
+}"""
+
+
+def assert_unchanged_receipts_after_switch(page, working, durable, before, *, timeout=25000):
+    """Wait once for a fresh, unambiguous QA receipt pair after file navigation."""
+    if not re.fullmatch(r"[0-9a-f]{64}", before):
+        raise ValueError("The pre-switch synthetic fingerprint is invalid.")
+    args = {"owner": QA_DETAILS_OWNER, "currentOwner": QA_CURRENT_DETAILS_OWNER,
+            "currentElement": QA_CURRENT_DETAILS_ELEMENT, "expected": before, "snapshot": False}
+    phase = "wait_for_fresh_pair"
+    try:
+        # File selection can hide the old form or show script-idle before
+        # both QA captions return as current. Observe; don't click or rerun.
+        page.wait_for_function(QA_SWITCH_RECEIPT_STATE, arg=args, timeout=timeout)
+        phase = "assert_fresh_pair"
+        expect(working).to_have_text("QA working report SHA256: " + before)
+        expect(working).to_be_visible()
+        expect(durable).to_have_text("QA durable report SHA256: " + before)
+        expect(durable).to_be_visible()
+    except (AssertionError, BrowserTimeout):
+        try:
+            state = page.evaluate(QA_SWITCH_RECEIPT_STATE, {**args, "snapshot": True})
+        except Exception:
+            state = {"unavailable": True}
+        EVIDENCE["receipt_switch_failure"] = {"phase": phase, **state}
+        print("QA receipt switch first failure: " + json.dumps(EVIDENCE["receipt_switch_failure"]), flush=True)
+        # The assertions may include caption values in their default error.
+        raise AssertionError(f"Unchanged current QA receipt pair failed at {phase} after file selection.") from None
 
 
 def await_reset_admissible(page, from_state: dict, *, timeout: int = 40000) -> None:
@@ -472,17 +533,37 @@ def wait_for_durable_change(page, previous):
 def correct_replay_source_scope(page):
     """An explicit synthetic reviewer choice, never an extraction assertion."""
     review = page.locator('#report-review:not([data-stale="true"] *)')
-    await_editor_idle(page)
-    if not review.is_visible():
-        open_review = page.locator('.st-key-monthly_workflow_actions').get_by_role(
-            "button", name="Review and download", exact=True)
-        if open_review.is_visible():
-            open_review.click()
-    expect(review).to_be_visible(timeout=25000)
-    warning = page.locator('[data-testid="stAlert"]').filter(has_text=
-        "Establish the site scope of synthetic-activity.txt before including its content.")
-    expect(warning).to_have_count(1, timeout=25000)
-    expect(page.get_by_role("button", name="Create Word and PDF", exact=True)).to_be_disabled()
+    def open_review_alert():
+        await_editor_idle(page)
+        if not review.is_visible():
+            open_review = page.locator('.st-key-monthly_workflow_actions').get_by_role(
+                "button", name="Review and download", exact=True)
+            if open_review.is_visible():
+                open_review.click()
+        expect(review).to_be_visible(timeout=25000)
+        warning = page.locator('[data-testid="stAlert"]').filter(has_text=
+            "Establish the site scope of synthetic-activity.txt before including its content.")
+        expect(warning).to_have_count(1, timeout=25000)
+        expect(page.get_by_role("button", name="Create Word and PDF", exact=True)).to_be_disabled()
+        return warning
+
+    def correction_controls(warning):
+        correction = page.locator('[class*="st-key-monthly_source_warning_"]').filter(has=warning)
+        source_id = correction.locator('.enfra-source-warning').get_attribute('data-source-id')
+        correction.get_by_role("button", name="Correct site", exact=True).click()
+        assert source_id and re.fullmatch(r"[0-9a-f]{64}", source_id)
+        owner = page.locator('[class*="_managed_source_' + source_id + '"]')
+        details = owner.locator('[data-testid="stForm"]').filter(has=
+            page.locator('[data-testid="stMultiSelect"]').filter(has_text="Source sites"))
+        expect(details).to_be_visible(timeout=25000)
+        page.wait_for_function("() => document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'")
+        expect(details).to_have_count(1)
+        sites = details.locator('[data-testid="stMultiSelect"]').filter(has_text="Source sites")
+        combo = sites.get_by_role("combobox")
+        expect(combo).to_be_focused()
+        return correction, details, sites, combo
+
+    warning = open_review_alert()
     receipts = current_qa_detail_elements(page)
     working = report_fingerprint(receipts, "working")
     durable = report_fingerprint(receipts, "durable")
@@ -492,19 +573,39 @@ def correct_replay_source_scope(page):
     # The source text intentionally has no printed site. For this synthetic
     # journey the reviewer chooses Demo North explicitly; the original TXT
     # stays unchanged and the later 18/18 check still verifies its byte digest.
-    correction = page.locator('[class*="st-key-monthly_source_warning_"]').filter(has=warning)
-    source_id = correction.locator('.enfra-source-warning').get_attribute('data-source-id')
-    correction.get_by_role("button", name="Correct site", exact=True).click()
-    assert source_id and re.fullmatch(r"[0-9a-f]{64}", source_id)
-    owner = page.locator('[class*="_managed_source_' + source_id + '"]')
-    details = owner.locator('[data-testid="stForm"]').filter(has=
-        page.locator('[data-testid="stMultiSelect"]').filter(has_text="Source sites"))
-    expect(details).to_be_visible(timeout=25000)
-    page.wait_for_function("() => document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'")
-    expect(details).to_have_count(1)
-    sites = details.locator('[data-testid="stMultiSelect"]').filter(has_text="Source sites")
-    combo = sites.get_by_role("combobox")
-    expect(combo).to_be_focused()
+    correction, details, sites, combo = correction_controls(warning)
+    # A source correction must preserve its native unsent date across the
+    # exact Sources -> Review -> same Sources route, without approving it.
+    date = details.get_by_test_id("stDateInput").locator("input")
+    expect(date).to_have_value("")
+    date.click()
+    date.press_sequentially("2026/09/23")
+    date.press("Tab")
+    # The native mask may redraw typed separators after a widget rerender.
+    typed_date = re.compile(r"^2026\D09\D23$")
+    expect(date).to_have_value(typed_date)
+    expect(working).to_have_text("QA working report SHA256: " + before)
+    expect(durable).to_have_text("QA durable report SHA256: " + before)
+    page.get_by_role("link", name="Return to review", exact=True).filter(visible=True).press("Enter")
+    expect(review).to_be_visible(timeout=25000)
+    warning_target = correction.get_by_role("button", name="Correct site", exact=True)
+    expect(warning_target).to_be_visible()
+    warning_target.click()
+    expect(combo).to_be_focused(timeout=25000)
+    expect(date).to_have_value(typed_date)
+    expect(working).to_have_text("QA working report SHA256: " + before)
+    expect(durable).to_have_text("QA durable report SHA256: " + before)
+    checkpoint("unsent source date survives returning to Review", True)
+    # The unsent date belongs only to this browser's form buffer. Reload
+    # the same isolated fixture before the independent site-only submission;
+    # do not submit the test date or assume the native mask supports clearing.
+    page.reload(wait_until="domcontentloaded")
+    open_qa_details(page)  # A full reload collapses the synthetic-only receipt panel.
+    expect(working).to_have_text("QA working report SHA256: " + before, timeout=30000)
+    expect(durable).to_have_text("QA durable report SHA256: " + before, timeout=30000)
+    warning = open_review_alert()
+    correction, details, sites, combo = correction_controls(warning)
+    expect(details.get_by_test_id("stDateInput").locator("input")).to_have_value("")
     combo.fill("Demo North")
     expect(combo).to_have_value("Demo North")
     page.get_by_role("option", name="Demo North", exact=True).click()
@@ -524,11 +625,7 @@ def correct_replay_source_scope(page):
     other = next(name for name in names if name.strip() != "synthetic-activity.txt")
     page.get_by_role("option", name=other, exact=True).click()
     expect(details).to_be_hidden(timeout=25000)
-    page.wait_for_function("() => document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'")
-    expect(working).to_have_text("QA working report SHA256: " + before)
-    expect(working).to_be_visible()
-    expect(durable).to_have_text("QA durable report SHA256: " + before)
-    expect(durable).to_be_visible()
+    assert_unchanged_receipts_after_switch(page, working, durable, before)
     files.click()
     page.get_by_role("option", name="synthetic-activity.txt", exact=True).click()
     expect(details).to_be_visible(timeout=25000)

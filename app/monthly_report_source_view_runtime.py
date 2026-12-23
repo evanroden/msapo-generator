@@ -266,5 +266,7 @@ def cache_identity(draft, *, allow_legacy_hint=False):
 def preview_fingerprint(draft):
     from app.monthly_report_source_scope import verify_incident_originals
     verify_incident_originals(draft)
+    from app.monthly_report_capital_replacement import verify_originals
+    verify_originals(draft)
     identity = cache_identity(draft, allow_legacy_hint=True)
     return hashlib.sha256((draft.fingerprint + ':' + identity).encode()).hexdigest() if identity else draft.fingerprint
