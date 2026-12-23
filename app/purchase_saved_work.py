@@ -117,7 +117,7 @@ def _restore_input(metadata, attachments):
             else info["extracted_text"].strip() if info else "")
     if text:
         result["analysis_error_signature"] = hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()
-        result["analysis_error_message"] = ""
+        result["analysis_error_code"] = "Q-SAVED"
     return result
 
 
