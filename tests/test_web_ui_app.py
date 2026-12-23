@@ -1284,3 +1284,55 @@ def test_expense_docx_receipt_shows_plain_instructions(monkeypatch, tmp_path):
                for value in messages)
     assert any("PDF or photo" in str(value) for value in messages)
     assert not any("application/" in str(value) for value in messages)
+
+
+def test_paged_quote_keeps_next_off_until_the_current_quote_is_ready(monkeypatch):
+    """Next and the page list follow the current source, not a prior analysis."""
+    from app.workflow_state import PASTE_MODE
+
+    _configure_smartsheet(monkeypatch)
+    monkeypatch.setenv("EPC_FORM_PAGES", "1")
+    monkeypatch.setattr(web_ui, "_render_footer", lambda *args, **kwargs: None)
+    calls = []
+
+    def analyzer(text):
+        calls.append(text)
+        if len(calls) == 2:
+            raise RuntimeError("synthetic analysis failure")
+        return web_ui._build_test_analysis()
+
+    monkeypatch.setattr(web_ui, "analyze_quote", analyzer)
+    ui = AppTest.from_file(ROOT / "run_web.py", default_timeout=35).run()
+    next_key = "form_page_next_purchase_top"
+    picker_key = "form_page_select_purchase_top"
+    assert not ui.exception
+    assert ui.button(key=next_key).disabled and ui.selectbox(key=picker_key).disabled
+    assert any(message.value == "Add a quote to turn on Next." for message in ui.info)
+
+    next(w for w in ui.radio if PASTE_MODE in w.options).set_value(PASTE_MODE).run()
+    ui.text_area(key="pasted_quote_text").set_value("Synthetic pump inspection quote.").run()
+    assert not ui.exception
+    assert not ui.button(key=next_key).disabled and not ui.selectbox(key=picker_key).disabled
+    assert any(message.value == "Quote ready. Tap Next to review the scope." for message in ui.success)
+    ui.button(key=next_key).click().run()
+    assert ui.selectbox(key=picker_key).value == "scope"
+    ui.button(key="form_page_back_purchase_top").click().run()
+    assert ui.selectbox(key=picker_key).value == "quote"
+
+    stale_request = "form_page_request_purchase"
+    ui.session_state[stale_request] = "scope"
+    replacement = "Synthetic replacement pump quote."
+    ui.text_area(key="pasted_quote_text").set_value(replacement).run()
+    assert not ui.exception
+    assert ui.selectbox(key=picker_key).value == "quote"
+    assert ui.button(key=next_key).disabled and ui.selectbox(key=picker_key).disabled
+    assert stale_request not in ui.session_state
+    assert not any(message.value.startswith("Quote ready.") for message in ui.success)
+    assert any(message.value.startswith("The quote is not ready.") for message in ui.warning)
+
+    next(b for b in ui.button if b.label == "Try analyzing this quote again").click().run()
+    assert not ui.exception
+    assert not ui.button(key=next_key).disabled and not ui.selectbox(key=picker_key).disabled
+    ui.selectbox(key=picker_key).set_value("scope").run()
+    assert ui.selectbox(key=picker_key).value == "scope"
+    assert calls == ["Synthetic pump inspection quote.", replacement, replacement]
