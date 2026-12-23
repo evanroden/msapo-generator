@@ -539,6 +539,7 @@ def correct_replay_source_scope(page):
     # the same isolated fixture before the independent site-only submission;
     # do not submit the test date or assume the native mask supports clearing.
     page.reload(wait_until="domcontentloaded")
+    open_qa_details(page)  # A full reload collapses the synthetic-only receipt panel.
     expect(working).to_have_text("QA working report SHA256: " + before, timeout=30000)
     expect(durable).to_have_text("QA durable report SHA256: " + before, timeout=30000)
     warning = open_review_alert()
