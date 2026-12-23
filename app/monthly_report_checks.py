@@ -158,6 +158,9 @@ def _annual_work_order_month_cells(key, table):
 
 
 def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck, ...]:
+    from app.monthly_report_capital_replacement import check_binding as capital_binding, carried_unverified
+    capital_problem = capital_binding(draft)
+    capital_unverified = carried_unverified(draft)
     from app.monthly_report_text_cleanup import clean_draft
     draft, _ = clean_draft(draft)  # template leftovers and bad characters never warn
     from app.monthly_report_asset_site_scope import asset_scope_issues, scope_asset_tables_to_report
@@ -169,6 +172,12 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
         checks.append(ReportCheck("incident_excerpt_source",
             INCIDENT_EXCERPT_STALE,
             True, incident))
+    if capital_problem:
+        checks.append(ReportCheck("capital_replacement_source", capital_problem, True, "end_of_life"))
+    if capital_unverified:
+        checks.append(ReportCheck("capital_replacement_unverified",
+            "Some replacement timings have not been checked against reviewed replacement evidence for this report.",
+            False, "end_of_life"))
     for problem in asset_site_problems:
         checks.append(ReportCheck("asset_site_scope", problem, True, "end_of_life"))
     from app.monthly_report_receivable_intake import check_review_binding
@@ -203,6 +212,12 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
     if len(set(keys)) != len(keys):
         checks.append(ReportCheck("duplicate_blocks", "Block identities must be unique.", True))
     blocks = {b.key: b for b in draft.blocks}
+    from app.monthly_report_workflow_uploads import WORKFLOW_KEYS
+    for key in sorted(WORKFLOW_KEYS & used_block_keys(draft)):
+        block = blocks.get(key)
+        if block and block.source != 'Omit' and block.org_nodes:
+            checks.append(ReportCheck('workflow_artwork',
+                'Replace the editable workflow with screenshots or a PDF supplied by the asset manager.', True, key))
     # Names and contract labels are identifiers, not evidence that work happened
     # on a date. Keep price/placeholder checks but omit month review for these.
     texts = [("report_identity", draft.profile.title), ("report_identity", draft.prepared_by),

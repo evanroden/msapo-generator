@@ -221,7 +221,7 @@ def _acknowledge_managed_page_edit(before, after, editor_prefix):
 
 
 def render_source_details(source, profile, prefix, field, *, applied_caption="Corrected details applied to this draft.",
-                          compact_problems=(), artwork_keys=(), manager_owner=False, source_preview=None, period=None):
+                          compact_problems=(), artwork_keys=(), manager_owner=False, manager_scope=None, manager_defaults_key=None, source_preview=None, period=None):
     """One explicit date/site correction form for native text and image sources.
 
     Pending form values are separate from canonical evidence. Opening the form
@@ -299,7 +299,18 @@ def render_source_details(source, profile, prefix, field, *, applied_caption="Co
                    or bool(source.scope_review and reviewed_scope(source, profile) is None))
         label = ("Correct source details · " + source.filename + " · " + "; ".join(compact_problems)
                  if compact_problems else "Date and facility · " + source.filename)
-        with st.expander(label, expanded=missing and not compact_problems):
+        # The manager keeps visited native forms mounted to retain unsent edits.
+        # Changing expanded after a correction resets an open native disclosure
+        # on a later rerun. Seed its default once; subsequent user toggles stay
+        # owned by the browser, including a deliberate close.
+        expanded = missing and not compact_problems
+        if manager_owner:
+            from app.monthly_report_source_expander import disclosure_key, initial_expansion
+            expanded = initial_expansion(st.session_state, manager_defaults_key, manager_scope, source.id, expanded)
+            expander_key = disclosure_key(p, manager_scope)
+        else:
+            expander_key = None
+        with st.expander(label, expanded=expanded, key=expander_key):
             # Reserve the preview subtree even while closed; revealing an
             # exact source page must not relocate buffered form inputs.
             with st.container(key=p + "_correction_page"):

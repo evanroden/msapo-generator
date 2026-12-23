@@ -140,6 +140,31 @@ def replace_current_session_pdf_package(prefix: str, session_scope: str, package
     st.session_state[prefix + "_package"] = package
 
 
+def capital_sources_current(draft):
+    from app.monthly_report_capital_replacement import verify_originals
+    try:
+        verify_originals(draft)
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def retire_unverifiable_capital_package(prefix, session_scope, draft, package):
+    if package is None:
+        return False
+    from app.monthly_report_capital_replacement import verify_originals
+    try:
+        verify_originals(draft)
+    except (ValueError, OSError) as exc:
+        if session_scope is not None:
+            discard_current_session_pdf_preview(prefix, session_scope)
+        for key in ("_package", "_package_save", "_last_created_output"):
+            st.session_state.pop(prefix + key, None)
+        st.warning("Word and PDF downloads were retired. " + str(exc))
+        return True
+    return False
+
+
 def retire_unverifiable_incident_package(prefix, session_scope, draft, package):
     """Withdraw cached current downloads/tickets independently of draft identity."""
     if package is None:
@@ -164,7 +189,8 @@ def render_current_session_pdf_preview(package, draft, prefix: str, *, session_s
     private, expiring ticket. It creates no PDF endpoint, save or regeneration.
     """
     if (package is None or st.session_state.get(prefix + "_package") is not package
-            or package.fingerprint != draft.fingerprint or not package.pdf):
+            or package.fingerprint != draft.fingerprint or not package.pdf
+            or not capital_sources_current(draft)):
         # An old fragment may still have a late visible-page callback. Explicitly
         # revoke its disposable owner even when the UI no longer shows it.
         discard_current_session_pdf_preview(prefix, session_scope)
@@ -194,4 +220,5 @@ def render_current_session_pdf_preview(package, draft, prefix: str, *, session_s
                          focus_on_open=True, exact_final=True,
                          is_current=lambda: (st.session_state.get(prefix + "_package") is package
                                              and package.fingerprint == draft.fingerprint
+                                             and capital_sources_current(draft)
                                              and (verify_current is None or verify_current())))

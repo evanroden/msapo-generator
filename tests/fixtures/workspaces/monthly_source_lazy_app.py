@@ -50,14 +50,32 @@ if "a30_fixture_report" not in st.session_state:
 # Neutral fixture-only rerun exposes the old-source delivery/active-source
 # handoff without reading, submitting or changing any report data.
 st.button("Refresh synthetic source view", key="a30_fixture_refresh")
+if st.button("Rotate synthetic editor incarnation", key="a30_fixture_rotate"):
+    st.session_state["a30_widget_incarnation"] = str(int(st.session_state.get("a30_widget_incarnation", "0")) + 1)
+if st.button("Toggle synthetic source warning", key="a30_fixture_warning"):
+    st.session_state["a30_fixture_warning_on"] = not st.session_state.get("a30_fixture_warning_on", False)
 st.session_state["_monthly_source_detail_forms"] = {}
 st.session_state["_monthly_source_details_managed"] = True
+st.session_state["a30_diagnostic_render_seq"] = st.session_state.get("a30_diagnostic_render_seq", 0) + 1
 draft = st.session_state["a30_fixture_report"]
-draft, blocks = render_guided_source_manager(
-    draft, {block.key: block for block in draft.blocks}, "a30", field,
-    lambda report, blocks, additions, specs, prefix: (report, blocks),
-    lambda prefix, sources: sources,
-)
+# Change only this synthetic display warning, so a test can exercise the real
+# native expander when compact_problems changes without fabricating evidence.
+from app import monthly_report_source_details as source_details
+_original_detail_problems = source_details.detail_problems
+def _synthetic_detail_problems(source, profile, period, **kwargs):
+    result = _original_detail_problems(source, profile, period, **kwargs)
+    if st.session_state.get("a30_fixture_warning_on") and source.filename == "synthetic-source-00.pdf":
+        return (*result, "synthetic warning for label test")
+    return result
+source_details.detail_problems = _synthetic_detail_problems
+try:
+    draft, blocks = render_guided_source_manager(
+        draft, {block.key: block for block in draft.blocks}, "a30", field,
+        lambda report, blocks, additions, specs, prefix: (report, blocks),
+        lambda prefix, sources: sources,
+    )
+finally:
+    source_details.detail_problems = _original_detail_problems
 draft = replace(draft, blocks=tuple(blocks.values()))
 st.session_state["a30_fixture_report"] = draft
 # Like the guided page, apply a manager close or source switch with the one
@@ -67,6 +85,9 @@ if st.session_state.pop("a30_period_editor_refresh", False):
 
 # Browser-only observation; the UI never reads/writes this marker.
 receipt = {
+    "render_seq": st.session_state["a30_diagnostic_render_seq"],
+    "warning_on": st.session_state.get("a30_fixture_warning_on", False),
+    "first_expander_default": st.session_state.get("a30_source_expander_defaults", {}).get("defaults", {}).get(draft.sources[0].id),
     "sources": len(draft.sources),
     "dates": {source.filename: source.service_date for source in draft.sources},
     "residents": len(st.session_state.get("a30_source_resident_forms", ())),

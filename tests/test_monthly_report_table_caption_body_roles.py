@@ -4,6 +4,7 @@ from io import BytesIO
 import pytest
 from docx import Document
 from docx.shared import Pt
+from tests.conftest import requires_libreoffice
 
 from app.monthly_report_model import Facility, ReportDraft, ReportPeriod, ReportProfile, ResolvedBlock, default_sections
 from app.monthly_report_native_layout import build_native_docx
@@ -146,8 +147,118 @@ def test_unchanged_source_captions_and_headings_remain_exact(tmp_path):
     for paragraph in original.paragraphs:
         current = next(p for p in output.paragraphs if p.text == paragraph.text)
         assert current._p.xml == paragraph._p.xml
+    assert output.tables[0].cell(1, 1).text == '2040 (needs review)'
+    nodes = output.tables[0]._tbl.findall('.//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t')
+    changed, = (node for node in nodes if node.text == '2040 (needs review)')
+    changed.text = '2040'
     assert output.tables[0]._tbl.xml == original.tables[0]._tbl.xml
     assert source.read_bytes() == before
+
+
+def _caption_with_imported_table(source, draft):
+    from dataclasses import replace
+    from app.monthly_report_import import inspect_docx
+    from app.monthly_report_sections import table_without_prices
+    inspection = inspect_docx(source)
+    items = [item for item in inspection.items if item.kind == 'table']
+    tables = tuple(replace(table_without_prices(item)[0],
+                           reference=f'docx:{inspection.sha256}:{item.id}') for item in items)
+    block = replace(draft.blocks[0], references=tuple(table.reference for table in tables),
+                    extra_tables=tables)
+    return replace(draft, blocks=(block,))
+
+
+@pytest.mark.parametrize('phase', ['section_choices', 'later_transform', 'later_change'])
+def test_missing_patched_table_fails_closed(tmp_path, monkeypatch, phase):
+    from app.monthly_report_native_layout import NativeLayoutError
+    source, draft = caption_scene(tmp_path)
+    draft = _caption_with_imported_table(source, draft)
+    if phase == 'section_choices':
+        from app import monthly_report_native_section_inclusion as module
+        function = 'apply_native_section_choices'
+    else:
+        from app import monthly_report_divider_monochrome as module
+        function = 'monochrome_divider_photos'
+    original = getattr(module, function)
+    def remove_table(document, *args, **kwargs):
+        original(document, *args, **kwargs)
+        table = document.tables[0]._tbl
+        if phase == 'later_change':
+            document.tables[0].cell(1, 1).text = '2040'
+        else:
+            table.getparent().remove(table)
+    monkeypatch.setattr(module, function, remove_table)
+    with pytest.raises(NativeLayoutError, match='changed during rendering'):
+        build_native_docx(draft, source, section_key='capital')
+
+
+@pytest.mark.parametrize('case', ['edited', 'removed_price'])
+def test_review_labels_do_not_bypass_edit_or_price_removal(tmp_path, case):
+    from dataclasses import replace
+    source, draft = caption_scene(tmp_path)
+    if case == 'removed_price':
+        document = Document(source)
+        table = document.tables[0]
+        table.add_column(Pt(80))
+        table.cell(0, 2).text = 'Cost'
+        table.cell(1, 2).text = '$123,456.00'
+        document.save(source)
+    draft = _caption_with_imported_table(source, draft)
+    if case == 'edited':
+        block = draft.blocks[0]
+        value = replace(block.extra_tables[0], rows=(('Synthetic edited pump', '2040'),))
+        draft = replace(draft, blocks=(replace(block, extra_tables=(value,)),))
+    output = Document(BytesIO(build_native_docx(draft, source, section_key='capital')))
+    cells = [cell.text for table in output.tables for row in table.rows for cell in row.cells]
+    assert '2040 (needs review)' in cells
+    assert '$123,456.00' not in cells
+    assert ('Synthetic edited pump' if case == 'edited' else 'Synthetic pump') in cells
+
+
+def test_review_suffixes_bind_each_table_and_each_row(tmp_path):
+    source, draft = caption_scene(tmp_path)
+    document = Document(source)
+    table = document.tables[0]
+    for index in range(1, 35):
+        row = table.add_row()
+        row.cells[0].text = f'Synthetic pump {index}'
+        row.cells[1].text = '2041'
+    other = document.add_table(rows=2, cols=2)
+    for row, values in zip(other.rows, (('Equipment Description', 'End of Useful Life'),
+                                       ('Second pump', '2042'))):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    document.save(source)
+    draft = _caption_with_imported_table(source, draft)
+    output = Document(BytesIO(build_native_docx(draft, source, section_key='capital')))
+    first, = (table for table in output.tables if table.cell(1, 0).text == 'Synthetic pump')
+    second, = (table for table in output.tables if table.cell(1, 0).text == 'Second pump')
+    assert first.cell(1, 1).text == '2040 (needs review)'
+    assert all(row.cells[1].text == '2041 (needs review)' for row in first.rows[2:])
+    assert second.cell(1, 1).text == '2042 (needs review)'
+
+
+@requires_libreoffice
+def test_review_suffixes_survive_on_each_pdf_continuation(tmp_path):
+    import pymupdf
+    from app.pdf_converter import convert_to_pdf
+    source, draft = caption_scene(tmp_path)
+    document = Document(source)
+    table = document.tables[0]
+    for index in range(1, 50):
+        row = table.add_row()
+        row.cells[0].text = f'Synthetic pump {index}'
+        row.cells[1].text = '2041'
+    document.save(source)
+    draft = _caption_with_imported_table(source, draft)
+    path = tmp_path / 'synthetic-labeled-capital.docx'
+    path.write_bytes(build_native_docx(draft, source, section_key='capital'))
+    with pymupdf.open(convert_to_pdf(path)) as pdf:
+        pages = [' '.join(page.get_text().split()) for page in pdf]
+    relevant = [page for page in pages if 'Synthetic pump' in page]
+    assert len(relevant) >= 2
+    assert all('(needs review)' in page for page in relevant)
+    assert sum(page.count('(needs review)') for page in pages) == 50
 
 
 @pytest.mark.parametrize('body', ['', 'before', 'after'])

@@ -20,7 +20,7 @@ import re
 
 _SITE_COLUMN = re.compile(
     r"^(facility|site|campus|location|building|hospital)(name|id|key|code)?$", re.I)
-_ASSET_BLOCK_KEYS = frozenset({"end_of_life"})
+_ASSET_BLOCK_KEYS = frozenset({"capital_renewal", "end_of_life"})
 _ITEM_RANGE = re.compile(
     r"(?i)\bitems?\s+(\d{1,6})(\s*(?:-|\u2013|\u2014|to|through)\s*)(\d{1,6})\b")
 _ITEM_NUMBER = re.compile(r"\d{1,6}\Z")
@@ -49,6 +49,40 @@ def _campus_column(columns):
 def _band_label(row):
     """A row whose only text sits in its first cell: a group header or a one-line note."""
     return bool(row) and str(row[0]).strip() and not any(str(cell).strip() for cell in row[1:])
+
+
+def _table_groups(tables):
+    """Group only the headerless continuations the renderer will fold."""
+    groups = []
+    for table in tables:
+        columns = groups[-1][0].columns if groups else ()
+        if (not table.columns and table.rows and columns
+                and all(len(row) == len(columns) for row in table.rows)
+                and any(cell is not None and str(cell).strip() for row in table.rows for cell in row)):
+            groups[-1].append(table)
+        else:
+            groups.append([table])
+    return tuple(tuple(group) for group in groups)
+
+
+def _is_asset_schedule(block, columns):
+    if block.key == "end_of_life":
+        return True
+    # Priority Zero recommendations have their own policy. Only a Capital
+    # table with an identifiable asset and end-of-life field is this schedule.
+    from app.monthly_report_capital_replacement import _columns
+    return bool(_columns(columns, ("asset", "year")))
+
+
+def _primary_columns(key, spec):
+    if spec is not None and spec.columns:
+        return tuple(column.title for column in spec.columns)
+    # Older saved section specs can omit columns while their primary rows
+    # still use the known built-in schema.
+    from app.monthly_report_model import known_sections
+    fallback = next((item for section in known_sections() for item in section.blocks
+                     if item.key == key), None)
+    return tuple(column.title for column in fallback.columns) if fallback else ()
 
 
 def asset_scope_issues(draft):
@@ -90,30 +124,31 @@ def asset_scope_issues(draft):
                    and not _campus_key(row[0], facilities) for row in rows)
 
     for block in blocks:
-        columns = tuple(column.title for column in specs[block.key].columns)
-        if ambiguous(block.rows, columns) or any(ambiguous(table.rows, table.columns)
-                                                 for table in block.extra_tables):
+        columns = _primary_columns(block.key, specs[block.key])
+        if (_is_asset_schedule(block, columns) and ambiguous(block.rows, columns)) or any(
+                _is_asset_schedule(block, group[0].columns)
+                and ambiguous(tuple(row for table in group for row in table.rows), group[0].columns)
+                for group in _table_groups(block.extra_tables)):
             return (SCOPE_REVIEW_MESSAGE,)
     return ()
 
 
-def _filter_rows(rows, columns, *, facilities, selected):
-    """Return (kept rows, changed). Campus evidence comes from one campus
-    column, or from campus band rows that name a known contract facility."""
+def _filter_row_indices(rows, columns, *, facilities, selected):
+    """Keep physical row indices, so repeated values cannot change identity."""
     if not rows:
-        return rows, False
+        return ()
     column = _campus_column(columns) if columns else None
     if column is not None:
         kept = []
-        for row in rows:
+        for index, row in enumerate(rows):
             key = _campus_key(row[column] if column < len(row) else "", facilities)
             if key and key not in selected:
                 continue
-            kept.append(row)
-        return tuple(kept), len(kept) != len(rows)
+            kept.append(index)
+        return tuple(kept)
     kept = []
     current = None  # None: no campus named yet; otherwise the current campus group key
-    for row in rows:
+    for index, row in enumerate(rows):
         if _band_label(row):
             key = _campus_key(row[0], facilities)
             if key:
@@ -126,40 +161,60 @@ def _filter_rows(rows, columns, *, facilities, selected):
                 # every contract campus, so an unrecognized label inherits the
                 # group and drops with it rather than leaking its rows.
                 continue
-            kept.append(row)
+            kept.append(index)
             continue
         if current is not None and current not in selected:
             continue
-        kept.append(row)
-    return tuple(kept), len(kept) != len(rows)
+        kept.append(index)
+    return tuple(kept)
 
 
-def _scope_block(block, *, facilities, selected):
+def _filter_rows(rows, columns, *, facilities, selected):
+    """Return (kept rows, changed) using campus columns or named bands."""
+    indices = _filter_row_indices(rows, columns, facilities=facilities, selected=selected)
+    return tuple(rows[index] for index in indices), len(indices) != len(rows)
+
+
+def _scope_block(block, *, facilities, selected, specs):
     if block.key not in _ASSET_BLOCK_KEYS or block.source == "Omit":
         return block
     changed = False
     rows = block.rows
     if rows:
-        from app.monthly_report_model import known_sections
-        spec = next((spec for section in known_sections() for spec in section.blocks
-                     if spec.key == block.key), None)
-        columns = tuple(column.title for column in spec.columns) if spec else ()
-        scoped, edited = _filter_rows(rows, columns, facilities=facilities, selected=selected)
-        if edited:
-            rows, changed = scoped, True
+        spec = specs.get(block.key)
+        columns = _primary_columns(block.key, spec)
+        if _is_asset_schedule(block, columns):
+            scoped, edited = _filter_rows(rows, columns, facilities=facilities, selected=selected)
+            if edited:
+                rows, changed = scoped, True
     tables = []
-    for table in block.extra_tables:
-        scoped, edited = _filter_rows(table.rows, table.columns,
-                                      facilities=facilities, selected=selected)
-        if not edited:
-            tables.append(table)
+    for group in _table_groups(block.extra_tables):
+        if not _is_asset_schedule(block, group[0].columns):
+            tables.extend(group)
+            continue
+        combined = tuple(row for table in group for row in table.rows)
+        kept = _filter_row_indices(combined, group[0].columns, facilities=facilities, selected=selected)
+        if len(kept) == len(combined):
+            tables.extend(group)
             continue
         changed = True
-        # A table left with no data rows renders an empty grid under a stale
-        # intro; drop it. Its source reference stays on the block: the
-        # content was reviewed, this site simply has no rows in it.
-        if scoped:
-            tables.append(replace(table, rows=scoped))
+        kept = set(kept)
+        offset, fragments = 0, []
+        for table in group:
+            fragments.append(tuple((index, row) for index, row in enumerate(table.rows)
+                                   if offset + index in kept))
+            offset += len(table.rows)
+        for index, (table, fragment) in enumerate(zip(group, fragments)):
+            # A surviving continuation needs its original column header even
+            # when every row on the first page belonged to another campus.
+            if fragment or index == 0 and any(fragments[1:]):
+                fields = {"rows": tuple(row for _, row in fragment)}
+                if hasattr(table, "bold_rows"):
+                    positions = {old: new for new, (old, _) in enumerate(fragment)}
+                    fields["bold_rows"] = tuple((positions[old], expected)
+                        for old, expected in table.bold_rows
+                        if old in positions and tuple(table.rows[old]) == tuple(expected))
+                tables.append(replace(table, **fields))
     if not changed:
         return block
     return replace(block, rows=rows, extra_tables=tuple(tables),
@@ -213,9 +268,10 @@ def scope_asset_tables_to_report(draft):
     if not selected:
         return draft
     facilities = _known_facilities(draft.profile)
-    if len({facility.key for facility in facilities}) <= len(selected):
+    if {facility.key for facility in facilities} <= selected:
         return draft  # No other known campus could appear.
-    blocks = tuple(_scope_block(block, facilities=facilities, selected=selected)
+    specs = {spec.key: spec for section in draft.sections for spec in section.blocks}
+    blocks = tuple(_scope_block(block, facilities=facilities, selected=selected, specs=specs)
                    for block in draft.blocks)
     if blocks == draft.blocks:
         return draft
