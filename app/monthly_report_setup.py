@@ -617,6 +617,8 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
                                   b.references if b.key in carried_keys and b.asset_hashes and not (fresh_proposals and b.key == "proposals") else ()),
                       extra_tables=tuple(cleared(t) for t in b.extra_tables))), draft.period)
         if b.key in MONTHLY_BLOCKS or b.key in carried_keys else _carry_period_content(b, draft.period) for b in draft.blocks)
+    from app.monthly_report_capital_replacement import mark_carried
+    blocks = tuple(mark_carried(block, draft.period, period, sections=draft.sections) for block in blocks)
     # Keep evidence backing carried content at its original date and hash;
     # removing all sources would strand reviewed wording and attached charts.
     references = {r for b in blocks for r in (*b.references, *(t.reference for t in b.extra_tables),

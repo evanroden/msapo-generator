@@ -241,13 +241,78 @@ def exercise(browser, label):
             source.get_by_role("button", name="Use these source details").click()
             wait_receipt(page, lambda r: r["dates"][SOURCE_A] == "2026-09-21", "first source's unsent date saved")
             assert receipt(page)["dates"][SOURCE_B] == "2026-09-22"
+            # A settled marker can briefly precede a click's next rerun.
+            # Wait for that exact completed render before checking the open
+            # disclosure: saving metadata must not close it on a later rerun.
+            prior_render = receipt(page)["render_seq"]
             refresh(page)
+            wait_receipt(page, lambda r: r["render_seq"] > prior_render, "post-save refresh completed")
+            expect(first).to_be_visible()
             assert receipt(page)["dates"][SOURCE_A] == "2026-09-21"
             assert receipt(page)["dates"][SOURCE_B] == "2026-09-22"
             page.set_viewport_size({"width": 390, "height": 844})
             settled(page)
             assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 2")
             expect(date_for(page, SOURCE_A)).to_be_visible()
+            # A real native expander must remain open as the warning label
+            # changes; this fixture-only warning does not alter source facts.
+            field_node = first.element_handle()
+            form_node = first.locator('xpath=ancestor::*[@data-testid="stForm"]').element_handle()
+            assert field_node is not None and form_node is not None
+            prior_render = receipt(page)["render_seq"]
+            page.get_by_role("button", name="Toggle synthetic source warning", exact=True).click()
+            wait_receipt(page, lambda r: r["render_seq"] > prior_render and r["warning_on"], "warning label shown")
+            source = page.locator('[class*="st-key-a30_managed_source_"]').filter(has_text=SOURCE_A)
+            expect(source.get_by_text("synthetic warning for label test", exact=False).first).to_be_visible()
+            expect(first).to_be_visible()
+            assert first.evaluate("(node, prior) => node === prior", field_node)
+            assert first.locator('xpath=ancestor::*[@data-testid="stForm"]').evaluate("(node, prior) => node === prior", form_node)
+            prior_render = receipt(page)["render_seq"]
+            page.get_by_role("button", name="Toggle synthetic source warning", exact=True).click()
+            wait_receipt(page, lambda r: r["render_seq"] > prior_render and not r["warning_on"], "warning label cleared")
+            expect(first).to_be_visible()
+            assert first.evaluate("(node, prior) => node === prior", field_node)
+            assert first.locator('xpath=ancestor::*[@data-testid="stForm"]').evaluate("(node, prior) => node === prior", form_node)
+            # An explicit user close must survive unrelated reruns and keep a
+            # form's unsent value intact until the user reopens and submits.
+            first = date_for(page, SOURCE_A)
+            type_date(page, first, "2026/09/23", "a30-unsent-after-refresh")
+            assert receipt(page)["dates"][SOURCE_A] == "2026-09-21"
+            source = page.locator('[class*="st-key-a30_managed_source_"]').filter(has_text=SOURCE_A)
+            disclosure = source.get_by_test_id("stExpander").first.locator("details").first
+            expect(disclosure).to_have_attribute("open", "")
+            disclosure.locator("summary").click()
+            expect(disclosure).not_to_have_attribute("open", "")
+            expect(first).not_to_be_visible()
+            prior_render = receipt(page)["render_seq"]
+            refresh(page)
+            wait_receipt(page, lambda r: r["render_seq"] > prior_render, "closed refresh completed")
+            expect(disclosure).not_to_have_attribute("open", "")
+            expect(first).not_to_be_visible()
+            prior_render = receipt(page)["render_seq"]
+            page.get_by_role("button", name="Toggle synthetic source warning", exact=True).click()
+            wait_receipt(page, lambda r: r["render_seq"] > prior_render and r["warning_on"], "closed warning label shown")
+            expect(disclosure).not_to_have_attribute("open", "")
+            expect(first).not_to_be_visible()
+            prior_render = receipt(page)["render_seq"]
+            page.get_by_role("button", name="Toggle synthetic source warning", exact=True).click()
+            wait_receipt(page, lambda r: r["render_seq"] > prior_render and not r["warning_on"], "closed warning label cleared")
+            expect(disclosure).not_to_have_attribute("open", "")
+            disclosure.locator("summary").click()
+            expect(first).to_be_visible()
+            expect(first).to_have_value(same_date("2026/09/23"))
+            assert receipt(page)["dates"][SOURCE_A] == "2026-09-21"
+            source.get_by_role("button", name="Use these source details").click()
+            wait_receipt(page, lambda r: r["dates"][SOURCE_A] == "2026-09-23", "unsent date saved after reopen")
+            assert receipt(page)["dates"][SOURCE_B] == "2026-09-22"
+            # A new editor incarnation cannot inherit a prior source default.
+            assert receipt(page)["first_expander_default"] is True
+            prior_render = receipt(page)["render_seq"]
+            page.get_by_role("button", name="Rotate synthetic editor incarnation", exact=True).click()
+            wait_receipt(page, lambda r: r["render_seq"] > prior_render and r["first_expander_default"] is False,
+                         "new editor receives its own source default")
+            assert receipt(page)["dates"][SOURCE_A] == "2026-09-23"
+            assert receipt(page)["dates"][SOURCE_B] == "2026-09-22"
             record["steps"]["narrow_width_px"] = 390
             record["steps"]["visited_metadata_forms"] = receipt(page)["residents"]
             record["steps"]["full_wire"] = dict(wire)

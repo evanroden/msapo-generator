@@ -713,17 +713,17 @@ def profile_sections(profile: ReportProfile) -> tuple[SectionSpec, ...]:
 
 
 def display_sections(draft: ReportDraft) -> tuple[SectionSpec, ...]:
-    """Keep design numbers for the recognized, pinned built-in skeleton only.
+    """Keep design numbers for recognized, pinned report designs.
 
-    Native and legacy drafts keep their existing contiguous numbering. For a
-    built-in pin, count the full design order before applying monthly omissions.
-    If the draft uses an unrecognized order or custom section structure, keep
-    legacy numbering instead of inferring what its design intended.
+    Count the full design order before applying monthly omissions. Imported
+    or unpinned legacy layouts keep their existing contiguous numbering.
     """
     # Private intake explicitly selects the same built-in section skeleton as
     # "standard".  Treat both supported pins alike; unknown built-in names and
     # unpinned legacy designs keep their existing numbering behavior.
-    if draft.profile.template in {"enfra_builtin:monthly_review_v1", "enfra_builtin:standard"}:
+    from app.monthly_report_designs import is_master
+    if (is_master(draft.profile)
+            or draft.profile.template in {"enfra_builtin:monthly_review_v1", "enfra_builtin:standard"}):
         standard = default_sections()
         known = {section.key: section for section in (*standard, *optional_sections())}
         order = draft.profile.section_order or tuple(section.key for section in standard)
