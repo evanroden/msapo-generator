@@ -1,113 +1,170 @@
 name: Synthetic inspection acceptance diagnostic
+run-name: Matched current-base inspection and Chromium Expense
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - 'app/monthly_report_inspection_*.py'
-      - 'app/monthly_report_source_manager_ui.py'
-      - 'scripts/inspection_acceptance_diagnostic.py'
-      - 'scripts/qa_inspection_acceptance_diagnostic.py'
-      - 'scripts/qa_inspection_grid_hydration.py'
-      - 'scripts/qa_inspection_review_browser.py'
-      - 'tests/fixtures/workspaces/inspection_acceptance_diagnostic.py'
-      - 'tests/fixtures/workspaces/inspection_review_app.py'
-      - 'tests/test_inspection_acceptance_diagnostic.py'
-      - 'scripts/patch_streamlit_frontend.py'
-      - 'scripts/streamlit_*.py'
-      - 'requirements*.lock'
-      - '.github/workflows/inspection-acceptance-diagnostic.yml'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: matched-inspection-1722-current-base
+  cancel-in-progress: false
 
 jobs:
-  synthetic-webkit:
+  matched-chromium:
+    if: github.ref == 'refs/heads/codex/diagnostic-1722-matched-inspection-dec23'
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 40
     env:
-      FONTCONFIG_FILE: ${{ github.workspace }}/runtime/fonts.conf
+      EXPECTED_BASE: 9c392057b569ffe712855018e63449497c10678b
+      EXPECTED_PICKER: 5073e8abafdcd96c323147c8f5dacc6b4a3c3b31
+      EXPECTED_JOIN_TREE: 83bad1c6ee8affe3caf64342bf320193cd9a7831
+      ANTHROPIC_API_KEY: ''
+      SMARTSHEET_API_MODE: disabled
+      STREAMLIT_GLOBAL_DEVELOPMENT_MODE: 'false'
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fence the exact main baseline and picker head before preparing both worktrees
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual=$(git ls-remote origin refs/heads/main | cut -f1)
+          test "$actual" = "$EXPECTED_BASE"
+          head=$(git ls-remote origin refs/heads/codex/inspection-picker-scroll-1699 | cut -f1)
+          test "$head" = "$EXPECTED_PICKER"
+          git fetch origin "$EXPECTED_BASE" "$EXPECTED_PICKER"
+          git worktree add --detach "$RUNNER_TEMP/msapo-base" "$EXPECTED_BASE"
+          git worktree add --detach "$RUNNER_TEMP/msapo-picker" "$EXPECTED_BASE"
+          git -C "$RUNNER_TEMP/msapo-picker" -c user.name=Qualification -c user.email=qualification@example.invalid merge --no-commit --no-ff "$EXPECTED_PICKER"
+          base_tree=$(git -C "$RUNNER_TEMP/msapo-base" write-tree)
+          picker_tree=$(git -C "$RUNNER_TEMP/msapo-picker" write-tree)
+          test "$picker_tree" = "$EXPECTED_JOIN_TREE"
+          printf 'BASE=%s\nBASE_TREE=%s\nPICKER_HEAD=%s\nPICKER_TREE=%s\n' "$EXPECTED_BASE" "$base_tree" "$EXPECTED_PICKER" "$picker_tree" | tee -a "$GITHUB_STEP_SUMMARY"
+          cmp "$RUNNER_TEMP/msapo-base/requirements-dev.lock" "$RUNNER_TEMP/msapo-picker/requirements-dev.lock"
+          cmp "$RUNNER_TEMP/msapo-base/requirements.lock" "$RUNNER_TEMP/msapo-picker/requirements.lock"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements-dev.lock
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Install locked synthetic test tools
-        timeout-minutes: 45
+      - name: Install one identical locked environment and Chromium
+        timeout-minutes: 19
+        shell: bash
         run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/msapo-base"
           sudo python3 scripts/ci_ubuntu_mirror_priority.py
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc fonts-dejavu-core fonts-crosextra-carlito fonts-crosextra-caladea
+          sudo apt-get install -y --no-install-recommends libreoffice-calc libreoffice-writer fonts-dejavu-core fonts-crosextra-carlito fonts-crosextra-caladea
           python -m pip install -r requirements-dev.lock playwright==1.58.0
-          python scripts/patch_streamlit_frontend.py
-          python scripts/patch_streamlit_date_input.py
-          python -m playwright install --with-deps chromium webkit
-          python -m pytest -q tests/test_inspection_acceptance_diagnostic.py
-      - name: Run the existing uninstrumented inspection journey
-        timeout-minutes: 11
+          python -m playwright install --with-deps chromium
+          package=$(python -c 'from pathlib import Path; import streamlit; print(Path(streamlit.__file__).parent)')
+          for arm in base picker; do
+            overlay="$RUNNER_TEMP/streamlit-$arm"
+            mkdir -p "$overlay"
+            cp -a "$package" "$overlay/streamlit"
+            (
+              cd "$RUNNER_TEMP/msapo-$arm"
+              export PYTHONPATH="$overlay:$PWD"
+              python scripts/patch_streamlit_frontend.py
+              python scripts/patch_streamlit_date_input.py
+            )
+          done
+      - name: Observe independent first attempts on both arms plus a separate predeclared slow-browser comparison
+        id: inspection
+        timeout-minutes: 12
+        shell: bash
         run: |
-          python scripts/ci_native_test_budget.py --minutes 10 <<'NATIVE_TEST'
-          python scripts/qa_inspection_review_browser.py
-          NATIVE_TEST
-      - name: Observe normal and controlled synthetic acceptance
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/compare-inspection.py" <<'PY'
+          import json, os, sys, types
+          from pathlib import Path
+          p = Path.cwd() / 'scripts' / 'qa_inspection_review_browser.py'
+          module = types.ModuleType('matched_inspection')
+          module.__file__ = str(p)
+          sys.modules[module.__name__] = module
+          src = p.read_text()
+          rate = float(os.environ['CPU_RATE'])
+          def replace_once(before, after):
+              global src
+              assert before in src, before
+              src = src.replace(before, after, 1)
+          if rate != 1:
+              old = '    page.set_default_timeout(30000)\n'
+              replace_once(old, old + f"    context.new_cdp_session(page).send('Emulation.setCPUThrottlingRate', {{'rate': {rate}}})\n")
+          sample = "page.evaluate('''() => {const app=document.querySelector('[data-testid=stApp]'); const note=document.querySelector('[data-enfra-inspection-notice]'); const el=document.querySelector('[data-inspection-receipt]'); let r={}; try {r=JSON.parse(el?.dataset?.inspectionReceipt||'{}')} catch {}; return {state:app?.dataset?.testScriptState, guard:window.__enfraInspectionSubmitGuard?.stats, notice:note?.textContent, decisions:r.decisions, valid:r.valid, readings:r.tables?.flatMap(t=>t.rows.map(row=>row[3]))};}''')"
+          initial = '        assert included["text"] == "Keep this synthetic note."\n'
+          replace_once(initial, initial + '        record["before_correction"] = ' + sample + '\n')
+          success = '        assert corrected["text"] == included["text"]\n'
+          replace_once(success, success + '        record["after_correction"] = ' + sample + '\n        record["correction_verified"] = True\n        record["passed"] = True\n        return\n')
+          failure = '        record["first_failure"] = str(error)\n'
+          replace_once(failure, '        record["after_failure"] = ' + sample + '\n' + failure)
+          replace_once('for name in ("chromium", "webkit"):', 'for name in ("chromium",):')
+          excluded = ('exercise_focus_guard','exercise_focus_freshness','exercise_submit_guard','exercise_named','exercise_distinct','exercise_save_next_after_scroll')
+          src = '\n'.join(line for line in src.split('\n') if not any(line.lstrip().startswith(name+'(browser') for name in excluded))
+          replace_once('print("PASS synthetic inspection review, saved reopen and actual Word/PDF")', 'print("PASS through synthetic correction only", flush=True)')
+          exec(compile(src, str(p), 'exec'), module.__dict__)
+          module.OUT = Path(os.environ['CASE_OUT'])
+          try:
+              module.main()
+          finally:
+              evidence = module.OUT / 'chromium' / 'result.json'
+              if evidence.exists():
+                  report = json.loads(evidence.read_text())
+                  print('INSPECTION_RESULT=' + json.dumps(report, sort_keys=True), flush=True)
+              else:
+                  print('INSPECTION_RESULT=missing; check setup logs before attributing a browser result', flush=True)
+          PY
+          outcome=0
+          for trial in normal slow; do
+            rate=1; test "$trial" = normal || rate=3
+            for arm in base picker; do
+              printf 'CASE arm=%s trial=%s cpu_rate=%s\n' "$arm" "$trial" "$rate" | tee -a "$GITHUB_STEP_SUMMARY"
+              (
+                cd "$RUNNER_TEMP/msapo-$arm"
+                export PYTHONPATH="$RUNNER_TEMP/streamlit-$arm:$PWD:$PWD/scripts"
+                export FONTCONFIG_FILE="$PWD/runtime/fonts.conf"
+                CASE_OUT="$RUNNER_TEMP/case-$arm-$trial" CPU_RATE="$rate" timeout --signal=TERM --kill-after=5s 105s python -u "$RUNNER_TEMP/compare-inspection.py"
+              ) || outcome=1
+            done
+          done
+          exit "$outcome"
+      - name: Verify the actual Chromium Expense packet download on the exact picker tree
+        if: ${{ !cancelled() && (steps.inspection.outcome == 'success' || steps.inspection.outcome == 'failure') }}
+        timeout-minutes: 9
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/msapo-picker"
+          test "$(git write-tree)" = "$EXPECTED_JOIN_TREE"
+          export PYTHONPATH="$RUNNER_TEMP/streamlit-picker:$PWD:$PWD/scripts"
+          export FONTCONFIG_FILE="$PWD/runtime/fonts.conf"
+          python -u - <<'PY'
+          import json
+          from scripts import qa_expense_adaptive as qa
+          run = qa.run
+          qa.run = lambda browser_type, name: run(browser_type, name) if name == 'chromium' else None
+          try:
+              qa.main()
+          finally:
+              result = qa.OUT / 'results.json'
+              if result.exists():
+                  report = json.loads(result.read_text())
+                  print('EXPENSE_RESULT=' + json.dumps({
+                      'checks': [x for x in report.get('checks', []) if any(t in x['name'].lower() for t in ('download', 'packet', 'package'))],
+                      'failures': report.get('failures', []),
+                      'chromium_checks': sum(x['name'].startswith('chromium') for x in report.get('checks', [])),
+                  }), flush=True)
+          PY
+      - name: Mark results superseded if main moved before closeout
         if: ${{ !cancelled() }}
-        timeout-minutes: 8
-        run: python scripts/qa_inspection_acceptance_diagnostic.py
-      - name: Retain synthetic controls and diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: inspection-acceptance-diagnostic-${{ github.run_attempt }}
-          path: |
-            test-artifacts/inspection-review-browser/
-            test-artifacts/inspection-acceptance-diagnostic/
-          retention-days: 7
-          if-no-files-found: error
-
-  synthetic-grid-hydration:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        browser: [chromium, webkit]
-    env:
-      FONTCONFIG_FILE: ${{ github.workspace }}/runtime/fonts.conf
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: requirements-dev.lock
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Install locked synthetic test tools
-        timeout-minutes: 25
+        shell: bash
         run: |
-          sudo python3 scripts/ci_ubuntu_mirror_priority.py
-          python -m pip install -r requirements-dev.lock playwright==1.58.0
-          python scripts/patch_streamlit_frontend.py
-          python scripts/patch_streamlit_date_input.py
-          python -m playwright install --with-deps ${{ matrix.browser }}
-      - name: Accept inspection readings during actual grid hydration
-        timeout-minutes: 5
-        run: python scripts/qa_inspection_grid_hydration.py --browser ${{ matrix.browser }}
-      - name: Retain synthetic hydration traces
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: inspection-grid-hydration-${{ matrix.browser }}-${{ github.run_attempt }}
-          path: test-artifacts/inspection-grid-hydration/
-          retention-days: 7
-          if-no-files-found: ignore
+          set -euo pipefail
+          actual=$(git ls-remote origin refs/heads/main | cut -f1)
+          printf 'Main at closeout: %s\n' "$actual" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$actual" = "$EXPECTED_BASE"
