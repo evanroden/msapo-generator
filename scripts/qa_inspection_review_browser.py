@@ -337,13 +337,22 @@ def exercise_distinct(browser, name, url, original, *, keyboard=False):
         picker = page.get_by_role("combobox", name="Reading to review", exact=True)
         expect(picker).to_have_value(re.compile(r"A2:F2\s+·\s+Needs review$"))
         picker_id = picker.get_attribute("id")
+        # Streamlit can retain the outgoing stale form during a rerun. The
+        # journey must act on the one current, token-bearing native form,
+        # without waiting out the deliberately running second-reading case.
+        current_form = panel.locator(
+            '[data-testid="stForm"]:not([data-stale="true"], [data-stale="true"] *, [inert], [inert] *)'
+        ).filter(has=page.locator('[data-enfra-inspection-token]'))
         for index, (location, reading) in enumerate((("A2:F2", "31"), ("A3:F3", "32")), 2):
             if index == 3 and keyboard:
                 select_next_by_keyboard(page, picker, "A2:F2", location)
             else:
                 select(page, "Reading to review", location)
-            expect(page.get_by_role("textbox", name="Reading", exact=True)).to_have_value(reading)
-            page.get_by_role("button", name="Mark reading ready", exact=True).click()
+            expect(current_form).to_have_count(1)
+            expect(current_form.get_by_role("textbox", name="Reading", exact=True)).to_have_value(reading)
+            action = current_form.get_by_role("button", name="Mark reading ready", exact=True).filter(visible=True)
+            expect(action).to_have_count(1)
+            action.click()
             settled(page, f"v=>v.decisions==={index}")
             expect(picker).to_have_value(re.compile(rf"{re.escape(location)}\s+·\s+Reviewed$"))
             expect(picker).to_have_attribute("id", picker_id)
