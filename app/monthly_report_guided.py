@@ -1993,6 +1993,17 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                                      active_work.current_generation(browser_token, contract, selected, period))
             except (library.LibraryError, OSError):
                 st.warning("Unfinished browser work could not be restored. Your saved reports are unchanged.")
+            # Opening the unfinished copy counts as touching it, so the 30-day
+            # clear-out (#1642) never removes a copy that is in use. Advisory:
+            # a failure here never blocks the editor.
+            from app import monthly_report_draft_expiry as draft_expiry
+            try:
+                if draft_expiry.automatic_enabled():
+                    if active is not None:
+                        draft_expiry.note_opened(browser_token, contract, selected, period)
+                    draft_expiry.maybe_sweep_in_background()
+            except Exception:  # noqa: BLE001
+                pass
         active_sequence = active.revision if active else 0
         if not (resume or completed_setup == selected):
             # Adopt the journal incarnation's editor identity (recorded on
