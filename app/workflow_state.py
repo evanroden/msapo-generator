@@ -81,7 +81,8 @@ def restore_po_draft(state: MutableMapping[str, Any]) -> None:
 # analysis/analysis_token/quote_text are the analysis itself; last_sig is the
 # cache key that would otherwise suppress the next analyzer call;
 # scope_pdf_bytes/scope_pdf_signature are the generated package; the two
-# analysis_error_* keys are a sticky failure that would re-display against an
+# current analysis_error_* keys (and the retired raw-message key) are a sticky
+# failure that would re-display against an
 # unrelated quote. A key omitted here does not raise -- it survives and
 # contradicts the others.
 #
@@ -100,6 +101,7 @@ _ANALYSIS_KEYS = (
     "scope_pdf_signature",
     "scope_pdf_generated_on",
     "analysis_error_signature",
+    "analysis_error_code",
     "analysis_error_message",
 )
 

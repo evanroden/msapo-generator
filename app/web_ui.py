@@ -100,6 +100,7 @@ from app.memory import (
     remembered_vendor_contact,
 )
 from app.ocr import extract_text
+from app.quote_analysis_feedback import failure_code as quote_failure_code, feedback as quote_failure_feedback
 from app.upload_validation import QUOTE_NEXT_STEP, quote_upload_problem
 from app.po_context import (
     _document_signature,
@@ -1301,6 +1302,7 @@ def _load_test_into_state() -> None:
     st.session_state.pop("scope_pdf_signature", None)
     st.session_state.pop("scope_pdf_generated_on", None)
     st.session_state.pop("analysis_error_signature", None)
+    st.session_state.pop("analysis_error_code", None)
     st.session_state.pop("analysis_error_message", None)
     st.session_state.pop("extraction_error_hash", None)
     st.session_state.pop("extraction_error_message", None)
@@ -1360,33 +1362,21 @@ def _retry_analysis() -> None:
     every rerun.
     """
     st.session_state.pop("analysis_error_signature", None)
+    st.session_state.pop("analysis_error_code", None)
     st.session_state.pop("analysis_error_message", None)
 
 
-def _render_analysis_retry(signature: str) -> None:
-    """Show the fail-closed analysis error plus its retry control.
-
-    Fail-closed matters here: the caller has already dropped the previous
-    analysis, so the page shows an error and STOPS rather than continuing with a
-    stale quote's extracted values under a new quote's text.
-
-    The button key is scoped by signature so a different failing quote gets a
-    different widget; reusing one key would carry the previous quote's press
-    state onto the new failure.
-    """
-    st.error(
-        "Try analyzing the quote again, or choose Paste text if the uploaded "
-        "file has an unusual layout."
-    )
-    details = st.session_state.get("analysis_error_message", "")
-    if details:
-        st.caption("Try Paste text if this quote still cannot be analyzed.")
+def _render_analysis_retry(signature: str, source: str) -> None:
+    """Show a safe failure category and retry with the unchanged current input."""
+    state = st.session_state
+    message, details = quote_failure_feedback(state.get("analysis_error_code", ""), source)
+    st.error(message)
+    st.caption(details)
     st.button(
         "Try analyzing this quote again",
         key=f"retry_analysis_{signature[:12]}",
         on_click=_retry_analysis,
     )
-
 
 def _render_routing_controls(
     analysis: QuoteAnalysis,
@@ -2211,7 +2201,7 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
         st.session_state["quote_text"] = quote_text
         st.session_state["quote_source"] = quote_source
     if st.session_state.get("analysis_error_signature") == full_signature:
-        _render_analysis_retry(full_signature)
+        _render_analysis_retry(full_signature, quote_source)
     elif st.session_state.get("last_sig") != full_signature:
         with st.spinner("Reading the quote and extracting the PO details…"):
             try:
@@ -2219,7 +2209,12 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
             except Exception as exc:
                 clear_active_analysis(st.session_state)
                 st.session_state["analysis_error_signature"] = full_signature
-                st.session_state["analysis_error_message"] = str(exc)[:300]
+                code = quote_failure_code(exc)
+                st.session_state["analysis_error_code"] = code
+                # The provider body may contain quote text, an endpoint or a
+                # credential. Never include it, traceback or input in app logs.
+                import logging
+                logging.getLogger(__name__).warning("quote_analysis_failed code=%s", code)
                 st.session_state["quote_source"] = quote_source
             else:
                 st.session_state["analysis"] = analysis
@@ -2236,10 +2231,11 @@ def _render_purchase_workflow(browser_token, identity, presentation, pages=None)
                 st.session_state.pop("scope_pdf_signature", None)
                 st.session_state.pop("scope_pdf_generated_on", None)
                 st.session_state.pop("analysis_error_signature", None)
+                st.session_state.pop("analysis_error_code", None)
                 st.session_state.pop("analysis_error_message", None)
 
         if st.session_state.get("analysis_error_signature") == full_signature:
-            _render_analysis_retry(full_signature)
+            _render_analysis_retry(full_signature, quote_source)
 
     analysis: QuoteAnalysis | None = st.session_state.get("analysis")
     if analysis is None:
