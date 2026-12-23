@@ -258,10 +258,20 @@ def _labeled_service_date(text):
     Multiple distinct or invalid values in the chosen label class stay
     unresolved rather than silently choosing a possibly historical day.
     """
-    for labels in ("service date|completed date|inspection date|visit date",
+    # Bare label lines are trusted only when every bare date field on the
+    # page holds a readable date; "Completion Date / Invalid date" means the
+    # form's dates are in doubt and stay unresolved.
+    bare = re.findall(r"(?im)^[ \t]*[a-z][a-z &/]{0,30}\bdate[ \t]*\r?\n[ \t]*([^\r\n]{1,160})", text)
+    bare_ok = all(len(_HEADER_DATE.findall(" ".join(value.split()))) == 1 for value in bare)
+    for labels in ("service date|completed date|inspection date|visit date|date collected|collection date",
                    "report date|date"):
         values = re.findall(
             r"(?im)^[ \t]*(?:" + labels + r")[ \t]*[:=][ \t]*([^\r\n]{1,160})", text)
+        # Form PDFs often print a field's label on its own line and the value
+        # on the next one. Only a line that is the bare label counts.
+        values += [value for value in re.findall(
+            r"(?im)^[ \t]*(?:" + labels + r")[ \t]*\r?\n[ \t]*([^\r\n]{1,160})", text)
+            if bare_ok and len(_HEADER_DATE.findall(" ".join(value.split()))) == 1]
         if not values:
             continue
         dates = []
@@ -389,6 +399,15 @@ def _native_site_evidence(source, profile, *, tables=()):
         ):
             if match[1].strip():
                 record(match[1].strip())
+        # A bare label line with its value on the next line. Only a value that
+        # names a known site counts here; an unknown name is not evidence of
+        # another site, because a form's next line can be any field.
+        for match in re.finditer(
+            r"(?im)^[ \t]*(?:facility|site|building|location|service (?:site|location))"
+            r"[ \t]*\r?\n[ \t]*([^\r\n]{1,160})", text
+        ):
+            if norm(match[1]) in names:
+                record(match[1].strip(), canonical=True)
         # Physical mastheads occupy their own line, not prose around a name.
         # A contract-qualified heading also identifies an out-of-scope site
         # even when the active profile lacks that site's aliases entirely.
@@ -409,6 +428,23 @@ def _native_site_evidence(source, profile, *, tables=()):
     if len(evidence) != 1 or next(iter(evidence))[0] == "ambiguous":
         return ""
     return next(iter(evidence.values()))
+
+
+_WATER_ANALYTES = tuple(re.compile(r"\b" + term + r"\b") for term in (
+    "conductivity", "hardness", "alkalinity", "inhibitor", "cycles(?: of concentration)?",
+    "(?:free |total )?chlorine", "bromine", "phosphate", "sulfite", "molybdate", "orp", "tds"))
+_WATER_LAB = (re.compile(r"\blegionella\b"), re.compile(r"\b(?:cfu|colony)\b"),
+              re.compile(r"\b(?:date collected|sample(?:d| id| location)?)\b"))
+
+
+def _water_panel(sample: str) -> bool:
+    """Three or more distinct water chemistry analytes, read case-folded."""
+    return sum(1 for pattern in _WATER_ANALYTES if pattern.search(sample)) >= 3
+
+
+def _water_lab_result(sample: str) -> bool:
+    """A Legionella culture result with its sample record."""
+    return all(pattern.search(sample) for pattern in _WATER_LAB)
 
 
 def suggest_facts(source: ReportSource, profile: ReportProfile, *, tables=()) -> ReportSource:
@@ -457,6 +493,14 @@ def suggest_facts(source: ReportSource, profile: ReportProfile, *, tables=()) ->
     if titled and [kind for kind, terms in patterns
                    if any(term in title_text for term in terms)] in ([], [titled]):
         hits = [titled]
+    # An untitled water treatment service report reads as both a water report
+    # and a service report. Several distinct water chemistry analytes decide
+    # it: a pump or VFD service report may mention one reading, not a panel.
+    # A lab result for Legionella names no other type at all.
+    if not titled and set(hits) == {"Water treatment", "Vendor service"} and _water_panel(sample):
+        hits = ["Water treatment"]
+    elif not hits and _water_lab_result(sample):
+        hits = ["Water treatment"]
     classification = hits[0] if len(hits) == 1 else "Reference only"
     if not hits and source.suffix in ocr.SUPPORTED_IMAGE_SUFFIXES:
         classification = "Improvement / training photo"
@@ -852,6 +896,28 @@ def _cached_empty_formula_strings(raw: bytes, worksheet_path: str | None) -> fro
     return frozenset(found)
 
 
+# Names of worksheets one parse left unread, for the upload's notice.
+_OVERSIZED_SHEETS: ContextVar[list | None] = ContextVar("oversized_worksheets", default=None)
+
+
+def _over_sheet_budget(rows: int, columns: int) -> bool:
+    return rows > MAX_TABLE_ROWS or columns > 200 or rows * columns > MAX_TABLE_CELLS
+
+
+def _used_extent(sheet) -> tuple[int, int]:
+    """Last row and column holding a value, streamed without keeping rows.
+
+    Excel often records a formatted range far past the data. The declared
+    dimension then overstates the cells to review by thousands of rows.
+    """
+    last_row = last_column = 0
+    for number, row in enumerate(sheet.iter_rows(values_only=True), 1):
+        filled = [index for index, value in enumerate(row, 1) if value not in (None, "")]
+        if filled:
+            last_row, last_column = number, max(last_column, filled[-1])
+    return last_row, last_column
+
+
 def _spreadsheet(raw: bytes, suffix: str) -> tuple[SourceTable, ...]:
     if suffix == ".csv":
         encoding = _csv_unicode_encoding(raw)
@@ -898,19 +964,24 @@ def _spreadsheet(raw: bytes, suffix: str) -> tuple[SourceTable, ...]:
         if len(workbook.worksheets) > MAX_WORKSHEETS:
             raise ValueError(f"Workbook exceeds {MAX_WORKSHEETS:,} worksheets; upload the required sheets separately.")
         preserve_currency_number_types(workbook)
-        tables, total = [], 0
+        tables, total, oversized = [], 0, []
         for sheet, formula_sheet in zip(workbook.worksheets, formula_workbook.worksheets):
-            if (sheet.max_row and sheet.max_row > MAX_TABLE_ROWS
-                    or sheet.max_column and sheet.max_column > 200
-                    or (sheet.max_row or 0) * (sheet.max_column or 0) > MAX_TABLE_CELLS):
-                raise ValueError("Worksheet dimensions exceed the review budget.")
-            if total + (sheet.max_row or 0) * (sheet.max_column or 0) > MAX_TABLE_CELLS:
+            rows, columns = sheet.max_row or 0, sheet.max_column or 0
+            if _over_sheet_budget(rows, columns):
+                rows, columns = _used_extent(sheet)
+                if _over_sheet_budget(rows, columns):
+                    # One oversized sheet no longer refuses the whole workbook;
+                    # it is left unread and named, and the others are reviewed.
+                    oversized.append(sheet.title)
+                    continue
+            if total + rows * columns > MAX_TABLE_CELLS:
                 raise ValueError("Workbook cells exceed the total review budget.")
             missing, missing_count, cached_empty = [], 0, None
 
-            def records():
+            def records(rows=rows, columns=columns):
                 nonlocal missing_count, cached_empty
-                for row, formula_row in zip(sheet.iter_rows(), formula_sheet.iter_rows()):
+                bounds = {"max_row": rows, "max_col": columns} if rows and columns else {}
+                for row, formula_row in zip(sheet.iter_rows(**bounds), formula_sheet.iter_rows(**bounds)):
                     converted = []
                     for cell, original in zip(row, formula_row):
                         value = cell.value
@@ -939,14 +1010,19 @@ def _spreadsheet(raw: bytes, suffix: str) -> tuple[SourceTable, ...]:
                         raise ValueError(f"Worksheet {sheet.title} has no trusted cached formula values ({places}); recalculate and save the original workbook.") from exc
                     continue
                 raise
-            total += (sheet.max_row or 0) * (sheet.max_column or 0)
+            total += rows * columns
             if total > MAX_TABLE_CELLS:
                 raise ValueError("Workbook cells exceed the total review budget.")
             tables.append(replace(table, hidden=sheet.sheet_state != "visible",
                                   missing_formula_cache_count=missing_count,
                                   missing_formula_cache_cells=tuple(missing)))
         if not tables:
+            if oversized:
+                raise ValueError("Worksheet dimensions exceed the review budget.")
             raise ValueError("Workbook has no nonempty worksheets.")
+        named = _OVERSIZED_SHEETS.get()
+        if named is not None:
+            named.extend(oversized)
         return tuple(tables)
     except (XMLParseError, XMLSyntaxError) as exc:
         raise ValueError("Workbook XML could not be read. Export a fresh XLSX or CSV copy.") from exc
@@ -1447,10 +1523,18 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
         elif suffix == ".txt":
             page_texts = [raw.decode("utf-8-sig")]
         elif suffix in (".csv", ".xlsx"):
-            tables = _spreadsheet(raw, suffix)
+            oversized = []
+            token = _OVERSIZED_SHEETS.set(oversized)
+            try:
+                tables = _spreadsheet(raw, suffix)
+            finally:
+                _OVERSIZED_SHEETS.reset(token)
             page_texts = ["\n".join(["\t".join(t.columns), *("\t".join(r) for r in t.rows)]) for t in tables]
             if suffix == ".xlsx":
                 notices.append("Workbook values use stored formula results; formulas are never executed. Missing cached results remain blank.")
+                if oversized:
+                    notices.append("Worksheets too large to review were not read: " + ", ".join(oversized)
+                                   + ". Upload the rows you need from them as a separate CSV or smaller workbook.")
                 hidden = [table.name for table in tables if table.hidden]
                 if hidden:
                     notices.append("Hidden worksheets retained for explicit review, not automatic totals: "

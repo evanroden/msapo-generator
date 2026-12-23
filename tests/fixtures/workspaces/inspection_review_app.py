@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
@@ -59,6 +60,15 @@ draft = st.session_state.draft
 st.session_state["_monthly_source_details_managed"] = True
 draft, blocks = render_guided_source_manager(draft, {b.key: b for b in draft.blocks}, prefix,
     _field, _apply_prepared, _keep_missing_sources, assets={})
+# This cookie is only set by a synthetic browser case. Keep the server running
+# briefly after a selection changes so that case can press the real form while
+# its new fields are visible but the selection rerun is still in flight.
+if st.context.cookies.get('inspection_slow_selection') == '1':
+    selected = st.session_state.get(prefix + '_inspection_review_selected')
+    prior_selection = st.session_state.get('_qa_inspection_prior_selection')
+    st.session_state['_qa_inspection_prior_selection'] = selected
+    if selected and prior_selection and selected != prior_selection:
+        time.sleep(2.5)
 draft = replace(draft, blocks=tuple(blocks.values()))
 st.session_state.draft = draft
 # Exercise recovery of an already manually edited table. This test-only seam
