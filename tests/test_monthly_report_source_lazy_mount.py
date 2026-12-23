@@ -176,6 +176,9 @@ def test_fifty_switch_pending_unsent_form_save_close_reopen_and_route_receipts(m
     assert not app.exception
     first, last = contents[0].source, contents[-1].source
     assert mounted(app) == 1
+    summary = next(item for item in app.expander if item.label.startswith("File summaries (50)"))
+    assert not summary.proto.expanded
+    assert len([item for item in app.button if item.label == "Edit" and "_source_card_" in item.key]) == 50
     first_widget = next(w for w in app.date_input if first.id in w.key)
     identity = first_widget.id
     first_widget.set_value(date(2026, 9, 21))  # Unsubmitted browser form.
@@ -223,6 +226,37 @@ def test_fifty_switch_pending_unsent_form_save_close_reopen_and_route_receipts(m
     assert app.session_state["current"].sources[0].service_date == "2026-09-21"
     assert all(source_bytes(report.profile, item.source) == originals[item.source.id]
                for item in contents)
+
+
+def test_other_missing_sources_are_discoverable_without_duplicate_warnings(monkeypatch, tmp_path):
+    from app.monthly_report_sources import _path
+    report, contents, originals = fifty_sources(tmp_path, monkeypatch)
+    contents = contents[:3]
+    report = replace(report, sources=tuple(item.source for item in contents))
+    first, second, third = (item.source for item in contents)
+    paths = [_path(report.profile, item.sha256, item.suffix) for item in (second, third)]
+    for path in paths:
+        path.unlink()
+    app = app_for(report, contents).run()
+    assert not app.exception
+    summary = next(item for item in app.expander if item.label.startswith("File summaries (3)"))
+    assert summary.label == "File summaries (3) · 2 others need details"
+    assert not summary.proto.expanded
+    assert sum("Restore the original source file." in item.value for item in summary.warning) == 2
+    select(app, "File to review").set_value(second.id).run()
+    app.run()
+    summary = next(item for item in app.expander if item.label.startswith("File summaries (3)"))
+    assert summary.label == "File summaries (3) · 1 other needs details"
+    assert sum("Restore the original source file." in item.value for item in app.warning) == 2
+    assert sum("Restore the original source file." in item.value for item in summary.warning) == 1
+    paths[1].write_bytes(originals[third.id])
+    app.run()
+    summary = next(item for item in app.expander if item.label.startswith("File summaries (3)"))
+    assert summary.label == "File summaries (3)"
+    assert sum("Restore the original source file." in item.value for item in app.warning) == 1
+    assert source_bytes(report.profile, first) == originals[first.id]
+    paths[0].write_bytes(originals[second.id])
+    assert source_bytes(report.profile, second) == originals[second.id]
 
 
 def test_removed_form_is_retired_without_touching_other_sources(monkeypatch, tmp_path):

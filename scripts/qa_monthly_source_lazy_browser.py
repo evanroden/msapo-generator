@@ -207,12 +207,82 @@ def exercise(browser, label):
             wait_receipt(page, lambda r: r["residents"] == 1, "opening mounts one visited source form")
             expect(page.locator('[data-testid="stDateInput"]')).to_have_count(1)
             assert page.get_by_role("combobox", name="File to review", exact=True).count() == 1
+            summaries = page.locator(".st-key-a30_source_summaries")
+            expect(summaries).to_have_count(1)
+            expect(summaries.locator("summary")).to_contain_text("File summaries (50)")
+            assert summaries.locator("details").get_attribute("open") is None
+            assert summaries.get_by_role("button", name="Edit", exact=True, include_hidden=True).count() == 50
+            # On a narrow screen the complete card list is available by
+            # disclosure, while the selected editor follows the selector.
+            page.set_viewport_size({"width": 390, "height": 844})
+            selector_box = page.get_by_role("combobox", name="File to review", exact=True).bounding_box()
+            editor_box = page.locator('[class*="st-key-a30_managed_source_"]').filter(has_text=SOURCE_A).bounding_box()
+            assert selector_box and editor_box
+            record["steps"]["narrow_selector_to_editor_px"] = round(editor_box["y"] - selector_box["y"], 1)
+            assert editor_box["y"] - selector_box["y"] < 900
+            page.set_viewport_size({"width": 1280, "height": 900})
             record["steps"]["open_s"] = 0.0
             record["steps"]["open_wire_delta"] = {key: 0 for key in wire}
             record["steps"]["open_panel_elements"] = record["steps"]["cold_panel_elements"]
             first = date_for(page, SOURCE_A)
             type_date(page, first, "2026/09/21", "a30-first-unsubmitted")
             # The new Date is in the native unsent form and is NOT yet canonical.
+            assert receipt(page)["dates"][SOURCE_A] != "2026-09-21"
+            # Opening or closing the full list must not retire the native
+            # editor or submit its browser-only value.
+            summaries.locator("summary").focus()
+            page.keyboard.press("Enter")
+            expect(summaries.get_by_role("button", name="Edit", exact=True)).to_have_count(50)
+            first_card = summaries.locator('[class*="st-key-a30_source_card_"]').filter(has_text=SOURCE_A)
+            first_edit = first_card.get_by_role("button", name="Edit", exact=True)
+            first_edit.focus()
+            toggle = page.get_by_role("button", name="Toggle synthetic other-file availability", exact=True)
+            # A background synthetic status change must not remount the open
+            # disclosure or take focus from the current action.
+            toggle.evaluate("element => element.click()")
+            wait_receipt(page, lambda r: r["other_missing"], "other synthetic original unavailable")
+            expect(summaries.locator("summary")).to_contain_text("2 others need details")
+            assert summaries.locator("details").get_attribute("open") == ""
+            expect(first_edit).to_be_focused()
+            expect(first).to_have_value(same_date("2026/09/21"))
+            toggle.evaluate("element => element.click()")
+            wait_receipt(page, lambda r: not r["other_missing"], "other synthetic original restored")
+            assert summaries.locator("details").get_attribute("open") == ""
+            expect(first_edit).to_be_focused()
+            # An explicitly closed disclosure must also remain closed across
+            # the same status changes, while the cue stays visible.
+            summaries.locator("summary").focus()
+            page.keyboard.press("Enter")
+            assert summaries.locator("details").get_attribute("open") is None
+            toggle.evaluate("element => element.click()")
+            wait_receipt(page, lambda r: r["other_missing"], "other synthetic original unavailable again")
+            expect(summaries.locator("summary")).to_contain_text("2 others need details")
+            assert summaries.locator("details").get_attribute("open") is None
+            expect(summaries.locator("summary")).to_be_focused()
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 2")
+            selector_box = page.get_by_role("combobox", name="File to review", exact=True).bounding_box()
+            editor_box = page.locator('[class*="st-key-a30_managed_source_"]').filter(has_text=SOURCE_A).bounding_box()
+            assert selector_box and editor_box and editor_box["y"] - selector_box["y"] < 900
+            record["steps"]["narrow_warning_selector_to_editor_px"] = round(editor_box["y"] - selector_box["y"], 1)
+            assert abs(record["steps"]["narrow_warning_selector_to_editor_px"] -
+                       record["steps"]["narrow_selector_to_editor_px"]) <= 2
+            page.set_viewport_size({"width": 1280, "height": 900})
+            toggle.evaluate("element => element.click()")
+            wait_receipt(page, lambda r: not r["other_missing"], "other synthetic original restored again")
+            assert summaries.locator("details").get_attribute("open") is None
+            expect(first).to_have_value(same_date("2026/09/21"))
+            summaries.locator("summary").click()
+            last_card = summaries.locator('[class*="st-key-a30_source_card_"]').filter(has_text=SOURCE_B)
+            expect(last_card).to_have_count(1)
+            last_card.get_by_role("button", name="Edit", exact=True).click()
+            settled(page)
+            refresh(page)
+            wait_receipt(page, lambda r: r["residents"] == 2, "card edit mounts the chosen source")
+            select_file(page, SOURCE_A)
+            if summaries.locator("details").get_attribute("open") == "":
+                summaries.locator("summary").click()
+            expect(first).to_have_value(same_date("2026/09/21"))
             assert receipt(page)["dates"][SOURCE_A] != "2026-09-21"
             begin = time.monotonic()
             select_file(page, SOURCE_B)

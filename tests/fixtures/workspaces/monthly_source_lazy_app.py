@@ -19,7 +19,7 @@ import streamlit as st
 
 from app.monthly_report_model import ReportDraft, ReportPeriod, SectionSpec, synthetic_profiles
 from app.monthly_report_source_manager_ui import render_guided_source_manager
-from app.monthly_report_sources import ingest
+from app.monthly_report_sources import ingest, _path
 
 st.set_page_config(page_title="Synthetic A30 source mount", layout="wide")
 
@@ -50,6 +50,20 @@ if "a30_fixture_report" not in st.session_state:
 # Neutral fixture-only rerun exposes the old-source delivery/active-source
 # handoff without reading, submitting or changing any report data.
 st.button("Refresh synthetic source view", key="a30_fixture_refresh")
+# Exercise changing statuses on two nonselected synthetic files. Originals are
+# retained in the disposable fixture session and restored byte-for-byte.
+if st.button("Toggle synthetic other-file availability", key="a30_fixture_toggle"):
+    sources = (item.source for item in st.session_state["a30_evidence"][-2:])
+    paths = tuple(_path(st.session_state["a30_fixture_report"].profile, source.sha256, source.suffix)
+                  for source in sources)
+    retained = st.session_state.pop("a30_fixture_retained_original", None)
+    if retained is None:
+        st.session_state["a30_fixture_retained_original"] = tuple(path.read_bytes() for path in paths)
+        for path in paths:
+            path.unlink()
+    else:
+        for path, original in zip(paths, retained):
+            path.write_bytes(original)
 if st.button("Rotate synthetic editor incarnation", key="a30_fixture_rotate"):
     st.session_state["a30_widget_incarnation"] = str(int(st.session_state.get("a30_widget_incarnation", "0")) + 1)
 if st.button("Toggle synthetic source warning", key="a30_fixture_warning"):
@@ -93,6 +107,7 @@ receipt = {
     "residents": len(st.session_state.get("a30_source_resident_forms", ())),
     "opened": bool(st.session_state.get("a30_batch_files_open", False)),
     "routes": len(st.session_state.get("a30_evidence_destination_route_values", {})),
+    "other_missing": "a30_fixture_retained_original" in st.session_state,
 }
 st.markdown('<span data-a30-receipt="' + escape(json.dumps(receipt, sort_keys=True), quote=True) +
             '" hidden></span>', unsafe_allow_html=True)

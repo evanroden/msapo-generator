@@ -14,6 +14,7 @@ from app.monthly_report_model import (
 )
 from app.monthly_report_source_card_summary import SourceCardEvidence, batch_summary, source_card_evidence
 from app.monthly_report_source_status import SourceManagerStatus, source_manager_status
+from app.monthly_report_source_manager_ui import _source_summary_label
 from test_monthly_report_ui import monthly
 from test_monthly_report_source_workspace_ui import uploads
 from test_monthly_report_upload_ui import button, current_draft, select
@@ -25,6 +26,26 @@ from source_manager_open_helper import open_manager
 def _card_button(app, source_id):
     suffix = "_source_card_" + sha256(source_id.encode()).hexdigest()[:16] + "_edit"
     return next(item for item in app.button if item.key.endswith(suffix))
+
+
+def test_summary_cue_counts_only_other_files_with_actionable_warnings():
+    def status(identity, reason="", needs_correction=True):
+        return SourceManagerStatus(identity, identity, not reason, reason, 0, (), needs_correction)
+    cards = {item.source_id: item for item in (
+        status("selected", "Check its facility."),
+        status("one", "Restore original."),
+        status("two", "Check its date."),
+        status("informational", "Read this later.", False),
+        status("ready"),
+    )}
+    ids = tuple(cards)
+    assert _source_summary_label(ids, cards, "selected") == (
+        "File summaries (5) · 2 others need details")
+    assert _source_summary_label(ids, cards, "one") == (
+        "File summaries (5) · 2 others need details")
+    assert _source_summary_label(("one", "ready"), cards, "one") == "File summaries (2)"
+    assert _source_summary_label(("one", "ready"), cards, "ready") == (
+        "File summaries (2) · 1 other needs details")
 
 
 def test_card_evidence_uses_observed_type_site_month_destination_and_no_review_banner():
@@ -169,6 +190,9 @@ def test_wrong_site_warning_opens_native_correction_and_clears_on_one_save(monke
     # This is a source-specific warning, not a second Needs Review task.
     warnings = [item.value for item in app.warning if "Check the source facility." in item.value]
     assert len(warnings) == 1
+    summary = next(item for item in app.expander if item.label == "File summaries (1)")
+    assert not summary.proto.expanded
+    assert not any("Check the source facility." in item.value for item in summary.warning)
     _card_button(app, source.id).click().run()
     assert not app.exception
     assert select(app, "File to review").value == source.id
@@ -213,16 +237,18 @@ def test_malformed_unsupported_and_duplicate_batch_do_not_displace_accepted_sour
 def test_batch_summary_groups_by_type_and_counts_files_needing_details():
     def card(kind, place, warning=""):
         return SourceCardEvidence(kind + " (PDF)", "Demo North", "September 2026", place, "", warning)
-    lines = batch_summary((
+    cards = (
         card("Water treatment", "Water Treatment Reports"),
         card("Water treatment", "Water Treatment Reports"),
         card("Vendor service", "Activity summary, Vendor service reports"),
         card("Proposal / quote", "Not included", "Check the source facility."),
-    ))
+    )
+    lines = batch_summary(cards)
     assert lines == (
         "Water treatment: 2 files → Water Treatment Reports",
         "Vendor service: 1 file → Activity summary, Vendor service reports",
         "Proposal / quote: 1 file → Not included",
         "1 file needs details",
     )
+    assert batch_summary(cards, include_attention=False) == lines[:-1]
     assert batch_summary(()) == ()

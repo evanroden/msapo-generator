@@ -44,7 +44,7 @@ def source_card_evidence(source, status, draft):
     )
 
 
-def batch_summary(cards):
+def batch_summary(cards, *, include_attention=True):
     """One look at what was read: file counts by type, where they went, what needs details.
 
     Built only from the same card evidence shown per file, so the summary can
@@ -65,6 +65,6 @@ def batch_summary(cards):
     for kind, (count, places) in groups.items():
         lines.append(f"{kind}: {count} {'file' if count == 1 else 'files'} → " + ", ".join(places))
     attention = sum(bool(card.warning) for card in cards)
-    if attention:
+    if attention and include_attention:
         lines.append(f"{attention} {'file needs' if attention == 1 else 'files need'} details")
     return tuple(lines)

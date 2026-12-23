@@ -449,7 +449,12 @@ def browser_task(browser_type, name):
         files = page.locator('[data-testid="stSelectbox"]').filter(has_text="File to review")
         combo = files.get_by_role("combobox")
         if combo.input_value() != "synthetic-activity.txt":
-            # Each retained file has a card whose Edit button selects it.
+            # Each retained file has a card whose Edit button selects it. The
+            # cards sit in the collapsed "File summaries" disclosure; open it
+            # from the keyboard first, as a narrow-screen user would.
+            summaries = page.locator('[class*="st-key-"][class*="_source_summaries"] details').first
+            if summaries.get_attribute("open") is None:
+                summaries.locator("summary").first.press("Enter")
             card = page.locator('[class*="st-key-"]').filter(
                 has=page.get_by_text("synthetic-activity.txt", exact=True)).filter(
                 has=page.get_by_role("button", name="Edit", exact=True)).last
