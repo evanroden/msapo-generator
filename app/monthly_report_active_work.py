@@ -3,7 +3,8 @@
 A device cookie is *convenience identity*, not authentication. It scopes one
 working copy to one browser, contract, exact selected-site profile and month.
 No monthly edit is promoted into contract-wide standing storage by this code.
-No automatic expiration or history deletion is inferred from abandonment.
+History is never deleted. An unfinished copy untouched for 30 days is
+cleared by ``monthly_report_draft_expiry`` (#1642), the same way as Discard.
 """
 from __future__ import annotations
 
@@ -348,14 +349,23 @@ def discard(token: str, contract: str, key: str, period: ReportPeriod, *,
         if (expected_revision is not None and active_revision != expected_revision or
                 expected_generation is not None and _generation(value) != expected_generation):
             raise ActiveWorkConflict("Another tab changed this unfinished report. Nothing was cleared.")
-        next_generation = uuid.uuid4().hex
-        tombstone = {"schema": 1, "kind": "browser_active_work_discarded_v1",
-                     "revision": revision + 1, "generation": next_generation,
-                     "editor_epoch": _editor_epoch(editor_epoch)}
-        library._atomic_write(path, library._store_json_bytes(tombstone))
-        assets = folder / "assets"
-        if assets.is_dir():
-            for picture in assets.iterdir():
-                if library._ASSET.fullmatch(picture.name) and picture.is_file() and not picture.is_symlink():
-                    picture.unlink()
-        return next_generation
+        return _write_tombstone(folder, revision, editor_epoch)
+
+
+def _write_tombstone(folder: Path, revision: int, editor_epoch: str = "") -> str:
+    """Replace the journal with a discard boundary; caller holds the folder lock.
+
+    Only this browser copy's private picture aliases are removed. Saved report
+    snapshots, history and the shared object pool are never touched.
+    """
+    next_generation = uuid.uuid4().hex
+    tombstone = {"schema": 1, "kind": "browser_active_work_discarded_v1",
+                 "revision": revision + 1, "generation": next_generation,
+                 "editor_epoch": _editor_epoch(editor_epoch)}
+    library._atomic_write(folder / "working.json", library._store_json_bytes(tombstone))
+    assets = folder / "assets"
+    if assets.is_dir():
+        for picture in assets.iterdir():
+            if library._ASSET.fullmatch(picture.name) and picture.is_file() and not picture.is_symlink():
+                picture.unlink()
+    return next_generation
