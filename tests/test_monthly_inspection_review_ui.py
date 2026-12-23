@@ -375,3 +375,32 @@ def test_ready_grid_viewport_scales_up_to_ten_visible_rows():
     assert _ready_grid_height(1) == 160
     assert _ready_grid_height(1) < _ready_grid_height(5) < _ready_grid_height(10)
     assert _ready_grid_height(10) == _ready_grid_height(50) == 420
+
+
+@pytest.mark.skipif(which("libreoffice") is None, reason="real PDF renderer unavailable")
+def test_reviewed_named_readings_keep_measurement_value_and_unit_together_in_outputs(monkeypatch, tmp_path):
+    from docx import Document
+    import pymupdf
+    from app.monthly_report_docx import generate_report
+
+    columns = ("Site", "Equipment ID", "Inspection date", "Measurement type", "Reading", "Unit", "Note")
+    rows = (("Demo North", "DRIVE-1", "2026-11-12", "Voltage", "247", "V", "Synthetic baseline"),
+            ("Demo North", "DRIVE-1", "2026-11-12", "Current", "83", "A", "Synthetic follow-up"))
+    app = app_for(monkeypatch, tmp_path, rows, columns=columns)
+    button(app, "Review current inspection files").click().run()
+    button(app, "Accept these 2 readings").click().run()
+    button(app, "Add reviewed inspection tables to Activity").click().run()
+    assert not app.exception
+    draft = app.session_state["test_draft"]
+    result = generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
+    assert result.docx and result.pdf, result.pdf_error
+    expected = {("Voltage", "247", "V", "Synthetic baseline"),
+                ("Current", "83", "A", "Synthetic follow-up")}
+    word = Document(BytesIO(result.docx))
+    named_rows = [tuple(cell.text for cell in row.cells[3:]) for table in word.tables
+                  for row in table.rows if len(row.cells) == 7 and row.cells[1].text == "DRIVE-1"]
+    assert len(named_rows) == 2 and set(named_rows) == expected
+    with pymupdf.open(stream=result.pdf, filetype="pdf") as pdf:
+        words = " ".join(" ".join(page.get_text().split()) for page in pdf)
+    for reading in expected:
+        assert " ".join(reading) in words
