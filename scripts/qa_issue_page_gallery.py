@@ -237,6 +237,10 @@ def browser_task(browser_type, name):
         page.get_by_role("button", name="Done with source files", exact=True).click()
         if paged:
             open_paged_issues(page)
+            # Only the Sources/Review correction path owns the resident
+            # source widgets. They must not replace the Issue editor's native
+            # disclosure or canonical selection, even during a fast move.
+            expect(page.locator(".st-key-monthly_paged_source_workspace")).to_have_count(0)
         issue = page.locator(ISSUES)
         qa.scroll_pair(page, ISSUES)
         open_gallery(issue)

@@ -1317,10 +1317,10 @@ def _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines):
         if (matches and (request["expected"] == current.fingerprint or captured_expected)
                 and not _pending_rich_text_edit(prefix, current)):
             if request["text"] not in current.text:
-                refs = current.references
-                if request.get("incident_review"):
-                    from app.monthly_report_source_scope import clear_dormant_incident_references
-                    refs = clear_dormant_incident_references(current)
+                from app.monthly_report_source_scope import clear_dormant_incident_references
+                # Any explicit source acceptance can restart an empty block.
+                # The helper preserves unrelated and still-active references.
+                refs = clear_dormant_incident_references(current)
                 updated = replace(current, source="This month",
                     text="\n\n".join(filter(None, (current.text, request["text"]))),
                     references=tuple(dict.fromkeys((*refs, request["reference"],
@@ -2387,6 +2387,31 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         predicted_numbered = {section.key: section for section in display_sections(predicted)}
         render_section_summary(predicted, prefix)
         section_choices = {}
+        sources_active = paged and page == paged_editor.SOURCES
+        retain_source_correction = (paged and page == paged_editor.REVIEW
+                                    and st.session_state.get(prefix + "_source_resident_forms"))
+        # Park the source buffer for the Sources/Review correction round trip.
+        # Do not put the source widget tree in unrelated section editors.
+        if sources_active or retain_source_correction:
+            if not sources_active:
+                st.html('<style>[data-testid="stLayoutWrapper"]:has(> '
+                        '.st-key-monthly_paged_source_workspace){display:none}</style>')
+            else:
+                st.empty()  # Keep the parked workspace at the same delta path.
+            # Navigating to Review must not remount an already opened native
+            # source form. Draft inputs still belong to its browser form; this
+            # neither saves them nor mounts untouched sources off the Sources page.
+            with st.container(key="monthly_paged_source_workspace"):
+                st.subheader("Sources")
+                with st.expander("Copilot prompt (optional)"):
+                    st.caption("Copy into Microsoft 365 Copilot with your work account. This sends nothing.")
+                    render_copilot_copy(start_prompt, "monthly_start")
+                if sources_active:
+                    _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines)
+                from app.monthly_report_source_manager_ui import render_guided_source_manager
+                draft, blocks = render_guided_source_manager(
+                    draft, blocks, prefix, field, _apply_prepared, _keep_missing_sources,
+                    assets=assets, parked=not sources_active)
         if paged and page != paged_editor.COVER:
             with st.sidebar.expander("Report design and artwork"):
                 from app.monthly_report_designs_ui import render_design_status, render_apply_master_design
@@ -2437,15 +2462,6 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                         proposed_draft, proposed_assets = render_pending_cover_selection(
                             replace(draft, blocks=tuple(blocks.values())), assets, contract, period, state)
                         render_section_preview(proposed_draft, "cover", proposed_assets, prefix, deferred=True)
-        if paged and page == paged_editor.SOURCES:
-            _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines)
-            st.subheader("Sources")
-            with st.expander("Copilot prompt (optional)"):
-                st.caption("Copy into Microsoft 365 Copilot with your work account. This sends nothing.")
-                render_copilot_copy(start_prompt, "monthly_start")
-            from app.monthly_report_source_manager_ui import render_guided_source_manager
-            draft, blocks = render_guided_source_manager(
-                draft, blocks, prefix, field, _apply_prepared, _keep_missing_sources, assets=assets)
         from app.monthly_report_section_help import editor_section_title
         # Editors still render under the pre-toggle inclusion first:
         # native fields delivered with a checkbox click must reach their
