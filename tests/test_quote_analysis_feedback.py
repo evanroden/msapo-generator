@@ -89,6 +89,11 @@ def test_retry_keeps_the_same_source_and_redacts_failure(source, monkeypatch, tm
     assert "analysis_error_message" not in ui.session_state
     assert "analysis" not in ui.session_state
 
+    next_page = "form_page_next_purchase_top"
+    page_picker = "form_page_select_purchase_top"
+    assert ui.button(key=next_page).disabled
+    assert ui.selectbox(key=page_picker).disabled
+
     # An ordinary rerun must not call the service again; only explicit Retry may.
     ui.run()
     assert len(calls) == 1
@@ -96,6 +101,9 @@ def test_retry_keeps_the_same_source_and_redacts_failure(source, monkeypatch, tm
     assert not ui.exception
     assert calls == [calls[0], calls[0]]
     assert "analysis_error_code" not in ui.session_state
+    assert not ui.button(key=next_page).disabled
+    assert not ui.selectbox(key=page_picker).disabled
+    assert not any("Reference:" in element.value for element in ui.caption)
     if source == "upload":
         assert ui.session_state["uploaded_file_bytes"] == document
     else:
