@@ -360,7 +360,9 @@ def test_explicitly_dated_incident_not_free_form_history(monkeypatch, tmp_path):
 
 
 @requires_libreoffice
-def test_mounted_targeted_fragment_rechecks_actual_bytes_before_cached_raster(monkeypatch, tmp_path):
+@pytest.mark.parametrize('lost', ['original', 'request'])
+@pytest.mark.parametrize('legacy', [False, True])
+def test_mounted_targeted_fragment_rechecks_actual_bytes_before_cached_raster(monkeypatch, tmp_path, lost, legacy):
     from app import monthly_report_section_preview_ui as ui
     from app.monthly_report_preview_store import STORE
     from app.monthly_report_sources import _original_candidates
@@ -368,6 +370,15 @@ def test_mounted_targeted_fragment_rechecks_actual_bytes_before_cached_raster(mo
 
     content, raw = packet(monkeypatch, tmp_path)
     draft = accept_from_editor(content)
+    # Render the real native PDF once; the worker boundary below isolates
+    # cache accounting from the time needed to convert oversized metadata.
+    generated = preview_section(draft, 'activity')
+    if not legacy:
+        block = replace(draft.blocks[0], text=draft.blocks[0].text + '\n\n' +
+                        'Synthetic independent operator note. ' * 9000)
+        draft = replace(draft, blocks=(block,))
+        assert len(str(draft)) > ui.ORDERED_CACHE_BYTES
+    monkeypatch.setattr(ui, 'preview_section', lambda *args, **kwargs: generated)
     app = AppTest.from_string("""
 import streamlit as st
 from app import monthly_report_section_preview_ui as ui
@@ -380,26 +391,38 @@ if st.session_state.get('seed'):
     fingerprint=section_preview_fingerprint(draft,'activity')
     state['visible']['activity']=True
     ui._register_preview_request(state,'activity',fingerprint,draft,{},'Activity')
-    ticket=STORE.put(state['owner'],st.session_state.generated)
+    scoped=state['requests']['activity'][1]
+    entry=ui._build_preview_entry(scoped,'activity',{},'Activity',state['owner'],release_slot=False)
+    if st.session_state.legacy:
+        entry.pop('requires_incident_originals', None)
+        entry['incident_source_scope']=scoped
+    state['cache']['activity']={'fingerprint':fingerprint,**entry}
     st.session_state.owner=state['owner']
-    st.session_state.ticket=ticket
-    state['cache']['activity']={'fingerprint':fingerprint,'ticket':ticket}
+    st.session_state.ticket=entry['ticket']
+    ui._bound_ordered_preview_cache(state)
+elif st.session_state.get('drop_request'):
+    ui._ordered_preview_state(prefix)['requests'].pop('activity',None)
 ui._render_ordered_preview('activity',prefix,'Activity')
 """, default_timeout=30)
     seen = []
     monkeypatch.setattr(ui, 'render_view', lambda **kw: seen.append(kw))
     app.session_state.draft = draft
-    app.session_state.generated = preview_section(draft, 'activity')
+    app.session_state.legacy = legacy
     app.session_state.seed = True
     app.run()
     assert seen[-1]['images'] and seen[-1]['status'].startswith('Current')
     ticket, owner = app.session_state.ticket, app.session_state.owner
     assert STORE.available(owner, ticket)
+    app.session_state.seed = False
+    app.run()
+    assert seen[-1]['ticket'] == ticket and seen[-1]['images']
     copies = [path for path in _original_candidates(PROFILE, content.source.sha256, '.pdf') if path.exists()]
     assert len(copies) == 2
-    for path in copies:
-        path.unlink()
-    app.session_state.seed = False  # only the mounted fragment is redrawn
+    if lost == 'original':
+        for path in copies:
+            path.unlink()
+    else:
+        app.session_state.drop_request = True
     app.run()
     assert not app.exception
     assert seen[-1]['ticket'] is None and not seen[-1]['images']
@@ -407,7 +430,8 @@ ui._render_ordered_preview('activity',prefix,'Activity')
     assert not STORE.available(owner, ticket)
     assert any('reviewed incident passage' in item.value for item in app.warning)
     # A fresh authorized registration, not the old ticket, serves after restore.
-    copies[0].write_bytes(raw)
+    if lost == 'original':
+        copies[0].write_bytes(raw)
     app.session_state.seed = True
     app.run()
     assert seen[-1]['images'] and STORE.available(owner, app.session_state.ticket)
@@ -462,3 +486,82 @@ st.session_state.painted = ui._show_ticket(st.container(), owner, current, draft
     assert not STORE.available(owner, ticket)
     assert 'incident-review-race_review_draft_preview' not in app.session_state
     assert any('reviewed incident passage' in item.value for item in app.warning)
+
+
+@requires_libreoffice
+@pytest.mark.parametrize('replacement', ['vendor', 'totals'])
+def test_clear_activity_then_accept_other_review_in_preview_word_and_pdf(monkeypatch, tmp_path, replacement):
+    from app.monthly_report_source_scope import has_incident_excerpt, invalid_incident_excerpt
+    from streamlit.testing.v1 import AppTest
+    from tests.test_vendor_payment_technical_excerpt import APP, click
+
+    incident, _ = packet(monkeypatch, tmp_path)
+    accepted = accept_from_editor(incident)
+    if replacement == 'vendor':
+        with pymupdf.open() as pdf:
+            page = pdf.new_page()
+            for i, line in enumerate(('Vendor service report', 'Service date: 2026-11-13',
+                                      'Facility: ' + PROFILE.facilities[0].title,
+                                      'Actions: Inspected the backup fan.',
+                                      'Bank account: 987654321')):
+                page.insert_text((40, 40 + i * 18), line, fontsize=10)
+            raw = pdf.tobytes()
+        replacement_content, _ = sources.ingest(PROFILE, 'synthetic-replacement.pdf', raw)
+        replacement_content = replace(replacement_content, source=replace(
+            replacement_content.source, classification='Vendor service', service_date='2026-11-13',
+            facility=PROFILE.facilities[0].title, selected_pages=(1,)))
+        expected = 'Actions: Inspected the backup fan.'
+    else:
+        site = PROFILE.facilities[0].title
+        raw = ('Work Order,Date,Status,Facility\n'
+               f'SYNTHETIC-WO-1,2026-11-03,Completed,{site}\n'
+               f'SYNTHETIC-WO-2,2026-11-12,Open,{site}\n').encode()
+        replacement_content, _ = sources.ingest(PROFILE, 'synthetic-workorders.csv', raw)
+        expected = '2 total, 1 completed, 1 open'
+
+    snippet = """from app.monthly_report_guided import _edit_content
+from app.monthly_report_model import BlockSpec
+from app.monthly_report_ui import _field
+block = blocks['activity_summary']
+blocks['activity_summary'] = _edit_content(BlockSpec('activity_summary', 'rich_text'), block, None, 'vendor-test', {}, _field)
+st.session_state.draft = replace(draft, blocks=tuple(blocks.values()))"""
+    script = APP.replace('st.session_state.draft = replace(draft, blocks=tuple(blocks.values()))', snippet)
+    if replacement == 'totals':
+        begin, end = script.index('render_vendor_excerpt_review('), script.index(snippet)
+        script = (script[:begin] + """from app.monthly_report_upload_ui import render_workorder_metrics
+render_workorder_metrics(draft.profile, draft.period, 'vendor-test', (st.session_state.content,), blocks)
+""" + script[end:])
+    editor = AppTest.from_string(script, default_timeout=30)
+    editor.session_state.draft = replace(accepted, sources=accepted.sources + (replacement_content.source,))
+    editor.session_state.content = replacement_content
+    editor.run()
+    assert not editor.exception
+    click(editor, 'Clear Activity for this report')
+    cleared = editor.session_state.draft
+    assert not cleared.blocks[0].text
+    assert cleared.blocks[0].references == accepted.blocks[0].references
+    if replacement == 'vendor':
+        click(editor, 'Find technical passages')
+        editor.checkbox[0].check().run()
+        click(editor, 'Add reviewed passage to Activity')
+    else:
+        click(editor, 'Add totals to summary')
+
+    draft = editor.session_state.draft
+    block = draft.blocks[0]
+    assert expected in block.text and SAFE not in block.text
+    assert not set(accepted.blocks[0].references) & set(block.references)
+    assert any(ref.startswith(replacement_content.source.id + ':') for ref in block.references)
+    assert len(draft.sources) == 2  # Clear does not delete either upload.
+    assert not has_incident_excerpt(draft) and not invalid_incident_excerpt(draft)
+    package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
+    assert package.pdf, package.pdf_error
+    docx_text = ' '.join(p.text for p in Document(BytesIO(package.docx)).paragraphs)
+    assert expected in docx_text and SAFE not in docx_text
+    # The in-app review uses the private vector ticket. The legacy download
+    # is deliberately rasterized, with only a watermark in the text layer.
+    for raw_pdf in (preview_section(draft, 'activity').pdf,
+                    preview_report(draft, ticket_only=True).pdf, package.pdf):
+        with pymupdf.open(stream=raw_pdf, filetype='pdf') as pdf:
+            text = text_norm(' '.join(page.get_text() for page in pdf))
+            assert expected in text and SAFE not in text and '987654321' not in text

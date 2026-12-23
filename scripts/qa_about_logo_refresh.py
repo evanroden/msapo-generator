@@ -24,6 +24,7 @@ from app.image_open import open_image
 from scripts.workspace_history_observations import namespace, storage_state
 from scripts.workspace_logo_refresh_observations import MODES, artwork
 from scripts.workspace_logo_click_observations import native_click_geometry, click_ready_native_output
+from scripts.qa_shared_fixture_testing import _navigation_decode_cancel
 
 OUT = ROOT / 'test-artifacts/about-logo-refresh'
 URL = 'http://127.0.0.1:8546'
@@ -32,6 +33,38 @@ REPORT = {'synthetic_only': True, 'physical_device': False, 'cases': {},
     'native_output_helper_readiness': 'Disposable output oracle waits for exact current fixture receipt and main-flow placeholder hydration within its existing click deadline. About first-click action is unchanged; this does not establish production Generate click geometry.',
     'legacy_omit_output_contract': 'Passive legacy company Omit retains its native source furniture; only explicit Replace once changes the bound occurrence. No claim of native omission.',
     'stale_revision_browser_coverage': 'Not exercised: this journey never changes the shared catalog. Exact stale/revision rejection is covered separately by AppTest.'}
+
+
+class BrowserErrors:
+    """Record deliberate WebKit reload cancellations separately from app errors."""
+    def __init__(self, engine):
+        self.engine = engine
+        self.errors = []
+        self.navigation_cancellations = []
+        self.reload_count = 0
+        self.reloading = False
+        self.stage = ''
+
+    def observe(self, error):
+        message = str(error)
+        if _navigation_decode_cancel(self.engine, 'primary', self.stage, self.reloading, message):
+            self.navigation_cancellations.append({'stage': self.stage, 'message': message,
+                'stack': str(getattr(error, 'stack', ''))[:1600]})
+        else:
+            self.errors.append(message)
+
+    def reload(self, page, label):
+        self.reload_count += 1
+        self.stage = label + ': browser reload'
+        self.reloading = True
+        try:
+            page.reload()
+        finally:
+            self.reloading = False
+
+    def assert_clean(self):
+        assert not self.errors
+        assert len(self.navigation_cancellations) <= self.reload_count
 
 
 def receipt(page):
@@ -128,7 +161,7 @@ def exercise(engine, engine_name, mode, base):
     context = browser.new_context(viewport={'width': 1365, 'height': 900}, accept_downloads=True)
     token = secrets.token_hex(16)
     context.add_cookies([{'name': 'epc_device_id', 'value': token, 'url': URL}])
-    errors, external = [], []
+    browser_errors, external = BrowserErrors(engine_name), []
     def route(request):
         parsed = urlparse(request.request.url)
         if parsed.scheme in ('data', 'blob') or (parsed.hostname == '127.0.0.1' and parsed.port == 8546):
@@ -138,9 +171,10 @@ def exercise(engine, engine_name, mode, base):
     context.route('**/*', route)
     context.tracing.start(screenshots=True, snapshots=True, sources=True)
     page = context.new_page(); page.set_default_timeout(30000)
-    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.on('pageerror', browser_errors.observe)
     out = OUT / engine_name / mode; out.mkdir(parents=True, exist_ok=True)
-    record = {'stage': 'setup', 'errors': errors, 'external': external}
+    record = {'stage': 'setup', 'errors': browser_errors.errors, 'external': external,
+        'navigation_cancellations': browser_errors.navigation_cancellations}
     REPORT['cases'][engine_name + '/' + mode] = record
     try:
         page.goto(URL + '/?workflow=monthly&logo_mode=' + mode)
@@ -154,7 +188,7 @@ def exercise(engine, engine_name, mode, base):
         about(page)
         expect(page.get_by_role('button', name='Use this logo in this report', exact=True)).to_be_visible()
         assert receipt(page)['working'] == before['working']
-        page.reload(); passive = wait_state(page, scope=identity, generation=before['generation'])
+        browser_errors.reload(page, 'passive'); passive = wait_state(page, scope=identity, generation=before['generation'])
         assert passive['working'] == before['working'] and passive['saved'] == before['saved']
         assert protected_files(base, token) == baseline
         record['stage'] = 'passive native outputs'
@@ -178,7 +212,7 @@ def exercise(engine, engine_name, mode, base):
         assert after['catalog_revision'] == before['catalog_revision'] == 1
         assert protected_files(base, token) == baseline
         record['stage'] = 'same-cookie reload recovery'
-        page.reload(); recovered = wait_state(page, company=True, scope=identity, generation=before['generation'])
+        browser_errors.reload(page, 'recovery'); recovered = wait_state(page, company=True, scope=identity, generation=before['generation'])
         expect(page.get_by_role('button', name='Use this logo in this report', exact=True)).to_have_count(0)
         assert recovered['working'] == after['working'] and recovered['saved'] == before['saved']
         assert protected_files(base, token) == baseline
@@ -187,7 +221,8 @@ def exercise(engine, engine_name, mode, base):
         record['after_outputs'] = native_outputs(page, after_dir, [artwork('green'), artwork('red')])
         assert protected_files(base, token) == baseline
         page.screenshot(path=str(out / 'recovered.png'), full_page=True)
-        assert not errors and not external
+        browser_errors.assert_clean()
+        assert not external
         record.update(result='passed', working=after['working'], saved_revision=after['saved_revision'])
     except Exception as exc:
         record.update(result='failed', error=type(exc).__name__ + ': ' + str(exc)[:2000])
@@ -195,6 +230,7 @@ def exercise(engine, engine_name, mode, base):
         (out / 'first-failure.html').write_text(page.content())
         raise
     finally:
+        record['reload_count'] = browser_errors.reload_count
         context.tracing.stop(path=str(out / 'trace.zip'))
         (out / 'receipt.json').write_text(json.dumps(record, indent=2))
         context.close(); browser.close()
