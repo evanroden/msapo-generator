@@ -48,6 +48,53 @@ async def settled(page, predicate):
     assert await page.get_by_test_id('stException').count() == 0
 
 
+# Sample the exact review only after Streamlit and its current layout settle.
+# The browser still blocks the real grid module until after pointer-down.
+_ACCEPT_GESTURE_READY = r'''({prior, count}) => {
+    const capture = () => {
+        const app = document.querySelector('[data-testid="stApp"]');
+        const main = document.querySelector('[data-testid="stMain"]');
+        const ready = document.querySelector('[data-inspection-receipt]');
+        if (!main || !ready || app?.dataset.testScriptState !== 'notRunning') return null;
+        const v = JSON.parse(ready.getAttribute('data-inspection-receipt'));
+        if (v.decisions !== 0 || !v.originals_valid || v.fingerprint === prior) return null;
+        const choices = [...main.querySelectorAll('button')].filter(n => !n.disabled &&
+            !n.closest('[data-stale="true"], [inert], [hidden]') && n.getClientRects().length &&
+            n.textContent.trim() === `Accept these ${count} readings`);
+        if (choices.length !== 1) return null;
+        const button = choices[0], {x,y,width,height} = button.getBoundingClientRect();
+        if (width <= 0 || height <= 0) return null;
+        return {button, fingerprint:v.fingerprint, revision:v.revision, box:{x,y,width,height},
+            hit:button.contains(document.elementFromPoint(x+width/2,y+height/2)),
+            state:{run:app.dataset.testScriptState, scroll:main.scrollTop}};
+    };
+    const current = capture(), previous = window.__qaGridGestureBaseline;
+    window.__qaGridGestureBaseline = current;
+    if (!current || !previous || current.button !== previous.button ||
+        current.fingerprint !== previous.fingerprint || current.revision !== previous.revision ||
+        current.state.scroll !== previous.state.scroll ||
+        JSON.stringify(current.box) !== JSON.stringify(previous.box)) return false;
+    return {box:current.box, state:current.state, hit:current.hit};
+}'''
+
+
+async def gesture_baseline(page, button, prior, count):
+    deadline = time.monotonic() + 30
+    for _ in range(3):
+        budget = max(1, (deadline - time.monotonic()) * 1000)
+        await button.scroll_into_view_if_needed(timeout=budget)
+        await page.evaluate('() => {delete window.__qaGridGestureBaseline;}')
+        result = await page.wait_for_function(_ACCEPT_GESTURE_READY, polling='raf',
+            arg={'prior': prior, 'count': count}, timeout=max(1, (deadline - time.monotonic()) * 1000))
+        try:
+            sample = await result.json_value()
+        finally:
+            await result.dispose()
+        if sample['hit']:
+            return sample
+    raise AssertionError('The settled, current Accept button never owned the intended pointer target')
+
+
 async def check_touch_scroll(context, page, grid, rect, count):
     """Exercise trusted Chromium touch swipes in the native grid viewport."""
     session = await context.new_cdp_session(page)
@@ -166,13 +213,7 @@ async def case(browser, url, server_log, out, rows, width, font_scale, mixed=Fal
         await asyncio.wait_for(requested.wait(), 30)
         button = page.get_by_role('button', name=f'Accept these {count} readings', exact=True)
         await button.wait_for()
-        await button.scroll_into_view_if_needed()
-        # Record the actual native gesture and revision; server checks below
-        # must report a single confirmed acceptance for that same revision.
-        box = await button.bounding_box()
-        await measure('after_box')
-        state = await page.evaluate("() => ({run:document.querySelector('[data-testid=stApp]').dataset.testScriptState, scroll:document.querySelector('[data-testid=stMain]').scrollTop})")
-        assert state['run'] == 'notRunning'
+        assert not gate.is_set()
         if keyboard:
             gate.set()
             grid = panel.get_by_test_id('stDataFrame')
@@ -199,7 +240,9 @@ async def case(browser, url, server_log, out, rows, width, font_scale, mixed=Fal
                     .sort((a,b) => b.max-a.max)[0]""")
                 assert scroll and scroll['top'] >= scroll['max'] - 1
             assert await canvas.evaluate('(node) => document.activeElement === node')
+            await settled(page, 'v=>v.decisions===0 && v.originals_valid && v.fingerprint!==' + json.dumps(old['fingerprint']))
             await button.focus()
+            assert await button.evaluate('(node) => document.activeElement === node')
             await page.keyboard.press('Enter')
             await settled(page, f'v=>v.decisions==={count} && v.originals_valid && v.valid')
             records = [json.loads(line.split('QA_ACCEPT ', 1)[1])
@@ -213,8 +256,17 @@ async def case(browser, url, server_log, out, rows, width, font_scale, mixed=Fal
             assert not external
             print(f'PASS keyboard rows={count} width={width}', flush=True)
             return
+        await measure('before_gesture_baseline')
+        baseline = await gesture_baseline(page, button, old['fingerprint'], count)
+        box, state = baseline['box'], baseline['state']
+        geometry['gesture_baseline'] = baseline
+        assert not gate.is_set()
         await page.mouse.move(box['x'] + box['width']/2, box['y'] + box['height']/2)
         await page.mouse.down()
+        pressed = await page.evaluate("""() => (window.__qaAcceptEvents || [])
+            .filter(e => e.type === 'pointerdown' && e.phase === 'capture' && e.trusted).at(-1)""")
+        assert (pressed and pressed['run'] == 'notRunning' and pressed['target']['kind'] == 'accept'
+                and pressed['target']['id'] == pressed['hit']['id']), pressed
         await measure('after_pointerdown')
         gate.set()
         grid = panel.get_by_test_id('stDataFrame')
