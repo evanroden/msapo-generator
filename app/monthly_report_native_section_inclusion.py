@@ -7,7 +7,7 @@ import re
 from copy import deepcopy
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from app.monthly_report_model import included_sections
+from app.monthly_report_model import display_sections
 
 
 def _leaf_paragraphs(root):
@@ -35,7 +35,7 @@ def retitle_adopted_native_headings(document, draft, original, adopted_headings)
     if not adopted_headings:
         return ()
     from app.monthly_report_semantic_headings import _plain_heading_text
-    included = {s.key: s for s in included_sections(draft.sections)}
+    included = {s.key: s for s in display_sections(draft)}
     changed = []
     titled = set()
     for position, key in sorted(adopted_headings.items()):
@@ -77,7 +77,7 @@ def apply_native_section_choices(document, draft, original, headings, section_by
         return
     omitted = set(draft.omitted_sections)
     body = document.element.body
-    included = {s.key:s for s in included_sections(draft.sections)}
+    included = {s.key: s for s in display_sections(draft)}
     # A chart/contact split inserts a page-break-only paragraph after native
     # reflow. It is a derivative node, not in the original region accounting.
     # Attribute ONLY that exact separator to the next proven organization

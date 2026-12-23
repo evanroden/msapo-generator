@@ -237,6 +237,10 @@ def browser_task(browser_type, name):
         page.get_by_role("button", name="Done with source files", exact=True).click()
         if paged:
             open_paged_issues(page)
+            # Only the Sources/Review correction path owns the resident
+            # source widgets. They must not replace the Issue editor's native
+            # disclosure or canonical selection, even during a fast move.
+            expect(page.locator(".st-key-monthly_paged_source_workspace")).to_have_count(0)
         issue = page.locator(ISSUES)
         qa.scroll_pair(page, ISSUES)
         open_gallery(issue)
@@ -279,7 +283,17 @@ def browser_task(browser_type, name):
         history = page.get_by_test_id("stExpander").filter(
             has=page.locator("summary").get_by_text("Shared report history", exact=True))
         history.locator("summary").click()
-        versions = history.get_by_role("table", name="Saved report versions").get_by_role("row")
+        # Opening this tracked disclosure triggers a server rerun. The table
+        # can still be absent while that rerun is loading even when an earlier
+        # browser saved a version. The refresh control is emitted after either
+        # the populated table or the explicit empty-history message, so wait
+        # for it before taking the baseline. Do not treat a transiently absent
+        # table as an empty history or change the one-new-version assertion.
+        expect(history.get_by_role("button", name="Refresh shared history", exact=True)).to_be_visible(timeout=30000)
+        table = history.get_by_role("table", name="Saved report versions")
+        empty = history.get_by_text(re.compile(r"^No shared versions saved for "))
+        expect(table.or_(empty)).to_be_visible(timeout=30000)
+        versions = table.get_by_role("row")
         # Empty shared history deliberately has NO table, whereas nonempty
         # history includes a header row. Count saved versions, not table rows:
         # both an empty and a populated browser baseline must gain exactly one.

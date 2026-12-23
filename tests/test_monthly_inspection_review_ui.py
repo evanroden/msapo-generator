@@ -49,6 +49,38 @@ def button(app, label):
     return next(item for item in app.button if item.label == label)
 
 
+def test_submit_guard_token_changes_with_report_source_review_and_reading():
+    from app.monthly_report_inspection_review_ui import _submit_guard_token
+    draft = synthetic_draft(synthetic_profiles()[0], ReportPeriod(2026, 11))
+    bundle = {'scope': 'scope-a', 'source_fingerprint': 'source-a', 'decisions': []}
+    token = _submit_guard_token(draft, bundle, 'row-a', 'source-row-a')
+    assert len(token) == 64
+    assert token == _submit_guard_token(draft, bundle, 'row-a', 'source-row-a')
+    assert token != _submit_guard_token(replace(draft, period=ReportPeriod(2026, 12)), bundle, 'row-a', 'source-row-a')
+    for changed in (dict(bundle, scope='scope-b'), dict(bundle, source_fingerprint='source-b'),
+                    dict(bundle, decisions=[{'changed': True}])):
+        assert token != _submit_guard_token(draft, changed, 'row-a', 'source-row-a')
+    assert token != _submit_guard_token(draft, bundle, 'row-b', 'source-row-a')
+    assert token != _submit_guard_token(draft, bundle, 'row-a', 'source-row-b')
+
+
+def test_submit_guard_marker_escapes_source_text_in_html_attributes():
+    from html.parser import HTMLParser
+    from app.monthly_report_inspection_review_ui import _submit_guard_marker
+
+    class MarkerParser(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            self.tag, self.attrs = tag, dict(attrs)
+
+    defaults = {'Note': '</span><script>alert("synthetic")</script> & "quoted"'}
+    marker = _submit_guard_marker('a' * 64, defaults)
+    assert '<script>' not in marker
+    parser = MarkerParser()
+    parser.feed(marker)
+    assert parser.tag == 'span'
+    assert json.loads(parser.attrs['data-enfra-inspection-defaults']) == defaults
+
+
 def test_matching_sources_require_one_explicit_review_then_include(monkeypatch, tmp_path):
     row = ("Demo North", "DRIVE-1", "2026-11-12", "24", "Hz", "Inspected")
     app = app_for(monkeypatch, tmp_path, (row,), (row,))
@@ -87,10 +119,14 @@ def test_edited_inspection_table_requires_explicit_review_before_rebinding(monke
     assert not app.exception and review.check_binding(app.session_state["test_draft"])
     button(app, "Review inspection table changes").click().run()
     assert not app.exception
-    assert button(app, "Keep reviewed inspection changes").disabled
     assert any(frame.value.to_dict("records")[0].get("After reading") == "25" for frame in app.dataframe)
     assert review.check_binding(app.session_state["test_draft"])
-    next(item for item in app.checkbox if item.label.startswith("I checked these changes")).check().run()
+    # Submitting without the explicit confirmation must not rebind the edit.
+    button(app, "Keep reviewed inspection changes").click().run()
+    assert not app.exception and review.check_binding(app.session_state["test_draft"])
+    assert any("Check the confirmation" in warning.value for warning in app.warning)
+    # The check and submit are one form submission, even when used quickly.
+    next(item for item in app.checkbox if item.label.startswith("I checked these changes")).check()
     button(app, "Keep reviewed inspection changes").click().run()
     assert not app.exception
     result = app.session_state["test_draft"]
@@ -331,3 +367,40 @@ def test_review_is_reachable_from_the_real_source_manager(monkeypatch, tmp_path)
     activity = next(block for block in draft.blocks if block.key == "activity_summary")
     assert activity.extra_tables[0].rows[0][1:] == ("DRIVE-1", "2026-09-12", "24", "Hz", "Inspected")
     assert review.check_binding(draft) is None
+
+
+def test_ready_grid_viewport_scales_up_to_ten_visible_rows():
+    from app.monthly_report_inspection_review_ui import _ready_grid_height
+
+    assert _ready_grid_height(1) == 160
+    assert _ready_grid_height(1) < _ready_grid_height(5) < _ready_grid_height(10)
+    assert _ready_grid_height(10) == _ready_grid_height(50) == 420
+
+
+@pytest.mark.skipif(which("libreoffice") is None, reason="real PDF renderer unavailable")
+def test_reviewed_named_readings_keep_measurement_value_and_unit_together_in_outputs(monkeypatch, tmp_path):
+    from docx import Document
+    import pymupdf
+    from app.monthly_report_docx import generate_report
+
+    columns = ("Site", "Equipment ID", "Inspection date", "Measurement type", "Reading", "Unit", "Note")
+    rows = (("Demo North", "DRIVE-1", "2026-11-12", "Voltage", "247", "V", "Synthetic baseline"),
+            ("Demo North", "DRIVE-1", "2026-11-12", "Current", "83", "A", "Synthetic follow-up"))
+    app = app_for(monkeypatch, tmp_path, rows, columns=columns)
+    button(app, "Review current inspection files").click().run()
+    button(app, "Accept these 2 readings").click().run()
+    button(app, "Add reviewed inspection tables to Activity").click().run()
+    assert not app.exception
+    draft = app.session_state["test_draft"]
+    result = generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
+    assert result.docx and result.pdf, result.pdf_error
+    expected = {("Voltage", "247", "V", "Synthetic baseline"),
+                ("Current", "83", "A", "Synthetic follow-up")}
+    word = Document(BytesIO(result.docx))
+    named_rows = [tuple(cell.text for cell in row.cells[3:]) for table in word.tables
+                  for row in table.rows if len(row.cells) == 7 and row.cells[1].text == "DRIVE-1"]
+    assert len(named_rows) == 2 and set(named_rows) == expected
+    with pymupdf.open(stream=result.pdf, filetype="pdf") as pdf:
+        words = " ".join(" ".join(page.get_text().split()) for page in pdf)
+    for reading in expected:
+        assert " ".join(reading) in words
