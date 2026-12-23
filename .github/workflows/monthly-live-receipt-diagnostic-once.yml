@@ -1,0 +1,107 @@
+name: Monthly live receipt diagnostic only
+
+on:
+  push:
+    branches: [codex/monthly-live-receipt-diagnostic-c6]
+    paths: [.github/workflows/monthly-live-receipt-diagnostic-once.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: monthly-isolated-live-production
+  cancel-in-progress: false
+
+jobs:
+  observe-once:
+    name: Observe receipt ownership once (not release qualification)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c6a0aec6004b4745b4d5048a6a3ecb2e788cf7ef
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the same browser and PDF analyzer as official live QA
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.58.0 pymupdf==1.28.2
+          python -m playwright install --with-deps chromium
+      - name: Add read-only receipt ownership observations to the scratch runner
+        run: |
+          cat > "$RUNNER_TEMP/receipt-observation.patch" <<'RECEIPT_PATCH'
+          diff --git a/scripts/qa_monthly_live.py b/scripts/qa_monthly_live.py
+          index 2a2d4d0..c703c2b 100644
+          --- a/scripts/qa_monthly_live.py
+          +++ b/scripts/qa_monthly_live.py
+          @@ -554,6 +554,29 @@ def correct_replay_source_scope(page):
+               page.keyboard.press("Tab")
+               expect(page.get_by_role("listbox")).to_have_count(0)
+               pending_input = combo.element_handle()
+          +    page.evaluate("""() => {
+          +      const selector = '.st-key-_qa_details_disclosure';
+          +      const ids = new WeakMap(); let last = '', next = 0;
+          +      window.__qaReceiptDiagnostic = [];
+          +      const read = () => {
+          +        const owner = [...document.querySelectorAll(selector)].map(n => {
+          +          if (!ids.has(n)) ids.set(n, ++next);
+          +          const d = n.querySelector('details');
+          +          const caps = [...n.querySelectorAll('p')].filter(x=>/^QA (working|durable) report SHA256: /.test(x.textContent.trim()));
+          +          return {id:ids.get(n), stale:n.closest('[data-stale=true]')?.getAttribute('data-testid') ?? null,
+          +                  open:d?.open ?? null, caps:caps.map(c=>({hash:c.textContent.trim().slice(-64),
+          +                    kind:c.textContent.split(' ')[1],stale:c.closest('[data-stale=true]')?.getAttribute('data-testid')??null,
+          +                    elementContainer:c.closest('[data-testid=stElementContainer]')?.getAttribute('data-stale')??null}))};
+          +        });
+          +        const select=[...document.querySelectorAll('[data-testid=stSelectbox]')].find(x=>x.textContent.includes('File to review'));
+          +        const state={script:document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state'),
+          +                     text:select?.textContent.trim().slice(0,180)??null, owner};
+          +        const k=JSON.stringify(state); if(k!==last && window.__qaReceiptDiagnostic.length<350) {
+          +          window.__qaReceiptDiagnostic.push({at:Math.round(performance.now()),...state});last=k;
+          +        }
+          +      };
+          +      read(); window.__qaReceiptTimer=setInterval(read,85);
+          +    }""")
+               # A native file-selection click does not deliver a buffered form. Keep
+               # the exact input node and the unsubmitted site choice through both moves.
+               files = page.locator('[data-testid="stSelectbox"]').filter(has_text="File to review").get_by_role("combobox")
+          @@ -565,10 +588,14 @@ def correct_replay_source_scope(page):
+               page.get_by_role("option", name=other, exact=True).click()
+               expect(details).to_be_hidden(timeout=25000)
+               page.wait_for_function("() => document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning'")
+          -    expect(working).to_have_text("QA working report SHA256: " + before)
+          -    expect(working).to_be_visible()
+          -    expect(durable).to_have_text("QA durable report SHA256: " + before)
+          -    expect(durable).to_be_visible()
+          +    try:
+          +        expect(working).to_have_text("QA working report SHA256: " + before)
+          +        expect(working).to_be_visible()
+          +        expect(durable).to_have_text("QA durable report SHA256: " + before)
+          +        expect(durable).to_be_visible()
+          +    finally:
+          +        receipt_diagnostic = page.evaluate("""() => {clearInterval(window.__qaReceiptTimer); return window.__qaReceiptDiagnostic;}""")
+          +        (ROOT / "receipt-selector-diagnostic.json").write_text(json.dumps(receipt_diagnostic, indent=2))
+               files.click()
+               page.get_by_role("option", name="synthetic-activity.txt", exact=True).click()
+               expect(details).to_be_visible(timeout=25000)
+          RECEIPT_PATCH
+          git apply --check "$RUNNER_TEMP/receipt-observation.patch"
+          git apply "$RUNNER_TEMP/receipt-observation.patch"
+      - name: Run first isolated synthetic case once with unchanged assertions
+        env:
+          MONTHLY_QA_EXPECTED_COMMIT: c6a0aec6004b4745b4d5048a6a3ecb2e788cf7ef
+          MONTHLY_QA_PUBLIC_URL: https://msapo-generator.onrender.com
+        run: python -m scripts.qa_live_build_fence first
+      - name: Keep only synthetic receipt observations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-receipt-observations-not-qualification
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            test-artifacts/monthly-live-isolated/first/receipt-selector-diagnostic.json
+            test-artifacts/monthly-live-isolated/first/summary.json
+            test-artifacts/monthly-live-isolated/first/end-state.png
+            test-artifacts/monthly-live-isolated/first-build-fence.json
