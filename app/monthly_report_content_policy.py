@@ -739,16 +739,30 @@ def table_has_payment_instructions(columns, rows):
 
 
 # A short laboratory page can carry a real measurement beside a sign-off.
-# Limit this to a labeled pH value, not a phone number, date or bare number.
+# Limit this to a labeled pH value (0-14), not a phone number, date or bare number.
 _LAB_PH_RESULT = re.compile(
-    r"\bph[ \t]*[:=]?[ \t]*(?:\r?\n[ \t]*)?(?:0?[0-9]|1[0-4])(?:\.\d{1,3})?(?![\d./-])",
+    r"\bph[ \t]*[:=]?[ \t]*(?:\r?\n[ \t]*)?(?:(?:0?[0-9]|1[0-3])(?:\.\d{1,3})?|14(?:\.0{1,3})?)(?![\d./-]|[ \t]+\(?\d)",
     re.I,
 )
 _SIGNOFF = re.compile(r"\b(?:signature|signed by|authorized by|accepted by|approved by)\b", re.I)
+_WRAPPED_NUMBER = re.compile(r"^[ \t]*[+(.\-]?[ \t]*[0-9][0-9 .()\-]{1,}")
+_PH_VALUE_ROW = re.compile(r"^[ \t]*(?:pH[ \t]*[:=]?[ \t]*)?[0-9]{1,2}(?:\.[0-9]{1,3})?[ \t]*$", re.I)
 
 
 def _signed_ph_result(text):
-    return bool(_SIGNOFF.search(text) and _LAB_PH_RESULT.search(text))
+    if not _SIGNOFF.search(text):
+        return False
+    lines = text.splitlines()
+    for match in _LAB_PH_RESULT.finditer(text):
+        line_index = text.count("\n", 0, match.end())
+        if (line_index + 1 < len(lines)
+                and _PH_VALUE_ROW.fullmatch(lines[line_index])
+                and _WRAPPED_NUMBER.match(lines[line_index + 1])):
+            # Native PDF extraction can wrap a phone number after its leading
+            # digit (e.g. "PH: 1\n800 555 0100"); never treat that as a pH reading.
+            continue
+        return True
+    return False
 
 
 def page_status(text, *, unreadable=False):
@@ -785,8 +799,6 @@ _WATER_MEASUREMENT_SHAPE = re.compile(
     r"\b" + WATER_MEASUREMENT_LABEL + r"(?=[ \t]*[:=(]|[ \t]+[<>+\-]?[0-9]|[ \t]*$)",
     re.I | re.M,
 )
-_WRAPPED_NUMBER = re.compile(r"^[ \t]*[+(.\-]?[ \t]*[0-9][0-9 .()\-]{1,}")
-_PH_VALUE_ROW = re.compile(r"^[ \t]*(?:pH[ \t]*[:=]?[ \t]*)?[0-9]{1,2}(?:\.[0-9]{1,3})?[ \t]*$", re.I)
 
 
 def water_measurement_needs_review(source, page):
@@ -819,6 +831,9 @@ def source_page_status(source, page):
     if kind not in {"pricing", "legal"} and numeric_only_page(text):
         return "review", "Only numbers were extracted — inspect the original page before including it"
     if kind == "technical" and water_measurement_needs_review(source, page):
+        return "review", "Signed Water measurement needs visual review of the original page"
+    if (kind == "signature" and water_measurement_needs_review(source, page)
+            and _water_measurement_suggestible(text)):
         return "review", "Signed Water measurement needs visual review of the original page"
     return kind, reason
 
