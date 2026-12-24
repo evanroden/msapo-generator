@@ -280,6 +280,35 @@ def _selected_pages(value, available):
     return tuple(sorted(pages))
 
 
+def _format_pages(pages):
+    """Format sorted 1-based page numbers back into compact ranges like '1-2, 4'."""
+    if not pages:
+        return ''
+    ranges = []
+    start = end = pages[0]
+    for page in pages[1:]:
+        if page == end + 1:
+            end = page
+        else:
+            ranges.append(f'{start}-{end}' if end > start else str(start))
+            start = end = page
+    ranges.append(f'{start}-{end}' if end > start else str(start))
+    return ', '.join(ranges)
+
+
+def _disposition_summary(choice, routes, facilities):
+    """Describe one PDF's saved private-copy disposition in plain terms."""
+    if not choice or choice == _REFERENCE_ONLY or not isinstance(choice, (tuple, list)) or len(choice) < 3:
+        return 'Reference only (not included in Word or PDF)'
+    slot, pages, site_review = choice[:3]
+    dest = routes.get(slot, slot)
+    label = f'Pages {_format_pages(tuple(pages))} → {dest}'
+    if site_review:
+        site_names = ', '.join(facilities.get(site, site) for site in site_review)
+        label += f' ({site_names})'
+    return label
+
+
 def _review_pdf(st, state, draft, contents, uploads):
     from hashlib import sha256
     from app.monthly_report_sources import PAGE_DESTINATIONS
@@ -292,6 +321,16 @@ def _review_pdf(st, state, draft, contents, uploads):
             and not c.source.attachment_parent_sha256}
     if not pdfs:
         return
+    slots = {spec.key for section in draft.sections for spec in section.blocks}
+    routes = {'improvements': 'Monthly activity', 'water_reports': 'Water treatment',
+              'mbcx_report': 'MBCx', 'utility_analysis': 'Monthly scorecards'}
+    facilities = {facility.key: facility.title for facility in draft.profile.facilities}
+    if len(pdfs) > 1:
+        summary_lines = [
+            f'{src.filename}: {_disposition_summary(state["selections"].get(src_id), routes, facilities)}'
+            for src_id, src in pdfs.items()
+        ]
+        st.caption('Saved PDF decisions — ' + ' · '.join(summary_lines))
     selected = (next(iter(pdfs)) if len(pdfs) == 1 else
                 st.selectbox('PDF pages to review', ('', *pdfs),
                              format_func=lambda key: pdfs[key].filename if key else 'Choose a PDF',
@@ -309,21 +348,31 @@ def _review_pdf(st, state, draft, contents, uploads):
         return
     render_reference(key='private_source_' + selected, owner_scope=prefix,
                      title='Current source PDF', raw=raw, filename=source.filename, focus_on_open=True)
-    slots = {spec.key for section in draft.sections for spec in section.blocks}
-    routes = {'improvements': 'Monthly activity', 'water_reports': 'Water treatment',
-              'mbcx_report': 'MBCx', 'utility_analysis': 'Monthly scorecards'}
     # The generic in-house destination is not offered for vendor evidence.
     choices = tuple(slot for slot in routes if slot in slots and slot in PAGE_DESTINATIONS)
     if not choices:
         return
+    existing_site = facility_choice(source, draft.profile)
+    # Restore saved per-file widget defaults when returning to a PDF whose
+    # widgets were unmounted while inspecting another file, so revisiting
+    # a reviewed PDF never silently clears its saved selection.
+    session_state = getattr(st, 'session_state', None)
+    saved = state['selections'].get(selected)
+    if (session_state is not None and isinstance(saved, (tuple, list)) and len(saved) in (3, 4)):
+        saved_route, saved_pages, saved_sites = saved[:3]
+        if saved_route in choices:
+            session_state.setdefault(prefix + '_route_' + selected, saved_route)
+        if not existing_site:
+            session_state.setdefault(prefix + '_sites_' + selected, list(saved_sites))
+        session_state.setdefault(prefix + '_pages_' + selected, _format_pages(tuple(saved_pages)))
+        if len(saved) == 4:
+            session_state.setdefault(prefix + '_page_review_' + saved[3], True)
     route = st.selectbox('Add checked pages to', choices, format_func=routes.__getitem__,
                          key=prefix + '_route_' + selected)
-    existing_site = facility_choice(source, draft.profile)
     selected_sites = ()
     if existing_site == KEEP_FACILITY:
         st.warning('This file names a site outside the selected report. Review its original scope first.')
     elif not existing_site:
-        facilities = {facility.key: facility.title for facility in draft.profile.facilities}
         selected_sites = tuple(st.multiselect('Sites this PDF covers', tuple(facilities),
             format_func=facilities.__getitem__, key=prefix + '_sites_' + selected))
     prior = state['selections'].get(selected)
@@ -353,15 +402,51 @@ def _review_pdf(st, state, draft, contents, uploads):
             or (len(prior) == 4 and prior[3] != receipt) or (flagged and not confirmed)):
         state['selections'].pop(selected, None)
         state.pop('checked', None)
+    current_choice = state['selections'].get(selected)
+    st.caption(f'Current status for {source.filename}: {_disposition_summary(current_choice, routes, facilities)}.')
     left, right = st.columns(2)
     if left.button('Use these reviewed pages', key=prefix + '_use_' + selected,
                    disabled=not pages or not confirmed or existing_site == KEEP_FACILITY or not (existing_site or selected_sites)):
         state['selections'][selected] = (route, pages, selected_sites, receipt)
         state.pop('checked', None)
+        if hasattr(st, 'rerun'):
+            st.rerun()
     if right.button('Keep this file as reference only', key=prefix + '_omit_' + selected,
                     disabled=state['selections'].get(selected) in (None, _REFERENCE_ONLY)):
         state['selections'][selected] = _REFERENCE_ONLY
         state.pop('checked', None)
+        if hasattr(st, 'rerun'):
+            st.rerun()
+
+
+def _org_chart_missing(draft):
+    from app.monthly_report_contact_layout import satisfies as contact_layout_satisfies
+    from app.monthly_report_designs import is_master
+    if is_master(draft.profile):
+        return False
+    blocks = {block.key: block for block in draft.blocks}
+    for section in draft.sections:
+        if not section.included or section.key != 'organization':
+            continue
+        for spec in section.blocks:
+            if spec.key != 'org_chart' or not spec.required:
+                continue
+            block = blocks.get('org_chart')
+            has_extra = bool(block and any(any(c.strip() for row in t.rows for c in row)
+                                           for t in block.extra_tables))
+            present = bool(block and block.source != 'Omit'
+                           and (block.asset_hashes or block.org_nodes or has_extra))
+            return not present and not contact_layout_satisfies(draft, section, spec)
+    return False
+
+
+def _private_check_message(check, draft):
+    from app.monthly_report_guided import review_message
+    if check.code == 'required' and check.block_key == 'org_chart':
+        return ('Organization chart is required for this design. Review the carried contact picture '
+                'above to use it as the organization chart in this copy, or select the organization '
+                'picture before starting a new private copy.')
+    return review_message(check, draft)
 
 
 def render(st, scope, seed, *, container_key, chart_review=None, design_options=()):
@@ -405,19 +490,23 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
                     if st.checkbox('Use this picture as the organization chart in this private copy',
                                    key=container_key + '_chart_checked_' + scope):
                         chart_choice = chart_identity
+                        st.caption('Selected: this picture will populate the Organization chart slot when you start this private copy.')
             if not st.button('Start a private copy', key='monthly_private_stage_start_' + scope):
                 return
             state = _new_state(scope)
             try:
-                if design_options:
-                    seeded = seed(chart_choice, design_choice)
-                    state['design_label'] = labels[design_choice]
-                else:
-                    seeded = seed(chart_choice) if chart_choice else seed()
+                with st.spinner('Starting private copy…'):
+                    if design_options:
+                        seeded = seed(chart_choice, design_choice)
+                        state['design_label'] = labels[design_choice]
+                    else:
+                        seeded = seed(chart_choice) if chart_choice else seed()
                 if len(seeded) == 3:
                     state['draft'], state['assets'], state['starting_reference'] = seeded
                 else:
                     state['draft'], state['assets'] = seeded
+                if chart_choice:
+                    state['chart_assigned'] = True
             except (ValueError, OSError) as exc:
                 st.error(str(exc))
                 return
@@ -435,13 +524,25 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
                         max_upload_size=uploader_limit_mib(MAX_FILE_BYTES)) or ())
         upload_key = _upload_identity(uploads)
         if upload_key != state.get('upload_key'):
+            had_review = bool(state.get('intake') is not None or state.get('selections'))
             discard_reference_scope(prefix)
             state.update(upload_key=upload_key, selections={})
             for key in ('intake', 'checked', 'output_key', 'source_changed'):
                 state.pop(key, None)
+            if had_review:
+                state['reset_notice'] = (
+                    'The uploaded file list changed, so prior file readings and page selections were cleared. '
+                    'Read the current files and confirm each PDF again.'
+                )
+            else:
+                state.pop('reset_notice', None)
+        if state.get('reset_notice'):
+            st.warning(state['reset_notice'])
         if uploads and state.get('intake') is None and st.button('Read the current files', key=prefix + '_read'):
             try:
-                state['intake'] = read_reviewed_intake(state['draft'].profile, uploads)
+                with st.spinner('Reading current files…'):
+                    state['intake'] = read_reviewed_intake(state['draft'].profile, uploads)
+                state.pop('reset_notice', None)
             except (ValueError, OSError) as exc:
                 st.error(str(exc))
         intake = state.get('intake')
@@ -467,7 +568,8 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
                 discard_current_session_pdf_preview(prefix, owner)
             if st.button('Read the current files again', key=prefix + '_reread'):
                 try:
-                    fresh = read_reviewed_intake(state['draft'].profile, uploads)
+                    with st.spinner('Reading current files again…'):
+                        fresh = read_reviewed_intake(state['draft'].profile, uploads)
                 except (ValueError, OSError) as exc:
                     st.error(str(exc))
                 else:
@@ -478,6 +580,7 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
                                            if key in current_ids}
                     state['intake'] = fresh
                     state.pop('source_changed', None)
+                    state.pop('reset_notice', None)
                     discard_reference_scope(prefix)
                     st.rerun()
         draft, routes = _active_draft(state['draft'], evidence, state['selections'], notes)
@@ -490,6 +593,26 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
             state['draft'] = replace(state['draft'], follow_ups=draft.follow_ups)
         draft = _apply_approved_pictures(draft, state.get('approved_pictures', ()))
         _review_carried_pictures(st, state, draft)
+        from app import monthly_report_contact_layout as contact_layout
+        if state.get('bind_contact_layout'):
+            try:
+                draft = contact_layout.bind(draft)
+            except ValueError:
+                state.pop('bind_contact_layout', None)
+        if _org_chart_missing(draft):
+            if contact_layout.available(draft):
+                st.caption('Organization chart is still empty for this design. You can use the reviewed contact picture to satisfy it in this copy.')
+                if st.button('Use the reviewed contact picture as Organization chart in this copy',
+                             key=prefix + '_bind_contact_layout'):
+                    state['bind_contact_layout'] = True
+                    state.pop('checked', None)
+                    st.rerun()
+            else:
+                contact_block = next((b for b in draft.blocks if b.key == 'contact_matrix'), None)
+                if contact_block and contact_block.source != 'Omit' and len(contact_block.asset_hashes) == 1:
+                    st.caption('Open Check carried pictures above and confirm the contact picture first, then you can use it for Organization chart in this copy.')
+        elif state.get('chart_assigned') or state.get('bind_contact_layout'):
+            st.caption('Organization chart: populated from the reviewed picture in this private copy.')
         key = (draft.fingerprint, routes, upload_key)
         if state.get('output_key') != key:
             state.pop('output_key', None)
@@ -498,12 +621,20 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
         package = st.session_state.get(prefix + '_package')
         sources_ready = not state.get('source_changed') and (not uploads or state.get('intake') is not None) and all(
             flag != 'rejected' for _, flag, _ in receipts)
+        if not sources_ready:
+            if state.get('source_changed'):
+                st.caption('Read the current files again before checking this private copy.')
+            elif any(flag == 'rejected' for _, flag, _ in receipts):
+                st.caption('Remove rejected files and read the current files again before checking this private copy.')
+            elif uploads and state.get('intake') is None:
+                st.caption('Click Read the current files before checking this private copy.')
         if state.get('checked', (None,))[0] != key and st.button(
                 'Check this private copy', key=prefix + '_check', disabled=not sources_ready):
             try:
-                fingerprint, checks = review_prepared(draft, uploads,
-                    reference_assets=state['assets'], page_destinations=routes, intake=intake,
-                    starting_reference=state.get('starting_reference'))
+                with st.spinner('Checking this private copy…'):
+                    fingerprint, checks = review_prepared(draft, uploads,
+                        reference_assets=state['assets'], page_destinations=routes, intake=intake,
+                        starting_reference=state.get('starting_reference'))
             except (ValueError, OSError) as exc:
                 st.error(str(exc))
             else:
@@ -513,16 +644,17 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
         if state.get('checked', (None,))[0] == key:
             _, fingerprint, checks = state['checked']
             for check in checks:
-                (st.error if check.blocking else st.warning)(check.message)
+                (st.error if check.blocking else st.warning)(_private_check_message(check, draft))
             accept = not any(not c.blocking for c in checks) or st.checkbox(
                 'I checked these warnings', key=prefix + '_accept_' + fingerprint)
             if st.button('Create private Word and PDF', key=prefix + '_create',
                          disabled=not accept or not sources_ready or any(c.blocking for c in checks)):
                 try:
-                    package = generate_reviewed(draft, uploads, reference_assets=state['assets'],
-                        page_destinations=routes, expected_fingerprint=fingerprint, intake=intake,
-                        starting_reference=state.get('starting_reference'),
-                        acknowledged_fingerprint=fingerprint if accept else '')
+                    with st.spinner('Creating private Word and PDF…'):
+                        package = generate_reviewed(draft, uploads, reference_assets=state['assets'],
+                            page_destinations=routes, expected_fingerprint=fingerprint, intake=intake,
+                            starting_reference=state.get('starting_reference'),
+                            acknowledged_fingerprint=fingerprint if accept else '')
                 except (ValueError, OSError) as exc:
                     st.error(str(exc))
                 else:
