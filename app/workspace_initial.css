@@ -66,11 +66,10 @@
 .st-key-epc_workspace_monthly .st-key-monthly_page_navigation_top {
     min-width:0;background:var(--enfra-workspace-surface,var(--background-color,#fff));
 }
-/* Keep the native pager together on narrow screens without a full-width picker. */
-@media (max-width: 420px) {
-  .st-key-epc_workspace_monthly [class*="st-key-monthly_page_navigation_"] > [class*="_editor_page_select_"] {
-    width:min(210px,calc(100vw - 172px)) !important; min-width:0; flex:0 1 auto;
-  }
+/* Keep Back, page picker and Next on one row while giving the picker enough
+   width so long section labels do not clip at 200% zoom or on desktop. */
+.st-key-epc_workspace_monthly [class*="st-key-monthly_page_navigation_"] > [class*="_editor_page_select_"] {
+  width:min(360px,calc(var(--epc-editor-width,100vw) - 172px),calc(100vw - 172px)) !important; min-width:0; flex:0 1 auto;
 }
 /* Expense receipt and packet previews must fit before the adapter measures
    and in the resize frame that still carries the old wide mode. Otherwise

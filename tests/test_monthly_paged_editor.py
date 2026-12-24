@@ -320,3 +320,41 @@ def test_native_picker_protects_only_an_activated_selection_until_outcome(monkey
                 page.evaluate('window.stopGuard()')
                 assert page.locator('#already-inert').evaluate('node => node.inert')
             browser.close()
+
+
+def test_pager_picker_width_expands_at_200_percent_zoom_and_respects_editor_width():
+    """The section picker expands within viewport/editor bounds so long labels stay readable."""
+    import pytest
+
+    playwright = pytest.importorskip('playwright.sync_api')
+    css = (ROOT / 'app' / 'workspace_initial.css').read_text(encoding='utf-8')
+    html = (
+        f'<style>{css}</style>'
+        '<div class="st-key-epc_workspace_monthly" id="ws">'
+        '  <div class="st-key-monthly_page_navigation_top" style="display:flex;gap:8px;align-items:center">'
+        '    <button>Back</button>'
+        '    <div class="st-key-syn_editor_page_select_top" id="sel" style="width:210px">Picker</div>'
+        '    <button>Next</button>'
+        '  </div>'
+        '</div>'
+    )
+    with playwright.sync_playwright() as pw:
+        for engine in (pw.chromium, pw.webkit):
+            try:
+                browser = engine.launch(headless=True)
+            except playwright.Error as error:
+                pytest.skip(str(error).splitlines()[0])
+            for viewport, editor_width, expected in (
+                ({'width': 512, 'height': 320}, None, 340),   # 1024x640 at 200% zoom
+                ({'width': 1280, 'height': 800}, None, 360),  # Desktop
+                ({'width': 390, 'height': 844}, None, 218),   # Phone
+                ({'width': 900, 'height': 700}, '420px', 248),  # Confined / split pane
+            ):
+                with browser.new_page(viewport=viewport) as page:
+                    page.set_content(html)
+                    if editor_width:
+                        page.locator('#ws').evaluate('(n, w) => n.style.setProperty("--epc-editor-width", w)', editor_width)
+                    width = round(page.locator('#sel').bounding_box()['width'])
+                    assert abs(width - expected) <= 2, (engine.name, viewport, editor_width, width, expected)
+            browser.close()
+
