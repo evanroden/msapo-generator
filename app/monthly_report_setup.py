@@ -618,17 +618,19 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
                       extra_tables=tuple(cleared(t) for t in b.extra_tables))), draft.period)
         if b.key in MONTHLY_BLOCKS or b.key in carried_keys else _carry_period_content(b, draft.period) for b in draft.blocks)
     # A reviewed covered-asset appendix bound into Equipment Performance
-    # Issues (#1709) is standing schedule evidence: the rollover above
-    # retains its receipt in references but clears its table and note,
-    # which would strand the binding. Carry the bound table(s) at their
-    # recorded index and the latest provenance note, like the Capital
-    # blocks; ordinary issue prose/tables still start fresh. (The
-    # ai_written branch already carries the whole block.)
+    # Issues or Training (#1709) is standing schedule evidence: the
+    # rollover above clears its table and note (and, for Training, its
+    # receipt references), which would strand the binding. Carry the
+    # bound table(s) and the latest provenance note, like the Capital
+    # blocks; ordinary issue/training prose and tables still start
+    # fresh. (The ai_written branch already carries the whole block.)
     from app.monthly_report_capital_replacement import (
-        bound_appendix_evidence, mark_carried, materialize_bound_columns)
+        PREFIX, bound_appendix_evidence, mark_carried, materialize_bound_columns)
+    from app.monthly_report_training import EVENT_REF
     preserved = []
     for prior, rolled in zip(draft.blocks, blocks):
-        if prior.key == "equipment_issues" and not (prior.ai_written or prior.ai_paragraphs):
+        if prior.key in {"equipment_issues", "training_summary"} and not (
+                prior.key == "equipment_issues" and (prior.ai_written or prior.ai_paragraphs)):
             try:
                 bound_tables, bound_notes, _ = bound_appendix_evidence(prior)
             except ValueError:
@@ -638,10 +640,24 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
                 # schema from the unbound tables the rollover cleared;
                 # carry that header explicitly or the binding strands.
                 preserved_tables = materialize_bound_columns(prior, bound_tables)
+                # The Training rollover drops its event table, shifting
+                # later indices; map each bound table to its rolled slot.
+                slots, slot = {}, 0
+                for index, table in enumerate(prior.extra_tables):
+                    if prior.key == "training_summary" and table.reference == EVENT_REF:
+                        continue
+                    slots[index] = slot
+                    slot += 1
+                tables = list(rolled.extra_tables)
+                for index in bound_tables:
+                    if index in slots and slots[index] < len(tables):
+                        tables[slots[index]] = preserved_tables[index]
+                receipts = tuple(ref for ref in prior.references
+                                 if isinstance(ref, str) and ref.startswith(PREFIX))
                 rolled = replace(
                     rolled, text="\n\n".join(bound_notes),
-                    extra_tables=tuple(preserved_tables[index] if index in bound_tables else table
-                                       for index, table in enumerate(rolled.extra_tables)))
+                    references=tuple(dict.fromkeys((*rolled.references, *receipts))),
+                    extra_tables=tuple(tables))
         preserved.append(rolled)
     blocks = tuple(mark_carried(block, draft.period, period, sections=draft.sections)
                    for block in preserved)

@@ -1175,6 +1175,32 @@ def test_equipment_appendix_binding_survives_month_rollover(case):
                    for item in next_month.follow_ups if item.category == 'issue')
 
 
+def test_training_appendix_binding_survives_month_rollover(case):
+    from app.monthly_report_setup import new_month_draft
+    draft, _ = case
+    draft = _with_asset_appendix(draft, 'training_summary', 'training')
+    # Ordinary monthly training content beside the appendix still clears.
+    ordinary = ReportTable(('Course', 'Attendees'), (('Forklift refresher', '4'),), '')
+    draft = replace(draft, blocks=tuple(
+        replace(block, extra_tables=(*block.extra_tables, ordinary))
+        if block.key == 'training_summary' else block for block in draft.blocks))
+    candidate, = propose(draft)[0]
+    changed = apply(draft, candidate, confirmed=True)
+    assert check_binding(changed) == ''
+    next_month = new_month_draft(changed, ReportPeriod(2026, 12))
+    appendix = next(b for b in next_month.blocks if b.key == 'training_summary')
+    assert appendix.extra_tables[0].rows[0][3] == '2041'
+    assert 'reviewed replacement record effective 2026-08-05' in appendix.text
+    assert 'expected end of useful life 2041' in appendix.text
+    assert check_binding(next_month) == ''
+    verify_originals(next_month)
+    # Carried timings are labeled unverified, not presented as reviewed.
+    assert any(ref.startswith('capital-carry:v1:') for ref in appendix.references)
+    # The ordinary monthly training table starts fresh.
+    assert appendix.extra_tables[1].rows == ()
+    assert 'Forklift' not in appendix.text
+
+
 def test_followup_seeding_excludes_bound_appendix_evidence(case):
     from app.monthly_report_followups import seed_followups
     changed = _equipment_appendix_reviewed(case)
