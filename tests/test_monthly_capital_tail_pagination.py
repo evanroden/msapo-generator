@@ -66,6 +66,20 @@ def test_compact_tail_moves_a_pair_without_losing_rows_or_headers(tmp_path, monk
     assert page_counts == [(26, 1), (25, 2)]
 
 
+def test_wrapped_final_pair_that_fits_half_page_is_kept_together():
+    """#1641: ordinary wrapped Capital recommendations must not spill lone.
+
+    Each final row wraps to several lines in its column, yet header plus the
+    pair is well under half the usable page, so the pair can move together.
+    """
+    _, table, usable = _table()
+    for row in table.rows[-2:]:
+        row.cells[1].text = 'Synthetic recommendation requiring review and scheduling. ' * 3
+    _format_table(table, True)
+    assert keep_compact_final_rows_together(table, header_rows=1, usable_height_twips=usable)
+    assert all(p.paragraph_format.keep_with_next for c in table.rows[-2].cells for p in c.paragraphs)
+
+
 @pytest.mark.parametrize('case', ('long', 'merged', 'tall', 'short-page', 'multiline'))
 def test_unbounded_or_merged_tail_keeps_its_existing_page_behavior(case):
     _, table, usable = _table()
@@ -111,7 +125,7 @@ def test_multipage_controls_preserve_rows_headers_and_page_geometry(tmp_path, mo
     original_cells = [[cell.text for cell in row.cells] for row in table.rows]
     doc.save(before)
     applied = keep_compact_final_rows_together(table, header_rows=1, usable_height_twips=usable)
-    assert applied is (case == 'natural' or case.startswith('landscape'))
+    assert applied is (case in ('natural', 'long') or case.startswith('landscape'))
     if not applied:
         assert table._tbl.xml == original_table
     doc.save(after)
