@@ -480,8 +480,11 @@ def bound_appendix_evidence(block):
     Returns ``(table_indices, latest_notes, all_notes)``: tables and notes
     the active (latest-per-identity, as in ``_active_records``) receipts
     bind, plus every historical note so superseded provenance is never
-    treated as ordinary host-section prose. Raises ``ValueError`` on a
-    corrupt receipt, leaving it for the binding check to report.
+    treated as ordinary host-section prose. Recognizable asset-schedule
+    appendix tables are included even before their first receipt, so
+    host-section normalization cannot destroy a reconciliation target.
+    Raises ``ValueError`` on a corrupt receipt, leaving it for the
+    binding check to report.
     """
     records = [_decode(ref) for ref in block.references
                if isinstance(ref, str) and ref.startswith(PREFIX)]
@@ -500,13 +503,31 @@ def bound_appendix_evidence(block):
         target = appendix_target(record)
         if target is None:
             continue
-        index = target["table"]
-        if index < len(block.extra_tables) and (
-                not target["table_ref"]
-                or block.extra_tables[index].reference == target["table_ref"]):
-            bound_tables.add(index)
+        # A referenced table is identified by its reference wherever it
+        # now sits, as in check_binding; the recorded index is only the
+        # identity of a target that carries no reference.
+        if target["table_ref"]:
+            indices = [index for index, table in enumerate(block.extra_tables)
+                       if table.reference == target["table_ref"]]
+        elif target["table"] < len(block.extra_tables):
+            indices = [target["table"]]
+        else:
+            indices = []
+        if indices:
+            bound_tables.update(indices)
             if record["note"] not in bound_notes:
                 bound_notes.append(record["note"])
+    # A recognizable asset-schedule appendix is a reconciliation target
+    # before its first replacement receipt too: opening the host section
+    # first must not convert its rows into host-section prose/cards and
+    # strand the old replacement years where Capital review cannot
+    # reconcile them. Eligibility matches _targets (asset + end-of-life
+    # columns, continuation headers inherited).
+    if block.key in _APPENDIX_BLOCKS:
+        for index, (table, columns) in enumerate(
+                zip(block.extra_tables, _effective_columns(block))):
+            if table.rows and _columns(columns, ("asset", "year")):
+                bound_tables.add(index)
     return bound_tables, tuple(bound_notes), all_notes
 
 

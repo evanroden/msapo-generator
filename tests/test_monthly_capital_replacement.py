@@ -1250,3 +1250,46 @@ def test_bound_continuation_fragment_keeps_inherited_header(case):
     assert block.extra_tables[2].columns == headers
     assert check_binding(next_month) == ''
     verify_originals(next_month)
+
+
+def test_unreviewed_asset_appendix_survives_issue_normalization(case):
+    # Opening Equipment Performance Issues before any replacement review
+    # must not convert a recognizable asset-schedule appendix into issue
+    # cards: Capital review still needs it as a reconciliation target.
+    from app.monthly_report_issues import canonical_issues
+    draft, _ = case
+    draft = _with_asset_appendix(draft, 'equipment_issues', 'issues')
+    normalized = canonical_issues(draft)
+    appendix = next(b for b in normalized.blocks if b.key == 'equipment_issues')
+    assert appendix.extra_tables[0].rows[0][3] == '2031'
+    assert not any('PUMP-A' in item.text for item in normalized.follow_ups
+                   if item.category == 'issue')
+    assert canonical_issues(normalized) == normalized
+    # The preserved appendix is still found and reconciled afterward.
+    candidate, = propose(normalized)[0]
+    assert 'equipment_issues' in {target.block for target in candidate.targets}
+    changed = apply(normalized, candidate, confirmed=True)
+    appendix = next(b for b in changed.blocks if b.key == 'equipment_issues')
+    assert appendix.extra_tables[0].rows[0][3] == '2041'
+    assert check_binding(changed) == ''
+
+
+def test_bound_appendix_table_found_by_reference_after_reorder(case):
+    # A referenced appendix table that moved to another index is still
+    # the bound table (check_binding identifies it by reference), so
+    # issue normalization must preserve it at its current index.
+    from app.monthly_report_issues import canonical_issues
+    changed = _equipment_appendix_reviewed(case)
+    appendix = next(b for b in changed.blocks if b.key == 'equipment_issues')
+    filler = ReportTable(('Issue', 'Status'), (('Synthetic leak', 'Open'),),
+                         'synthetic:issue-table')
+    moved = replace(appendix, extra_tables=(filler, *appendix.extra_tables))
+    reordered = replace(changed, blocks=tuple(
+        moved if b.key == 'equipment_issues' else b for b in changed.blocks))
+    assert check_binding(reordered) == ''
+    normalized = canonical_issues(reordered)
+    appendix = next(b for b in normalized.blocks if b.key == 'equipment_issues')
+    assert appendix.extra_tables[1].rows[0][3] == '2041'
+    assert 'reviewed replacement record effective 2026-08-05' in appendix.text
+    assert check_binding(normalized) == ''
+    verify_originals(normalized)
