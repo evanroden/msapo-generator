@@ -1108,7 +1108,7 @@ def _generate_verified_report(draft, *, acknowledged_fingerprint, asset_loader, 
         pdf, error = _convert_report_pdf(draft, docx)
     from app.monthly_report_contents_review import contents_notice_for
     from app.monthly_report_contents_pagination import ensure_pdf_page_links, synchronize
-    notice = contents_notice_for(draft.profile, finished=docx, sections=draft.sections)
+    notice = contents_notice_for(draft.profile, finished=docx, sections=draft.sections, draft=draft)
     if generated_contents:
         selected = _builtin_semantic_sections(draft)
         pdf = ensure_pdf_page_links(pdf, selected)
@@ -1178,8 +1178,7 @@ def _retry_verified_report_pdf(draft, package, operation):
     pdf, error = _convert_report_pdf(draft, package.docx)
     from app.monthly_report_contents_pagination import ensure_pdf_page_links, synchronize
     if package.generated_contents:
-        selected = (_builtin_semantic_sections(draft) if operation.original is None
-                    else included_sections(draft.sections))
+        selected = _builtin_semantic_sections(draft)
         pdf = ensure_pdf_page_links(pdf, selected)
         docx, notice = synchronize(package.docx, pdf, selected)
         if notice is not None:

@@ -59,8 +59,8 @@ def contents_kind(root):
 # The contents heading itself, as contents_kind() recognizes a static list.
 CONTENTS_HEADING = re.compile(r"\s*(?:table\s*of\s*)?contents\s*:?[\s.]*", re.I)
 # "Section 3: Monthly Scorecards", the form the native section numbering keeps
-# current (#902): it renumbers these lines and the divider pages when a section
-# is left out, and removes the left-out section's line.
+# current: it keeps these lines and the divider pages at the selected
+# design's stable numbers when a section is left out, and removes its line.
 SECTION_ENTRY = re.compile(r"\s*Section\s+(\d+)\s*:\s*(\S.*?)\s*", re.I)
 # A title as a section's own name is written: words, spaces, "/", "&", dashes,
 # apostrophes and commas. No digit, leader or symbol can hide in it.
@@ -235,7 +235,7 @@ def contents_entries(root):
     return entries if found else None
 
 
-def finished_contents_current(docx, sections):
+def finished_contents_current(docx, sections, draft=None):
     """True only if the finished Word file's contents page is current.
 
     That is a contents page positively identified as section titles whose
@@ -245,7 +245,7 @@ def finished_contents_current(docx, sections):
     update, or a section the contents page never listed, keeps the note
     (Codex on #1144).
     """
-    from app.monthly_report_model import included_sections
+    from app.monthly_report_model import display_sections, included_sections
 
     try:
         with ZipFile(BytesIO(docx)) as archive:
@@ -253,11 +253,16 @@ def finished_contents_current(docx, sections):
     except (KeyError, ValueError, BadZipFile, etree.XMLSyntaxError):
         return False  # Unreadable here: keep the note, never lose the files.
     entries = contents_entries(root)
-    expected = [(section.number, section.key) for section in included_sections(sections) if not section.appendix]
+    # With the draft, use the selected design's stable numbers (#1636): an
+    # omitted optional section must not renumber Water/Capital in the proof,
+    # or a correct contents page keeps a spurious stale-contents warning.
+    # Without it, retain the legacy consecutive numbering of the given subset.
+    numbered = display_sections(draft) if draft is not None else included_sections(sections)
+    expected = [(section.number, section.key) for section in numbered if not section.appendix]
     return entries is not None and bool(expected) and sorted(entries) == sorted(expected)
 
 
-def contents_notice_for(profile, finished=None, sections=()):
+def contents_notice_for(profile, finished=None, sections=(), draft=None):
     """Read the pinned source once per generation; retain only a short notice.
 
     With the finished Word file and the report's sections, a static contents
@@ -273,7 +278,7 @@ def contents_notice_for(profile, finished=None, sections=()):
         with _package(source) as archive:
             root = parse_xml(archive.read("word/document.xml"))
         kind = contents_kind(root)
-        if kind == "static" and finished is not None and finished_contents_current(finished, sections):
+        if kind == "static" and finished is not None and finished_contents_current(finished, sections, draft=draft):
             return ""  # Owner (27 Nov): no warning where nothing can be stale.
     except (OSError, ValueError, BadZipFile, etree.XMLSyntaxError):
         # Finished files must not disappear if their original becomes
