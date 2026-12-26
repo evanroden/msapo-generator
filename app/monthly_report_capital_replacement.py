@@ -24,6 +24,12 @@ PREFIX = "capital-replacement:v1:"
 CARRIED = "capital-carry:v1:"
 REVIEW_LABEL = " (needs review)"
 REVIEW_NOTE = "This carried asset schedule needs review before its replacement timings can be relied upon."
+_CAPITAL_BLOCKS = frozenset({"capital_renewal", "end_of_life"})
+# A matching covered-asset appendix table can sit beside Training or
+# Equipment Performance Issues without its own section (#1640/#1709);
+# only its extra tables with an asset and end-of-life column reconcile.
+_APPENDIX_BLOCKS = frozenset({"training_summary", "equipment_issues"})
+_SCHEDULE_BLOCKS = _CAPITAL_BLOCKS | _APPENDIX_BLOCKS
 MAX_SOURCE_BYTES = 20 * 1024 * 1024
 MAX_ROWS = 5000
 _READ_CACHE_ENTRIES = 4
@@ -180,22 +186,30 @@ class Candidate:
     alternatives: tuple[Alternative, ...] = ()
 
 
-def _tables(draft, block):
-    specs = [part for section in draft.sections for part in section.blocks if part.key == block.key]
-    if len(specs) == 1 and block.rows:
-        yield -1, "", tuple(c.title for c in specs[0].columns), block.rows
+def _effective_columns(block):
+    """Each extra table's columns, with continuation headers inherited.
+
+    Use the same structural rule as fold_continuation_tables: an
+    immediately following, headerless fragment can inherit its header
+    only when every physical row has the previous table's exact width.
+    """
     previous_columns = None
-    for number, table in enumerate(block.extra_tables):
+    for table in block.extra_tables:
         columns = table.columns
-        # Use the same structural rule as fold_continuation_tables: an
-        # immediately following, headerless fragment can inherit its header
-        # only when every physical row has the previous table's exact width.
         if (not columns and table.rows and previous_columns
                 and all(len(row) == len(previous_columns) for row in table.rows)
                 and any(cell is not None and str(cell).strip() for row in table.rows for cell in row)):
             columns = previous_columns
         else:
             previous_columns = columns
+        yield columns
+
+
+def _tables(draft, block):
+    specs = [part for section in draft.sections for part in section.blocks if part.key == block.key]
+    if len(specs) == 1 and block.rows:
+        yield -1, "", tuple(c.title for c in specs[0].columns), block.rows
+    for number, (table, columns) in enumerate(zip(block.extra_tables, _effective_columns(block))):
         if table.rows:
             yield number, table.reference, columns, table.rows
 
@@ -226,9 +240,11 @@ def _targets(draft, site, item, asset):
     active = _active(draft)
     result = []
     for block in draft.blocks:
-        if block.key not in {"capital_renewal", "end_of_life"} or block.key not in active or block.source == "Omit":
+        if block.key not in _SCHEDULE_BLOCKS or block.key not in active or block.source == "Omit":
             continue
         for table_index, reference, columns, rows in _tables(draft, block):
+            if block.key in _APPENDIX_BLOCKS and table_index < 0:
+                continue  # Appendix evidence is a table, never primary rows.
             roles = _columns(columns, ("asset", "year"))
             if roles is None:
                 continue
@@ -421,7 +437,7 @@ def _decode(reference):
             raise ValueError
         target = value["target"]
         if (set(target) != {"block", "table", "row", "year_column", "table_ref", "columns_digest", "old_value", "row_digest"}
-                or target["block"] not in ("capital_renewal", "end_of_life")
+                or target["block"] not in _SCHEDULE_BLOCKS
                 or type(target["table"]) is not int or target["table"] < -1
                 or any(type(target[k]) is not int or target[k] < 0 for k in ("row", "year_column"))
                 or any(not isinstance(target[k], str) for k in ("table_ref", "columns_digest", "old_value", "row_digest"))
@@ -456,6 +472,79 @@ def _active_records(draft):
                 record = _decode(ref)
                 latest[_record_key(record)] = record
         yield block, tuple(latest.values())
+
+
+def bound_appendix_evidence(block):
+    """Bound appendix tables/notes on a host block, latest receipt only.
+
+    Returns ``(table_indices, latest_notes, all_notes)``: tables and notes
+    the active (latest-per-identity, as in ``_active_records``) receipts
+    bind, plus every historical note so superseded provenance is never
+    treated as ordinary host-section prose. Recognizable asset-schedule
+    appendix tables are included even before their first receipt, so
+    host-section normalization cannot destroy a reconciliation target.
+    Raises ``ValueError`` on a corrupt receipt, leaving it for the
+    binding check to report.
+    """
+    records = [_decode(ref) for ref in block.references
+               if isinstance(ref, str) and ref.startswith(PREFIX)]
+    latest = {}
+    for record in records:
+        latest[_record_key(record)] = record
+
+    def appendix_target(record):
+        target = record["target"]
+        return target if target["block"] == block.key and target["table"] >= 0 else None
+
+    all_notes = tuple(dict.fromkeys(record["note"] for record in records
+                                    if appendix_target(record) is not None))
+    bound_tables, bound_notes = set(), []
+    for record in latest.values():
+        target = appendix_target(record)
+        if target is None:
+            continue
+        # A referenced table is identified by its reference wherever it
+        # now sits, as in check_binding; the recorded index is only the
+        # identity of a target that carries no reference.
+        if target["table_ref"]:
+            indices = [index for index, table in enumerate(block.extra_tables)
+                       if table.reference == target["table_ref"]]
+        elif target["table"] < len(block.extra_tables):
+            indices = [target["table"]]
+        else:
+            indices = []
+        if indices:
+            bound_tables.update(indices)
+            if record["note"] not in bound_notes:
+                bound_notes.append(record["note"])
+    # A recognizable asset-schedule appendix is a reconciliation target
+    # before its first replacement receipt too: opening the host section
+    # first must not convert its rows into host-section prose/cards and
+    # strand the old replacement years where Capital review cannot
+    # reconcile them. Eligibility matches _targets (asset + end-of-life
+    # columns, continuation headers inherited).
+    if block.key in _APPENDIX_BLOCKS:
+        for index, (table, columns) in enumerate(
+                zip(block.extra_tables, _effective_columns(block))):
+            if table.rows and _columns(columns, ("asset", "year")):
+                bound_tables.add(index)
+    return bound_tables, tuple(bound_notes), all_notes
+
+
+def materialize_bound_columns(block, bound_tables):
+    """Bound tables by index, inherited continuation headers made explicit.
+
+    A bound headerless fragment only has a recognizable asset/year schema
+    through the headed table (and any populated fragments) before it.
+    Callers that clear those unbound neighbours while preserving the
+    bound fragment must materialize its inherited columns first, or the
+    empty placeholders reset the inheritance and the binding check
+    rejects the preserved rows. The materialized columns are exactly
+    the inherited ones the receipt's columns digest was taken over.
+    """
+    return {index: replace(table, columns=columns) if columns != table.columns else table
+            for index, (table, columns) in enumerate(zip(block.extra_tables, _effective_columns(block)))
+            if index in bound_tables}
 
 
 def has_bound_replacement(draft):
@@ -569,18 +658,19 @@ def check_binding(draft):
 
 def mark_carried(block, source_period, target_period, *, sections=()):
     """Identify prior schedule content without claiming it has been verified."""
-    if (block.key not in {"capital_renewal", "end_of_life"} or block.source == "Omit" or source_period is None
+    if (block.key not in _SCHEDULE_BLOCKS or block.source == "Omit" or source_period is None
             or source_period.start >= target_period.start
             or not (block.rows or any(table.rows for table in block.extra_tables))):
         return block
-    if block.key == "capital_renewal":
+    if block.key != "end_of_life":
         specs = [spec for section in sections for spec in section.blocks if spec.key == block.key]
         primary_columns = tuple(c.title for c in specs[0].columns) if len(specs) == 1 else ()
-        if not ((block.rows and _columns(primary_columns, ("asset", "year")))
+        if not ((block.key in _CAPITAL_BLOCKS and block.rows
+                 and _columns(primary_columns, ("asset", "year")))
                 or any(table.rows and _columns(table.columns, ("asset", "year"))
                        for table in block.extra_tables)):
-            # Ordinary Priority Zero recommendations have no timing column;
-            # keep their standing master reference and rollover unchanged.
+            # Ordinary Priority Zero recommendations and Training/performance
+            # content have no timing column; keep their rollover unchanged.
             return block
     if any(ref.startswith(CARRIED) for ref in block.references):
         return block
@@ -595,11 +685,13 @@ def carried_unverified(draft):
                     for _, records in _active_records(draft) for record in records
                     if record["reviewed_period"] == draft.period.key}
         for block in draft.blocks:
-            if (block.key not in {"capital_renewal", "end_of_life"} or block.key not in _active(draft) or block.source == "Omit"
+            if (block.key not in _SCHEDULE_BLOCKS or block.key not in _active(draft) or block.source == "Omit"
                     or not (block.source == "Last month" or any(
                         ref.startswith((CARRIED, "docx:")) for ref in block.references))):
                 continue
             for table_index, reference, columns, rows in _tables(draft, block):
+                if block.key in _APPENDIX_BLOCKS and table_index < 0:
+                    continue
                 roles = _columns(columns, ("asset", "year"))
                 if roles is None:
                     # A populated schedule with an unknown schema is not proven.
@@ -632,13 +724,15 @@ def label_carried_timings_for_output(draft):
     active = _active(draft)
     blocks = []
     for block in draft.blocks:
-        if (block.key not in {"capital_renewal", "end_of_life"} or block.key not in active
+        if (block.key not in _SCHEDULE_BLOCKS or block.key not in active
                 or block.source == "Omit" or not (block.source == "Last month" or any(
                     ref.startswith((CARRIED, "docx:")) for ref in block.references))):
             blocks.append(block)
             continue
         primary, tables, needs_note = block.rows, list(block.extra_tables), False
         for table_index, reference, columns, rows in _tables(draft, block):
+            if block.key in _APPENDIX_BLOCKS and table_index < 0:
+                continue
             roles = _columns(columns, ("asset", "year"))
             if roles is None:
                 if block.key == "end_of_life" and any(
