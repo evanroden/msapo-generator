@@ -186,22 +186,30 @@ class Candidate:
     alternatives: tuple[Alternative, ...] = ()
 
 
-def _tables(draft, block):
-    specs = [part for section in draft.sections for part in section.blocks if part.key == block.key]
-    if len(specs) == 1 and block.rows:
-        yield -1, "", tuple(c.title for c in specs[0].columns), block.rows
+def _effective_columns(block):
+    """Each extra table's columns, with continuation headers inherited.
+
+    Use the same structural rule as fold_continuation_tables: an
+    immediately following, headerless fragment can inherit its header
+    only when every physical row has the previous table's exact width.
+    """
     previous_columns = None
-    for number, table in enumerate(block.extra_tables):
+    for table in block.extra_tables:
         columns = table.columns
-        # Use the same structural rule as fold_continuation_tables: an
-        # immediately following, headerless fragment can inherit its header
-        # only when every physical row has the previous table's exact width.
         if (not columns and table.rows and previous_columns
                 and all(len(row) == len(previous_columns) for row in table.rows)
                 and any(cell is not None and str(cell).strip() for row in table.rows for cell in row)):
             columns = previous_columns
         else:
             previous_columns = columns
+        yield columns
+
+
+def _tables(draft, block):
+    specs = [part for section in draft.sections for part in section.blocks if part.key == block.key]
+    if len(specs) == 1 and block.rows:
+        yield -1, "", tuple(c.title for c in specs[0].columns), block.rows
+    for number, (table, columns) in enumerate(zip(block.extra_tables, _effective_columns(block))):
         if table.rows:
             yield number, table.reference, columns, table.rows
 
@@ -500,6 +508,22 @@ def bound_appendix_evidence(block):
             if record["note"] not in bound_notes:
                 bound_notes.append(record["note"])
     return bound_tables, tuple(bound_notes), all_notes
+
+
+def materialize_bound_columns(block, bound_tables):
+    """Bound tables by index, inherited continuation headers made explicit.
+
+    A bound headerless fragment only has a recognizable asset/year schema
+    through the headed table (and any populated fragments) before it.
+    Callers that clear those unbound neighbours while preserving the
+    bound fragment must materialize its inherited columns first, or the
+    empty placeholders reset the inheritance and the binding check
+    rejects the preserved rows. The materialized columns are exactly
+    the inherited ones the receipt's columns digest was taken over.
+    """
+    return {index: replace(table, columns=columns) if columns != table.columns else table
+            for index, (table, columns) in enumerate(zip(block.extra_tables, _effective_columns(block)))
+            if index in bound_tables}
 
 
 def has_bound_replacement(draft):

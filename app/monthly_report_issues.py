@@ -69,11 +69,14 @@ def canonical_issues(draft):
     # are the binding's evidence, not issue prose: converting them into
     # cards would invalidate the review and block file generation, so
     # bound tables/notes stay in the block untouched.
-    from app.monthly_report_capital_replacement import bound_appendix_evidence
+    from app.monthly_report_capital_replacement import bound_appendix_evidence, materialize_bound_columns
     try:
         bound_tables, bound_notes, all_notes = bound_appendix_evidence(block)
     except ValueError:
         return draft  # Leave a corrupt receipt for the binding check.
+    # A bound headerless continuation fragment inherits its schema from
+    # the unbound tables cleared below; make that header explicit first.
+    preserved_tables = materialize_bound_columns(block, bound_tables)
     specs = {b.key: b for s in draft.sections for b in s.blocks}
     # Only the latest receipt's note is written back below; a superseded
     # note is neither restored nor converted into an issue card.
@@ -183,7 +186,8 @@ def canonical_issues(draft):
     revised = replace(block, text="\n\n".join(dict.fromkeys((*statements, *bound_notes))), rows=(),
                       # Keep bound tables at their recorded index; other
                       # tables become row-less placeholders so indices hold.
-                      extra_tables=tuple(table if index in bound_tables else replace(table, rows=())
+                      extra_tables=tuple(preserved_tables[index] if index in bound_tables
+                                         else replace(table, rows=())
                                          for index, table in enumerate(block.extra_tables))
                       if bound_tables else (),
                       ai_paragraphs=(), ai_written=False,

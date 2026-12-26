@@ -1206,3 +1206,47 @@ def test_issue_normalization_keeps_only_latest_replacement_note(case):
     assert 'expected end of useful life 2041' not in appendix.text
     assert check_binding(normalized) == ''
     verify_originals(normalized)
+
+
+def test_bound_continuation_fragment_keeps_inherited_header(case):
+    # Headed appendix table, then two headerless continuation fragments;
+    # only the last fragment holds the reviewed asset. Clearing the
+    # unbound fragments during issue normalization (or month rollover)
+    # must not strand the bound fragment without its inherited schema.
+    from app.monthly_report_issues import canonical_issues
+    from app.monthly_report_setup import new_month_draft
+    draft, _ = case
+    north, south = (site.title for site in draft.profile.facilities)
+    headers = ('Facility', 'Item', 'Asset', 'End of Useful Life', 'Notes')
+    tables = (
+        ReportTable(headers, ((south, '7', 'PUMP-B', '2032', 'Headed fragment'),),
+                    'synthetic:appendix-headed'),
+        ReportTable((), ((north, '7', 'PUMP-C', '2033', 'Middle fragment'),),
+                    'synthetic:appendix-middle'),
+        ReportTable((), ((north, '7', 'PUMP-A', '2031', 'Bound fragment'),),
+                    'synthetic:appendix-bound'),
+    )
+    section = next(s for s in default_sections() if s.key == 'issues')
+    appendix = ResolvedBlock('equipment_issues', 'Last month',
+                             text='Synthetic appendix notes.', extra_tables=tables)
+    draft = replace(draft, sections=(*draft.sections, section),
+                    blocks=(*draft.blocks, appendix))
+    candidate, = propose(draft)[0]
+    assert ('equipment_issues', 2) in {(t.block, t.table) for t in candidate.targets}
+    changed = apply(draft, candidate, confirmed=True)
+    assert check_binding(changed) == ''
+
+    normalized = canonical_issues(changed)
+    block = next(b for b in normalized.blocks if b.key == 'equipment_issues')
+    assert block.extra_tables[2].rows[0][3] == '2041'
+    assert block.extra_tables[2].columns == headers
+    assert check_binding(normalized) == ''
+    verify_originals(normalized)
+    assert canonical_issues(normalized) == normalized
+
+    next_month = new_month_draft(changed, ReportPeriod(2026, 12))
+    block = next(b for b in next_month.blocks if b.key == 'equipment_issues')
+    assert block.extra_tables[2].rows[0][3] == '2041'
+    assert block.extra_tables[2].columns == headers
+    assert check_binding(next_month) == ''
+    verify_originals(next_month)

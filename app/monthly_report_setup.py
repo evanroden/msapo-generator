@@ -624,7 +624,8 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
     # recorded index and the latest provenance note, like the Capital
     # blocks; ordinary issue prose/tables still start fresh. (The
     # ai_written branch already carries the whole block.)
-    from app.monthly_report_capital_replacement import bound_appendix_evidence, mark_carried
+    from app.monthly_report_capital_replacement import (
+        bound_appendix_evidence, mark_carried, materialize_bound_columns)
     preserved = []
     for prior, rolled in zip(draft.blocks, blocks):
         if prior.key == "equipment_issues" and not (prior.ai_written or prior.ai_paragraphs):
@@ -633,9 +634,13 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
             except ValueError:
                 bound_tables, bound_notes = set(), ()  # Binding check reports it.
             if bound_tables:
+                # A bound headerless continuation fragment inherits its
+                # schema from the unbound tables the rollover cleared;
+                # carry that header explicitly or the binding strands.
+                preserved_tables = materialize_bound_columns(prior, bound_tables)
                 rolled = replace(
                     rolled, text="\n\n".join(bound_notes),
-                    extra_tables=tuple(prior.extra_tables[index] if index in bound_tables else table
+                    extra_tables=tuple(preserved_tables[index] if index in bound_tables else table
                                        for index, table in enumerate(rolled.extra_tables)))
         preserved.append(rolled)
     blocks = tuple(mark_carried(block, draft.period, period, sections=draft.sections)

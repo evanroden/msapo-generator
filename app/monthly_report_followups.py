@@ -16,7 +16,9 @@ ISSUE_STATUSES = ("ongoing", "updated", "resolved")
 MAX_INCLUDED_FOLLOWUPS = 200
 FOLLOWUP_PAGE_SIZE = 25
 _DECISIONS = {"pending": "pending", "approved": "approved", "declined": "declined",
-              "rejected": "declined", "on hold": "on_hold", "not confirmed": "not_confirmed"}
+              "rejected": "declined", "on hold": "on_hold", "not confirmed": "not_confirmed",
+              "awaiting approval": "pending", "awaiting decision": "pending",
+              "pending approval": "pending"}
 _STATUS_FIELD = re.compile(r"^\s*(?:(?:proposal|approval)\s+)?(?:status|decision)\s*:\s*(.*?)\s*$", re.I)
 _LIST_ITEM = re.compile(r"^(\s*)(?:[-*•]|\d+[.)])\s+(.*)$")
 _NO_EQUIPMENT_ISSUES = frozenset({
