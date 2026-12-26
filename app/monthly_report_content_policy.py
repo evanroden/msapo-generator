@@ -536,7 +536,7 @@ def numeric_only_page(text):
 _PAYMENT_LABEL_GAP = r"(?:[ \t]+|[ \t]*\r?\n[ \t]*)"
 _PAYMENT_VALUE = r"[ \t]*(?:[#:=|][ \t]*){0,2}(?:\r?\n[ \t]*)?\d(?:[ -]?\d){5,}\b"
 _PAYMENT_ID = re.compile(
-    r"(?:\b(?:bank" + _PAYMENT_LABEL_GAP + r"(?:account|acct\.?)|(?:ABA|ACH|wire|bank)"
+    r"(?:\b(?:(?:bank|checking|savings)" + _PAYMENT_LABEL_GAP + r"(?:account|acct\.?)|(?:ABA|ACH|wire|bank)"
     + _PAYMENT_LABEL_GAP + r"(?:routing|RTN)|ABA" + _PAYMENT_LABEL_GAP
     + r"(?:number|no\.?|#))|(?:^|[|;•*·])[ \t]*routing" + _PAYMENT_LABEL_GAP
     + r"(?:number|no\.?|#))(?:" + _PAYMENT_LABEL_GAP + r"(?:number|no\.?))?"
@@ -576,24 +576,26 @@ _PARTIAL_IBAN_ID = re.compile(
 _PAYMENT_CONTEXT = re.compile(
     r"(?:^|[|•*·])[ \t]*(?:remit(?:tance)?[ \t]+(?:info(?:rmation)?|instructions|details)|"
     r"remit[ \t]+to(?:[ \t]+[A-Za-z][A-Za-z0-9 .,&()/-]{0,75})?|"
-    r"banking[ \t]+instructions|payment[ \t]+(?:instructions|details|info(?:rmation)?)|"
+    r"(?:bank|banking)[ \t]+(?:instructions|details|info(?:rmation)?)|"
+    r"direct[ \t]+deposit|payment[ \t]+(?:instructions|details|info(?:rmation)?)|"
     r"(?:EFT|ACH|wire(?:[ \t]*[/&][ \t]*ACH)?)[ \t]+(?:payments?|transfer|details|instructions)|"
     r"EFT[ \t]*\([ \t]*wire[ \t]*/[ \t]*ACH[ \t]*\)[ \t]+payments?)"
     r"(?:[ \t]+(?:details|info(?:rmation)?|instructions|payments?|transfers?|deposits?))*"
-    r"[ \t]*(?::|(?=\r?$))", re.I | re.M)
+    r"(?:[ \t]*[-–—][ \t]*|[ \t]*:|[ \t]*(?=\r?$))", re.I | re.M)
 _NEGATED_PAYMENT_CONTEXT = re.compile(
     r"^[ \t]*(?:none\b|n[ \t]*/[ \t]*a\b|not\b|no[ \t]+(?:bank|payment|remittance)\b)", re.I)
 _CONTEXTUAL_PAYMENT_ID = re.compile(
-    r"(?:^|[|;•*·])[ \t]*(?:(?:account|acct\.?)[ \t]*(?:\r?\n[ \t]*)?(?:#|no\.?|number)"
+    r"(?:^|[|;•*·])[ \t]*(?:(?:account|acct\.?)[ \t]*(?:\r?\n[ \t]*)?(?:#|no\.?|number)?"
+    r"|routing(?:(?:" + _PAYMENT_LABEL_GAP + r"(?:number|no\.?|#)))?"
     r"|(?:ABA|RTN)(?:" + _PAYMENT_LABEL_GAP + r"Routing)?)"
     + _PAYMENT_VALUE, re.I | re.M)
 _SPLIT_PAYMENT_LABEL = re.compile(
-    r"\b(remit(?:tance)?|banking|payment|eft|ach|wire|aba|bank)[ \t]*\r?\n[ \t]*"
-    r"(?=(?:account|acct|routing|rtn|instructions|details|information|payments?|transfer)\b)",
+    r"\b(remit(?:tance)?|banking|payment|eft|ach|wire|aba|bank|direct)[ \t]*\r?\n[ \t]*"
+    r"(?=(?:account|acct|routing|rtn|instructions|details|information|payments?|transfer|deposit)\b)",
     re.I,
 )
 _PAYMENT_TABLE_HEADING = re.compile(
-    r"^(?:(?:bank\s+(?:account|acct\.?)|(?:ABA|ACH|wire|bank)\s+(?:routing|RTN)|"
+    r"^(?:(?:(?:bank|checking|savings)\s+(?:account|acct\.?)|(?:ABA|ACH|wire|bank)\s+(?:routing|RTN)|"
     r"routing\s+(?:number|no\.?|#)|ABA\s+(?:number|no\.?|#))"
     r"(?:\s+(?:number|no\.?))?)\s*[:#]?\s*$", re.I)
 _PAYMENT_TABLE_VALUE = re.compile(r"^[ \t]*\d(?:[ -]?\d){5,}[ \t]*$")
