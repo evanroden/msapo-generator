@@ -194,7 +194,14 @@ def parsed_draft(monkeypatch, raw=CSV, suffix=".csv"):
     source = correct_scope(source, PROFILE, ("north",))
     content = sources.SourceContent(source, tables)
     monkeypatch.setattr(flow, "source_content", lambda draft, original: content)
-    monkeypatch.setattr(sources, "source_bytes", lambda profile, original: raw)
+    real_source_bytes = sources.source_bytes
+    def supplied(profile, original, _digests=None):
+        # Accept restore_sources()' _digests and delegate other sources, so
+        # this stub stays harmless if bound there at import time.
+        if original != source:
+            return real_source_bytes(profile, original, _digests=_digests)
+        return raw
+    monkeypatch.setattr(sources, "source_bytes", supplied)
     return draft_for(content)
 
 
@@ -294,7 +301,12 @@ def test_changed_original_still_blocks_publication_after_explicit_omission(read_
     review = restore_training_review(value["record"])
     omitted = flow.change_row(draft, value, review.rows[1].key, {"Hours": "2"}, excluded=True)
     retained = flow.store_review(draft, omitted, flow.revision(value))
-    monkeypatch.setattr(sources, "source_bytes", lambda profile, source: CSV + b"\n")
+    previous_source_bytes = sources.source_bytes
+    def changed(profile, source, _digests=None):
+        if source not in draft.sources:
+            return previous_source_bytes(profile, source, _digests=_digests)
+        return CSV + b"\n"
+    monkeypatch.setattr(sources, "source_bytes", changed)
     with pytest.raises(ValueError, match="original changed"):
         publish(retained, omitted, request)
     assert retained.blocks == draft.blocks and retained.sources == draft.sources
