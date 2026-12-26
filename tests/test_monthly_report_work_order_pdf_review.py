@@ -164,8 +164,11 @@ def test_source_modified_or_out_of_budget_blocks_before_partial_return(stored, m
     raw = _mixed_pdf()
     content = stored(raw)
     before = sources.source_bytes
-    monkeypatch.setattr(sources, "source_bytes",
-                        lambda profile, source: b"synthetic damaged copy")
+    def damaged(profile, source, _digests=None):
+        if source != content.source:
+            return before(profile, source, _digests=_digests)
+        return b"synthetic damaged copy"
+    monkeypatch.setattr(sources, "source_bytes", damaged)
     with pytest.raises(ValueError, match="saved PDF changed"):
         review_pdf_workorders(PROFILE, content, PERIOD)
     monkeypatch.setattr(sources, "source_bytes", before)

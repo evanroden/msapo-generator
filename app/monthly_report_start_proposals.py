@@ -30,7 +30,11 @@ def _row_belongs(columns, row, profile):
     return len(set(matches)) == 1
 
 
-_EXPLICIT_SCOPE_TITLES = {'scope', 'scope of work', 'proposed work', 'proposal scope', 'project scope'}
+_EXPLICIT_SCOPE_TITLES = {'scope', 'scope of work', 'proposed work', 'proposal scope', 'project scope',
+                          'proposal description', 'recommended work', 'proposed scope', 'work scope'}
+# Plain description variants: review only with actionable wording and a
+# recognized decision, so an inventory row under one stays out.
+_PLAIN_SCOPE_TITLES = {'description', 'work description', 'description of work', 'project description'}
 # Exact header roles that name a proposal/quote/bid identifier. Anything else
 # (for example "Proposal Scope" or "Proposal Log") is not an identity column.
 _IDENTITY_HEADERS = {
@@ -187,7 +191,7 @@ def _classify_row(columns, row, source_period):
     identified = any(name in _IDENTITY_HEADERS and index not in decision_columns and _is_identifier(cell(index))
                      for index, name in enumerate(names))
     explicit = [cell(i) for i, name in enumerate(names) if name in _EXPLICIT_SCOPE_TITLES and _meaningful(cell(i))]
-    plain = [cell(i) for i, name in enumerate(names) if name == 'description' and _meaningful(cell(i))]
+    plain = [cell(i) for i, name in enumerate(names) if name in _PLAIN_SCOPE_TITLES and _meaningful(cell(i))]
     decided = any(' '.join(cell(i).casefold().split()) in _DECISIONS for i in decision_columns)
     negated = any(_negated(text) for text in explicit + plain)
     # Automatic admission needs a meaningful ID under an allowlisted identity
