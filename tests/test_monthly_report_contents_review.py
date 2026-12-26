@@ -333,6 +333,32 @@ def test_finished_contents_must_list_exactly_the_reports_numbered_sections(entri
     assert finished_contents_current(_finished(_native_contents(entries)), sections) is expected
 
 
+def test_finished_contents_uses_stable_design_numbers_when_sections_omitted():
+    """#1636: Water stays Section 7 (Capital 9) when earlier sections are omitted.
+
+    The contents-current proof must use the same stable design mapping as the
+    headings/dividers, not renumber the kept sections consecutively.
+    """
+    from app.monthly_report_contents_review import finished_contents_current
+    from app.monthly_report_model import profile_sections
+    profile = replace(synthetic_profiles()[0], template="enfra_builtin:monthly_review_v1")
+    omitted = ("scorecards", "mbcx")
+    sections = tuple(replace(section, included=section.key not in omitted)
+                     for section in profile_sections(profile))
+    draft = ReportDraft(profile, ReportPeriod(2026, 11), "Synthetic Editor", sections, (),
+                        omitted_sections=omitted, synthetic=True)
+    stable = ("Section 1: Organizational Chart", "Section 2: Monthly Activity Summary",
+              "Section 5: Maintenance Schedule / In-House Maintenance",
+              "Section 6: Sub-Contractor Status", "Section 7: Water Treatment Reports",
+              "Section 8: Equipment Performance Issues",
+              "Section 9: Priority Capital Renewal List",
+              "Section 10: Pending & Declined Proposals", "Section 11: Training Summary")
+    renumbered = tuple(f"Section {index}: {entry.split(': ', 1)[1]}"
+                       for index, entry in enumerate(stable, 1))
+    assert finished_contents_current(_finished(_native_contents(stable)), draft.sections, draft=draft)
+    assert not finished_contents_current(_finished(_native_contents(renumbered)), draft.sections, draft=draft)
+
+
 def test_an_unreadable_finished_file_keeps_the_warning():
     from app.monthly_report_contents_review import finished_contents_current
     assert finished_contents_current(b"not a Word file", _sections("organization")) is False
