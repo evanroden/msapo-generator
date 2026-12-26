@@ -69,27 +69,15 @@ def canonical_issues(draft):
     # are the binding's evidence, not issue prose: converting them into
     # cards would invalidate the review and block file generation, so
     # bound tables/notes stay in the block untouched.
-    from app.monthly_report_capital_replacement import PREFIX as _REPLACEMENT_PREFIX, _decode
-    bound_tables, bound_notes = set(), []
-    for ref in block.references:
-        if not ref.startswith(_REPLACEMENT_PREFIX):
-            continue
-        try:
-            record = _decode(ref)
-        except ValueError:
-            return draft  # Leave a corrupt receipt for the binding check.
-        target = record["target"]
-        if target["block"] != block.key or target["table"] < 0:
-            continue
-        index = target["table"]
-        if index < len(block.extra_tables) and (
-                not target["table_ref"]
-                or block.extra_tables[index].reference == target["table_ref"]):
-            bound_tables.add(index)
-            if record["note"] not in bound_notes:
-                bound_notes.append(record["note"])
+    from app.monthly_report_capital_replacement import bound_appendix_evidence
+    try:
+        bound_tables, bound_notes, all_notes = bound_appendix_evidence(block)
+    except ValueError:
+        return draft  # Leave a corrupt receipt for the binding check.
     specs = {b.key: b for s in draft.sections for b in s.blocks}
-    texts = [text for text in _followup_text_items(block.text) if text not in bound_notes]
+    # Only the latest receipt's note is written back below; a superseded
+    # note is neither restored nor converted into an issue card.
+    texts = [text for text in _followup_text_items(block.text) if text not in all_notes]
     spec = specs.get(block.key)
     tables = [(tuple(c.title for c in spec.columns) if spec else (), block.rows, "")]
     tables += [(table.columns, table.rows, table.reference)

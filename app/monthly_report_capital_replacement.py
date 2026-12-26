@@ -466,6 +466,42 @@ def _active_records(draft):
         yield block, tuple(latest.values())
 
 
+def bound_appendix_evidence(block):
+    """Bound appendix tables/notes on a host block, latest receipt only.
+
+    Returns ``(table_indices, latest_notes, all_notes)``: tables and notes
+    the active (latest-per-identity, as in ``_active_records``) receipts
+    bind, plus every historical note so superseded provenance is never
+    treated as ordinary host-section prose. Raises ``ValueError`` on a
+    corrupt receipt, leaving it for the binding check to report.
+    """
+    records = [_decode(ref) for ref in block.references
+               if isinstance(ref, str) and ref.startswith(PREFIX)]
+    latest = {}
+    for record in records:
+        latest[_record_key(record)] = record
+
+    def appendix_target(record):
+        target = record["target"]
+        return target if target["block"] == block.key and target["table"] >= 0 else None
+
+    all_notes = tuple(dict.fromkeys(record["note"] for record in records
+                                    if appendix_target(record) is not None))
+    bound_tables, bound_notes = set(), []
+    for record in latest.values():
+        target = appendix_target(record)
+        if target is None:
+            continue
+        index = target["table"]
+        if index < len(block.extra_tables) and (
+                not target["table_ref"]
+                or block.extra_tables[index].reference == target["table_ref"]):
+            bound_tables.add(index)
+            if record["note"] not in bound_notes:
+                bound_notes.append(record["note"])
+    return bound_tables, tuple(bound_notes), all_notes
+
+
 def has_bound_replacement(draft):
     """Whether a visible report section depends on a replacement receipt."""
     if not isinstance(draft, ReportDraft):

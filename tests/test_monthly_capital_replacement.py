@@ -1150,3 +1150,59 @@ def test_carried_asset_appendix_year_is_labeled_unverified(case):
     marked = mark_carried(replace(original, source='This month'),
                           ReportPeriod(2026, 10), draft.period, sections=draft.sections)
     assert any(ref.startswith('capital-carry:v1:') for ref in marked.references)
+
+
+def _equipment_appendix_reviewed(case):
+    draft, _ = case
+    draft = _with_asset_appendix(draft, 'equipment_issues', 'issues')
+    candidate, = propose(draft)[0]
+    return apply(draft, candidate, confirmed=True)
+
+
+def test_equipment_appendix_binding_survives_month_rollover(case):
+    from app.monthly_report_setup import new_month_draft
+    changed = _equipment_appendix_reviewed(case)
+    assert check_binding(changed) == ''
+    next_month = new_month_draft(changed, ReportPeriod(2026, 12))
+    appendix = next(b for b in next_month.blocks if b.key == 'equipment_issues')
+    assert appendix.extra_tables[0].rows[0][3] == '2041'
+    assert 'reviewed replacement record effective 2026-08-05' in appendix.text
+    assert 'expected end of useful life 2041' in appendix.text
+    assert check_binding(next_month) == ''
+    verify_originals(next_month)
+    # The carried appendix is schedule evidence, not new equipment issues.
+    assert not any('PUMP-A' in item.text or 'reviewed replacement record' in item.text
+                   for item in next_month.follow_ups if item.category == 'issue')
+
+
+def test_followup_seeding_excludes_bound_appendix_evidence(case):
+    from app.monthly_report_followups import seed_followups
+    changed = _equipment_appendix_reviewed(case)
+    seeded = seed_followups(changed)
+    assert not any('PUMP-A' in item.text or 'reviewed replacement record' in item.text
+                   for item in seeded if item.category == 'issue')
+
+
+def test_issue_normalization_keeps_only_latest_replacement_note(case):
+    from app.monthly_report_issues import canonical_issues
+    changed = _equipment_appendix_reviewed(case)
+    raw = (b'Facility,Item,Asset,End of Useful Life,Replacement Date\n'
+           b'Demo North,7,PUMP-A,2045,2026-09-01\n')
+    content, _ = sources.ingest(changed.profile, 'synthetic-replacements-v2.csv', raw)
+    source = correct_scope(replace(content.source, classification='Capital renewal'),
+                           changed.profile, ('north',))
+    revised = replace(changed, sources=(source,))
+    candidate, = propose(revised)[0]
+    assert candidate.year == '2045'
+    reviewed = apply(revised, candidate, confirmed=True)
+    appendix = next(b for b in reviewed.blocks if b.key == 'equipment_issues')
+    assert 'expected end of useful life 2045' in appendix.text
+    assert 'expected end of useful life 2041' not in appendix.text
+    normalized = canonical_issues(reviewed)
+    appendix = next(b for b in normalized.blocks if b.key == 'equipment_issues')
+    assert appendix.extra_tables[0].rows[0][3] == '2045'
+    assert 'reviewed replacement record effective 2026-09-01' in appendix.text
+    assert 'expected end of useful life 2045' in appendix.text
+    assert 'expected end of useful life 2041' not in appendix.text
+    assert check_binding(normalized) == ''
+    verify_originals(normalized)

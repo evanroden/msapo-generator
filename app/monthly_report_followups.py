@@ -620,8 +620,18 @@ def seed_followups(draft):
             continue
         category = "issue" if block.key == "equipment_issues" else "proposal"
         references = source_pages(block.references) if category == "proposal" else ()
+        # A bound covered-asset appendix (#1709) survives canonical_issues
+        # in the block; its schedule rows and provenance notes are binding
+        # evidence, not equipment issues, so seeding must skip them too.
+        bound_tables, bound_notes = set(), ()
+        if category == "issue":
+            from app.monthly_report_capital_replacement import bound_appendix_evidence
+            try:
+                bound_tables, _, bound_notes = bound_appendix_evidence(block)
+            except ValueError:
+                bound_tables, bound_notes = set(), ()  # Binding check reports it.
         texts = [text for text in _followup_text_items(block.text)
-                 if text not in STOCK_TEXTS.values()
+                 if text not in STOCK_TEXTS.values() and text not in bound_notes
                  and not (category == "issue" and _no_equipment_issues(text))]
         entries = [(text, *_proposal_details(text), references) if category == "proposal"
                    else (text, text, "ongoing", ()) for text in texts]
@@ -632,7 +642,7 @@ def seed_followups(draft):
         )
         # A precise table origin must not borrow another table's block-wide source.
         tables += [(t.columns, t.rows, source_pages((t.reference,)) if t.reference else references)
-                   for t in block.extra_tables]
+                   for index, t in enumerate(block.extra_tables) if index not in bound_tables]
         for columns, rows, table_references in tables:
             width = max((len(row) for row in rows), default=len(columns))
             columns = (*columns, *(f"Detail {n+1}" for n in range(len(columns), width)))
