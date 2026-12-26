@@ -59,6 +59,15 @@ def reviewed_page(text=PAYMENT):
     'Synthetic service performed.\nRouting\nNumber\n000000000',
     'Synthetic service performed.\nPayment Instructions:\nAccount\nNumber\n000000000',
     'Synthetic service performed.\r\nBank\r\nAccount\r\nNo.\r\n000000000',
+    'Synthetic service performed.\nBank details:\nAccount number: 000000000',
+    'Synthetic service performed.\nBanking details:\nAccount number: 000000000',
+    'Synthetic service performed.\nBank\ndetails:\nAccount number: 000000000',
+    'Synthetic service performed.\nDirect deposit:\nAccount number: 000000000',
+    'Synthetic service performed.\nPayment details - Account number: 000000000',
+    'Synthetic service performed.\nPayment info:\nAccount: 000000000',
+    'Synthetic service performed.\nPayment details:\nRouting: 000000000',
+    'Synthetic service performed.\nChecking account: 000000000',
+    'Synthetic service performed.\nSavings account number: 000000000',
 ])
 def test_readable_payment_details_are_a_hard_output_hold(text):
     assert page_status(text)[0] == 'pricing'
@@ -76,6 +85,9 @@ def test_readable_payment_details_are_a_hard_output_hold(text):
     'No payment instructions were included. Utility account number: 000000000.',
     'Utility\nAccount\nNumber\n000000000\nPump tested at 80 psi.',
     'Payment details:\nNo bank details provided.\nAccount\nnumber\n000000000',
+    'Bank details:\nNo bank details provided.\nAccount number: 000000000',
+    'Direct deposit form received. Utility account number: 000000000.',
+    'Checking the utility account number: 000000000. Pump tested at 80 psi.',
 ])
 def test_ordinary_technical_identifiers_do_not_become_payment_details(text):
     assert page_status(text)[0] == 'technical'
