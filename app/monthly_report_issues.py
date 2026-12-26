@@ -64,11 +64,36 @@ def canonical_issues(draft):
             reviewed_block(block, draft.sources)
         except ValueError:
             return draft
+    # A reviewed Capital replacement can bind a covered-asset appendix
+    # table sitting in this section (#1709). Its rows and provenance note
+    # are the binding's evidence, not issue prose: converting them into
+    # cards would invalidate the review and block file generation, so
+    # bound tables/notes stay in the block untouched.
+    from app.monthly_report_capital_replacement import PREFIX as _REPLACEMENT_PREFIX, _decode
+    bound_tables, bound_notes = set(), []
+    for ref in block.references:
+        if not ref.startswith(_REPLACEMENT_PREFIX):
+            continue
+        try:
+            record = _decode(ref)
+        except ValueError:
+            return draft  # Leave a corrupt receipt for the binding check.
+        target = record["target"]
+        if target["block"] != block.key or target["table"] < 0:
+            continue
+        index = target["table"]
+        if index < len(block.extra_tables) and (
+                not target["table_ref"]
+                or block.extra_tables[index].reference == target["table_ref"]):
+            bound_tables.add(index)
+            if record["note"] not in bound_notes:
+                bound_notes.append(record["note"])
     specs = {b.key: b for s in draft.sections for b in s.blocks}
-    texts = _followup_text_items(block.text)
+    texts = [text for text in _followup_text_items(block.text) if text not in bound_notes]
     spec = specs.get(block.key)
     tables = [(tuple(c.title for c in spec.columns) if spec else (), block.rows, "")]
-    tables += [(table.columns, table.rows, table.reference) for table in block.extra_tables]
+    tables += [(table.columns, table.rows, table.reference)
+               for index, table in enumerate(block.extra_tables) if index not in bound_tables]
     # Accepted table rows have a source-row identity separate from their
     # editable text. Reimporting that source must not recreate a changed card.
     candidates = [(text, block.references, None, "ongoing", "", "", "", ()) for text in texts]
@@ -167,8 +192,13 @@ def canonical_issues(draft):
                              if not ref.startswith(("report-period:", "report-origin:"))))
     kept_references = tuple(ref for ref in base_references
                             if not ref.startswith(ISSUE_TABLE_PROVENANCE_PREFIX))
-    revised = replace(block, text="\n\n".join(dict.fromkeys(statements)), rows=(),
-                      extra_tables=(), ai_paragraphs=(), ai_written=False,
+    revised = replace(block, text="\n\n".join(dict.fromkeys((*statements, *bound_notes))), rows=(),
+                      # Keep bound tables at their recorded index; other
+                      # tables become row-less placeholders so indices hold.
+                      extra_tables=tuple(table if index in bound_tables else replace(table, rows=())
+                                         for index, table in enumerate(block.extra_tables))
+                      if bound_tables else (),
+                      ai_paragraphs=(), ai_written=False,
                       ai_evidence_fingerprint="", reviewed_fingerprint="",
                       references=(*kept_references, *table_markers))
     from app.monthly_report_asset_review import preserve_asset_reviews

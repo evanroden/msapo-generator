@@ -1108,6 +1108,28 @@ def test_reviewed_replacement_updates_matching_asset_appendix(case, block_key, s
     assert reopened == changed and check_binding(reopened) == ''
 
 
+def test_equipment_issues_appendix_binding_survives_issue_card_normalization(case):
+    from app.monthly_report_issues import canonical_issues
+    draft, _ = case
+    draft = _with_asset_appendix(draft, 'equipment_issues', 'issues')
+    candidate, = propose(draft)[0]
+    changed = apply(draft, candidate, confirmed=True)
+    assert check_binding(changed) == ''
+    # Opening Equipment Performance Issues normalizes prose/rows into cards;
+    # the bound appendix table and its provenance note must survive intact.
+    normalized = canonical_issues(changed)
+    appendix = next(b for b in normalized.blocks if b.key == 'equipment_issues')
+    assert appendix.extra_tables[0].rows[0][3] == '2041'
+    assert 'reviewed replacement record effective 2026-08-05' in appendix.text
+    assert check_binding(normalized) == ''
+    verify_originals(normalized)
+    # The appendix rows stay a table, not duplicated issue cards.
+    assert not any('PUMP-A' in item.text for item in normalized.follow_ups
+                   if item.category == 'issue')
+    # Normalization is stable: a second pass changes nothing.
+    assert canonical_issues(normalized) == normalized
+
+
 def test_carried_asset_appendix_year_is_labeled_unverified(case):
     from app.monthly_report_capital_replacement import (
         carried_unverified, label_carried_timings_for_output, mark_carried)
