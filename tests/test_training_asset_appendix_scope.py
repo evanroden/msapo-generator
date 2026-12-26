@@ -198,3 +198,59 @@ def test_reviewed_completion_and_scoped_assets_survive_reopen_without_inventing_
 
 def replace_row(row):
     return (*row[:-1], row[-1] + ' revised')
+
+
+ISSUES = SectionSpec('issues', '8', 'Equipment Performance Issues',
+                     (BlockSpec('equipment_issues', 'rich_text', True),))
+BANDED_ASSETS = ReportTable(('Asset ID', 'Condition'), (
+    ('North Campus', ''), NORTH_ROW[1:], ('NEW EQUIPMENT', ''),
+    ('N-03', 'North synthetic new equipment'),
+    ('South Campus', ''), SOUTH_ROW[1:]), 'synthetic:banded-asset-list')
+
+
+def issues_report(*tables, facilities=(NORTH,)):
+    block = ResolvedBlock('equipment_issues', 'This month', text='Synthetic performance notes.',
+                          extra_tables=tables)
+    return replace(draft_for(facilities, block,
+                             scope_type='multi_site' if len(facilities) > 1 else 'individual'),
+                   sections=(ISSUES,))
+
+
+def test_banded_asset_appendix_under_training_stays_site_scoped(sites):
+    draft = report(EVENTS, BANDED_ASSETS)
+    assert not asset_scope_issues(draft)
+    scoped = scope_asset_tables_to_report(draft)
+    assert scoped.blocks[0].extra_tables[0] == EVENTS
+    assert scoped.blocks[0].extra_tables[1].rows == (
+        ('North Campus', ''), NORTH_ROW[1:], ('NEW EQUIPMENT', ''),
+        ('N-03', 'North synthetic new equipment'))
+    assert draft.blocks[0].extra_tables[1] == BANDED_ASSETS
+    multi = scope_asset_tables_to_report(report(BANDED_ASSETS, facilities=(NORTH, SOUTH)))
+    assert multi.blocks[0].extra_tables[0].rows == BANDED_ASSETS.rows
+
+
+@pytest.mark.parametrize('rows', [
+    (('N-01', 'Unattributed synthetic equipment'), ('North Campus', ''), NORTH_ROW[1:]),
+    (('Mystery Annex', ''), ('X-05', 'Uncertain synthetic equipment')),
+])
+def test_banded_asset_appendix_with_unknown_site_needs_review(sites, rows):
+    table = replace(BANDED_ASSETS, rows=rows)
+    draft = report(table)
+    assert any(check.code == 'asset_site_scope' and check.blocking for check in preflight(draft))
+    # A caller bypassing preflight cannot print the unscoped rows either.
+    scoped = scope_asset_tables_to_report(draft)
+    assert all('synthetic equipment' not in str(row) or 'North synthetic' in str(row)
+               for table in scoped.blocks[0].extra_tables for row in table.rows)
+    assert draft.blocks[0].extra_tables[0] == table
+
+
+def test_asset_appendix_in_equipment_performance_stays_site_scoped(sites):
+    draft = issues_report(ASSETS, BANDED_ASSETS)
+    assert not asset_scope_issues(draft)
+    scoped = scope_asset_tables_to_report(draft)
+    assert scoped.blocks[0].extra_tables[0].rows == (NORTH_ROW,)
+    assert SOUTH_ROW[1] not in str(scoped.blocks[0].extra_tables[1].rows)
+    assert draft.blocks[0].extra_tables == (ASSETS, BANDED_ASSETS)
+    unknown = issues_report(replace(ASSETS, rows=(NORTH_ROW, ('', 'X-03', 'Uncertain synthetic equipment'))))
+    assert any(check.code == 'asset_site_scope' and check.blocking for check in preflight(unknown))
+    assert 'Uncertain synthetic equipment' not in str(scope_asset_tables_to_report(unknown).blocks)
