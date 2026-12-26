@@ -1,9 +1,12 @@
-"""Keep identifiable asset tables carried under Training within site scope.
+"""Keep identifiable asset tables beside Training/performance within site scope.
 
-Some imported designs place a covered-equipment table after the Training
-content without a separate section boundary. Ordinary Training tables are not
-asset registries; only a table with an explicit asset identifier and a site
-column is handled here. The stored draft and source evidence are unchanged.
+Some imported designs place a covered-equipment (asset appendix) table after
+the Training content, or inside Equipment Performance Issues, without a
+separate section boundary. Ordinary Training/performance tables are not asset
+registries; only a table with an explicit asset identifier is handled here,
+whether its rows carry a site column or are grouped under campus band rows.
+An asset table with neither is this report's own list and stays untouched.
+The stored draft and source evidence are unchanged.
 """
 from dataclasses import replace
 import re
@@ -12,6 +15,10 @@ _ASSET_IDS = frozenset({
     'asset id', 'asset identifier', 'asset number', 'asset tag',
     'equipment id', 'equipment identifier', 'equipment number', 'equipment tag',
 })
+# Destinations where a reviewed performance/asset appendix record can land
+# without its own section; its rows must never cross a site boundary.
+_SCOPED_BLOCKS = frozenset({('training', 'training_summary'),
+                            ('issues', 'equipment_issues')})
 
 
 def _name(value):
@@ -25,7 +32,7 @@ def _site_columns(columns):
 
 
 def _asset_table(columns):
-    return bool(_site_columns(columns) and any(_name(title) in _ASSET_IDS for title in columns))
+    return any(_name(title) in _ASSET_IDS for title in columns)
 
 
 def _groups(tables):
@@ -42,17 +49,63 @@ def _groups(tables):
 
 def _training_blocks(draft):
     from app.monthly_report_model import included_sections
-    keys = {spec.key for section in included_sections(draft.sections) if section.key == 'training'
-            for spec in section.blocks if spec.key == 'training_summary'}
+    keys = {spec.key for section in included_sections(draft.sections)
+            for spec in section.blocks if (section.key, spec.key) in _SCOPED_BLOCKS}
     return tuple(block for block in draft.blocks if block.key in keys and block.source != 'Omit')
+
+
+def _band_label(row, columns):
+    """A row whose only text sits in its first cell: a campus/category band."""
+    if len(row) != len(columns) or not str(row[0] or '').strip():
+        return ''
+    return str(row[0]).strip() if not any(str(cell or '').strip() for cell in row[1:]) else ''
+
+
+def _band_sites(group, facilities):
+    """Site key governing each row of a band-grouped table, or None per row.
+
+    Returns None when no band row carries campus evidence: without a site
+    column or campus bands it is this report's own asset list, so a lone
+    category band (``NEW EQUIPMENT``) or an asset row with an empty
+    condition never activates scoping. Once campus evidence exists, a
+    category band inherits the current campus; a campus-like band the
+    contract directory does not know, and any row before the first campus
+    band, govern nothing and need review.
+    """
+    from app.monthly_report_asset_site_scope import _CAMPUS_BAND, _campus_key
+    columns = group[0].columns
+    rows = [row for table in group for row in table.rows]
+    labels = [_band_label(row, columns) for row in rows]
+    if not any(label and (_campus_key(label, facilities)
+                          or _CAMPUS_BAND.search(label)) for label in labels):
+        return None
+    sites, current = [], ''
+    for row in rows:
+        label = _band_label(row, columns)
+        if label:
+            key = _campus_key(label, facilities)
+            if key:
+                current = key
+            elif _CAMPUS_BAND.search(label):
+                current = ''
+            # else: a category band inherits the current campus (or none).
+            sites.append(current or None)
+        elif not any(str(cell or '').strip() for cell in row):
+            sites.append(current)  # A blank row names no site and blocks nothing.
+        else:
+            sites.append(current if current and len(row) == len(columns) else None)
+    return tuple(sites)
 
 
 def _bad_group(group, facilities):
     from app.monthly_report_asset_site_scope import _campus_key
     columns = group[0].columns
     sites = _site_columns(columns)
-    if len(sites) != 1:
+    if len(sites) > 1:
         return True
+    if not sites:
+        band_sites = _band_sites(group, facilities)
+        return band_sites is not None and any(site is None for site in band_sites)
     site = sites[0]
     for table in group:
         for row in table.rows:
@@ -90,7 +143,7 @@ def _kept_table(table, selected_rows):
 
 
 def scope_training_asset_tables(draft):
-    """Project asset rows by exact selected site without touching Training rows."""
+    """Project asset rows by exact selected site without touching other rows."""
     from app.monthly_report_asset_site_scope import _campus_key, _known_facilities
     blocks = _training_blocks(draft)
     if not blocks:
@@ -106,18 +159,28 @@ def scope_training_asset_tables(draft):
                 tables.extend(group)
                 continue
             positions = _site_columns(columns)
-            if len(positions) != 1:
+            if len(positions) > 1:
                 # Preflight reports the ambiguity. Fail closed even for a
                 # direct renderer that did not call preflight first.
                 changed = True
                 continue
-            site = positions[0]
-            fragments = []
+            if positions:
+                site = positions[0]
+                row_sites = tuple(
+                    _campus_key(row[site], facilities) if len(row) == len(columns) else None
+                    for table in group for row in table.rows)
+            else:
+                row_sites = _band_sites(group, facilities)
+                if row_sites is None:
+                    tables.extend(group)  # This report's own asset list.
+                    continue
+            fragments, offset = [], 0
             for table in group:
                 kept = tuple((index, row) for index, row in enumerate(table.rows)
-                             if len(row) == len(columns)
-                             and _campus_key(row[site], facilities) in selected)
+                             if row_sites[offset + index] in selected
+                             or not any(str(cell or '').strip() for cell in row))
                 fragments.append(kept)
+                offset += len(table.rows)
             if all(len(kept) == len(table.rows) for table, kept in zip(group, fragments)):
                 tables.extend(group)
                 continue
