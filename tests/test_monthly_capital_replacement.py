@@ -1077,3 +1077,54 @@ def test_reincluded_capital_section_still_checks_source(case, legacy_marker):
     omitted = replace(reviewed, sections=tuple(replace(section, included=False) for section in reviewed.sections))
     assert not has_bound_replacement(omitted)
     verify_originals(omitted)
+
+
+
+def _with_asset_appendix(draft, block_key='training_summary', section_key='training'):
+    section = next(s for s in default_sections() if s.key == section_key)
+    table = next(b for b in draft.blocks if b.key == 'end_of_life').extra_tables[0]
+    appendix = ResolvedBlock(block_key, 'Last month', text='Synthetic appendix notes.',
+                             extra_tables=(replace(table, reference='synthetic:asset-appendix'),))
+    return replace(draft, sections=(*draft.sections, section), blocks=(*draft.blocks, appendix))
+
+
+@pytest.mark.parametrize('block_key,section_key', [('training_summary', 'training'),
+                                                   ('equipment_issues', 'issues')])
+def test_reviewed_replacement_updates_matching_asset_appendix(case, block_key, section_key):
+    draft, _ = case
+    draft = _with_asset_appendix(draft, block_key, section_key)
+    candidate, = propose(draft)[0]
+    assert {target.block for target in candidate.targets} == {
+        'capital_renewal', 'end_of_life', block_key}
+    changed = apply(draft, candidate, confirmed=True)
+    appendix = next(b for b in changed.blocks if b.key == block_key)
+    assert appendix.extra_tables[0].rows[0][3] == '2041'
+    assert appendix.extra_tables[0].rows[1] == rows(draft, 'end_of_life')[1]
+    assert 'reviewed replacement record effective 2026-08-05' in appendix.text
+    assert 'expected end of useful life 2041' in appendix.text
+    assert check_binding(changed) == ''
+    verify_originals(changed)
+    reopened = library.draft_from_dict(library.shared_draft_dict(changed))
+    assert reopened == changed and check_binding(reopened) == ''
+
+
+def test_carried_asset_appendix_year_is_labeled_unverified(case):
+    from app.monthly_report_capital_replacement import (
+        carried_unverified, label_carried_timings_for_output, mark_carried)
+    draft, _ = case
+    draft = _with_asset_appendix(replace(draft, sources=()))
+    # Only the appendix is carried; Capital blocks are this month's own.
+    draft = replace(draft, blocks=tuple(
+        replace(block, source='This month') if block.key != 'training_summary' else block
+        for block in draft.blocks))
+    assert carried_unverified(draft)
+    labeled = label_carried_timings_for_output(draft)
+    appendix = next(b for b in labeled.blocks if b.key == 'training_summary')
+    assert appendix.extra_tables[0].rows[0][3] == '2031 (needs review)'
+    assert appendix.extra_tables[0].rows[1][3] == '2032 (needs review)'
+    assert next(b for b in labeled.blocks if b.key == 'end_of_life').extra_tables[0].rows[0][3] == '2031'
+    original = next(b for b in draft.blocks if b.key == 'training_summary')
+    assert original.extra_tables[0].rows[0][3] == '2031'
+    marked = mark_carried(replace(original, source='This month'),
+                          ReportPeriod(2026, 10), draft.period, sections=draft.sections)
+    assert any(ref.startswith('capital-carry:v1:') for ref in marked.references)
