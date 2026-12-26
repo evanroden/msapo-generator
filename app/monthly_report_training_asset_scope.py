@@ -64,16 +64,20 @@ def _band_label(row, columns):
 def _band_sites(group, facilities):
     """Site key governing each row of a band-grouped table, or None per row.
 
-    Returns None when the table has no band rows at all: without a site
-    column or campus bands it is this report's own asset list. A category
-    band (``NEW EQUIPMENT``) inherits the current campus; a campus-like band
-    the contract directory does not know, and any row before the first
-    campus band, govern nothing and need review.
+    Returns None when no band row carries campus evidence: without a site
+    column or campus bands it is this report's own asset list, so a lone
+    category band (``NEW EQUIPMENT``) or an asset row with an empty
+    condition never activates scoping. Once campus evidence exists, a
+    category band inherits the current campus; a campus-like band the
+    contract directory does not know, and any row before the first campus
+    band, govern nothing and need review.
     """
     from app.monthly_report_asset_site_scope import _CAMPUS_BAND, _campus_key
     columns = group[0].columns
     rows = [row for table in group for row in table.rows]
-    if not any(_band_label(row, columns) for row in rows):
+    labels = [_band_label(row, columns) for row in rows]
+    if not any(label and (_campus_key(label, facilities)
+                          or _CAMPUS_BAND.search(label)) for label in labels):
         return None
     sites, current = [], ''
     for row in rows:

@@ -230,6 +230,24 @@ def test_banded_asset_appendix_under_training_stays_site_scoped(sites):
 
 
 @pytest.mark.parametrize('rows', [
+    (('NEW EQUIPMENT', ''), NORTH_ROW[1:]),
+    (('N-01', ''), ('N-02', 'North synthetic equipment finding')),
+])
+def test_report_local_asset_table_without_campus_evidence_stays_intact(sites, rows):
+    # A category band or an asset row with an empty condition is not campus
+    # evidence: without a site column or campus band this is the report's
+    # own asset list, so nothing blocks and no row is dropped.
+    table = replace(BANDED_ASSETS, rows=rows)
+    draft = report(EVENTS, table)
+    assert not asset_scope_issues(draft)
+    assert not any(check.code == 'asset_site_scope' and check.blocking
+                   for check in preflight(draft))
+    assert scope_asset_tables_to_report(draft) == draft
+    text = word_text(_build_docx(draft))
+    assert all(row[0] in text for row in rows)
+
+
+@pytest.mark.parametrize('rows', [
     (('N-01', 'Unattributed synthetic equipment'), ('North Campus', ''), NORTH_ROW[1:]),
     (('Mystery Annex', ''), ('X-05', 'Uncertain synthetic equipment')),
 ])
