@@ -74,6 +74,16 @@ def test_printed_remittance_forms_are_held_and_leave_the_reader_text(block):
     # The number belongs to the label just above it, not to a pipe heading.
     f"Routing\nNorth riser\nWork order\n{ROUTING}\nPipe inspected.",
     f"RTN\nNorth riser\nWork order\n{ROUTING}\nPipe inspected.",
+    # The bank field says that it has no number, or shows its own value.
+    f"Bank account:\nNot supplied\nWork order:\n{ROUTING}\nPump inspected at 80 psi.",
+    f"Routing number\nN/A\nWork order #\n{ROUTING}",
+    f"Bank account:\nOperating\nWork order:\n{ROUTING}\nDate\n2026-11-04",
+    # A route through a building can be numbered too.
+    f"Conduit routing number: {ROUTING} verified.",
+    f"Cable routing code: {ROUTING} verified.",
+    f"Cable tray A, routing {ROUTING}",
+    f"Verify routing code {ROUTING} on the conduit.",
+    "Bic lighters were left on site.",
 ])
 def test_ordinary_service_wording_is_not_a_payment_field(text):
     assert not source_has_payment_instructions(text)
@@ -81,8 +91,10 @@ def test_ordinary_service_wording_is_not_a_payment_field(text):
 
 
 @pytest.mark.parametrize("field", [
-    "BIC SYNTDEFF", "BIC: SYNTDEFF", "SWIFT SYNTDEFF", "SWIFT code SYNTDEFF", "SWIFT/BIC SYNTDEFFXXX"])
-def test_bank_code_made_only_of_letters_is_held(field):
+    "BIC SYNTDEFF", "BIC: SYNTDEFF", "SWIFT SYNTDEFF", "SWIFT code SYNTDEFF", "SWIFT/BIC SYNTDEFFXXX",
+    "BIC: syntdeff", "SWIFT code: syntde00xxx", "Swift: Syntdeff", "swift/bic syntdeff now", "swift syntde00",
+    "SWIFT code .... SYNTDE00", "IBAN: XY00 TEST 0000 0000 00 SWIFT:\nSYNTDEFF"])
+def test_bank_code_is_held_in_any_spelling(field):
     text = f"{TECH}\n{field}\nBearing replaced."
     assert source_has_payment_instructions(text)
     assert technical_source_text(text).splitlines() == [TECH, "Bearing replaced."]
@@ -151,6 +163,12 @@ def test_reader_never_receives_the_account_beside_a_routing_number(fields):
     assert projected.splitlines() == [TECH, "Bearing A\u20131 replaced \u2013 no fault."]
 
 
+@pytest.mark.parametrize("gap", [": ", " ", " .... "])
+def test_reader_never_receives_the_second_of_two_wrapped_ibans(gap):
+    text = "\n".join((TECH, f"IBAN{gap}XY00 TEST 0000 0000 00", f"IBAN{gap}XY00 TEST 0000", "0000 00", "Bearing replaced."))
+    assert technical_source_text(text).splitlines() == [TECH, "Bearing replaced."]
+
+
 def test_report_table_with_a_routing_or_card_column_is_held():
     for heading, value in (("ABA", ROUTING), ("Routing", ROUTING), ("Credit card", CARD)):
         assert table_has_payment_instructions(("Work", heading), (("Synthetic service", value),))
@@ -158,6 +176,21 @@ def test_report_table_with_a_routing_or_card_column_is_held():
     assert source_has_payment_instructions(f"Work\tRouting\nSynthetic service\t{ROUTING}")
     # The first cell of the next row belongs to its own column.
     assert not source_has_payment_instructions(f"Service\tRouting\n{ROUTING}\tNorth riser")
+
+
+@pytest.mark.parametrize("block", [
+    # Another payment field covers the start of the IBAN, not its next line.
+    f"Wire funds to IBAN: XY00 TEST; account: {ACCOUNT}\n0000 0000 00AB",
+    # Labels first, then values: one empty value does not clear the others.
+    f"Bank account:\nRouting number:\nNot supplied\n{ROUTING}",
+    f"Bank name:\nBank account number:\nNot supplied\n{ACCOUNT}",
+    # The next label is not the rest of this identifier.
+    "IBAN: XY00 TEST SWIFT code: SYNTDE00",
+])
+def test_page_stays_local_when_a_value_cannot_be_tied_to_its_lines(block):
+    text = f"{TECH}\n{block}\nBearing replaced."
+    assert source_has_payment_instructions(text)
+    assert technical_source_text(text) == ""
 
 
 def test_long_or_repeated_fields_do_not_slow_the_page_check():
@@ -173,4 +206,6 @@ def test_long_or_repeated_fields_do_not_slow_the_page_check():
     for end in ("\n", " | "):
         assert technical_source_text(f"IBAN: XY00 TEST 0000 0000 00{end}" * 8_000) == ""
         assert technical_source_text(f"Bank account: {ACCOUNT} Account{end}" * 8_000) == ""
+        assert not source_has_payment_instructions(f"Conduit A routing number {ROUTING}{end}" * 8_000)
+    assert not source_has_payment_instructions(f"Bank account:\nOperating\nWork order:\n{ROUTING}\n" * 8_000)
     assert process_time() - started < 30

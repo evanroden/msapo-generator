@@ -570,11 +570,23 @@ _CARD_LABEL = (r"\b(?:(?:credit|debit|payment)[ \t]+card|visa(?:[ \t]+card)?|mas
                r"|american[ \t]+express)(?:[ \t]+(?:number|no\.?))?")
 _CARD_ID = re.compile(r"(?:" + _CARD_LABEL + r"|\bcard[ \t]+(?:number|no\.?|#))"
                       + _PAYMENT_LEADER + r"\d(?:[ -]?\d){12,18}\b", re.I)
+# Pipe, cable or duct routing can have a nine-digit number of its own.
+_TECHNICAL_WORD = (
+    r"\b(?:conduits?|cabl(?:es?|ing)|pip(?:es?|ing)|duct(?:s|work)?|wiring|tubing|hoses?|refrigerant|drain(?:s|age)?"
+    r"|condensate|vents?|risers?|raceways?|trays?|fib(?:er|re)|valves?|pumps?|feeders?|hangers?|panels?|sensors?"
+    r"|signal|controls?|network|data|power|electrical|mechanical|plumbing|hydronic|water|steam|gas|air|exhaust|sewer)\b")
+_TECHNICAL_WORDING = re.compile(_TECHNICAL_WORD, re.I)
+_TECHNICAL_ROUTE = re.compile(_TECHNICAL_WORD + r"[ \t:;,|-]{1,8}$", re.I)
+_BANKING_WORD = re.compile(  # "Wire" alone is as likely to be electrical.
+    r"\b(?:ABA|ACH|EFT|bank(?:ing)?|pay(?:ments?|ee|able)?|remit(?:tance)?|deposits?|beneficiary|accounts?|acct"
+    r"|funds|transfers?|checking|savings|credit[ \t]+union)\b", re.I)
 # A door, badge or device card is not a payment card, whatever its length.
 _DEVICE_CARD = re.compile(
-    r"\b(?:access|badge|key|prox(?:imity)?|RFID|HID|ID|identification|smart|swipe|entry|gate|door|security"
-    r"|employee|visitor|elevator|SIM|control|circuit|network|interface|memory|relay|I/O|time|job|work"
-    r"|inventory|warranty|insurance)[ \t-]{1,8}$", re.I)
+    r"\b(?:access|badge|key|prox(?:imity)?|RFID|HID|ID|identification|credential|smart|swipe|entry|gate|door|parking"
+    r"|security|employee|staff|contractor|worker|visitor|member(?:ship)?|elevator|SIM|SD|modem|cellular|wireless|LTE"
+    r"|phone|calling|control|controller|circuit|network|interface|memory|flash|storage|module|processor|PLC|video"
+    r"|graphics|sound|expansion|input|output|analog|digital|relay|I/O|time|punch|index|job|work|inventory|warranty"
+    r"|insurance|health|medical|library|registration|certification|license|EPA|OSHA)[ \t-]{1,8}$", re.I)
 _MASKED_PAYMENT_ID = re.compile(
     r"(?:" + _BANK_ACCOUNT_LABEL + _PAYMENT_NUMBER_LABEL + r"|" + _CARD_LABEL + r")"
     r"(?:" + _PAYMENT_LEADER + r"[X*•](?:[ -]?[X*•]){1,23}[ -]?\d{2,6}\b"
@@ -586,39 +598,47 @@ _PAYMENT_SENTENCE_ID = re.compile(
 # Match a labeled, bounded identifier; do not treat an arbitrary account or
 # equipment code as banking information. This is a content hold, not a claim
 # that a recognized identifier is valid or complete.
-_IBAN_BODY = r"[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){11,30}"
-# Bank codes are printed in capitals; "Swift response" is ordinary wording.
-_BIC_BODY = r"(?-i:[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?)"
-_BIC_LABEL = r"(?:SWIFT(?:[ \t]*/[ \t]*BIC)?|BIC(?:[ \t]*/[ \t]*SWIFT)?)"
-_BANK_FIELD_GAP = r"(?:[ \t]*[:=#][ \t]*(?:\r?\n[ \t]*)?|[ \t]+|[ \t]*\r?\n[ \t]*)"
-_BIC_CODE_WORD = r"[ \t]+(?:code|identifier|number|no\.?)"
-_INTERNATIONAL_PAYMENT_ID = re.compile(
-    r"(?:\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP + _IBAN_BODY
-    # "SWIFT" alone also opens ordinary capitalized wording. There the code
-    # must contain a digit or be the last thing in its field.
-    + r"|\b(?:" + _BIC_LABEL + _BIC_CODE_WORD + _BANK_FIELD_GAP
-    + r"|(?:SWIFT[ \t]*/[ \t]*BIC|BIC(?:[ \t]*/[ \t]*SWIFT)?)" + _BANK_FIELD_GAP
-    + r"|SWIFT(?:[ \t]*[:=#][ \t]*(?:\r?\n[ \t]*)?|" + _BANK_FIELD_GAP
-    + r"(?=[A-Z0-9]{0,10}\d|[A-Z0-9]{8}(?:[A-Z0-9]{3})?[ \t]*(?:\r?$|[|;,•*·\t]))))"
-    + _BIC_BODY + r")(?![A-Z0-9])", re.I | re.M)
+# An identifier ends where the next field's label starts.
+_NOT_A_LABEL = r"(?!(?:IBAN|SWIFT|BIC|ABA|RTN|ACH|EFT|acct|account|bank|routing|wire|payment|remit)\b)"
+_IBAN_CHARACTER = r"(?:(?:[ -]" + _NOT_A_LABEL + r")?[A-Z0-9])"
+_IBAN_BODY = r"[A-Z]{2}\d{2}" + _IBAN_CHARACTER + r"{11,30}"
+_BIC_BODY = r"[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?"
+_BIC_CAPITALS = r"(?-i:" + _BIC_BODY + r")"
+_BIC_PAIR = r"(?:SWIFT[ \t]*/[ \t]*BIC|BIC[ \t]*/[ \t]*SWIFT)"
+_BIC_LABEL = r"(?:" + _BIC_PAIR + r"|SWIFT|BIC)"
+_BANK_FIELD_GAP = (r"(?:[ \t]*[:=#][ \t]*(?:\r?\n[ \t]*)?|[ \t]+(?:(?:[.…_-][ \t]{0,20}){1,80}+(?:\r?\n[ \t]*)?)?"
+                   r"|[ \t]*\r?\n[ \t]*)")
+_FIELD_END = r"(?=[ \t]*(?:\r?$|[|;,•*·\t]))"
+_IBAN_ID = re.compile(
+    r"\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP + _IBAN_BODY + r"(?![A-Z0-9])", re.I | re.M)
+# A clearly labeled code counts in any case, and so does one with a digit.
+# "Swift response" and "Bic lighters" are ordinary wording. After the bare
+# word, a code of letters only must be printed in capitals or end its field;
+# after "SWIFT" it must do both.
+_BIC_ID = re.compile(
+    r"\b(?:" + _BIC_LABEL + r"(?:[ \t]+(?:code|identifier|number|no\.?)" + _BANK_FIELD_GAP
+    + r"|[ \t]*[:=#][ \t]*(?:\r?\n[ \t]*)?|" + _BANK_FIELD_GAP + r"(?=[A-Z]{6,10}\d))" + _BIC_BODY
+    + r"|" + _BIC_PAIR + _BANK_FIELD_GAP + _BIC_BODY
+    + r"|BIC" + _BANK_FIELD_GAP + r"(?:" + _BIC_CAPITALS + r"|" + _BIC_BODY + _FIELD_END + r")"
+    + r"|SWIFT" + _BANK_FIELD_GAP + _BIC_CAPITALS + _FIELD_END + r")(?![A-Z0-9])", re.I | re.M)
 # PDF text extraction may wrap the identifier itself, not just its heading.
 # Keep this to one adjacent line break and a labeled IBAN-shaped prefix; the
 # projection removes every line touched by the match. This is a privacy hold,
 # not an attempt to validate the account number.
 _WRAPPED_IBAN_ID = re.compile(
     r"\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP
-    + r"(?P<value>[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){0,29}[ \t]*\r?\n[ \t]*"
+    + r"(?P<value>[A-Z]{2}\d{2}" + _IBAN_CHARACTER + r"{0,29}[ \t]*\r?\n[ \t]*" + _NOT_A_LABEL
     # Typical grouped continuations have up to four characters per group;
     # a longer unbroken continuation must contain a digit. This keeps a
     # following ordinary sentence from being consumed as banking data.
-    + r"(?:[A-Z0-9]{1,4}(?:[ -][A-Z0-9]{1,4}){0,9}"
+    + r"(?:[A-Z0-9]{1,4}(?:[ -]" + _NOT_A_LABEL + r"[A-Z0-9]{1,4}){0,9}"
     + r"|(?=[A-Z0-9]{5,30}(?![A-Z0-9]))(?=[A-Z0-9]*\d)[A-Z0-9]{5,30}))"
     + r"(?![A-Z0-9])", re.I | re.M)
 # Even an incomplete labeled identifier is payment data. If its continuation
 # cannot be safely located, the reader projection keeps the whole page local.
 _PARTIAL_IBAN_ID = re.compile(
     r"\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP
-    + r"[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){0,10}", re.I | re.M)
+    + r"[A-Z]{2}\d{2}" + _IBAN_CHARACTER + r"{0,10}", re.I | re.M)
 # Require a heading or labeled field. A sentence mentioning (or negating)
 # instructions is not a payment block, especially near a utility account.
 _PAYMENT_CONTEXT = re.compile(
@@ -665,6 +685,16 @@ _BARE_ROUTING_HEADING = re.compile(r"(?:RTN|routing)[ \t]*[:#]?", re.I)
 _BANK_NAME_HEADING = re.compile(
     r"(?:bank(?:[ \t]+name)?|account[ \t]+name|beneficiary(?:[ \t]+(?:name|bank))?|payee)[ \t]*:?", re.I)
 _NUMBER_LINE = re.compile(r"(?:number|no\.?|#)[ \t]*[:#]?", re.I)
+# Any other label line, with a colon or as a usual heading on a service form.
+_OTHER_LABEL = re.compile(
+    r"[^:]{1,60}:|[A-Za-z ]{1,40}[ \t]routing"
+    r"|(?:work[ \t]+order|purchase[ \t]+order|WO|PO|invoice|order|job|ticket|project|contract|customer|serial|model"
+    r"|asset|equipment|tag|meter|phone|telephone|tel\.?|fax|cell|mobile|date|site|technician)"
+    r"(?:[ \t]+(?:number|no\.?|ID|name))?[ \t]*#?", re.I)
+_UNAVAILABLE_VALUE = re.compile(
+    r"(?:none|nil|n[ \t]*/?[ \t]*a|not|no[ \t]+(?:bank|payment|remittance|account)|tbd|to[ \t]+be|unavailable|unknown"
+    r"|pending|blank|withheld|omitted|on[ \t]+file|see)\b|[-_.]+$", re.I)
+_DATE_OR_PHONE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}-\d{4}|\d{3}-\d{3}-\d{4}")
 _ACCOUNT_TABLE_HEADING = re.compile(r"^(?:account|acct\.?)(?:[ \t]+(?:number|no\.?))?[ \t]*[:#]?$", re.I)
 _IBAN_TABLE_HEADING = re.compile(
     r"^(?:IBAN(?:[ \t]+(?:number|no\.?))?|international[ \t]+bank[ \t]+account[ \t]+number[ \t]*\([ \t]*IBAN[ \t]*\))[ \t]*[:#]?$", re.I)
@@ -707,7 +737,7 @@ def _payment_table_has_value(text):
 
 def _international_payment_matches(text):
     """Don't bind a table heading to the first cell of the following row."""
-    for pattern in (_INTERNATIONAL_PAYMENT_ID, _WRAPPED_IBAN_ID, _PARTIAL_IBAN_ID):
+    for pattern in (_IBAN_ID, _BIC_ID, _WRAPPED_IBAN_ID, _PARTIAL_IBAN_ID):
         for match in pattern.finditer(text):
             if pattern is _WRAPPED_IBAN_ID:
                 compact = re.sub(r"[ \t\r\n-]", "", match.group("value"))
@@ -729,6 +759,25 @@ def _international_payment_matches(text):
             yield match
 
 
+def _technical_routing(text, match):
+    """A pipe, cable or duct route, not a bank's routing number."""
+    label = re.search(r"routing", match.group(), re.I)
+    if label is None or re.match(r"ABA|RTN", match.group(), re.I):
+        return False
+    start = match.start() + label.start()
+    line = max(start - 200, text.rfind("\n", 0, start) + 1)
+    end = text.find("\n", match.end(), match.end() + 200)
+    before, after = text[line:start], text[match.end():end if end >= 0 else match.end() + 200]
+    if _TECHNICAL_ROUTE.search(before):
+        return True
+    if not before.strip() or before.rstrip(" ")[-1:] in ("|", "•", "*", "·", "\t"):
+        return False  # It opens its own line or cell.
+    if _BANKING_WORD.search(before) or _BANKING_WORD.search(after):
+        return False
+    named = re.match(r"routing[ \t]{0,8}[(/&,-]?[ \t]{0,8}" + _ROUTING_WORD, text[start:start + 40], re.I)
+    return not named or bool(_TECHNICAL_WORDING.search(before) or _TECHNICAL_WORDING.search(after))
+
+
 def _payment_field_matches(text):
     """Labeled payment identifiers that need no surrounding heading."""
     yield from _PAYMENT_ID.finditer(text)
@@ -736,6 +785,8 @@ def _payment_field_matches(text):
         for match in pattern.finditer(text):
             if (pattern is _CARD_ID and match.group()[:4].casefold() == "card"
                     and _DEVICE_CARD.search(text, max(0, match.start() - 32), match.start())):
+                continue
+            if pattern is _ROUTING_ID and _technical_routing(text, match):
                 continue
             if "\n" in match.group():
                 start = text.rfind("\n", 0, match.start()) + 1
@@ -777,6 +828,9 @@ def _payment_columns_have_value(text):
     "Routing" line needs that heading or another bank label beside it.
     """
     lines = [line for line in (line.strip() for line in text.splitlines()) if line]
+    bank = [_is_bank_label(line) for line in lines]
+    labels = [known or bool(_BARE_ROUTING_HEADING.fullmatch(line) or _NUMBER_LINE.fullmatch(line)
+                            or _OTHER_LABEL.fullmatch(line)) for known, line in zip(bank, lines)]
     heading_until = -1
     for index, line in enumerate(lines):
         context = _PAYMENT_CONTEXT.fullmatch(line)
@@ -785,7 +839,7 @@ def _payment_columns_have_value(text):
             if not _NEGATED_PAYMENT_CONTEXT.match(following):
                 heading_until = index + 8
         if (_BARE_ROUTING_HEADING.fullmatch(line) and index > heading_until
-                and not any(map(_is_bank_label, (*lines[max(0, index - 1):index], *lines[index + 1:index + 2])))):
+                and not any((*bank[max(0, index - 1):index], *bank[index + 1:index + 2]))):
             continue
         value = (_ROUTING_TABLE_VALUE if _ROUTING_TABLE_HEADING.fullmatch(line)
                  else _PAYMENT_TABLE_VALUE if _PAYMENT_TABLE_HEADING.fullmatch(line)
@@ -793,12 +847,18 @@ def _payment_columns_have_value(text):
                  else None)
         if value is None:
             continue
-        below = lines[index + 1:index + 17]
-        if below and _NUMBER_LINE.fullmatch(below[0]):
-            below = below[1:]  # The label itself wrapped: "Account" / "Number".
-        # A value directly below its own label is an ordinary field.
-        if below and not value.fullmatch(below[0]) and any(value.fullmatch(item) for item in below[1:]):
-            return True
+        below, stop = index + 1, min(len(lines), index + 17)
+        if below < stop and _NUMBER_LINE.fullmatch(lines[below]):
+            below += 1  # The label itself wrapped: "Account" / "Number".
+        if below == stop or value.fullmatch(lines[below]) or (
+                _UNAVAILABLE_VALUE.match(lines[below]) and not any(labels[max(0, index - 1):index])):
+            continue  # An ordinary field, or one that says it has no value.
+        first = next((number for number in range(below, stop) if not labels[number]), stop)
+        for number in range(first, stop):
+            # Below the first value, a number under another label is its own.
+            if (value.fullmatch(lines[number]) and not _DATE_OR_PHONE.fullmatch(lines[number])
+                    and (number == first or bank[number - 1] or not labels[number - 1])):
+                return True
     return False
 
 
@@ -823,7 +883,9 @@ def _payment_lines(text):
         # cells carry the financial context. Keep the entire page local.
         return None
     fields = tuple(_payment_field_matches(text))
-    complete = sorted(match.span() for match in fields if match.re is not _PARTIAL_IBAN_ID)
+    # Another field on the same line says nothing about where an IBAN ends.
+    complete = sorted(match.span() for match in fields
+                      if match.re in (_IBAN_ID, _WRAPPED_IBAN_ID))
     furthest = tuple(accumulate((stop for _, stop in complete), max))
     for match in fields:
         if match.re is _PARTIAL_IBAN_ID:
