@@ -274,7 +274,8 @@ def exercise_named(browser, name, url, original):
     out = OUT / (name + "-named")
     out.mkdir(parents=True, exist_ok=True)
     context = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
-    context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": url}])
+    context.add_cookies([{"name": "epc_device_id", "value": secrets.token_hex(16), "url": url},
+                         {"name": "inspection_two_sections", "value": "1", "url": url}])
     errors, external = [], []
     def route(request):
         parsed = urlparse(request.request.url)
@@ -302,8 +303,11 @@ def exercise_named(browser, name, url, original):
         settled(page, "v=>v.decisions===0")
         page.get_by_role("button", name="Accept these 2 readings", exact=True).click()
         settled(page, "v=>v.decisions===2")
-        page.get_by_role("button", name="Add reviewed inspection tables to Activity", exact=True).click()
+        # This report prints both sections, so the reviewer chooses one.
+        expect(page.get_by_role("button", name="Add reviewed inspection tables to Activity", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Add reviewed inspection tables to Equipment Performance Issues", exact=True).click()
         included = settled(page, "v=>v.tables.length===1 && v.valid")
+        assert included["tables_in"] == ["equipment_issues"]
         table, = included["tables"]
         assert table["columns"] == ["Facility", "Equipment", "Date", "Measurement", "Reading", "Unit", "Note"]
         assert {(row[3], row[4], row[5]) for row in table["rows"]} == {("Voltage", "24", "V"), ("Current", "2", "A")}
@@ -326,7 +330,10 @@ def exercise_named(browser, name, url, original):
         assert cells.count("DRIVE-3") == 2 and all(item in cells for item in ("Voltage", "24", "Current", "2"))
         with pymupdf.open(stream=output["PDF"], filetype="pdf") as document:
             text = "\n".join(page.get_text() for page in document)
+            printed = [page.get_text() for page in document if "DRIVE-3" in page.get_text()]
         assert text.count("DRIVE-3") == 2 and all(item in text for item in ("Voltage", "24", "Current", "2"))
+        assert len(printed) == 1 and "Equipment Performance Issues" in printed[0]
+        assert "Keep this synthetic note." in text and "Keep this synthetic note." not in printed[0]
         assert not errors and not external
     except Exception:
         page.screenshot(path=str(out / "first-failure.png"), full_page=True)

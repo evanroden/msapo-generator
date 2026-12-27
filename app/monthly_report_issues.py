@@ -77,6 +77,14 @@ def canonical_issues(draft):
     # A bound headerless continuation fragment inherits its schema from
     # the unbound tables cleared below; make that header explicit first.
     preserved_tables = materialize_bound_columns(block, bound_tables)
+    # Reviewed inspection readings a person placed in this section stay a
+    # table with their own source receipt. A measurement is not an issue, and
+    # its receipt is not evidence for an issue written beside it.
+    from app.monthly_report_inspection_review import without_inspection_tables
+    from app.monthly_report_source_scope import is_inspection_table
+    preserved_tables.update({index: table for index, table in enumerate(block.extra_tables)
+                             if is_inspection_table(block, table)})
+    issue_references = without_inspection_tables(block).references
     specs = {b.key: b for s in draft.sections for b in s.blocks}
     # Only the latest receipt's note is written back below; a superseded
     # note is neither restored nor converted into an issue card.
@@ -84,10 +92,10 @@ def canonical_issues(draft):
     spec = specs.get(block.key)
     tables = [(tuple(c.title for c in spec.columns) if spec else (), block.rows, "")]
     tables += [(table.columns, table.rows, table.reference)
-               for index, table in enumerate(block.extra_tables) if index not in bound_tables]
+               for index, table in enumerate(block.extra_tables) if index not in preserved_tables]
     # Accepted table rows have a source-row identity separate from their
     # editable text. Reimporting that source must not recreate a changed card.
-    candidates = [(text, block.references, None, "ongoing", "", "", "", ()) for text in texts]
+    candidates = [(text, issue_references, None, "ongoing", "", "", "", ()) for text in texts]
     row_occurrences = {}
     source_offsets, seen_source_tables = {}, set()
     for columns, rows, reference in tables:
@@ -109,7 +117,7 @@ def canonical_issues(draft):
             for record in mapped:
                 # A table with its own source/page never inherits citations
                 # from unrelated issue pages already on the containing block.
-                row_refs = (reference,) if reference else block.references
+                row_refs = (reference,) if reference else issue_references
                 candidates.append((record.text, row_refs,
                                    record.key, record.status, record.update, record.legacy_text,
                                    reference, (record.legacy_key, record.generic_key)))
@@ -128,7 +136,7 @@ def canonical_issues(draft):
                 occurrence = row_occurrences.get(identity, 0)
                 row_occurrences[identity] = occurrence + 1
                 row_key = "follow-" + _digest((identity, occurrence))[:20]
-                row_refs = (reference,) if reference else block.references
+                row_refs = (reference,) if reference else issue_references
                 candidates.append((text, row_refs,
                                    row_key, "ongoing", "", text, reference, ()))
     items = list(draft.follow_ups)
@@ -186,10 +194,10 @@ def canonical_issues(draft):
     revised = replace(block, text="\n\n".join(dict.fromkeys((*statements, *bound_notes))), rows=(),
                       # Keep bound tables at their recorded index; other
                       # tables become row-less placeholders so indices hold.
-                      extra_tables=tuple(preserved_tables[index] if index in bound_tables
+                      extra_tables=tuple(preserved_tables[index] if index in preserved_tables
                                          else replace(table, rows=())
-                                         for index, table in enumerate(block.extra_tables))
-                      if bound_tables else (),
+                                         for index, table in enumerate(block.extra_tables)
+                                         if index in preserved_tables or bound_tables),
                       ai_paragraphs=(), ai_written=False,
                       ai_evidence_fingerprint="", reviewed_fingerprint="",
                       references=(*kept_references, *table_markers))
@@ -869,6 +877,11 @@ def render_issue_cards(draft, prefix, field, *, defer_actions=False, evidence_pa
         st.text(block.text)
         if st.button("Remove no-issues statement", key=prefix + "_issue_statement_remove"):
             draft = remove_issue_statement(draft)
+    from app.monthly_report_source_scope import is_inspection_table
+    for table in block.extra_tables if block else ():
+        if is_inspection_table(block, table):
+            from app.monthly_report_inspection_review_ui import show_included_table
+            show_included_table(table)
     items, evidence_controls = [], {}
     for original in draft.follow_ups:
         if original.category != "issue" or not original.included or original.key not in visible:

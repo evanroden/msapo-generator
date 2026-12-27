@@ -13,6 +13,10 @@ _FIELDS = ("equipment", "date", "reading", "unit", "note")
 COLUMNS = ("Facility", "Equipment", "Date", "Reading", "Unit", "Note")
 NAMED_COLUMNS = ("Facility", "Equipment", "Date", "Measurement", "Reading", "Unit", "Note")
 _PUBLICATION_LINK = "inspection-review:v1:"
+# Sections a reviewer can choose for included readings. Activity stays the
+# default; the choice is recorded in each table's own receipt, so reviews
+# saved before it existed keep their meaning.
+DESTINATIONS = {"activity_summary": "Activity", "equipment_issues": "Equipment Performance Issues"}
 
 
 def _encoded(value):
@@ -75,6 +79,45 @@ def decoded(text):
         return value
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
         raise ValueError(message) from exc
+
+
+def published_destination(value):
+    """Block holding this review's included tables, or "" when there are none."""
+    from app.monthly_report_source_scope import USE_PREFIX, _decode
+
+    keys = [_decode(item["receipt"][len(USE_PREFIX):]).get("key") if item["receipt"].startswith(USE_PREFIX) else None
+            for item in value["published"]]
+    if not keys:
+        return ""
+    if keys.count(keys[0]) != len(keys) or keys[0] not in tuple(DESTINATIONS):
+        raise ValueError("The included inspection tables no longer name one report section. Existing content is unchanged.")
+    return keys[0]
+
+
+def _references_after_removal(block, positions):
+    """This block's references once only the tables at these positions remain.
+
+    A reviewed Capital appendix beside the readings may be known only by its
+    position, so its receipt has to follow the table to its new one.
+    """
+    from app.monthly_report_capital_replacement import remap_appendix_receipts
+    return remap_appendix_receipts(block, {old: new for new, old in enumerate(positions)})
+
+
+def without_inspection_tables(block):
+    """This block for another month: a dated reading is never standing content."""
+    from app.monthly_report_source_scope import USE_PREFIX, _decode, is_inspection_table
+
+    positions = [index for index, table in enumerate(block.extra_tables) if not is_inspection_table(block, table)]
+    kept = tuple(block.extra_tables[index] for index in positions)
+    references = tuple(ref for ref in _references_after_removal(block, positions)
+                       if not ref.startswith(_PUBLICATION_LINK)
+                       and not (ref.startswith(USE_PREFIX)
+                                and _decode(ref[len(USE_PREFIX):]).get("purpose") == "inspection-measurements-v1"))
+    if kept == block.extra_tables and references == block.references:
+        return block
+    from app.monthly_report_asset_review import preserve_asset_reviews
+    return preserve_asset_reviews(block, replace(block, extra_tables=kept, references=references))
 
 
 def group_key(group):
@@ -412,7 +455,8 @@ def _remove_owned_tables(block, value):
     from app.monthly_report_source_scope import USE_PREFIX, _decode, _source_id, _table_digest
 
     retained, references = list(block.extra_tables), list(block.references)
-    links = [reference for reference in references if reference.startswith(_PUBLICATION_LINK)]
+    positions = list(range(len(retained)))
+    links = _publication_links(block)
     previous_link = _PUBLICATION_LINK + value["published_decisions"] if value["published"] else ""
     if links != ([previous_link] if previous_link else []):
         raise ValueError("The included inspection review link changed. Existing content is unchanged.")
@@ -430,19 +474,20 @@ def _remove_owned_tables(block, value):
                 or record.get("table") != _table_digest(old.columns, old.rows)
                 or retained.count(old) != 1 or references.count(receipt) != 1):
             raise ValueError("An included inspection table was edited or removed. Keep those edits and review the table before replacing it.")
-        retained.remove(old)
+        place = retained.index(old)
+        del retained[place], positions[place]
         references.remove(receipt)
-    return retained, references
+    return retained, list(_references_after_removal(replace(block, references=tuple(references)), positions))
 
 
-def _current_publication(draft, value, expected_revision, expected_block, confirmed):
+def _current_publication(draft, value, expected_revision, expected_block, confirmed, destination):
     from app.monthly_report_model import ResolvedBlock
     from app.monthly_report_row_review_receipts import decoded as decode_receipt
 
-    current = next((block for block in draft.blocks if block.key == "activity_summary"),
-                   ResolvedBlock("activity_summary", "This month"))
+    current = next((block for block in draft.blocks if block.key == destination),
+                   ResolvedBlock(destination, "This month"))
     if confirmed is not True or current.fingerprint != expected_block:
-        raise ValueError("The Activity section changed. Its existing content is unchanged; review it again.")
+        raise ValueError(f"The {DESTINATIONS[destination]} section changed. Its existing content is unchanged; review it again.")
     records = list(draft.source_row_reviews)
     matches = [index for index, text in enumerate(records) if decode_receipt(text).get("kind") == "inspection"]
     if (len(matches) != 1 or _hash(json.loads(records[matches[0]])) != expected_revision
@@ -453,9 +498,11 @@ def _current_publication(draft, value, expected_revision, expected_block, confir
 
 def remove_published(draft, value, *, expected_revision, expected_block, confirmed):
     """Explicitly remove unchanged previously included tables, even if a source was removed."""
-    current, records, index = _current_publication(draft, value, expected_revision, expected_block, confirmed)
-    if not value["published"]:
+    destination = published_destination(value)
+    if not destination:
         raise ValueError("There are no included inspection tables to remove.")
+    current, records, index = _current_publication(
+        draft, value, expected_revision, expected_block, confirmed, destination)
     retained, references = _remove_owned_tables(current, value)
     changed = replace(current, extra_tables=tuple(retained), references=tuple(references),
                       reviewed_fingerprint="", client_reviewed_fingerprint="")
@@ -468,17 +515,29 @@ def remove_published(draft, value, *, expected_revision, expected_block, confirm
                    source_row_reviews=tuple(records))
 
 
-def publish(draft, contents, value, *, expected_revision, expected_block, confirmed):
-    """Atomically add reviewed rows to this report, retaining existing edits."""
+def publish(draft, contents, value, *, expected_revision, expected_block, confirmed, destination=""):
+    """Atomically add reviewed rows to this report, retaining existing edits.
+
+    Tables already included stay in their section. Moving them is two explicit
+    steps, remove then add, so no section changes without its own review.
+    """
     from app.monthly_report_model import used_block_keys
     from app.monthly_report_source_scope import _source_id, inspection_table_receipt
 
     contents = tuple(contents)
-    if confirmed is not True or "activity_summary" not in used_block_keys(draft):
-        raise ValueError("Include the Activity section and confirm the inspection tables first.")
-    current, records, index = _current_publication(draft, value, expected_revision, expected_block, confirmed)
+    included_in = published_destination(value)
+    destination = destination or included_in or "activity_summary"
+    if destination not in DESTINATIONS:
+        raise ValueError("Choose a report section that can hold inspection readings.")
+    if included_in and destination != included_in:
+        raise ValueError("Remove the included inspection tables before choosing another section.")
+    name = DESTINATIONS[destination]
+    if confirmed is not True or destination not in used_block_keys(draft):
+        raise ValueError(f"Include the {name} section and confirm the inspection tables first.")
+    current, records, index = _current_publication(
+        draft, value, expected_revision, expected_block, confirmed, destination)
     if current.source == "Omit":
-        raise ValueError("The Activity section changed or is omitted. Its existing content is unchanged; review it again.")
+        raise ValueError(f"The {name} section changed or is omitted. Its existing content is unchanged; review it again.")
     tables = project(draft, contents, value)
     retained, references = _remove_owned_tables(current, value)
     source_by_id = {source.id: source for source in draft.sources}
@@ -519,10 +578,11 @@ def _edited_table_plan(draft, contents, value, *, expected_revision, expected_bl
     from app.monthly_report_model import ReportTable
 
     contents = tuple(contents)
-    current, _, _ = _current_publication(draft, value, expected_revision, expected_block, True)
+    destination = published_destination(value) or "activity_summary"
+    current, _, _ = _current_publication(draft, value, expected_revision, expected_block, True, destination)
     if (current.source == "Omit" or not value["published"]
             or value["published_decisions"] != _hash(value["decisions"])):
-        raise ValueError("Include Activity and finish the current inspection review before reconciling table edits.")
+        raise ValueError(f"Include {DESTINATIONS[destination]} and finish the current inspection review before reconciling table edits.")
     rows_by_source = _projection_rows(draft, contents, value)
     projected = _tables_from_projection(rows_by_source)
     by_reference = {table.reference: table for table in projected}
@@ -606,22 +666,28 @@ def accept_edited_tables(draft, contents, value, *, expected_revision, expected_
     return result
 
 
+_CHANGED = "Inspection decisions or source tables changed. Reopen the inspection review before creating the report."
+
+
 def check_binding(draft):
     """Keep changed decisions or table edits from silently exporting old rows."""
-    from app.monthly_report_model import ReportTable, used_block_keys
-    from app.monthly_report_row_review_receipts import decoded as decode_receipt
-    from app.monthly_report_inspection_measurements import _site, _site_scope_issues
-    from app.monthly_report_page_reference import page_identity
-    from app.monthly_report_source_scope import _source_id, inspection_table_receipt
+    problem = binding_problem(draft)
+    return problem[0] if problem else None
 
-    if "activity_summary" not in used_block_keys(draft):
+
+def binding_problem(draft):
+    """The notice and printed section whose included readings need review, or None."""
+    from app.monthly_report_model import used_block_keys
+    from app.monthly_report_row_review_receipts import decoded as decode_receipt
+
+    used = used_block_keys(draft)
+    printed = {block.key: block for block in reversed(draft.blocks)
+               if block.key in DESTINATIONS and block.key in used and block.source != "Omit"}
+    linked = [key for key in DESTINATIONS if key in printed and _publication_links(printed[key])]
+    if not printed:
         return None
-    block = next((item for item in draft.blocks if item.key == "activity_summary"), None)
-    if block is None or block.source == "Omit":
-        return None
-    notice = "Inspection decisions or source tables changed. Reopen the inspection review before creating the report."
+    default = linked[0] if linked else next(key for key in DESTINATIONS if key in printed)
     try:
-        links = [reference for reference in block.references if reference.startswith(_PUBLICATION_LINK)]
         reviews = []
         for raw in draft.source_row_reviews:
             if not isinstance(raw, str) or '"inspection"' not in raw:
@@ -632,48 +698,67 @@ def check_binding(draft):
                 continue  # Other malformed receipt families keep their own gates.
             if isinstance(candidate, dict) and candidate.get("kind") == "inspection":
                 reviews.append(decode_receipt(raw))
-        if len(reviews) > 1 or (links and len(reviews) != 1):
-            return notice
+        if len(reviews) > 1 or (linked and len(reviews) != 1):
+            return _CHANGED, default
         if not reviews:
             return None
         value = reviews[0]
-        if not value["published"]:
-            return notice if links else None
-        if links != [_PUBLICATION_LINK + value["published_decisions"]]:
-            return notice
-        sources = {source.id: source for source in draft.sources}
-        if (len(sources) != len(draft.sources) or value["scope"] != scope(draft)
-                or value["published_decisions"] != _hash(value["decisions"])
-                or any(identity not in sources or sources[identity].sha256 != digest
-                       or sources[identity].fingerprint != fingerprint
-                       for identity, digest, fingerprint in value["sources"])):
-            return notice
-        site_checks = {}
-        for previous in value["published"]:
-            table = ReportTable(tuple(previous["columns"]), tuple(tuple(row) for row in previous["rows"]), previous["reference"])
-            owner = sources.get(_source_id(table.reference))
-            identity = page_identity(table.reference)
-            if not owner or not identity or identity[0] != owner.id:
-                return notice
-            expected = inspection_table_receipt(table.reference, draft.profile, draft.period, block.key,
-                                                columns=table.columns, rows=table.rows, source=owner)
-            if (not expected or previous["receipt"] != expected or block.extra_tables.count(table) != 1
-                    or block.references.count(previous["receipt"]) != 1):
-                return notice
-            # Existing published decisions can predate current site checks.
-            # Recheck their exact output site against the still-bound source
-            # and page; a saved review must not bypass a newer scope hold.
-            for row in table.rows:
-                site = _site(draft.profile, row[0])
-                key = (owner.id, identity[1], site)
-                if key not in site_checks:
-                    site_checks[key] = not site or bool(_site_scope_issues(
-                        draft.profile, owner, identity[1], site))
-                if site_checks[key]:
-                    return notice
+        included_in = published_destination(value)
+        for key in linked:
+            if key != included_in:
+                return _CHANGED, key
+        # Tables included in a section this report leaves out are not printed.
+        if included_in in printed and not _published_tables_current(draft, value, printed[included_in]):
+            return _CHANGED, included_in
         return None
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        return notice
+        return _CHANGED, default
+
+
+def _publication_links(block):
+    return [reference for reference in block.references if reference.startswith(_PUBLICATION_LINK)]
+
+
+def _published_tables_current(draft, value, block):
+    """Whether every included table still matches its decisions, source and site."""
+    from app.monthly_report_model import ReportTable
+    from app.monthly_report_inspection_measurements import _site, _site_scope_issues
+    from app.monthly_report_page_reference import page_identity
+    from app.monthly_report_source_scope import _source_id, inspection_table_receipt
+
+    if _publication_links(block) != [_PUBLICATION_LINK + value["published_decisions"]]:
+        return False
+    sources = {source.id: source for source in draft.sources}
+    if (len(sources) != len(draft.sources) or value["scope"] != scope(draft)
+            or value["published_decisions"] != _hash(value["decisions"])
+            or any(identity not in sources or sources[identity].sha256 != digest
+                   or sources[identity].fingerprint != fingerprint
+                   for identity, digest, fingerprint in value["sources"])):
+        return False
+    site_checks = {}
+    for previous in value["published"]:
+        table = ReportTable(tuple(previous["columns"]), tuple(tuple(row) for row in previous["rows"]), previous["reference"])
+        owner = sources.get(_source_id(table.reference))
+        identity = page_identity(table.reference)
+        if not owner or not identity or identity[0] != owner.id:
+            return False
+        expected = inspection_table_receipt(table.reference, draft.profile, draft.period, block.key,
+                                            columns=table.columns, rows=table.rows, source=owner)
+        if (not expected or previous["receipt"] != expected or block.extra_tables.count(table) != 1
+                or block.references.count(previous["receipt"]) != 1):
+            return False
+        # Existing published decisions can predate current site checks.
+        # Recheck their exact output site against the still-bound source
+        # and page; a saved review must not bypass a newer scope hold.
+        for row in table.rows:
+            site = _site(draft.profile, row[0])
+            place = (owner.id, identity[1], site)
+            if place not in site_checks:
+                site_checks[place] = not site or bool(_site_scope_issues(
+                    draft.profile, owner, identity[1], site))
+            if site_checks[place]:
+                return False
+    return True
 
 
 def accepted_workbook_rows(draft, source, content):
@@ -696,20 +781,21 @@ def accepted_workbook_rows(draft, source, content):
 
     if source.suffix != ".xlsx" or len(content.tables) > MAX_TABLES:
         return frozenset()
-    block = next((item for item in draft.blocks if item.key == "activity_summary"), None)
-    active_sections = (section for section in draft.sections
-                       if section.included and section.key not in draft.omitted_sections
-                       and section.key not in draft.profile.excluded_sections)
-    if ("activity_summary" not in used_block_keys(draft) or block is None or block.source == "Omit"
-            or not any(any(spec.key == "activity_summary" for spec in section.blocks)
-                       for section in active_sections)):
-        return frozenset()
     current = [item for item in draft.sources if item.id == source.id]
     if len(current) != 1 or current[0] != source:
         return frozenset()
     try:
         value = saved(draft)
         if not value or not value["published"]:
+            return frozenset()
+        destination = published_destination(value)
+        block = next((item for item in draft.blocks if item.key == destination), None)
+        active_sections = (section for section in draft.sections
+                           if section.included and section.key not in draft.omitted_sections
+                           and section.key not in draft.profile.excluded_sections)
+        if (destination not in used_block_keys(draft) or block is None or block.source == "Omit"
+                or not any(any(spec.key == destination for spec in section.blocks)
+                           for section in active_sections)):
             return frozenset()
         owned = [item for item in value["published"]
                  if (identity := page_identity(item["reference"])) and identity[0] == source.id]
@@ -783,14 +869,13 @@ def verify_output_sources(draft):
     streaming avoids copying whole workbooks and prevents a stale table from
     being exported after its original was damaged or removed behind the draft.
     """
-    from app.monthly_report_model import used_block_keys
-    if "activity_summary" not in used_block_keys(draft):
-        return
-    block = next((item for item in draft.blocks if item.key == "activity_summary"), None)
-    if block is None or block.source == "Omit":
-        return
     if problem := check_binding(draft):
         raise ValueError(problem)
+    from app.monthly_report_model import used_block_keys
+    printed = DESTINATIONS.keys() & used_block_keys(draft)
+    if not any(block.key in printed and block.source != "Omit" and _publication_links(block)
+               for block in draft.blocks):
+        return  # No printed section holds an included reading.
     value = saved(draft)
     if not value or not value["published"]:
         return

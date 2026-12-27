@@ -275,12 +275,32 @@ def _next_unreviewed(entries, selected_key, decisions):
     return None
 
 
+def show_included_table(table):
+    """Included readings are read-only in a section; their review owns every value."""
+    st.caption("Edit these inspection readings in Manage source files, where their original rows remain visible.")
+    st.dataframe([dict(zip(table.columns, row)) for row in table.rows], hide_index=True, width="stretch")
+
+
+def _section_block(blocks, name):
+    from app.monthly_report_model import ResolvedBlock
+    return blocks.get(name) or ResolvedBlock(name, "This month")
+
+
+def _open_sections(draft):
+    """Sections this report prints that can hold readings; Activity by default."""
+    from app.monthly_report_model import used_block_keys
+    used = used_block_keys(draft)
+    omitted = {block.key for block in draft.blocks if block.source == "Omit"}
+    return [name for name in review.DESTINATIONS if name in used and name not in omitted] or ["activity_summary"]
+
+
 def render(draft, blocks, prefix, contents, selected):
     """Keep original evidence and explicit decisions in the current report."""
     contents = _candidates(draft, contents)
     draft = replace(draft, blocks=tuple(blocks.values()))
     try:
         bundle = review.saved(draft)
+        included_in = review.published_destination(bundle) if bundle else ""
     except (ValueError, TypeError) as exc:
         st.warning(str(exc))
         return draft, blocks
@@ -296,17 +316,18 @@ def render(draft, blocks, prefix, contents, selected):
         st.caption("Compare readings from the original files. Nothing is added until you review and include it.")
         if any(content.source.suffix == ".pdf" for content in contents):
             st.caption("Inspection-table pages remain in the original; review any separate page narrative there.")
-        if bundle and bundle["published"]:
+        if included_in:
+            st.caption(f"Included in {review.DESTINATIONS[included_in]}."
+                       + (" To use another section, remove the included tables first."
+                          if set(_open_sections(draft)) - {included_in} else ""))
             if st.button("Remove included inspection tables", key=key + "_remove_" + review.revision(bundle)[:16]):
                 try:
-                    block = blocks.get("activity_summary")
-                    from app.monthly_report_model import ResolvedBlock
-                    block = block or ResolvedBlock("activity_summary", "This month")
+                    block = _section_block(blocks, included_in)
                     draft = review.remove_published(draft, bundle, expected_revision=review.revision(bundle),
                                                     expected_block=block.fingerprint, confirmed=True)
                     blocks = {item.key: item for item in draft.blocks}
                     from app.monthly_report_guided import _forget_block_widgets
-                    _forget_block_widgets(prefix, {"activity_summary"})
+                    _forget_block_widgets(prefix, {included_in})
                     st.session_state[prefix + "_period_editor_refresh"] = True
                     return draft, blocks
                 except (ValueError, OSError) as exc:
@@ -360,9 +381,9 @@ def render(draft, blocks, prefix, contents, selected):
                     except (ValueError, OSError) as retry_exc:
                         st.warning(str(retry_exc))
             return draft, blocks
-        if bundle.get("published"):
-            from app.monthly_report_model import ReportTable, ResolvedBlock
-            block = blocks.get("activity_summary") or ResolvedBlock("activity_summary", "This month")
+        if included_in:
+            from app.monthly_report_model import ReportTable
+            block = _section_block(blocks, included_in)
             altered = any(
                 [table for table in block.extra_tables if table.reference == saved["reference"]] != [
                     ReportTable(tuple(saved["columns"]), tuple(tuple(row) for row in saved["rows"]), saved["reference"])]
@@ -398,7 +419,7 @@ def render(draft, blocks, prefix, contents, selected):
                                 confirmed=checked)
                             blocks = {item.key: item for item in draft.blocks}
                             from app.monthly_report_guided import _forget_block_widgets
-                            _forget_block_widgets(prefix, {"activity_summary"})
+                            _forget_block_widgets(prefix, {included_in})
                             st.session_state.pop(plan_key, None)
                             st.session_state[prefix + "_period_editor_refresh"] = True
                             return draft, blocks
@@ -549,17 +570,20 @@ def render(draft, blocks, prefix, contents, selected):
         pending = len(entries) - sum(identity in decisions for identity, _, _, _ in entries)
         st.caption(f"{len(entries) - pending} of {len(entries)} readings reviewed.")
         if entries and not pending:
-            if st.button("Add reviewed inspection tables to Activity", key=key + "_publish_" + review.revision(bundle)[:16]):
-                try:
-                    block = blocks.get("activity_summary")
-                    from app.monthly_report_model import ResolvedBlock
-                    block = block or ResolvedBlock("activity_summary", "This month")
-                    draft = review.publish(draft, contents, bundle, expected_revision=review.revision(bundle),
-                                           expected_block=block.fingerprint, confirmed=True)
-                    blocks = {item.key: item for item in draft.blocks}
-                    from app.monthly_report_guided import _forget_block_widgets
-                    _forget_block_widgets(prefix, {"activity_summary"})
-                    st.session_state[prefix + "_period_editor_refresh"] = True
-                except (ValueError, OSError) as exc:
-                    st.warning(str(exc))
+            # One button per section, rather than a picker and a button: one
+            # click carries both the choice and the approval.
+            for name in ([included_in] if included_in else _open_sections(draft)):
+                place = "" if name == "activity_summary" else name + "_"
+                if st.button("Add reviewed inspection tables to " + review.DESTINATIONS[name],
+                             key=key + "_publish_" + place + review.revision(bundle)[:16]):
+                    try:
+                        draft = review.publish(draft, contents, bundle, expected_revision=review.revision(bundle),
+                                               expected_block=_section_block(blocks, name).fingerprint,
+                                               confirmed=True, destination=name)
+                        blocks = {item.key: item for item in draft.blocks}
+                        from app.monthly_report_guided import _forget_block_widgets
+                        _forget_block_widgets(prefix, {name})
+                        st.session_state[prefix + "_period_editor_refresh"] = True
+                    except (ValueError, OSError) as exc:
+                        st.warning(str(exc))
     return draft, blocks

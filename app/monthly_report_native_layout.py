@@ -3303,7 +3303,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             if not anchors:
                 weights = (tuple(_contact_column_weights(columns) for columns, *_ in tables)
                            if block.key == "contact_matrix" else ())
-                if block.key == "activity_summary" and not block.rows:
+                from app.monthly_report_inspection_review import DESTINATIONS as INSPECTION_SECTIONS
+                if block.key in INSPECTION_SECTIONS and not block.rows:
                     from app.monthly_report_inspection_review import COLUMNS as INSPECTION_COLUMNS, NAMED_COLUMNS
                     from app.monthly_report_source_scope import _current_inspection_table
                     if (len(tables) == len(block.extra_tables) and tables

@@ -885,9 +885,10 @@ def _edit_content(spec, block, state, prefix, assets, field, draft=None, *, edit
         for n, table in enumerate(block.extra_tables):
             from app.monthly_report_source_scope import is_inspection_table
             if is_inspection_table(block, table):
-                st.caption("Edit these inspection readings in Manage source files, where their original rows remain visible.")
-                st.dataframe([dict(zip(table.columns, row)) for row in table.rows],
-                             hide_index=True, width="stretch")
+                # Issue cards already show readings included in their section.
+                if spec.key != "equipment_issues":
+                    from app.monthly_report_inspection_review_ui import show_included_table
+                    show_included_table(table)
                 tables.append(table)
                 continue
             from app.monthly_report_table_column_recovery import edit_missing_positions
