@@ -10,9 +10,49 @@ Evidence boundary: only CO15 pass 5 was visible on #270 at preparation ([batch](
 - **D2** — [#470](https://github.com/evanroden/msapo-generator/issues/470), [#487](https://github.com/evanroden/msapo-generator/issues/487): Ownership/capacity: apply the approved 29 Nov matrix or defer a newly identified exception? Existing decision stands; no blanket new approval. Record only a specific exception, if any.
 - **D3** — [#439](https://github.com/evanroden/msapo-generator/issues/439): Viewer: current project only or historical access? **Already answered: current project only.** Do not reopen the historical-access requirement.
 - **D4** — [#291](https://github.com/evanroden/msapo-generator/issues/291): Directory originals: indefinite or 30 days after most recent import? **Already answered: 30 days**, preserving history/access. Check disclosure below.
-- **D5** — [#458](https://github.com/evanroden/msapo-generator/issues/458), [#276](https://github.com/evanroden/msapo-generator/issues/276): Ordinary client AR: status-only or money-bearing deliverable? Status-only stands; do not authorize monetary content here. A separate restricted deliverable would require explicit approval.
-- **D6** — [#456](https://github.com/evanroden/msapo-generator/issues/456): Water: retain optional manually reviewed highlights or propose separate automatic drafting approval? Default remains manual; no paid reader.
-- **D7** — [#450](https://github.com/evanroden/msapo-generator/issues/450), [#498](https://github.com/evanroden/msapo-generator/issues/498): Design/assembly: accept observed approved-reference parity and deterministic assembly, or defer discrepancies with exact section/criterion? Do not accept on CI alone.
+- **D5** — [#458](https://github.com/evanroden/msapo-generator/issues/458), [#276](https://github.com/evanroden/msapo-generator/issues/276): Accounts Receivable content. **Already answered 9 and 11 December:** the section takes reviewed, client-facing PDFs and may show ENFRA's own billing amounts. The price check stays the same everywhere else.
+- **D6** — [#456](https://github.com/evanroden/msapo-generator/issues/456): Water highlights. **Already answered 11 December:** the tool drafts the Water update and a person reviews it.
+- **D7** — [#450](https://github.com/evanroden/msapo-generator/issues/450), [#498](https://github.com/evanroden/msapo-generator/issues/498): Design and assembly. **Already answered 11 December:** both MBCx improvements were approved. AI may propose readings, a person approves them, and a saved report is never read again on its own.
+
+## Newest checks: added 27 December
+
+The code for these is finished. What is left needs a real file, desktop Word or a phone. They are short and need none of the prepared files below. Start with N01.
+
+### N01 — [#304](https://github.com/evanroden/msapo-generator/issues/304) · Desktop Word
+1. On the live site, create a report with several sections. Open the downloaded Word file in desktop Word.
+2. **Expected:** It opens without the "unreadable content" message, and every section is there. If the message appears, keep the file and note which sections the report had.
+
+### N02 — [#1641](https://github.com/evanroden/msapo-generator/issues/1641) · Desktop Word
+1. Create a report whose Capital table runs onto a second page, and open it in desktop Word.
+2. **Expected:** The table's last page has at least two rows, under repeated column headings.
+
+### N03 — [#1639](https://github.com/evanroden/msapo-generator/issues/1639) · Real prior report
+1. Start next month from a real report that has a proposal schedule.
+2. **Expected:** Each proposal offered shows the decision printed in the old report, or asks when that is unclear. No amounts appear.
+
+### N04 — [#1709](https://github.com/evanroden/msapo-generator/issues/1709) · Real Capital schedule
+1. Import a real Capital schedule, add a real replacement record for one asset, and apply the year it offers.
+2. **Expected:** Only that asset at that site changes, in the preview, Word and PDF.
+
+### N05 — [#1638](https://github.com/evanroden/msapo-generator/issues/1638) · Real Water packet
+1. Upload a packet with a signed results page and a page that has only signatures. Put the pages in the order you want.
+2. **Expected:** The results page is offered, with or without a photo on it. The signature-only page is left out. The preview, Word and PDF keep your order.
+
+### N06 — [#1640](https://github.com/evanroden/msapo-generator/issues/1640) · Real training and inspection records
+1. Upload a completed training record and an inspection record with readings. Review both and choose where each goes.
+2. **Expected:** Each prints once, in the section you chose: Training Summary, Activity or Equipment Performance Issues.
+
+### N07 — [#1634](https://github.com/evanroden/msapo-generator/issues/1634) · Real two-site work-order export
+1. Upload the export and review its rows. Put one incident under Equipment Performance Issues.
+2. **Expected:** The counts match the export and no site is asked for again. The incident prints once, only in that section.
+
+### N08 — [#1635](https://github.com/evanroden/msapo-generator/issues/1635) · Real vendor report
+1. Upload a vendor report that has payment instructions on one page.
+2. **Expected:** That page is held because of its payment details, and no bank details appear in the report.
+
+### N09 — [#1699](https://github.com/evanroden/msapo-generator/issues/1699) · iPhone
+1. In Inspection measurements, open the "Reading to review" list and scroll the page by touch.
+2. **Expected:** The chosen reading does not change.
 
 ## One-time fixture preparation (repository checkout, no production changes)
 
@@ -559,7 +599,7 @@ Priority packets are indexed even when their narrower child issue is already set
 | [#301](https://github.com/evanroden/msapo-generator/issues/301) | A04 |
 | [#302](https://github.com/evanroden/msapo-generator/issues/302) | P10, P17, P21, S24 |
 | [#303](https://github.com/evanroden/msapo-generator/issues/303) | P10, S37 |
-| [#304](https://github.com/evanroden/msapo-generator/issues/304) | P02, P03, P04, P05, P06, P18, F04 |
+| [#304](https://github.com/evanroden/msapo-generator/issues/304) | N01, P02, P03, P04, P05, P06, P18, F04 |
 | [#305](https://github.com/evanroden/msapo-generator/issues/305) | P09, P19, P20, P21, P22, S40 |
 | [#428](https://github.com/evanroden/msapo-generator/issues/428) | S03 |
 | [#434](https://github.com/evanroden/msapo-generator/issues/434) | T02 |
@@ -614,5 +654,13 @@ Priority packets are indexed even when their narrower child issue is already set
 | [#1168](https://github.com/evanroden/msapo-generator/issues/1168) | P05, P06, P16 |
 | [#1169](https://github.com/evanroden/msapo-generator/issues/1169) | P12, P13, P15 |
 | [#1170](https://github.com/evanroden/msapo-generator/issues/1170) | P14 |
+| [#1634](https://github.com/evanroden/msapo-generator/issues/1634) | N07 |
+| [#1635](https://github.com/evanroden/msapo-generator/issues/1635) | N08 |
+| [#1638](https://github.com/evanroden/msapo-generator/issues/1638) | N05 |
+| [#1639](https://github.com/evanroden/msapo-generator/issues/1639) | N03 |
+| [#1640](https://github.com/evanroden/msapo-generator/issues/1640) | N06 |
+| [#1641](https://github.com/evanroden/msapo-generator/issues/1641) | N02 |
+| [#1699](https://github.com/evanroden/msapo-generator/issues/1699) | N09 |
+| [#1709](https://github.com/evanroden/msapo-generator/issues/1709) | N04 |
 
 Record only sanitized pass/fail/blocked, exact SHA, browser/device and actual output observation. Keep authentic material private. Do not close or relabel issues from this document.
