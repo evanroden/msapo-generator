@@ -117,6 +117,32 @@ def test_chosen_monthly_other_destination_populates_nothing(tmp_path, builder, t
 
 
 @pytest.mark.parametrize("builder", BUILDERS, ids=("section", "starting"))
+@pytest.mark.parametrize(("target", "slot"), (("training", "training_summary"), ("issues", "equipment_issues")))
+def test_chosen_appendix_destination_keeps_its_empty_grid_and_mapping(tmp_path, builder, target, slot):
+    # The empty covered-equipment grid must not hide the choice that placed it.
+    columns = ("Facility", "Asset ID", "Condition")
+    path, _, _, _, _ = source_file(tmp_path)
+    document = Document(path)
+    table = document.add_table(rows=2, cols=3)
+    for row, values in zip(table.rows, (columns, ("Demo North", "X-01", "Synthetic condition"))):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    document.save(path)
+    inspection = inspect_docx(path)
+    chosen = [item for item in next(section for section in section_reviews(inspection) if section.key == "other").items
+              if item.kind in ("text", "table")]
+    assert {item.kind for item in chosen} == {"text", "table"}
+    plans = [{"key": "other", "target": target, "approved": True, "selected": [item.id for item in chosen]}]
+    with unchanged_source_and_plans(path, plans):
+        mapped, mappings = builder(path, inspection, plans)
+    block, = mapped.blocks
+    assert block.key == slot and not block.text
+    assert [(grid.columns, grid.rows) for grid in block.extra_tables] == [(columns, ())]
+    assert [(mapping.item_id, mapping.slot) for mapping in mappings] == [(item.id, slot) for item in chosen]
+    assert set(block.references) == {f"docx:{inspection.sha256}:{item.id}" for item in chosen}
+
+
+@pytest.mark.parametrize("builder", BUILDERS, ids=("section", "starting"))
 def test_omitted_other_does_not_require_destination_or_leak_retained_selections(tmp_path, builder):
     path, inspection, known, text, picture = source_file(tmp_path, contact=True)
     contact = next(item for section in section_reviews(inspection)

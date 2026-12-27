@@ -164,6 +164,32 @@ def monthly_unsupported_item(item, section_key):
     return slot in MONTHLY_CARRYOVER_BLOCKS
 
 
+def _retain_monthly_asset_schema(grouped, slot, item, plan):
+    """Keep an empty covered-equipment appendix grid for this month (#1640).
+
+    Monthly values never carry over, but dropping the schema too left the
+    Training/Equipment editor with no grid to type this month's appendix
+    into, so site scoping could never be exercised. Schema only: no rows,
+    no source reference, exactly like design-seed/rollover empty tables.
+    """
+    if slot not in ("training_summary", "equipment_issues") or item.kind != "table":
+        return
+    table = plan.get("tables", {}).get(item.id)
+    if table is None:
+        table, _ = table_without_prices(item)
+    if not table or not table.columns:
+        return
+    from app.monthly_report_training_asset_scope import _asset_table
+    if not _asset_table(table.columns) or table_has_pricing(table.columns, table.rows):
+        return
+    block = grouped.get(slot, ResolvedBlock(slot, "This month"))
+    if any(t.columns == table.columns for t in block.extra_tables):
+        grouped[slot] = block
+        return
+    grouped[slot] = replace(block, extra_tables=(
+        *block.extra_tables, ReportTable(table.columns, (), "")))
+
+
 def build_section_import(path, inspection, plans, *, source_view=None, profile=None, period=None):
     """Build explicitly approved sections after independent view verification."""
     if source_view is not None:
@@ -271,6 +297,9 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
             # contribution decision, even when nothing was selected.
             monthly_dropped = True
             monthly_dropped_plans.add(plan["key"])
+            for identity, slot in plan.get("destinations", {}).items():
+                if identity in items:
+                    _retain_monthly_asset_schema(grouped, slot, items[identity], plan)
         if (plan.get("page_layout") or plan.get("auto_native_diagrams")) and not monthly_visual:
             # Monthly diagram pages never populate: monthly artwork starts
             # fresh like every other monthly part.
@@ -382,6 +411,7 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                 # a plan selected it; it stays in the retained original.
                 monthly_dropped = True
                 monthly_dropped_plans.add(plan["key"])
+                _retain_monthly_asset_schema(grouped, slot, item, plan)
                 continue
             reference = f"docx:{inspection.sha256}:{item.id}"
             if identity in title_owner:
@@ -498,11 +528,12 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
         if target not in {spec.key for spec in known_sections()}:
             continue
         slot = default_slot(target)
-        if slot in MONTHLY_CARRYOVER_BLOCKS and slot not in grouped:
-            grouped[slot] = ResolvedBlock(
-                slot, "This month",
-                references=tuple(f"docx:{inspection.sha256}:{identity}"
-                                 for identity in plan.get("selected", ())))
+        if slot in MONTHLY_CARRYOVER_BLOCKS:
+            # An empty appendix grid may already hold this section's place.
+            block = grouped.get(slot, ResolvedBlock(slot, "This month"))
+            grouped[slot] = replace(block, references=tuple(dict.fromkeys(
+                (*block.references, *(f"docx:{inspection.sha256}:{identity}"
+                                      for identity in plan.get("selected", ()))))))
             # The accepted mapping is the evidence that this section was
             # deliberately chosen, even though its monthly content
             # starts fresh and contributes no block content.
