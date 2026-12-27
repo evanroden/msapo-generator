@@ -54,7 +54,9 @@ def mark_target(paragraph, key, index):
     start.set(qn("w:name"), anchor_for(key))
     start.set(qn("w:id"), str(index + 1000))
     end.set(qn("w:id"), str(index + 1000))
-    paragraph._p.insert(0, start)
+    # Paragraph properties must stay the paragraph's first child; Word
+    # offers to repair a document whose bookmark comes before them (#304).
+    paragraph._p.get_or_add_pPr().addnext(start)
     paragraph._p.append(end)
 
 
