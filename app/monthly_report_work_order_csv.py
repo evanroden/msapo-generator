@@ -153,12 +153,12 @@ def work_order_evidence(content: SourceContent, period: ReportPeriod,
             # value so conflicting source spellings cannot pick a winner.
             scoped_identity = work_order_identity(site_key, identity)
             value = (identity, when.isoformat(), "Completed" if state in _COMPLETE else "Open")
-            if scoped_identity in observations and observations[scoped_identity] != value:
+            if scoped_identity in observations and observations[scoped_identity][0] != value:
                 # Differing case, date, or status is ambiguous; do not pick a winner.
                 # Identical observations remain one order in this legacy summary.
                 conflicts.add(scoped_identity)
             else:
-                observations[scoped_identity] = value
+                observations[scoped_identity] = (value, site_key)
         for identity in conflicts:
             observations.pop(identity, None)
         if unrecognized:
@@ -173,7 +173,9 @@ def work_order_evidence(content: SourceContent, period: ReportPeriod,
             notices.append(f"{len(conflicts)} work-order identities conflicted and were excluded.")
         if not observations:
             continue
-        rows = tuple(sorted(observations.values(), key=lambda v: (v[1], v[0])))
+        rows = tuple(sorted((value for value, _ in observations.values()),
+                            key=lambda v: (v[1], v[0])))
+        present_sites = {site_key for _, site_key in observations.values() if site_key}
         completed = sum(row[2] == "Completed" for row in rows)
         opened = sum(row[2] == "Open" for row in rows)
         total = len(rows)
@@ -185,6 +187,17 @@ def work_order_evidence(content: SourceContent, period: ReportPeriod,
                 f"according to the statuses recorded in the file ({pct}% marked completed). "
                 f"Rows are selected using {table.columns[dated]}; a completed status does not "
                 "establish when the work was completed. Counts cover matching uploaded rows only.")
+        if facility is not None and len(profile.facilities) > 1:
+            # A combined-site report must not let one site's upload read as
+            # the whole report, and missing rows are never a confirmed zero.
+            missing = [site.title for site in profile.facilities
+                       if site.key not in present_sites]
+            if missing:
+                names = " or ".join(missing) if len(missing) == 2 else ", ".join(missing)
+                subject = "that site's activity is" if len(missing) == 1 \
+                    else "those sites' activity is"
+                text += (f" No matching rows for {names} were in this upload; "
+                         f"{subject} incomplete, not confirmed zero.")
         output.append(WorkOrderEvidence(content.source.id, content.source.filename,
             source_reference(content.source, number), text, total, completed, opened,
             rows, facility is None, tuple(notices), legacy_text, table.columns[dated]))

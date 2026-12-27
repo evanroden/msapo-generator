@@ -255,14 +255,52 @@ def _issues(row, sites, period_key):
     return tuple(dict.fromkeys(questions))
 
 
+def ambiguous_duplicate_identities(rows):
+    """Same-site IDs that still need review after explicit exclusions.
+
+    Excluding disputed observations never approves the remaining row. The one
+    resolvable case is an exact duplicate source row: once every extra copy
+    is explicitly excluded, the single remaining copy is the counted job.
+    """
+    groups = {}
+    for row in rows:
+        if row.work_order:
+            groups.setdefault(work_order_identity(row.site, row.work_order), []).append(row)
+    ambiguous = set()
+    for identity, group in groups.items():
+        if len(group) < 2:
+            continue
+        remaining = [row for row in group if not row.excluded]
+        if len(remaining) == 1 and all(
+                row.origin.cells == remaining[0].origin.cells
+                for row in group if row.excluded):
+            continue
+        ambiguous.add(identity)
+    return ambiguous
+
+
+def exact_duplicate_excluded_keys(rows):
+    """Explicitly excluded extra copies of one remaining exact source row."""
+    groups = {}
+    for row in rows:
+        if row.work_order:
+            groups.setdefault(work_order_identity(row.site, row.work_order), []).append(row)
+    keys = set()
+    for group in groups.values():
+        remaining = [row for row in group if not row.excluded]
+        if len(group) > 1 and len(remaining) == 1 and all(
+                row.origin.cells == remaining[0].origin.cells
+                for row in group if row.excluded):
+            keys.update(row.key for row in group if row.excluded)
+    return keys
+
+
 def _mark_duplicates(rows):
     """Ambiguous same-site IDs stay visible but never become totals."""
-    groups = {}
-    for number, row in enumerate(rows):
-        if row.work_order:
-            groups.setdefault(work_order_identity(row.site, row.work_order), []).append(number)
-    collisions = {index for positions in groups.values() if len(positions) > 1
-                  for index in positions}
+    ambiguous = ambiguous_duplicate_identities(rows)
+    collisions = {number for number, row in enumerate(rows)
+                  if row.work_order
+                  and work_order_identity(row.site, row.work_order) in ambiguous}
     return tuple(replace(row, issues=tuple(v for v in row.issues
                              if v != "duplicate work-order identity")
                              + (("duplicate work-order identity",)
@@ -369,7 +407,7 @@ def exclude_row(review: WorkOrderReview, key: str, *, expected_revision: str,
         raise ValueError("The work-order row is missing or ambiguous.")
     rows = list(review.rows)
     rows[positions[0]] = replace(rows[positions[0]], excluded=excluded)
-    return replace(review, rows=tuple(rows))
+    return replace(review, rows=_mark_duplicates(rows))
 
 
 def reimport_review(previous: WorkOrderReview, current: WorkOrderReview) -> WorkOrderReview:
