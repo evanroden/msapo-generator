@@ -169,6 +169,12 @@ def test_reader_never_receives_the_second_of_two_wrapped_ibans(gap):
     assert technical_source_text(text).splitlines() == [TECH, "Bearing replaced."]
 
 
+@pytest.mark.parametrize("group", ["BANK", "WIRE", "ACCT", "IBAN"])
+def test_reader_never_receives_an_iban_group_that_reads_like_a_label(group):
+    text = "\n".join((TECH, "IBAN: XY00 TEST 0000 0000", f"{group} 0000 0000 000", "Bearing replaced."))
+    assert technical_source_text(text).splitlines() == [TECH, "Bearing replaced."]
+
+
 def test_report_table_with_a_routing_or_card_column_is_held():
     for heading, value in (("ABA", ROUTING), ("Routing", ROUTING), ("Credit card", CARD)):
         assert table_has_payment_instructions(("Work", heading), (("Synthetic service", value),))

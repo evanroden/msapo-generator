@@ -4,7 +4,6 @@ from bisect import bisect_right
 import hashlib
 import re
 from dataclasses import replace
-from itertools import accumulate
 from typing import TYPE_CHECKING
 
 from app.monthly_report_water_signed_measurement import WATER_MEASUREMENT_LABEL
@@ -598,10 +597,7 @@ _PAYMENT_SENTENCE_ID = re.compile(
 # Match a labeled, bounded identifier; do not treat an arbitrary account or
 # equipment code as banking information. This is a content hold, not a claim
 # that a recognized identifier is valid or complete.
-# An identifier ends where the next field's label starts.
-_NOT_A_LABEL = r"(?!(?:IBAN|SWIFT|BIC|ABA|RTN|ACH|EFT|acct|account|bank|routing|wire|payment|remit)\b)"
-_IBAN_CHARACTER = r"(?:(?:[ -]" + _NOT_A_LABEL + r")?[A-Z0-9])"
-_IBAN_BODY = r"[A-Z]{2}\d{2}" + _IBAN_CHARACTER + r"{11,30}"
+_IBAN_BODY = r"[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){11,30}"
 _BIC_BODY = r"[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?"
 _BIC_CAPITALS = r"(?-i:" + _BIC_BODY + r")"
 _BIC_PAIR = r"(?:SWIFT[ \t]*/[ \t]*BIC|BIC[ \t]*/[ \t]*SWIFT)"
@@ -609,8 +605,10 @@ _BIC_LABEL = r"(?:" + _BIC_PAIR + r"|SWIFT|BIC)"
 _BANK_FIELD_GAP = (r"(?:[ \t]*[:=#][ \t]*(?:\r?\n[ \t]*)?|[ \t]+(?:(?:[.…_-][ \t]{0,20}){1,80}+(?:\r?\n[ \t]*)?)?"
                    r"|[ \t]*\r?\n[ \t]*)")
 _FIELD_END = r"(?=[ \t]*(?:\r?$|[|;,•*·\t]))"
+_IBAN_LABEL = re.compile(r"\bIBAN\b", re.I)
 _IBAN_ID = re.compile(
-    r"\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP + _IBAN_BODY + r"(?![A-Z0-9])", re.I | re.M)
+    r"\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP + r"(?P<value>" + _IBAN_BODY + r")(?![A-Z0-9])",
+    re.I | re.M)
 # A clearly labeled code counts in any case, and so does one with a digit.
 # "Swift response" and "Bic lighters" are ordinary wording. After the bare
 # word, a code of letters only must be printed in capitals or end its field.
@@ -628,18 +626,20 @@ _BIC_ID = re.compile(
 # not an attempt to validate the account number.
 _WRAPPED_IBAN_ID = re.compile(
     r"\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP
-    + r"(?P<value>[A-Z]{2}\d{2}" + _IBAN_CHARACTER + r"{0,29}[ \t]*\r?\n[ \t]*" + _NOT_A_LABEL
+    + r"(?P<value>[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){0,29}[ \t]*\r?\n[ \t]*"
     # Typical grouped continuations have up to four characters per group;
     # a longer unbroken continuation must contain a digit. This keeps a
     # following ordinary sentence from being consumed as banking data.
-    + r"(?:[A-Z0-9]{1,4}(?:[ -]" + _NOT_A_LABEL + r"[A-Z0-9]{1,4}){0,9}"
+    + r"(?:[A-Z0-9]{1,4}(?:[ -][A-Z0-9]{1,4}){0,9}"
     + r"|(?=[A-Z0-9]{5,30}(?![A-Z0-9]))(?=[A-Z0-9]*\d)[A-Z0-9]{5,30}))"
     + r"(?![A-Z0-9])", re.I | re.M)
 # Even an incomplete labeled identifier is payment data. If its continuation
 # cannot be safely located, the reader projection keeps the whole page local.
 _PARTIAL_IBAN_ID = re.compile(
     r"\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP
-    + r"[A-Z]{2}\d{2}" + _IBAN_CHARACTER + r"{0,10}", re.I | re.M)
+    + r"[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){0,10}", re.I | re.M)
+# A longer word inside the value is the next field, not one of its groups.
+_WORD_AFTER_IBAN = re.compile(r"[ -][A-Z]{5,}(?![A-Z0-9])", re.I)
 # Require a heading or labeled field. A sentence mentioning (or negating)
 # instructions is not a payment block, especially near a utility account.
 _PAYMENT_CONTEXT = re.compile(
@@ -738,8 +738,12 @@ def _payment_table_has_value(text):
 
 def _international_payment_matches(text):
     """Don't bind a table heading to the first cell of the following row."""
+    # Read every IBAN label on its own. A group such as "BANK" may belong to
+    # the identifier or start the next field, so one match must not hide another.
+    labels = [label.start() for label in _IBAN_LABEL.finditer(text)]
     for pattern in (_IBAN_ID, _BIC_ID, _WRAPPED_IBAN_ID, _PARTIAL_IBAN_ID):
-        for match in pattern.finditer(text):
+        for match in (pattern.finditer(text) if pattern is _BIC_ID
+                      else filter(None, (pattern.match(text, start) for start in labels))):
             if pattern is _WRAPPED_IBAN_ID:
                 compact = re.sub(r"[ \t\r\n-]", "", match.group("value"))
                 if len(compact) < 15:
@@ -758,6 +762,15 @@ def _international_payment_matches(text):
                     if not inline_value:
                         continue
             yield match
+
+
+def _whole_iban(match):
+    """Whether this field shows its entire IBAN, not a start and other words."""
+    if match.re not in (_IBAN_ID, _WRAPPED_IBAN_ID):
+        return False
+    value = match.group("value")
+    word = _WORD_AFTER_IBAN.search(value)
+    return word is None or len(re.sub(r"[^A-Z0-9]", "", value[:word.start()], flags=re.I)) >= 15
 
 
 def _technical_routing(text, match):
@@ -885,14 +898,9 @@ def _payment_lines(text):
         return None
     fields = tuple(_payment_field_matches(text))
     # Another field on the same line says nothing about where an IBAN ends.
-    complete = sorted(match.span() for match in fields
-                      if match.re in (_IBAN_ID, _WRAPPED_IBAN_ID))
-    furthest = tuple(accumulate((stop for _, stop in complete), max))
-    for match in fields:
-        if match.re is _PARTIAL_IBAN_ID:
-            earlier = bisect_right(complete, (match.start(), len(text)))
-            if not earlier or furthest[earlier - 1] < match.end():
-                return None
+    whole = {match.start() for match in fields if _whole_iban(match)}
+    if any(match.re is _PARTIAL_IBAN_ID and match.start() not in whole for match in fields):
+        return None
     starts = [0]
     for line in text.splitlines(keepends=True):
         starts.append(starts[-1] + len(line))
