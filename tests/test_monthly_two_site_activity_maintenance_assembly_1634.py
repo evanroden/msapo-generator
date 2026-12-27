@@ -10,6 +10,7 @@ from io import BytesIO
 import re
 
 from docx import Document
+from openpyxl import Workbook
 from PIL import Image, ImageDraw
 import pymupdf
 import pytest
@@ -328,7 +329,7 @@ def test_two_site_november_assembly_from_october_reference(tmp_path, monkeypatch
             assert compact.count(identity) == expected, (label, identity)
         for phrase, expected in (
                 ("5 total, 3 completed, 2 open", 1),
-                ("No matching rows for Example Beta were in this upload", 1),
+                ("No matching rows were counted for Example Beta from this upload", 1),
                 ("incomplete, not confirmed zero", 1),
                 (MANUAL, 1), (INCIDENT, 1),
                 ("Repair feed pump", 1), ("Vendor chiller service", 1),
@@ -337,3 +338,54 @@ def test_two_site_november_assembly_from_october_reference(tmp_path, monkeypatch
                 ("October photo canary", 0), ("October stale incident canary", 0),
                 ("October lookalike pump", 0)):
             assert compact.count(_compact(phrase)) == expected, (label, phrase)
+
+
+HEADER = ("Work Order", "Site", "Received Date", "Status")
+ALPHA = (("A-1", "Alpha", "2026-11-03", "Closed"), ("A-2", "Alpha", "2026-11-04", "Open"))
+BETA = (("B-1", "Beta", "2026-11-05", "Closed"),)
+BETA_ELSEWHERE = "Rows for Example Beta are on another worksheet of this file and are counted separately."
+BETA_MISSING = ("No matching rows were counted for Example Beta from this upload; "
+                "that site's activity is incomplete, not confirmed zero.")
+
+
+def _workbook(*sheets):
+    book = Workbook()
+    book.remove(book.active)
+    for number, (header, rows, hidden) in enumerate(sheets, 1):
+        sheet = book.create_sheet(f"Invented {number}")
+        for row in (header, *rows):
+            sheet.append(row)
+        sheet.sheet_state = "hidden" if hidden else "visible"
+    out = BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def _site_notes(tmp_path, monkeypatch, *sheets):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    content, _ = sources.ingest(PROFILE, "synthetic-november.xlsx", _workbook(*sheets))
+    return [(item.total, item.text.split("Counts cover matching uploaded rows only.")[1].strip())
+            for item in work_order_evidence(content, PERIOD, PROFILE)]
+
+
+def test_each_site_on_its_own_worksheet_is_not_reported_missing(tmp_path, monkeypatch):
+    assert _site_notes(tmp_path, monkeypatch, (HEADER, ALPHA, False), (HEADER, BETA, False)) == [
+        (2, BETA_ELSEWHERE), (1, BETA_ELSEWHERE.replace("Beta", "Alpha"))]
+    # Both sites on one worksheet need no site note at all.
+    assert _site_notes(tmp_path, monkeypatch, (HEADER, ALPHA + BETA, False)) == [(3, "")]
+
+
+@pytest.mark.parametrize("sheets", (
+    pytest.param(((HEADER, ALPHA, False),), id="no-rows"),
+    pytest.param(((HEADER, ALPHA + (("B-9", "Beta", "2026-11-06", "Open"),
+                                    ("B-9", "Beta", "2026-11-07", "Closed")), False),),
+                 id="conflicting-rows"),
+    pytest.param(((HEADER, ALPHA, False), (HEADER, BETA, True)), id="hidden-worksheet"),
+    pytest.param(((HEADER, ALPHA, False),
+                  (("Work Order", "Received Date", "Status"),
+                   (("X-1", "2026-11-06", "Open"),), False)), id="no-site-column"),
+))
+def test_site_without_counted_rows_stays_incomplete(tmp_path, monkeypatch, sheets):
+    # The rows may exist but be held back, so the note never says they are
+    # absent from the file, only that none were counted for the site.
+    assert _site_notes(tmp_path, monkeypatch, *sheets)[0] == (2, BETA_MISSING)

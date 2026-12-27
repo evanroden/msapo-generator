@@ -92,12 +92,16 @@ def is_work_order_source(content: SourceContent) -> bool:
                     for table in content.tables))
 
 
+def _joined(titles, word):
+    return f" {word} ".join(filter(None, (", ".join(titles[:-1]), titles[-1])))
+
+
 def work_order_evidence(content: SourceContent, period: ReportPeriod,
                         profile: ReportProfile) -> tuple[WorkOrderEvidence, ...]:
     if content.source.suffix not in (".csv", ".xlsx") or requires_work_order_column_mapping(content):
         # Do not produce legacy totals while any work-order/site mapping is ambiguous.
         return ()
-    output = []
+    output, counted = [], []
     sites = {}
     for facility_profile in profile.facilities:
         for label in (facility_profile.key, facility_profile.title, *facility_profile.aliases):
@@ -173,9 +177,16 @@ def work_order_evidence(content: SourceContent, period: ReportPeriod,
             notices.append(f"{len(conflicts)} work-order identities conflicted and were excluded.")
         if not observations:
             continue
+        counted.append((number, table, dated, facility, observations, tuple(notices)))
+    # One workbook can keep each site on its own worksheet. Decide which sites
+    # have counted rows across the whole upload before any sheet says one is
+    # missing.
+    upload_sites = {site_key for *_, observations, _ in counted
+                    for _, site_key in observations.values() if site_key}
+    for number, table, dated, facility, observations, notices in counted:
         rows = tuple(sorted((value for value, _ in observations.values()),
                             key=lambda v: (v[1], v[0])))
-        present_sites = {site_key for _, site_key in observations.values() if site_key}
+        table_sites = {site_key for _, site_key in observations.values() if site_key}
         completed = sum(row[2] == "Completed" for row in rows)
         opened = sum(row[2] == "Open" for row in rows)
         total = len(rows)
@@ -188,17 +199,23 @@ def work_order_evidence(content: SourceContent, period: ReportPeriod,
                 f"Rows are selected using {table.columns[dated]}; a completed status does not "
                 "establish when the work was completed. Counts cover matching uploaded rows only.")
         if facility is not None and len(profile.facilities) > 1:
-            # A combined-site report must not let one site's upload read as
-            # the whole report, and missing rows are never a confirmed zero.
+            # A combined-site report must not let one site's rows read as the
+            # whole report, and missing rows are never a confirmed zero.
+            # "Counted" also stays true when a site's rows were held back,
+            # hidden or had no site.
+            elsewhere = [site.title for site in profile.facilities
+                         if site.key in upload_sites - table_sites]
             missing = [site.title for site in profile.facilities
-                       if site.key not in present_sites]
+                       if site.key not in upload_sites]
+            if elsewhere:
+                text += (f" Rows for {_joined(elsewhere, 'and')} are on another worksheet "
+                         "of this file and are counted separately.")
             if missing:
-                names = " or ".join(missing) if len(missing) == 2 else ", ".join(missing)
                 subject = "that site's activity is" if len(missing) == 1 \
                     else "those sites' activity is"
-                text += (f" No matching rows for {names} were in this upload; "
-                         f"{subject} incomplete, not confirmed zero.")
+                text += (f" No matching rows were counted for {_joined(missing, 'or')} "
+                         f"from this upload; {subject} incomplete, not confirmed zero.")
         output.append(WorkOrderEvidence(content.source.id, content.source.filename,
             source_reference(content.source, number), text, total, completed, opened,
-            rows, facility is None, tuple(notices), legacy_text, table.columns[dated]))
+            rows, facility is None, notices, legacy_text, table.columns[dated]))
     return tuple(output)
