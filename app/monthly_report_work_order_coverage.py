@@ -10,6 +10,9 @@ from datetime import date
 import re
 
 from app.monthly_report_cross_source_conflicts import work_order_identity
+from app.monthly_report_work_order_normalized import (
+    ambiguous_duplicate_identities, exact_duplicate_excluded_keys,
+)
 
 _MONTH = re.compile(r"^\d{4}-(?:0[1-9]|1[0-2])$")
 
@@ -108,12 +111,10 @@ def summarize_coverage(review, decisions: tuple[CoverageDecision, ...], *,
             raise ValueError("Coverage belongs to a different contract, site or source.")
         active.append(decision)
     # A legacy/hand-restored review may lack the normalizer's duplicate issue.
-    # Confirmed month coverage cannot authorize double counting those rows.
-    identities = {}
-    for row in review.rows:
-        if row.site and row.work_order.strip():
-            key = work_order_identity(row.site, row.work_order)
-            identities[key] = identities.get(key, 0) + 1
+    # Confirmed month coverage cannot authorize double counting those rows;
+    # an explicitly excluded exact duplicate copy is the one resolved case.
+    ambiguous_duplicates = ambiguous_duplicate_identities(review.rows)
+    resolved_duplicate_copies = exact_duplicate_excluded_keys(review.rows)
     results = []
     for month in months:
         confirmed = any(v.start_month <= month <= v.end_month for v in active)
@@ -138,10 +139,12 @@ def summarize_coverage(review, decisions: tuple[CoverageDecision, ...], *,
                 continue
             issues = tuple(i for i in row.issues
                            if i != "source date is outside this report period")
+            if row.excluded and row.key in resolved_duplicate_copies:
+                continue
             if row.excluded or issues:
                 unresolved.append(f"Source row {row.origin.row_number}: excluded or unresolved")
                 continue
-            if identities.get(work_order_identity(row.site, row.work_order), 0) > 1:
+            if work_order_identity(row.site, row.work_order) in ambiguous_duplicates:
                 unresolved.append(f"Source row {row.origin.row_number}: duplicate site/work-order identity")
                 continue
             try:

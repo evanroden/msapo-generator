@@ -16,7 +16,8 @@ import re
 from app.monthly_report_model import ReportPeriod, ReportTable
 from app.monthly_report_cross_source_conflicts import work_order_identity
 from app.monthly_report_work_order_normalized import (
-    WorkOrderReview, WorkOrderRow, restore_review, review_record,
+    WorkOrderReview, WorkOrderRow, ambiguous_duplicate_identities,
+    restore_review, review_record,
 )
 
 
@@ -97,8 +98,8 @@ def count_reviewed_work_orders(review: WorkOrderReview, *, approved_revision: st
 
     Missing category is counted in Unclassified; supplied invalid categories,
     unresolved dates/statuses and duplicate site/WO identities stay in review.
-    Excluding one duplicate does not silently approve its sibling: the shared
-    normalized contract's remaining duplicate warning must also be resolved.
+    Excluding disputed duplicates does not silently approve a sibling; only an
+    exact duplicate copy, explicitly excluded, leaves one counted job.
     This is one source table, never a union of overlapping CMMS exports.
     """
     if approved_revision != review.revision:
@@ -119,11 +120,7 @@ def count_reviewed_work_orders(review: WorkOrderReview, *, approved_revision: st
     # Site order has no bearing on evidence/cache identity.
     selected_sites = tuple(sorted(selected_sites))
     dispositions, accepted = [], []
-    identity_counts: dict[tuple[str, str], int] = {}
-    for row in review.rows:
-        if row.work_order:
-            identity = work_order_identity(row.site, row.work_order)
-            identity_counts[identity] = identity_counts.get(identity, 0) + 1
+    ambiguous_duplicates = ambiguous_duplicate_identities(review.rows)
     for row in review.rows:
         reasons = list(dict.fromkeys((*review.questions, *row.issues)))
         if not row.work_order.strip() or row.status not in ("Open", "Completed"):
@@ -138,7 +135,7 @@ def count_reviewed_work_orders(review: WorkOrderReview, *, approved_revision: st
             reasons.append("Work date is unresolved or outside the selected reporting month")
         if row.site not in allowed:
             reasons.append("Site needs review")
-        if identity_counts.get(work_order_identity(row.site, row.work_order), 0) > 1:
+        if work_order_identity(row.site, row.work_order) in ambiguous_duplicates:
             reasons.append("Duplicate site/work-order identity needs review")
         if row.excluded:
             disposition = "excluded"
