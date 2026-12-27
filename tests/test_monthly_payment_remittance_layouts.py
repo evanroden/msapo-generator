@@ -1,5 +1,6 @@
 """Remittance layouts vendors print, held without holding ordinary service pages."""
 from dataclasses import replace
+from time import process_time
 
 import pymupdf
 import pytest
@@ -69,10 +70,39 @@ def test_printed_remittance_forms_are_held_and_leave_the_reader_text(block):
     "Rebate credit ending in 2026.",
     "Swift response by the technician.",
     "SWIFT DELIVERY OF PARTS",
+    # The number belongs to the label just above it, not to a pipe heading.
+    f"Routing\nNorth riser\nWork order\n{ROUTING}\nPipe inspected.",
+    f"RTN\nNorth riser\nWork order\n{ROUTING}\nPipe inspected.",
 ])
 def test_ordinary_service_wording_is_not_a_payment_field(text):
     assert not source_has_payment_instructions(text)
     assert page_status(text)[0] == "technical"
+
+
+@pytest.mark.parametrize("field", [
+    "BIC SYNTDEFF", "BIC: SYNTDEFF", "SWIFT SYNTDEFF", "SWIFT code SYNTDEFF", "SWIFT/BIC SYNTDEFFXXX"])
+def test_bank_code_made_only_of_letters_is_held(field):
+    text = f"{TECH}\n{field}\nBearing replaced."
+    assert source_has_payment_instructions(text)
+    assert technical_source_text(text).splitlines() == [TECH, "Bearing replaced."]
+
+
+@pytest.mark.parametrize("beside", ["Account", "Bank name", "Account number", "IBAN"])
+def test_bare_routing_heading_beside_a_bank_label_is_held(beside):
+    for labels in (("Routing", beside), (beside, "Routing")):
+        assert source_has_payment_instructions("\n".join((*labels, "Synthetic National Bank", ROUTING, ACCOUNT)))
+
+
+@pytest.mark.parametrize("line_break", ["\r", "\r\n", "\f", "\u2028"])
+def test_uploaded_text_file_is_held_whatever_its_line_breaks(monkeypatch, tmp_path, line_break):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    lines = ("Vendor service report", TECH, "Payment details:", f"Account number: {ACCOUNT}", "Bearing replaced.")
+    content, _ = sources.ingest(synthetic_profiles()[0], "synthetic-vendor.txt", line_break.join(lines).encode())
+    text, = content.source.page_texts
+    assert ACCOUNT in text and page_status(text)[0] == "pricing"
+    projected = technical_source_text(text)
+    assert "0000" not in projected
+    assert TECH in projected and "Bearing replaced." in projected
 
 
 def test_uploaded_two_column_remittance_block_is_held(monkeypatch, tmp_path):
@@ -125,7 +155,13 @@ def test_report_table_with_a_routing_or_card_column_is_held():
     assert not source_has_payment_instructions(f"Service\tRouting\n{ROUTING}\tNorth riser")
 
 
-def test_long_blank_runs_do_not_slow_the_page_check():
+def test_long_or_repeated_headings_do_not_slow_the_page_check():
+    # Any of these takes minutes if a rule can divide the same blanks twice.
+    started = process_time()
     for label in ("bank account", "card number", "routing", "payment details:\naccount"):
         for filler in (" ", "\t", ".", "X"):
             assert not source_has_payment_instructions(label + filler * 200_000)
+        assert not source_has_payment_instructions(label + " " * 200_000 + "pending")
+    for word in ("routing", "number", "transit"):
+        assert not source_has_payment_instructions(("ABA" + (" " * 8 + word) * 6 + ": pending\n") * 500)
+    assert process_time() - started < 30

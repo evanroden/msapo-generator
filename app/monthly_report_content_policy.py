@@ -537,6 +537,7 @@ def numeric_only_page(text):
 # One character for one character, so positions still match the source text.
 _PAYMENT_FOLD = str.maketrans(dict.fromkeys("\u00a0\u2007\u2008\u2009\u200a\u202f", " ")
                               | dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2212", "-") | {"\uff1a": ":"})
+_OTHER_LINE_BREAK = re.compile("\r(?!\n)|[\v\f\x1c-\x1e\x85\u2028\u2029]")
 _PAYMENT_HINT = re.compile(r"account|acct|a/c|routing|\bABA|RTN|IBAN|SWIFT|BIC|card|visa|amex|american", re.I)
 _PAYMENT_LABEL_GAP = r"(?:[ \t]+|[ \t]*\r?\n[ \t]*)"
 # A label can be followed by punctuation or dotted leaders before its value.
@@ -558,7 +559,9 @@ _PAYMENT_ID = re.compile(
 # ordinary technical wording.
 _ROUTING_VALUE = r"(?:\d{9}|\d{4}[ -]\d{4}[ -]\d|\d{3}[ -]\d{3}[ -]\d{3})(?!\d)"
 _ROUTING_WORD = r"(?:ABA|RTN|routing|transit|number|no\.?|code|#)"
-_ROUTING_TAIL = r"(?:[ \t]{0,8}[(/&,-]?[ \t]{0,8}" + _ROUTING_WORD + r"\)?){"
+# Spaces belong to one side of the optional punctuation only: two adjacent
+# space runs would let a heading without a value be retried in countless ways.
+_ROUTING_TAIL = r"(?:[ \t]{0,8}(?:[(/&,-][ \t]{0,8})?" + _ROUTING_WORD + r"\)?){"
 _ROUTING_ID = re.compile(
     r"(?:\b(?:ABA|RTN)\b" + _ROUTING_TAIL + r"0,6}|\brouting\b" + _ROUTING_TAIL + r"1,6}"
     + r"|(?:^[ \t]*|[|;:,•*·\t][ \t]{0,20})routing\b)" + _PAYMENT_LEADER + _ROUTING_VALUE, re.I | re.M)
@@ -585,11 +588,13 @@ _BANK_FIELD_GAP = r"(?:[ \t]*[:=#][ \t]*(?:\r?\n[ \t]*)?|[ \t]+|[ \t]*\r?\n[ \t]
 _BIC_CODE_WORD = r"[ \t]+(?:code|identifier|number|no\.?)"
 _INTERNATIONAL_PAYMENT_ID = re.compile(
     r"(?:\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP + _IBAN_BODY
-    # A bare "SWIFT" beside a capitalized word needs a digit in the code.
+    # "SWIFT" alone also opens ordinary capitalized wording. There the code
+    # must contain a digit or be the last thing in its field.
     + r"|\b(?:" + _BIC_LABEL + _BIC_CODE_WORD + _BANK_FIELD_GAP
-    + r"|(?:SWIFT[ \t]*/[ \t]*BIC|BIC[ \t]*/[ \t]*SWIFT)" + _BANK_FIELD_GAP
-    + r"|" + _BIC_LABEL + r"(?:[ \t]*[:=#][ \t]*(?:\r?\n[ \t]*)?|" + _BANK_FIELD_GAP
-    + r"(?=[A-Z0-9]{0,10}\d)))" + _BIC_BODY + r")(?![A-Z0-9])", re.I | re.M)
+    + r"|(?:SWIFT[ \t]*/[ \t]*BIC|BIC(?:[ \t]*/[ \t]*SWIFT)?)" + _BANK_FIELD_GAP
+    + r"|SWIFT(?:[ \t]*[:=#][ \t]*(?:\r?\n[ \t]*)?|" + _BANK_FIELD_GAP
+    + r"(?=[A-Z0-9]{0,10}\d|[A-Z0-9]{8}(?:[A-Z0-9]{3})?[ \t]*(?:\r?$|[|;,•*·\t]))))"
+    + _BIC_BODY + r")(?![A-Z0-9])", re.I | re.M)
 # PDF text extraction may wrap the identifier itself, not just its heading.
 # Keep this to one adjacent line break and a labeled IBAN-shaped prefix; the
 # projection removes every line touched by the match. This is a privacy hold,
@@ -641,11 +646,15 @@ _SPLIT_PAYMENT_LABEL = re.compile(
 _PAYMENT_TABLE_HEADING = re.compile(
     r"^(?:(?:" + _BANK_ACCOUNT_LABEL + r"|(?:ABA|ACH|wire|bank)\s+(?:routing|RTN)|"
     r"routing\s+(?:number|no\.?|#)|ABA\s+(?:number|no\.?|#))"
-    r"(?:\s+(?:number|no\.?))?)\s*[:#]?\s*$", re.I)
+    r"(?:\s+(?:number|no\.?))?)\s*(?:[:#]\s*)?$", re.I)
 _PAYMENT_TABLE_VALUE = re.compile(r"^[ \t]*\d(?:[ -]?\d){5,}[ \t]*$")
 _ROUTING_TABLE_HEADING = re.compile(
     r"^(?:(?:bank|wire|ACH)[ \t]+)?(?:ABA|RTN|routing)" + _ROUTING_TAIL + r"0,6}[ \t]*[:#]?$", re.I)
 _ROUTING_TABLE_VALUE = re.compile(_ROUTING_VALUE)
+# On its own line this is also a pipe, cable or return-air heading.
+_BARE_ROUTING_HEADING = re.compile(r"(?:RTN|routing)[ \t]*[:#]?", re.I)
+_BANK_NAME_HEADING = re.compile(
+    r"(?:bank(?:[ \t]+name)?|account[ \t]+name|beneficiary(?:[ \t]+(?:name|bank))?|payee)[ \t]*:?", re.I)
 _NUMBER_LINE = re.compile(r"(?:number|no\.?|#)[ \t]*[:#]?", re.I)
 _ACCOUNT_TABLE_HEADING = re.compile(r"^(?:account|acct\.?)(?:[ \t]+(?:number|no\.?))?[ \t]*[:#]?$", re.I)
 _IBAN_TABLE_HEADING = re.compile(
@@ -738,30 +747,41 @@ def _payment_context_matches(text):
             yield context.start(), context.end() + fields[-1].end()
 
 
+def _is_bank_label(line):
+    """A label line that by itself belongs to a remittance block."""
+    return bool(not _BARE_ROUTING_HEADING.fullmatch(line) and (
+        any(heading.fullmatch(line) for heading in (
+            _PAYMENT_TABLE_HEADING, _ROUTING_TABLE_HEADING, _ACCOUNT_TABLE_HEADING,
+            _IBAN_TABLE_HEADING, _BIC_TABLE_HEADING))
+        or _BANK_NAME_HEADING.fullmatch(line)))
+
+
 def _payment_columns_have_value(text):
     """Find bank labels whose values were extracted as a separate column.
 
     A two-column remittance block can come out as every label first and every
-    value after. Only a complete bank label line starts this check; a generic
-    "Account" line also needs a bank heading just above it.
+    value after. Only a complete bank label line starts this check. A generic
+    "Account" line also needs a bank heading just above it, and a bare
+    "Routing" line needs that heading or another bank label beside it.
     """
-    lines = [line.strip() for line in text.splitlines()]
+    lines = [line for line in (line.strip() for line in text.splitlines()) if line]
     heading_until = -1
     for index, line in enumerate(lines):
-        if not line:
-            continue
         context = _PAYMENT_CONTEXT.fullmatch(line)
         if context and not context.group("mailing"):
-            following = next((value for value in lines[index + 1:index + 4] if value), "")
+            following = lines[index + 1] if index + 1 < len(lines) else ""
             if not _NEGATED_PAYMENT_CONTEXT.match(following):
                 heading_until = index + 8
+        if (_BARE_ROUTING_HEADING.fullmatch(line) and index > heading_until
+                and not any(map(_is_bank_label, (*lines[max(0, index - 1):index], *lines[index + 1:index + 2])))):
+            continue
         value = (_ROUTING_TABLE_VALUE if _ROUTING_TABLE_HEADING.fullmatch(line)
                  else _PAYMENT_TABLE_VALUE if _PAYMENT_TABLE_HEADING.fullmatch(line)
                  or (index <= heading_until and _ACCOUNT_TABLE_HEADING.fullmatch(line))
                  else None)
         if value is None:
             continue
-        below = [item for item in lines[index + 1:index + 17] if item]
+        below = lines[index + 1:index + 17]
         if below and _NUMBER_LINE.fullmatch(below[0]):
             below = below[1:]  # The label itself wrapped: "Account" / "Number".
         # A value directly below its own label is an ordinary field.
@@ -772,6 +792,9 @@ def _payment_columns_have_value(text):
 
 def _fold_payment_text(text):
     """Return joined source text and a same-length copy for matching."""
+    # The field rules start lines at "\n"; an uploaded text file may use
+    # another single line-break character, such as a lone carriage return.
+    text = _OTHER_LINE_BREAK.sub("\n", text)
     # PDF text extraction can split a field heading over two adjacent lines.
     # Join only a recognized two-word heading; never flatten the entire page.
     joined = _SPLIT_PAYMENT_LABEL.sub(r"\1 ", text)
