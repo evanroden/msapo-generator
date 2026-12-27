@@ -307,3 +307,128 @@ def test_exact_capital_artwork_caption_is_not_monthly_prose(tmp_path, bad_captio
     assert not any('Synthetic old finding' in para.text for para in native.paragraphs)
     assert not any(bad_caption in para.text for para in native.paragraphs)
     assert len(native.inline_shapes) == 2
+
+
+def test_reviewed_current_recommendation_beside_standing_tables_1633(monkeypatch, tmp_path):
+    """#1633 appended fragment: missing current-period Capital narrative.
+
+    One reviewed synthetic recommendation with date and provenance appears
+    with the supported standing tables, the older narrative is withheld, an
+    unavailable new narrative is flagged, and unrelated standing rows are
+    preserved. Stale replacement-year handling stays a separate signal.
+    """
+    from dataclasses import replace
+    from io import BytesIO
+
+    from app import monthly_report_sources as sources
+    from app.monthly_report_checks import preflight
+    from app.monthly_report_import import imported_draft
+    from app.monthly_report_library import draft_from_dict, shared_draft_dict
+    from app.monthly_report_native_layout import build_native_docx
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "data"))
+    older = "October 2026: older synthetic capital narrative about the roof."
+    standing = (("Facility", "Priority", "Recommendation"),
+                (SITE, "2", "Keep planned roof service"),
+                (SITE, "3", "Review unrelated boiler controls"))
+    end_of_life = (("Facility", "Asset", "Expected replacement timing"),
+                   (SITE, "TEST-CH-1", "2031"))
+    path = tmp_path / "synthetic-starting.docx"
+    doc = Document()
+    doc.add_heading(SITE, 0)
+    doc.add_paragraph("Monthly Report · October 2026")
+    doc.add_heading("9 Priority Capital Renewal List", 1)
+    doc.add_paragraph(older)
+    for number, rows in enumerate((standing, end_of_life)):
+        if number:
+            doc.add_heading("Asset End of Useful Life Schedule", 2)
+        table = doc.add_table(rows=len(rows), cols=3)
+        for row, values in zip(table.rows, rows):
+            for cell, value in zip(row.cells, values):
+                cell.text = value
+    doc.save(path)
+    original = sha256(path.read_bytes()).hexdigest()
+
+    inspection = inspect_docx(path)
+    analysis = analyze_starting_report(inspection, PROFILE, PERIOD)
+    plans = automatic_section_plans(inspection, analysis)
+    older_item = next(item for item in inspection.items if item.text == older)
+    # Older narrative withheld; the missing new narrative is flagged for
+    # this month's update instead of silently reusing the old prose.
+    assert older_item.id in analysis.prior_capital_notes
+    assert older_item.id not in plans["capital"]["selected"]
+    assert not plans["capital"]["texts"]
+    assert any("enter this month's updates" in note
+               for note in plans["capital"]["auto_notes"])
+
+    mapped, _ = build_starting_import(path, inspection, plans.values(),
+                                      profile=PROFILE, period=PERIOD)
+    draft = imported_draft(PROFILE, PERIOD, "Synthetic Reviewer", mapped)
+    capital = next(b for b in draft.blocks if b.key == "capital_renewal")
+    assert not capital.text and older not in capital.text
+    assert capital.extra_tables[0].columns == standing[0]
+    assert capital.extra_tables[0].rows == standing[1:]
+
+    # Reviewed current-period recommendation: dated wording bound by
+    # provenance reference to its ingested synthetic source.
+    content, _ = sources.ingest(
+        PROFILE, "synthetic-recommendation.csv",
+        ("Facility,Priority,Recommendation,Date,Source\n"
+         f"{SITE},1,Replace the synthetic pump seal,2026-11-14,"
+         "Synthetic inspection note\n").encode())
+    assert "2026-11-14" in content.source.page_texts[0]
+    assert "Synthetic inspection note" in content.source.page_texts[0]
+    recommendation = ("2026-11-14: Replace the synthetic pump seal. "
+                      "Source: synthetic inspection note.")
+    reference = sources.source_reference(content.source, 1)
+    reviewed = replace(capital, text=recommendation, source="This month",
+                       references=(*capital.references, reference))
+    draft = replace(
+        draft,
+        blocks=tuple(reviewed if b.key == "capital_renewal" else b
+                     for b in draft.blocks),
+        sources=(content.source,))
+    # Unrelated standing rows and the end-of-life table are untouched.
+    assert reviewed.extra_tables == capital.extra_tables
+    life = next(b for b in draft.blocks if b.key == "end_of_life")
+    assert life.extra_tables[0].rows == end_of_life[1:]
+
+    checks = preflight(draft)
+    assert not any(c.code == "source_missing" for c in checks)
+    # Stale replacement-year handling is tracked separately: a distinct,
+    # non-blocking signal, not conflated with the narrative.
+    assert [(c.code, c.blocking, c.block_key) for c in checks] == [
+        ("capital_replacement_unverified", False, "end_of_life")]
+
+    # Date and provenance survive a snapshot reopen.
+    reopened = draft_from_dict(shared_draft_dict(draft))
+    block = next(b for b in reopened.blocks if b.key == "capital_renewal")
+    assert block.text == recommendation
+    assert reference in block.references
+    assert [s.filename for s in reopened.sources] == [
+        "synthetic-recommendation.csv"]
+    assert block.extra_tables[0].rows == standing[1:]
+
+    # The recommendation appears once with the standing tables in the
+    # native report; the older narrative does not appear at all.
+    native = Document(BytesIO(build_native_docx(
+        reopened, path, section_key="capital")))
+    paragraphs = [p.text for p in native.paragraphs if p.text]
+    assert paragraphs.count(recommendation) == 1
+    assert not any(older in text for text in paragraphs)
+    tables = [[[cell.text for cell in row.cells] for row in table.rows]
+              for table in native.tables]
+    assert [list(row) for row in standing] in tables
+    assert any("TEST-CH-1" in cell for table in tables
+               for row in table for cell in row)
+    assert sha256(path.read_bytes()).hexdigest() == original
+
+    # An unavailable new narrative source is flagged, not quietly dropped:
+    # removing its source record blocks generation for this section while
+    # the reviewed wording itself remains recoverable in the draft.
+    unavailable = replace(reopened, sources=())
+    missing = [c for c in preflight(unavailable) if c.code == "source_missing"]
+    assert [(c.blocking, c.block_key) for c in missing] == [
+        (True, "capital_renewal")]
+    assert next(b for b in unavailable.blocks
+                if b.key == "capital_renewal").text == recommendation
