@@ -391,15 +391,27 @@ def add_event(table, *, title, when, mode, participants, hours, period):
 
 def apply_tables(block, matrix, events):
     # None means the standing matrix could not be loaded/validated, not deletion.
-    tables = tuple(t for t in block.extra_tables if t.reference != EVENT_REF
-                   and not (matrix is not None and is_matrix_reference(t.reference)))
+    kept = [(index, t) for index, t in enumerate(block.extra_tables)
+            if t.reference != EVENT_REF
+            and not (matrix is not None and is_matrix_reference(t.reference))]
+    tables = tuple(t for _, t in kept)
     if matrix is not None and len(matrix.columns) > 2 and matrix.rows:
         tables += (validate_matrix(matrix),)
     if events and events.rows:
         tables += (events,)
     if tables == block.extra_tables:
         return block
-    return replace(block, source="This month", extra_tables=tables, reviewed_fingerprint="", client_reviewed_fingerprint="")
+    # Moving the matrix/session table after the remaining tables shifts
+    # a reviewed appendix's index; its replacement receipt is identified
+    # by that index, so remap receipt identities with the tables.
+    slots = {old: new for new, (old, _) in enumerate(kept)}
+    references = block.references
+    if any(old != new for old, new in slots.items()):
+        from app.monthly_report_capital_replacement import remap_appendix_receipts
+        references = remap_appendix_receipts(block, slots)
+    return replace(block, source="This month", extra_tables=tables,
+                   references=references,
+                   reviewed_fingerprint="", client_reviewed_fingerprint="")
 
 
 def training_block(blocks):
