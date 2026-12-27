@@ -116,6 +116,49 @@ def test_anything_the_review_did_not_publish_still_needs_its_site(tmp_path, monk
         assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint)
 
 
+def _review(draft, raw, name):
+    """Add another export, review its rows and place them, as a person would."""
+    content, _ = sources.ingest(PROFILE, name, raw)
+    draft = replace(draft, sources=(*draft.sources, content.source))
+    bundle = flow.prepare_bundle(draft, content)
+    draft = flow.store_bundle(draft, bundle)
+    return publish_maintenance(draft, bundle, index=0, confirmed=True, expected_blocks=_prints(draft),
+                               expected_revision=flow.revision(bundle)), content
+
+
+def test_identical_rows_from_an_unreviewed_file_still_need_their_site(tmp_path, monkeypatch):
+    draft, reviewed = _published("maintenance", tmp_path, monkeypatch)
+    # The same jobs exported again: equal rows, but nobody reviewed this file.
+    copy, _ = sources.ingest(PROFILE, "second-export.csv", WORK_ORDERS + b"\n")
+    assert copy.source.id != reviewed.source.id
+    index, block = next((n, item) for n, item in enumerate(draft.blocks) if item.key == "service_calls")
+    table, = block.extra_tables
+    twin = replace(table, reference=sources.source_reference(copy.source, 1))
+    block = replace(block, extra_tables=(table, twin), references=(*block.references, twin.reference))
+    draft = replace(draft, sources=(*draft.sources, copy.source),
+                    blocks=(*draft.blocks[:index], block, *draft.blocks[index + 1:]))
+    assert any("second-export.csv" in check.message for check in _site_blocks(draft))
+    assert not _status(draft, copy).resolved
+    # The same rows typed into the section are not the reviewed table either.
+    typed = replace(block, rows=table.rows, extra_tables=(table,), references=block.references[:-1])
+    draft = replace(draft, sources=(reviewed.source,), blocks=(*draft.blocks[:index], typed, *draft.blocks[index + 1:]))
+    assert _site_blocks(draft) and not _status(draft, reviewed).resolved
+
+
+def test_two_reviewed_exports_can_share_a_section(tmp_path, monkeypatch):
+    draft, first = _published("maintenance", tmp_path, monkeypatch)
+    later = WORK_ORDERS.replace(b"A-102", b"A-302").replace(b"B-105", b"B-305")
+    draft, second = _review(draft, later, "synthetic-later.csv")
+    shared = next(block for block in draft.blocks if block.key == "service_calls")
+    assert len({table.reference for table in shared.extra_tables}) == 2
+    assert not _site_blocks(draft)
+    assert _status(draft, first).resolved and _status(draft, second).resolved
+    # A later change to one file's details reopens the question for that file.
+    changed = replace(second.source, service_date="2026-11-30")
+    draft = replace(draft, sources=(first.source, changed))
+    assert any("synthetic-later.csv" in check.message for check in _site_blocks(draft))
+
+
 def test_choosing_the_sites_first_still_works(tmp_path, monkeypatch):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     draft, content = _draft("synthetic-two-site.csv", WORK_ORDERS)

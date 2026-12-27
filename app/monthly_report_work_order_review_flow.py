@@ -152,20 +152,20 @@ def saved_bundle(draft, source_id, kind):
 
 @lru_cache(maxsize=8)
 def _published_tables(text, profile, period, source):
-    """(block, columns, rows) for each table that one current review published."""
+    """(block, reference, columns, rows) for each table one current review published."""
     from app.monthly_report_maintenance_workflow import validate_state
     from app.monthly_report_model import ReportDraft
     from app.monthly_report_rolling_workflow import validate_receipt
     try:
         value = _validate(ReportDraft(profile, period, "", (), (), sources=(source,)), saved_receipt(text))
         destination = "work_orders" if value["kind"] == "workorders" else "service_calls"
-        tables = [(destination, tuple(table["columns"]), tuple(tuple(row) for row in table["rows"]))
+        tables = [(destination, table["reference"], tuple(table["columns"]), tuple(tuple(row) for row in table["rows"]))
                   for table in value["published"]]
         if value.get("grid_receipt"):
-            tables.extend(("work_orders", table.columns, table.rows)
+            tables.extend(("work_orders", table.reference, table.columns, table.rows)
                           for table in validate_receipt(value["grid_receipt"])[1])
         if value.get("maintenance_projection"):
-            tables.extend((key, table.columns, table.rows)
+            tables.extend((key, table.reference, table.columns, table.rows)
                           for key, table in validate_state(value["maintenance_projection"]))
     except (ValueError, KeyError, TypeError):
         return frozenset()  # A damaged, older or other-site review approves nothing.
@@ -173,18 +173,22 @@ def _published_tables(text, profile, period, source):
 
 
 def published_by_review(draft, key, columns, rows):
-    """Whether this exact table came from a saved row review that is still current.
+    """Whether a row review that is still current published these exact rows.
 
-    Every row in such a table was matched to one of this report's sites and to
-    its reporting period before it was published.
+    A review matched every row it published to one of this report's sites and to
+    its reporting period. Another file can hold the same rows without that
+    review, so every table showing them must be one that a review published,
+    source reference included.
     """
-    sources = {source.id: source for source in draft.sources}
-    for text in draft.source_row_reviews:
-        for source_id, source in sources.items():
-            if source_id in text and (key, tuple(columns), tuple(rows)) in _published_tables(
-                    text, draft.profile, draft.period, source):
-                return True
-    return False
+    columns, rows = tuple(columns), tuple(rows)
+    block = next((item for item in draft.blocks if item.key == key), None)
+    if block is None or block.rows == rows:
+        return False  # Rows typed into the section itself name no review.
+    references = {table.reference for table in block.extra_tables if (table.columns, table.rows) == (columns, rows)}
+    return bool(references) and all(any(
+        source.id in text and (key, reference, columns, rows) in _published_tables(
+            text, draft.profile, draft.period, source)
+        for text in draft.source_row_reviews for source in draft.sources) for reference in references)
 
 
 def store_bundle(draft, value, *, expected_revision=""):
