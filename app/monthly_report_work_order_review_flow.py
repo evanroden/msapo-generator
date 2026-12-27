@@ -7,6 +7,7 @@ publication into the existing report blocks.
 from __future__ import annotations
 
 from dataclasses import asdict, replace
+from functools import lru_cache
 from hashlib import sha256
 import json
 
@@ -147,6 +148,43 @@ def saved_bundle(draft, source_id, kind):
                 and value.get("source_fingerprint") == source.fingerprint):
             return _validate(draft, value)
     return None
+
+
+@lru_cache(maxsize=8)
+def _published_tables(text, profile, period, source):
+    """(block, columns, rows) for each table that one current review published."""
+    from app.monthly_report_maintenance_workflow import validate_state
+    from app.monthly_report_model import ReportDraft
+    from app.monthly_report_rolling_workflow import validate_receipt
+    try:
+        value = _validate(ReportDraft(profile, period, "", (), (), sources=(source,)), saved_receipt(text))
+        destination = "work_orders" if value["kind"] == "workorders" else "service_calls"
+        tables = [(destination, tuple(table["columns"]), tuple(tuple(row) for row in table["rows"]))
+                  for table in value["published"]]
+        if value.get("grid_receipt"):
+            tables.extend(("work_orders", table.columns, table.rows)
+                          for table in validate_receipt(value["grid_receipt"])[1])
+        if value.get("maintenance_projection"):
+            tables.extend((key, table.columns, table.rows)
+                          for key, table in validate_state(value["maintenance_projection"]))
+    except (ValueError, KeyError, TypeError):
+        return frozenset()  # A damaged, older or other-site review approves nothing.
+    return frozenset(tables)
+
+
+def published_by_review(draft, key, columns, rows):
+    """Whether this exact table came from a saved row review that is still current.
+
+    Every row in such a table was matched to one of this report's sites and to
+    its reporting period before it was published.
+    """
+    sources = {source.id: source for source in draft.sources}
+    for text in draft.source_row_reviews:
+        for source_id, source in sources.items():
+            if source_id in text and (key, tuple(columns), tuple(rows)) in _published_tables(
+                    text, draft.profile, draft.period, source):
+                return True
+    return False
 
 
 def store_bundle(draft, value, *, expected_revision=""):

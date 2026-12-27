@@ -297,6 +297,16 @@ def text_edit_references(block, text):
                  if reference not in retired and reference not in origins)
 
 
+def accepted_use(draft, source, use):
+    """A current accepted contribution, or rows a current row review published."""
+    if _covered_use(use, source, draft.profile, draft.period, sources=draft.sources):
+        return True
+    if use[0] != "rows":
+        return False
+    from app.monthly_report_work_order_review_flow import published_by_review
+    return published_by_review(draft, use[1], *use[2])
+
+
 def contribution_dates_bound(draft, source):
     """Every included use has current accepted row/totals reporting dates.
 
@@ -305,8 +315,7 @@ def contribution_dates_bound(draft, source):
     existing file-date path even when this source also supplied accepted rows.
     """
     uses = source_uses(draft, source.id)
-    return bool(uses) and all(use[0] in {"text", "rows"} and _covered_use(
-        use, source, draft.profile, draft.period, sources=draft.sources) for use in uses)
+    return bool(uses) and all(use[0] in {"text", "rows"} and accepted_use(draft, source, use) for use in uses)
 
 
 def artwork_scope_keys(draft, source_id):
@@ -739,4 +748,4 @@ def included_scope_valid(draft, source):
     scope = reviewed_scope(source, draft.profile)
     if scope:
         return scope["kind"] == "sites" or all(use[0] == "artwork" for use in uses)
-    return all(_covered_use(use, source, draft.profile, draft.period, sources=draft.sources) for use in uses)
+    return all(accepted_use(draft, source, use) for use in uses)
