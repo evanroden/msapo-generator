@@ -600,26 +600,28 @@ _PAYMENT_SENTENCE_ID = re.compile(
 _IBAN_BODY = r"[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){11,30}"
 _BIC_BODY = r"[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?"
 _BIC_CAPITALS = r"(?-i:" + _BIC_BODY + r")"
+# Common words with a bank code's eight or eleven letters: "SWIFT RESPONSE".
+_NOT_A_BIC = (
+    r"(?!(?:response|reaction|delivery|recovery|dispatch|progress|decision|solution|services|controls|electric"
+    r"|plumbing|cleaning|engineer|director|operator|mechanic|lighters|replacement|restoration|cooperation"
+    r"|engineering|contractors|electrician|coordinator)\b)")
 _BIC_PAIR = r"(?:SWIFT[ \t]*/[ \t]*BIC|BIC[ \t]*/[ \t]*SWIFT)"
 _BIC_LABEL = r"(?:" + _BIC_PAIR + r"|SWIFT|BIC)"
 _BANK_FIELD_GAP = (r"(?:[ \t]*[:=#][ \t]*(?:\r?\n[ \t]*)?|[ \t]+(?:(?:[.…_-][ \t]{0,20}){1,80}+(?:\r?\n[ \t]*)?)?"
                    r"|[ \t]*\r?\n[ \t]*)")
-_FIELD_END = r"(?=[ \t]*(?:\r?$|[|;,•*·\t]))"
 _IBAN_LABEL = re.compile(r"\bIBAN\b", re.I)
 _IBAN_ID = re.compile(
     r"\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP + r"(?P<value>" + _IBAN_BODY + r")(?![A-Z0-9])",
     re.I | re.M)
 # A clearly labeled code counts in any case, and so does one with a digit.
-# "Swift response" and "Bic lighters" are ordinary wording. After the bare
-# word, a code of letters only must be printed in capitals or end its field.
-# After "swift" it must end its field, with the word or the code in capitals.
+# "Swift response" and "Swift Electric" are ordinary wording: after the bare
+# word "swift", it or a code of letters only must be printed in capitals.
 _BIC_ID = re.compile(
     r"\b(?:" + _BIC_LABEL + r"(?:[ \t]+(?:code|identifier|number|no\.?)" + _BANK_FIELD_GAP
     + r"|[ \t]*[:=#][ \t]*(?:\r?\n[ \t]*)?|" + _BANK_FIELD_GAP + r"(?=[A-Z]{6,10}\d))" + _BIC_BODY
     + r"|" + _BIC_PAIR + _BANK_FIELD_GAP + _BIC_BODY
-    + r"|BIC" + _BANK_FIELD_GAP + r"(?:" + _BIC_CAPITALS + r"|" + _BIC_BODY + _FIELD_END + r")"
-    + r"|(?:SWIFT" + _BANK_FIELD_GAP + _BIC_CAPITALS + r"|(?-i:SWIFT)" + _BANK_FIELD_GAP + _BIC_BODY + r")"
-    + _FIELD_END + r")(?![A-Z0-9])", re.I | re.M)
+    + r"|(?:BIC|(?-i:SWIFT))" + _BANK_FIELD_GAP + _NOT_A_BIC + _BIC_BODY
+    + r"|SWIFT" + _BANK_FIELD_GAP + _NOT_A_BIC + _BIC_CAPITALS + r")(?![A-Z0-9])", re.I | re.M)
 # PDF text extraction may wrap the identifier itself, not just its heading.
 # Keep this to one adjacent line break and a labeled IBAN-shaped prefix; the
 # projection removes every line touched by the match. This is a privacy hold,

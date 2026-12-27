@@ -71,6 +71,9 @@ def test_printed_remittance_forms_are_held_and_leave_the_reader_text(block):
     "Rebate credit ending in 2026.",
     "Swift response by the technician.",
     "SWIFT DELIVERY OF PARTS",
+    "THANKS FOR THE SWIFT RESPONSE. PUMP IS RUNNING.",
+    "Swift Electric replaced the breaker.",
+    "TERRY SWIFT\nENGINEER",
     # The number belongs to the label just above it, not to a pipe heading.
     f"Routing\nNorth riser\nWork order\n{ROUTING}\nPipe inspected.",
     f"RTN\nNorth riser\nWork order\n{ROUTING}\nPipe inspected.",
@@ -93,7 +96,10 @@ def test_ordinary_service_wording_is_not_a_payment_field(text):
 @pytest.mark.parametrize("field", [
     "BIC SYNTDEFF", "BIC: SYNTDEFF", "SWIFT SYNTDEFF", "SWIFT code SYNTDEFF", "SWIFT/BIC SYNTDEFFXXX",
     "BIC: syntdeff", "SWIFT syntdeff", "SWIFT code: syntde00xxx", "Swift: Syntdeff", "swift/bic syntdeff now", "swift syntde00",
-    "SWIFT code .... SYNTDE00", "IBAN: XY00 TEST 0000 0000 00 SWIFT:\nSYNTDEFF"])
+    "SWIFT code .... SYNTDE00", "IBAN: XY00 TEST 0000 0000 00 SWIFT:\nSYNTDEFF",
+    # Whatever is printed after the code.
+    "SWIFT SYNTDEFF.", "SWIFT SYNTDEFFXXX. Thank you.", "Synthetic National Bank (SWIFT SYNTDEFF)", "SWIFT SYNTDEFF XXX",
+    "Swift SYNTDEFF, sort 00", "SWIFT SYNTDEFF Synthetic National Bank", "SWIFT syntdeff.", "bic syntdeff now"])
 def test_bank_code_is_held_in_any_spelling(field):
     text = f"{TECH}\n{field}\nBearing replaced."
     assert source_has_payment_instructions(text)
