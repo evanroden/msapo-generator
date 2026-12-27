@@ -272,3 +272,40 @@ def test_asset_appendix_in_equipment_performance_stays_site_scoped(sites):
     unknown = issues_report(replace(ASSETS, rows=(NORTH_ROW, ('', 'X-03', 'Uncertain synthetic equipment'))))
     assert any(check.code == 'asset_site_scope' and check.blocking for check in preflight(unknown))
     assert 'Uncertain synthetic equipment' not in str(scope_asset_tables_to_report(unknown).blocks)
+
+
+@pytest.mark.parametrize('heading,slot', [
+    ('11 Training Summary', 'training_summary'),
+    ('8 Equipment Performance Issues', 'equipment_issues'),
+])
+def test_starting_import_retains_empty_asset_appendix_schema_for_editor(tmp_path, heading, slot):
+    """Monthly appendix values start fresh, but its schema stays editable (#1640)."""
+    from app.monthly_report_model import synthetic_profiles
+    from app.monthly_report_private_build import builtin_plans
+    from app.monthly_report_sections import section_reviews
+    from app.monthly_report_start_import import (
+        analyze_starting_report, automatic_section_plans, build_starting_import)
+    profile = synthetic_profiles()[0]
+    period = ReportPeriod(2026, 12)
+    path = tmp_path / 'starting.docx'
+    doc = Document()
+    doc.add_heading('Demonstration Monthly Report', 0)
+    doc.add_paragraph('Monthly Report · November 2026')
+    doc.add_paragraph('Sites: Demo North and Demo South')
+    doc.add_heading(heading, 1)
+    doc.add_paragraph('Synthetic November notes.')
+    table = doc.add_table(rows=3, cols=3)
+    for row, values in zip(table.rows, (ASSETS.columns, NORTH_ROW, SOUTH_ROW)):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
+    doc.save(path)
+    inspection = inspect_docx(path)
+    analysis = analyze_starting_report(inspection, profile, period)
+    plans = automatic_section_plans(inspection, analysis)
+    ready = builtin_plans(section_reviews(inspection), plans, inspection, analysis.site_relation)
+    assert ready is not None
+    mapped, _ = build_starting_import(path, inspection, ready, profile=profile, period=period)
+    block = next(b for b in mapped.blocks if b.key == slot)
+    assert not block.text
+    assert [t.columns for t in block.extra_tables] == [ASSETS.columns]
+    assert all(not t.rows for t in block.extra_tables)
