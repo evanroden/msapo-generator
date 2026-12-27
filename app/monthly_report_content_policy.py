@@ -4,6 +4,7 @@ from bisect import bisect_right
 import hashlib
 import re
 from dataclasses import replace
+from itertools import accumulate
 from typing import TYPE_CHECKING
 
 from app.monthly_report_water_signed_measurement import WATER_MEASUREMENT_LABEL
@@ -569,6 +570,11 @@ _CARD_LABEL = (r"\b(?:(?:credit|debit|payment)[ \t]+card|visa(?:[ \t]+card)?|mas
                r"|american[ \t]+express)(?:[ \t]+(?:number|no\.?))?")
 _CARD_ID = re.compile(r"(?:" + _CARD_LABEL + r"|\bcard[ \t]+(?:number|no\.?|#))"
                       + _PAYMENT_LEADER + r"\d(?:[ -]?\d){12,18}\b", re.I)
+# A door, badge or device card is not a payment card, whatever its length.
+_DEVICE_CARD = re.compile(
+    r"\b(?:access|badge|key|prox(?:imity)?|RFID|HID|ID|identification|smart|swipe|entry|gate|door|security"
+    r"|employee|visitor|elevator|SIM|control|circuit|network|interface|memory|relay|I/O|time|job|work"
+    r"|inventory|warranty|insurance)[ \t-]{1,8}$", re.I)
 _MASKED_PAYMENT_ID = re.compile(
     r"(?:" + _BANK_ACCOUNT_LABEL + _PAYMENT_NUMBER_LABEL + r"|" + _CARD_LABEL + r")"
     r"(?:" + _PAYMENT_LEADER + r"[X*•](?:[ -]?[X*•]){1,23}[ -]?\d{2,6}\b"
@@ -632,12 +638,15 @@ _PAYMENT_CONTEXT = re.compile(
     r"(?:[ \t]*[-–—][ \t]*|[ \t]*:|[ \t]*(?=\r?$))", re.I | re.M)
 _NEGATED_PAYMENT_CONTEXT = re.compile(
     r"^[ \t]*(?:none\b|n[ \t]*/[ \t]*a\b|not\b|no[ \t]+(?:bank|payment|remittance)\b)", re.I)
-_CONTEXTUAL_PAYMENT_ID = re.compile(
-    r"(?:^[ \t]*|[|;•*·\t][ \t]{0,20})(?:(?:account|acct\.?)[ \t]{0,200}(?:\r?\n[ \t]{0,200})?(?:#|no\.?|number)?"
+_CONTEXTUAL_FIELD = (
+    r"(?:(?:account|acct\.?)[ \t]{0,200}+(?:\r?\n[ \t]{0,200}+)?(?:#|no\.?|number)?"
     r"|a/c[ \t]*(?:#|no\.?|number)"
     r"|routing(?:(?:" + _PAYMENT_LABEL_GAP + r"(?:number|no\.?|#)))?"
-    r"|(?:ABA|RTN)(?:" + _PAYMENT_LABEL_GAP + r"Routing)?)"
-    + _PAYMENT_VALUE, re.I | re.M)
+    r"|(?:ABA|RTN)(?:" + _PAYMENT_LABEL_GAP + r"Routing)?)" + _PAYMENT_VALUE)
+_CONTEXTUAL_PAYMENT_ID = re.compile(
+    r"(?:^[ \t]*|[|;•*·\t][ \t]{0,20})" + _CONTEXTUAL_FIELD, re.I | re.M)
+# On the same line, behind an explicit bank field, the label needs no opening.
+_TRAILING_PAYMENT_ID = re.compile(r"(?<![A-Za-z0-9])" + _CONTEXTUAL_FIELD, re.I)
 _SPLIT_PAYMENT_LABEL = re.compile(
     r"\b(remit(?:tance)?|banking|payment|eft|ach|wire|aba|bank|direct)[ \t]*\r?\n[ \t]*"
     r"(?=(?:account|acct|routing|rtn|instructions|details|information|payments?|transfer|deposit)\b)",
@@ -725,6 +734,9 @@ def _payment_field_matches(text):
     yield from _PAYMENT_ID.finditer(text)
     for pattern in (_ROUTING_ID, _CARD_ID, _MASKED_PAYMENT_ID, _PAYMENT_SENTENCE_ID):
         for match in pattern.finditer(text):
+            if (pattern is _CARD_ID and match.group()[:4].casefold() == "card"
+                    and _DEVICE_CARD.search(text, max(0, match.start() - 32), match.start())):
+                continue
             if "\n" in match.group():
                 start = text.rfind("\n", 0, match.start()) + 1
                 end = text.find("\n", match.end())
@@ -801,46 +813,59 @@ def _fold_payment_text(text):
     return joined, joined.translate(_PAYMENT_FOLD)
 
 
-def _payment_spans(text):
-    """Return (found, character ranges) for readable payment fields.
+def _payment_lines(text):
+    """Return the numbers of the lines that carry payment fields.
 
-    The page hold and the reader projection both use this one answer. Ranges
-    are None when a value cannot be tied to its own lines.
+    None means that a value cannot be tied to its own lines.
     """
-    if not _PAYMENT_HINT.search(text):
-        return False, ()
     if _payment_table_has_value(text) or _payment_columns_have_value(text):
         # A flattened table does not establish which neighboring text or
         # cells carry the financial context. Keep the entire page local.
-        return True, None
+        return None
     fields = tuple(_payment_field_matches(text))
-    complete = tuple(match for match in fields if match.re is not _PARTIAL_IBAN_ID)
-    if any(match.re is _PARTIAL_IBAN_ID and not any(
-            other.start() <= match.start() and other.end() >= match.end() for other in complete)
-           for match in fields):
-        return True, None
-    spans = [match.span() for match in fields]
-    spans.extend(_payment_context_matches(text))
-    if not spans:
-        return False, ()
-    # A generic account field next to an explicit bank field shares its
-    # financial context, whichever of the two is printed first.
-    lines, starts, position = text.splitlines(keepends=True), [], 0
-    for line in lines:
-        starts.append(position)
-        position += len(line)
-    for start, stop in tuple(spans):
+    complete = sorted(match.span() for match in fields if match.re is not _PARTIAL_IBAN_ID)
+    furthest = tuple(accumulate((stop for _, stop in complete), max))
+    for match in fields:
+        if match.re is _PARTIAL_IBAN_ID:
+            earlier = bisect_right(complete, (match.start(), len(text)))
+            if not earlier or furthest[earlier - 1] < match.end():
+                return None
+    starts = [0]
+    for line in text.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    count = len(starts) - 1
+    found, opens, closes = set(), set(), {}
+
+    def add(start, stop):
         first, last = bisect_right(starts, start) - 1, bisect_right(starts, max(start, stop - 1)) - 1
-        for begin, end in ((max(0, first - 5), first), (last + 1, last + 6)):
-            offset = starts[begin] if begin < len(starts) else 0
-            spans.extend((offset + match.start(), offset + match.end())
-                         for match in _CONTEXTUAL_PAYMENT_ID.finditer("".join(lines[begin:end])))
-    return True, tuple(spans)
+        found.update(range(first, last + 1))
+        return first, last
+
+    for start, stop in (*(match.span() for match in fields), *_payment_context_matches(text)):
+        first, last = add(start, stop)
+        opens.add(first)
+        closes[last] = min(stop, closes.get(last, stop))
+    # A generic account field next to an explicit bank field shares its
+    # financial context, whichever of the two is printed first. It can also
+    # start behind that field, with only its value on the next line.
+    for begin, end in (*((max(0, first - 5), first) for first in opens),
+                       *((last + 1, min(count, last + 6)) for last in closes)):
+        for match in _CONTEXTUAL_PAYMENT_ID.finditer(text[starts[begin]:starts[end]]):
+            add(starts[begin] + match.start(), starts[begin] + match.end())
+    for last, stop in closes.items():
+        for match in _TRAILING_PAYMENT_ID.finditer(text[stop:starts[min(count, last + 3)]]):
+            if stop + match.start() < starts[last + 1]:
+                add(stop + match.start(), stop + match.end())
+    return found
 
 
 def source_has_payment_instructions(text):
     """Recognize readable financial identifiers, not a price or OCR clearance."""
-    return _payment_spans(_fold_payment_text(text)[1])[0]
+    text = _fold_payment_text(text)[1]
+    return bool(_PAYMENT_HINT.search(text)) and (
+        _payment_table_has_value(text) or _payment_columns_have_value(text)
+        or next(_payment_field_matches(text), None) is not None
+        or next(_payment_context_matches(text), None) is not None)
 
 
 def _without_payment_instructions(text):
@@ -850,19 +875,14 @@ def _without_payment_instructions(text):
     excerpts. The original stays unchanged, and this makes no claim about
     scanned pixels or about payment forms the detector cannot recognize.
     """
-    joined, folded = _fold_payment_text(text)
-    found, spans = _payment_spans(folded)
-    if not found:
+    if not source_has_payment_instructions(text):
         return text
-    if spans is None:
-        return ""
-    kept, position = [], 0
-    for line in joined.splitlines(keepends=True):
-        end = position + len(line)
-        if not any(position < stop and end > start for start, stop in spans):
-            kept.append(line)
-        position = end
-    result = "".join(kept)
+    joined, folded = _fold_payment_text(text)
+    found = _payment_lines(folded)
+    if not found:
+        return ""  # The detector and projector must never disagree open.
+    result = "".join(line for number, line in enumerate(joined.splitlines(keepends=True))
+                     if number not in found)
     return "" if source_has_payment_instructions(result) else result
 
 

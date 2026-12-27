@@ -66,7 +66,8 @@ def test_printed_remittance_forms_are_held_and_leave_the_reader_text(block):
     "ACH: 000012\nAccount: Synthetic Hospital",
     f"Capacitor bank account of faults {ROUTING}",
     f"A/C no. {ROUTING} serviced.",
-    "Access card number 0000 replaced.",
+    f"Access card number {CARD.replace(' ', '')} replaced.",
+    f"Modem SIM card no. {CARD} installed.",
     "Rebate credit ending in 2026.",
     "Swift response by the technician.",
     "SWIFT DELIVERY OF PARTS",
@@ -137,6 +138,10 @@ def test_uploaded_two_column_remittance_block_is_held(monkeypatch, tmp_path):
     (f"Account number: {ACCOUNT}", f"Routing number: {ROUTING}"),
     (f"Acct: {ACCOUNT}", f"ABA: {ROUTING}"),
     (f"Routing number: {ROUTING}", f"Account number: {ACCOUNT}"),
+    # The second field starts behind the first; its value is on the next line.
+    (f"Routing number: {ROUTING} Account number:", f"{ACCOUNT} (checking)"),
+    (f"ABA: {ROUTING}, acct", "#", f"{ACCOUNT}"),
+    (f"Bank account: {ACCOUNT} Savings: {ACCOUNT} Routing:", ROUTING),
 ])
 def test_reader_never_receives_the_account_beside_a_routing_number(fields):
     text = "\n".join((TECH, *fields, "Bearing A\u20131 replaced \u2013 no fault."))
@@ -155,8 +160,9 @@ def test_report_table_with_a_routing_or_card_column_is_held():
     assert not source_has_payment_instructions(f"Service\tRouting\n{ROUTING}\tNorth riser")
 
 
-def test_long_or_repeated_headings_do_not_slow_the_page_check():
-    # Any of these takes minutes if a rule can divide the same blanks twice.
+def test_long_or_repeated_fields_do_not_slow_the_page_check():
+    # Any of these takes minutes if a rule can divide the same blanks twice,
+    # or compares every field on the page with every other.
     started = process_time()
     for label in ("bank account", "card number", "routing", "payment details:\naccount"):
         for filler in (" ", "\t", ".", "X"):
@@ -164,4 +170,7 @@ def test_long_or_repeated_headings_do_not_slow_the_page_check():
         assert not source_has_payment_instructions(label + " " * 200_000 + "pending")
     for word in ("routing", "number", "transit"):
         assert not source_has_payment_instructions(("ABA" + (" " * 8 + word) * 6 + ": pending\n") * 500)
+    for end in ("\n", " | "):
+        assert technical_source_text(f"IBAN: XY00 TEST 0000 0000 00{end}" * 8_000) == ""
+        assert technical_source_text(f"Bank account: {ACCOUNT} Account{end}" * 8_000) == ""
     assert process_time() - started < 30
