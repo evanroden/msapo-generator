@@ -1201,6 +1201,64 @@ def test_training_appendix_binding_survives_month_rollover(case):
     assert 'Forklift' not in appendix.text
 
 
+def test_training_only_appendix_rollover_retains_receipt_sources(case):
+    # When only a Training appendix was reviewed, no Capital block
+    # independently references the evidence: rollover must carry the
+    # receipt's source (and any conflict-resolution sources) or the
+    # source-retention pass strands the binding.
+    from app.monthly_report_setup import new_month_draft
+    draft, _ = case
+    draft = _with_asset_appendix(draft, 'training_summary', 'training')
+    draft = replace(draft, blocks=tuple(
+        block for block in draft.blocks if block.key == 'training_summary'))
+    raw = (b'Facility,Item,Asset,End of Useful Life,Replacement Date\n'
+           b'Demo North,7,PUMP-A,2043,2026-09-01\n')
+    content, _ = sources.ingest(draft.profile, 'synthetic-training-conflict.csv', raw)
+    other = correct_scope(replace(content.source, classification='Capital renewal'),
+                          draft.profile, ('north',))
+    contested = replace(draft, sources=(*draft.sources, other))
+    choices, _ = propose(contested, include_conflicts=True)
+    chosen = next(entry for entry in choices if entry.year == '2043')
+    assert {target.block for target in chosen.targets} == {'training_summary'}
+    changed = apply(contested, chosen, confirmed=True, conflict_confirmed=True)
+    assert check_binding(changed) == ''
+    next_month = new_month_draft(changed, ReportPeriod(2026, 12))
+    appendix = next(b for b in next_month.blocks if b.key == 'training_summary')
+    assert appendix.extra_tables[0].rows[0][3] == '2043'
+    assert {source.id for source in next_month.sources} == {
+        source.id for source in contested.sources}
+    assert check_binding(next_month) == ''
+    verify_originals(next_month)
+
+
+def test_training_appendix_receipt_identity_survives_event_table_removal(case):
+    # An unreferenced appendix is identified by its table index; when
+    # rollover drops the preceding Training event table, the carried
+    # receipt must follow the appendix to its new index.
+    from app.monthly_report_setup import new_month_draft
+    from app.monthly_report_training import EVENT_COLUMNS, EVENT_REF
+    draft, _ = case
+    draft = _with_asset_appendix(draft, 'training_summary', 'training')
+    events = ReportTable(EVENT_COLUMNS,
+                         (('Forklift refresher', '2026-11-03', 'In person', '4', '2'),),
+                         EVENT_REF)
+    draft = replace(draft, blocks=tuple(
+        replace(block, extra_tables=(events, replace(block.extra_tables[0], reference='')))
+        if block.key == 'training_summary' else block for block in draft.blocks))
+    candidate, = propose(draft)[0]
+    assert ('training_summary', 1, '') in {
+        (t.block, t.table, t.table_ref) for t in candidate.targets}
+    changed = apply(draft, candidate, confirmed=True)
+    assert check_binding(changed) == ''
+    next_month = new_month_draft(changed, ReportPeriod(2026, 12))
+    appendix = next(b for b in next_month.blocks if b.key == 'training_summary')
+    assert len(appendix.extra_tables) == 1
+    assert appendix.extra_tables[0].rows[0][3] == '2041'
+    assert 'Forklift' not in appendix.text
+    assert check_binding(next_month) == ''
+    verify_originals(next_month)
+
+
 def test_followup_seeding_excludes_bound_appendix_evidence(case):
     from app.monthly_report_followups import seed_followups
     changed = _equipment_appendix_reviewed(case)

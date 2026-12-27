@@ -625,7 +625,8 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
     # blocks; ordinary issue/training prose and tables still start
     # fresh. (The ai_written branch already carries the whole block.)
     from app.monthly_report_capital_replacement import (
-        PREFIX, bound_appendix_evidence, mark_carried, materialize_bound_columns)
+        bound_appendix_evidence, carried_appendix_receipts, mark_carried,
+        materialize_bound_columns)
     from app.monthly_report_training import EVENT_REF
     preserved = []
     for prior, rolled in zip(draft.blocks, blocks):
@@ -652,11 +653,16 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
                 for index in bound_tables:
                     if index in slots and slots[index] < len(tables):
                         tables[slots[index]] = preserved_tables[index]
-                receipts = tuple(ref for ref in prior.references
-                                 if isinstance(ref, str) and ref.startswith(PREFIX))
+                # Receipts follow their appendix to its rolled slot
+                # and keep the sources backing them (see
+                # carried_appendix_receipts); copying them unchanged
+                # strands the binding when indices shift or no other
+                # block references the evidence.
+                receipts, source_ids = carried_appendix_receipts(prior, slots)
                 rolled = replace(
                     rolled, text="\n\n".join(bound_notes),
-                    references=tuple(dict.fromkeys((*rolled.references, *receipts))),
+                    references=tuple(dict.fromkeys(
+                        (*rolled.references, *source_ids, *receipts))),
                     extra_tables=tuple(tables))
         preserved.append(rolled)
     blocks = tuple(mark_carried(block, draft.period, period, sections=draft.sections)

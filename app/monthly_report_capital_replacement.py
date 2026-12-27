@@ -531,6 +531,35 @@ def bound_appendix_evidence(block):
     return bound_tables, tuple(bound_notes), all_notes
 
 
+def carried_appendix_receipts(block, table_slots):
+    """Receipts and backing source IDs to carry into the next month.
+
+    Rollover may drop host-section tables (the Training event table),
+    shifting a preserved appendix to a lower index. A receipt whose
+    target carries no table reference is identified by that index
+    (``_record_key``/``check_binding``), so remap it through
+    ``table_slots`` (prior index -> rolled index) or the carried
+    binding strands. The receipt's source and conflict-resolution
+    sources must travel with it, as in ``apply``: host rollover drops
+    the block's other references, and without them source retention
+    removes the evidence the receipt validates against.
+    """
+    receipts, source_ids = [], []
+    for ref in block.references:
+        if not isinstance(ref, str) or not ref.startswith(PREFIX):
+            continue
+        record = _decode(ref)
+        target = record["target"]
+        if (target["block"] == block.key and target["table"] >= 0
+                and not target["table_ref"]
+                and table_slots.get(target["table"], target["table"]) != target["table"]):
+            record = {**record, "target": {**target, "table": table_slots[target["table"]]}}
+            ref = _encode(record)
+        receipts.append(ref)
+        source_ids.extend((record["source_id"], *record["resolution_sources"]))
+    return tuple(receipts), tuple(dict.fromkeys(source_ids))
+
+
 def materialize_bound_columns(block, bound_tables):
     """Bound tables by index, inherited continuation headers made explicit.
 
