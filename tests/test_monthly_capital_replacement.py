@@ -1259,6 +1259,49 @@ def test_training_appendix_receipt_identity_survives_event_table_removal(case):
     verify_originals(next_month)
 
 
+@pytest.mark.parametrize('host', ['matrix', 'events'])
+def test_training_appendix_receipt_identity_survives_editor_normalization(case, host):
+    # Opening the Training editor moves the requirements matrix / session
+    # table after the remaining tables; an unreferenced appendix behind
+    # one shifts index, and its receipt must follow or generation blocks.
+    from app.monthly_report_training import (
+        EVENT_COLUMNS, EVENT_REF, MATRIX_REF, apply_tables)
+    draft, _ = case
+    draft = _with_asset_appendix(draft, 'training_summary', 'training')
+    if host == 'matrix':
+        host_table = ReportTable(
+            ('Team member', 'Site', 'Forklift refresher'),
+            (('Synthetic Operator', 'Demo North', 'Completed'),), MATRIX_REF)
+    else:
+        host_table = ReportTable(
+            EVENT_COLUMNS,
+            (('Forklift refresher', '2026-11-03', 'In person', '4', '2'),),
+            EVENT_REF)
+    draft = replace(draft, blocks=tuple(
+        replace(block, extra_tables=(host_table,
+                                     replace(block.extra_tables[0], reference='')))
+        if block.key == 'training_summary' else block for block in draft.blocks))
+    candidate, = propose(draft)[0]
+    assert ('training_summary', 1, '') in {
+        (t.block, t.table, t.table_ref) for t in candidate.targets}
+    changed = apply(draft, candidate, confirmed=True)
+    assert check_binding(changed) == ''
+    block = next(b for b in changed.blocks if b.key == 'training_summary')
+    edited = apply_tables(block,
+                          host_table if host == 'matrix' else None,
+                          host_table if host == 'events' else None)
+    assert edited.extra_tables[0].rows[0][3] == '2041'
+    assert edited.extra_tables[1] == host_table
+    normalized = replace(changed, blocks=tuple(
+        edited if b.key == 'training_summary' else b for b in changed.blocks))
+    assert check_binding(normalized) == ''
+    verify_originals(normalized)
+    # Editor normalization is stable on a second open.
+    assert apply_tables(edited,
+                        host_table if host == 'matrix' else None,
+                        host_table if host == 'events' else None) == edited
+
+
 def test_followup_seeding_excludes_bound_appendix_evidence(case):
     from app.monthly_report_followups import seed_followups
     changed = _equipment_appendix_reviewed(case)

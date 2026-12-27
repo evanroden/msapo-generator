@@ -549,15 +549,41 @@ def carried_appendix_receipts(block, table_slots):
         if not isinstance(ref, str) or not ref.startswith(PREFIX):
             continue
         record = _decode(ref)
-        target = record["target"]
-        if (target["block"] == block.key and target["table"] >= 0
-                and not target["table_ref"]
-                and table_slots.get(target["table"], target["table"]) != target["table"]):
-            record = {**record, "target": {**target, "table": table_slots[target["table"]]}}
-            ref = _encode(record)
+        ref = _remapped_receipt(block, ref, record, table_slots)
         receipts.append(ref)
         source_ids.extend((record["source_id"], *record["resolution_sources"]))
     return tuple(receipts), tuple(dict.fromkeys(source_ids))
+
+
+def _remapped_receipt(block, ref, record, table_slots):
+    target = record["target"]
+    if (target["block"] == block.key and target["table"] >= 0
+            and not target["table_ref"]
+            and table_slots.get(target["table"], target["table"]) != target["table"]):
+        return _encode({**record,
+                        "target": {**target, "table": table_slots[target["table"]]}})
+    return ref
+
+
+def remap_appendix_receipts(block, table_slots):
+    """Block references with receipt identities following moved tables.
+
+    Host-section normalization (the Training editor moving its matrix /
+    session table after the remaining tables) shifts an unreferenced
+    appendix's index; its receipt is identified by that index, so remap
+    it through ``table_slots`` (prior index -> new index) or the
+    binding strands and file generation blocks. Other references and
+    referenced-table receipts pass through unchanged.
+    """
+    references = []
+    for ref in block.references:
+        if isinstance(ref, str) and ref.startswith(PREFIX):
+            try:
+                ref = _remapped_receipt(block, ref, _decode(ref), table_slots)
+            except ValueError:
+                pass  # Leave a corrupt receipt for check_binding to surface.
+        references.append(ref)
+    return tuple(references)
 
 
 def materialize_bound_columns(block, bound_tables):
