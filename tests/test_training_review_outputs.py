@@ -89,7 +89,8 @@ def test_only_source_supported_completion_reaches_word_and_pdf(tmp_path, monkeyp
         text = "\n".join(page.get_text() for page in rendered)
     expected = int(source_status == "Completed")
     assert cells.count("Synthetic safety drill") == expected
-    assert text.count("Synthetic safety drill") == expected
+    # PDF line wrapping may split the phrase; count it whitespace-normalized.
+    assert " ".join(text.split()).count("Synthetic safety drill") == expected
 
 
 @requires_libreoffice

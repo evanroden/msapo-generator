@@ -62,8 +62,14 @@ def fixture(monkeypatch, rows=DATA, *, filename="synthetic-invoices.csv"):
                             "multi_site")
     draft = ReportDraft(profile, ReportPeriod(2026, 10), "Synthetic editor", sections, (),
                         sources=(source,))
-    def verified(profile, original):
-        assert original == source and sha256(raw).hexdigest() == source.sha256
+    real_source_bytes = source_api.source_bytes
+    def verified(profile, original, _digests=None):
+        # restore_sources() binds source_bytes at import time, so this stub
+        # can outlive the monkeypatch in that module: accept its _digests
+        # argument and delegate every other source to the real reader.
+        if original != source:
+            return real_source_bytes(profile, original, _digests=_digests)
+        assert sha256(raw).hexdigest() == source.sha256
         return raw
     monkeypatch.setattr(source_api, "source_bytes", verified)
     review = inspect_content(draft, content, 1)
@@ -252,8 +258,12 @@ def test_nonstandard_column_mapping_is_source_bound_and_reviewed(monkeypatch):
                      page_texts=(raw.decode(),))
     source_content = SourceContent(source, source_api._spreadsheet(raw, ".csv"))
     draft = replace(draft, sources=(source,))
-    monkeypatch.setattr(source_api, "source_bytes",
-                        lambda profile, original: raw)
+    previous_source_bytes = source_api.source_bytes
+    def replacement(profile, original, _digests=None):
+        if original != source:
+            return previous_source_bytes(profile, original, _digests=_digests)
+        return raw
+    monkeypatch.setattr(source_api, "source_bytes", replacement)
     initial = inspect_content(draft, source_content, 1)
     assert {"invoice_id", "invoice_date", "balance"} - {
         col.candidate_role for col in initial.columns}

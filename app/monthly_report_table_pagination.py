@@ -78,13 +78,20 @@ def keep_compact_final_rows_together(table, *, header_rows, usable_height_twips)
             if value and (not sizes or any(size is None or size.twips > 240 for size in sizes)):
                 return False
             size = max((size.twips for size in sizes), default=200)
-            # Assume only half the grid width is available and one em per
-            # character; this overestimates ordinary wrapping at 7–12 pt.
-            width_available = (width - 480) // 2
+            # Reserve cell margins/padding, then assume 0.65 em per character
+            # and 1.4 em line height. That still overestimates ordinary
+            # wrapping at 7-12 pt (average glyphs are near 0.5 em), while no
+            # longer refusing every wrapped recommendation row: the previous
+            # half-width/one-em estimate left such pairs to spill a lone
+            # final row onto its own page (#1641). The half-page cap below
+            # remains the bound, and keep-with-next is soft if a renderer
+            # still cannot fit the group.
+            width_available = width - 480
             if width_available <= 0:
                 return False
-            lines = max(1, (len(value) * size + width_available - 1) // width_available)
-            height = max(height, 2 * size * lines + 240)
+            lines = max(1, (len(value) * size * 13 + 20 * width_available - 1)
+                        // (20 * width_available))
+            height = max(height, 7 * size * lines // 5 + 240)
         if row.height is not None:
             height = max(height, row.height.twips)
         total += height

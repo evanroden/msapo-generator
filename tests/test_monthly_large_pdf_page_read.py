@@ -34,7 +34,12 @@ def test_file_backed_pages_match_original_and_hash_once_per_batch(profile, monke
     prepared = sources._path(profile, content.source.sha256, ".pdf").parent / "prepared" / content.source.sha256
     shutil.rmtree(prepared)
     monkeypatch.setattr(sources, "MAX_PAGE_READ_CACHE_BYTES", 1)
-    monkeypatch.setattr(sources, "source_bytes", lambda *_: pytest.fail("whole PDF was read into memory"))
+    real_source_bytes = sources.source_bytes
+    def guarded(profile, source, _digests=None):
+        if source != content.source:
+            return real_source_bytes(profile, source, _digests=_digests)
+        pytest.fail("whole PDF was read into memory")
+    monkeypatch.setattr(sources, "source_bytes", guarded)
     calls = []
     original = sources._stream_verified_original
 

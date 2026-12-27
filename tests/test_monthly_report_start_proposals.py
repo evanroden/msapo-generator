@@ -168,7 +168,7 @@ def test_reviewed_prior_rows_reach_pdf_without_prices(tmp_path, monkeypatch):
     package = generate_report(confirmed, acknowledged_fingerprint=confirmed.fingerprint)
     assert package.pdf and not package.pdf_error
     with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
-        text = '\n'.join(page.get_text() for page in pdf)
+        text = ' '.join('\n'.join(page.get_text() for page in pdf).split())
     assert 'Replace synthetic valve' in text and 'Inspect synthetic fan' in text
     assert '$1200' not in text and '$2500' not in text
 
@@ -514,6 +514,35 @@ def test_v6_only_an_allowlisted_id_admits_and_unparseable_dates_hold(tmp_path, l
     assert all(i.status == 'not_confirmed' and not i.reviewed_fingerprint for i in held)
     # Nothing held is typed or blocks the report on its own.
     assert not [c for c in preflight(result) if c.code == 'follow_up' and c.blocking and not live]
+
+
+_V7_CASES = [
+    # Scope-title variants offer the row for review instead of dropping it.
+    ('proposal description', ('Facility', 'Proposal Description', 'Status'), [('Replace seal', 'Pending')], ['Replace seal']),
+    ('recommended work, unknown status', ('Facility', 'Recommended Work', 'Status'), [('Replace seal', 'Unknown')], ['Replace seal']),
+    ('work description', ('Facility', 'Work Description', 'Status'), [('Replace seal', 'Pending')], ['Replace seal']),
+    ('description of work', ('Facility', 'Description of Work', 'Status'), [('Replace seal', 'Pending')], ['Replace seal']),
+    ('project description', ('Facility', 'Project Description', 'Status'), [('Replace seal', 'Pending')], ['Replace seal']),
+    ('awaiting approval decision', ('Facility', 'Description', 'Status'), [('Replace seal', 'Awaiting approval')], ['Replace seal']),
+    # Controls: inventory wording and work-order layouts still drop.
+    ('work description inventory row', ('Facility', 'Work Description', 'Status'), [('Centrifugal chiller', 'Operating')], []),
+    ('work order with work description', ('Facility', 'Work Order', 'Work Description', 'Status'),
+     [('WO-7', 'Replace seal', 'Pending')], []),
+    ('negated proposal description', ('Facility', 'Proposal Description', 'Status'), [('Do not replace seal', 'Pending')], []),
+]
+
+
+@pytest.mark.parametrize('label, headings, rows, review', _V7_CASES, ids=[c[0] for c in _V7_CASES])
+def test_v7_scope_title_variants_are_offered_for_review(tmp_path, label, headings, rows, review):
+    profile = synthetic_profiles()[0]
+    title = profile.facilities[0].title
+    path = _source(tmp_path, profile, headings=headings, rows=[(title, *row) for row in rows])
+    draft, inspection, analysis, plans = _candidate(path)
+    result = carry_starting_proposals(draft, inspection, analysis, plans.values(), filename=path.name)
+    held = [item for item in result.follow_ups if not item.included]
+    assert [t in i.text for i, t in zip(held, review)] == [True] * len(review) and len(held) == len(review)
+    assert len(result.follow_ups) == len(review)
+    assert all(i.status == 'not_confirmed' and not i.reviewed_fingerprint for i in held)
 
 
 @requires_libreoffice
