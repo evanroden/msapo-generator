@@ -444,7 +444,14 @@ export default function(component) {
         css('nav-left',sample.app.x); css('nav-width',sample.app.width);
         css('nav-space',nav ? nav.getBoundingClientRect().height : 0);
         const navTop = navStyle?.position === 'sticky' ? parseFloat(navStyle.top)||0 : 0;
-        const navHeight = navigation?.height() || (nav ? nav.getBoundingClientRect().height : 0);
+        // Paged Monthly passes no navigationKey, so the legacy controller
+        // never drives its native Back/picker/Next pager -- but that pager
+        // is sticky in the same top band. Count its height here, or
+        // preview-top and nav-clearance land underneath it on phones.
+        // Never both: the two bars are alternatives for one Monthly root.
+        const pager = nav ? null : root.querySelector('.st-key-monthly_page_navigation_top');
+        const navHeight = (navigation?.height() || (nav ? nav.getBoundingClientRect().height : 0))
+            + (pager ? pager.getBoundingClientRect().height : 0);
         const top = Math.max(sample.visual?.y || 0, sample.scrollport.y, sample.chromeBottom, navTop) + navHeight + 12;
         css('preview-top',top);
         // Publish the pager's clearance (scrollport top edge to below the
@@ -452,7 +459,7 @@ export default function(component) {
         // can keep native focus, anchor and scrollIntoView landings clear
         // of the sticky pager. It lives on the scrollport because Review
         // sits outside the workspace root but under the same pager.
-        const clearance = nav ? (ownsScroll ? navHeight + 12 : Math.max(0, top - sample.scrollport.y)) : 0;
+        const clearance = (nav || pager) ? (ownsScroll ? navHeight + 12 : Math.max(0, top - sample.scrollport.y)) : 0;
         css('nav-clearance', clearance);
         scrollport.style.setProperty?.('--epc-nav-clearance', Math.round(clearance * 100)/100 + 'px');
         const bottom = Math.min(sample.scrollport.y+sample.scrollport.height, (sample.visual?.y||0)+(sample.visual?.height||sample.layout.height));
@@ -473,9 +480,9 @@ export default function(component) {
                 // Enter at the same unobscured reading line as Back/Next.
                 // Root-top alignment hides the heading behind the sticky
                 // toolbar and makes a later return jump by that toolbar's
-                // height plus its reading gap. Without navigation, retain
+                // height plus its reading gap. Without a sticky bar, retain
                 // the other tools' existing root-top alignment.
-                const inset = navigation ? navigation.height() + 12 : 0;
+                const inset = navHeight ? navHeight + 12 : 0;
                 root.scrollTop += activeBefore.pair.getBoundingClientRect().top - context.editor.y - inset;
             }
             else if (ownedScrollBefore) scrollport.scrollTop = state.outerScroll || 0;
@@ -509,7 +516,7 @@ export default function(component) {
             const owner = ownsScroll ? root : scrollport;
             const ownerBox = owner.getBoundingClientRect();
             globalThis.ENFRAWorkspaceNavigation?.keepFocusedClear({root,scrollport:owner,
-                top:ownsScroll ? ownerBox.top + (navigation?.height() || 0) + 12 : Math.max(ownerBox.top,top),
+                top:ownsScroll ? ownerBox.top + navHeight + 12 : Math.max(ownerBox.top,top),
                 bottom:Math.min(ownerBox.bottom,bottom)-8});
         }
         state.focusViewport = viewportSignature;

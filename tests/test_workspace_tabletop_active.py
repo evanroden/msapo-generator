@@ -75,7 +75,7 @@ for(const [previous,mode,ownsScroll,ownedScrollBefore,hasAnchor] of [
     const activeBefore=hasAnchor?{id:'monthly_activity',pair:{getBoundingClientRect:()=>({top:481.375})}}:null;
     const navigation={height:()=>53,reanchor(id){assert.equal(state.ownsScroll,true);assert.equal(id,'monthly_activity');events.push('anchor')},
         update(){events.push('update')}};
-    vm.runInNewContext(source.slice(start,end),{state,root,scrollport,context,previous,ownsScroll,ownedScrollBefore,activeBefore,navigation,
+    vm.runInNewContext(source.slice(start,end),{state,root,scrollport,context,previous,ownsScroll,ownedScrollBefore,activeBefore,navigation,navHeight:53,
         anchor:null,sample:{},updateActive(){events.push('preview')}});
     const enters=previous!==mode&&ownsScroll&&hasAnchor;
     assert.equal(events.filter(x=>x==='anchor').length,enters?1:0);
@@ -102,7 +102,7 @@ for(const ownsScroll of [true,false]) for(const changed of [true,false]) {
  const root={getBoundingClientRect:()=>({top:416,bottom:900})};
  const scrollport={getBoundingClientRect:()=>({top:0,bottom:900})};
  const calls=[];
- const env={state,sample,context,root,scrollport,ownsScroll,top:122,bottom:900,focusClearUntil:0,schedule:()=>{},navigation:{height:()=>50},
+ const env={state,sample,context,root,scrollport,ownsScroll,top:122,bottom:900,focusClearUntil:0,schedule:()=>{},navHeight:50,
   ENFRAWorkspaceNavigation:{keepFocusedClear:value=>calls.push(value)}};
  vm.runInNewContext(source.slice(start,end),env);
  assert.equal(calls.length,changed?1:0,'ordinary scroll never invokes corrective scrolling');
@@ -152,7 +152,7 @@ const sample={visual:{width:669,height:885,scale:1},layout:{width:669,height:885
 const context={mode:'compact'},root={getBoundingClientRect:()=>({top:0,bottom:885})};
 const env={sample,context,root,scrollport:root,ownsScroll:false,top:122,bottom:885,
  state:{focusViewport:'old',focusTextScale:2},focusClearUntil:0,Date:{now:()=>now},
- schedule:()=>scheduled++,navigation:null,ENFRAWorkspaceNavigation:{keepFocusedClear:x=>calls.push(x)}};
+ schedule:()=>scheduled++,navHeight:0,ENFRAWorkspaceNavigation:{keepFocusedClear:x=>calls.push(x)}};
 const evaluate=()=>vm.runInNewContext('{'+source.slice(start,end)+'}',env);
 evaluate();assert.equal(calls.length,1);assert.equal(env.focusClearUntil,1600);
 now=1400;evaluate();assert.equal(calls.length,2,'late native reflow stays covered');

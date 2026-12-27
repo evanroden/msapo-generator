@@ -358,3 +358,60 @@ def test_pager_picker_width_expands_at_200_percent_zoom_and_respects_editor_widt
                     assert abs(width - expected) <= 2, (engine.name, viewport, editor_width, width, expected)
             browser.close()
 
+
+def test_paged_pager_height_counts_toward_preview_clearance():
+    """Paged mode passes no legacy navigationKey, so measure() must still
+    count the sticky Back/picker/Next pager: otherwise --epc-preview-top
+    (sticky preview top / compact preview scroll-margin) and
+    --epc-nav-clearance land underneath it at phone widths (#1529)."""
+    import subprocess
+    script = r'''
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync('app/workspace_layout.js', 'utf8');
+const start = source.indexOf('        const navStyle =');
+const end = source.indexOf('        const bottom =', start);
+assert.ok(start >= 0 && end > start);
+function run({nav, navigation, pagerHeight, ownsScroll = false}) {
+    const published = {};
+    const pager = pagerHeight === null ? null
+        : {getBoundingClientRect: () => ({height: pagerHeight})};
+    const env = {
+        nav, navigation, ownsScroll,
+        root: {querySelector: selector => {
+            assert.equal(selector, '.st-key-monthly_page_navigation_top');
+            return pager;
+        }},
+        sample: {visual: {y: 0}, scrollport: {y: 0}, chromeBottom: 48,
+                 app: {x: 0, width: 400}},
+        css: (name, value) => { published[name] = value; },
+        scrollport: {style: {setProperty: (name, value) => { published[name] = value; }}},
+        getComputedStyle: () => ({position: 'sticky', top: '48px'}),
+    };
+    const [top, clearance] = vm.runInNewContext(
+        source.slice(start, end) + '\n[top, clearance]', env);
+    return {top, clearance, published};
+}
+// Paged phone: header 48 + pager 44 + 12 gap; preview starts below pager.
+let result = run({nav: null, navigation: null, pagerHeight: 44});
+assert.equal(result.top, 104);
+assert.equal(result.clearance, 104);
+assert.equal(result.published['preview-top'], 104);
+assert.equal(result.published['--epc-nav-clearance'], '104px');
+// Confined/tabletop scroll owner: clearance is pager height plus the gap.
+result = run({nav: null, navigation: null, pagerHeight: 44, ownsScroll: true});
+assert.equal(result.clearance, 56);
+// Legacy single-scroll: the measured navigation already counts; a pager
+// element must never be added on top of it.
+const legacyNav = {getBoundingClientRect: () => ({height: 53})};
+result = run({nav: legacyNav, navigation: {height: () => 53}, pagerHeight: 44});
+assert.equal(result.top, 113);
+assert.equal(result.clearance, 113);
+// Other workflows have neither bar: unchanged header-only clearance.
+result = run({nav: null, navigation: null, pagerHeight: null});
+assert.equal(result.top, 60);
+assert.equal(result.clearance, 0);
+'''
+    subprocess.run(['node', '-e', script], cwd=ROOT, check=True,
+                   capture_output=True, text=True)

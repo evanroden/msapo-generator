@@ -724,6 +724,7 @@ for(const mode of ['tabletop','confined'])test(`${mode} mode entry and later seq
         previous:'wide',context:{mode:mode==='tabletop'?'tabletop':'compact',editor:{y:500}},
         activeBefore:{pair:h.pairs[1].pair},ownsScroll:true,ownedScrollBefore:false,
         root:h.root,scrollport:h.scrollport,state:h.state,navigation:h.controller(),
+        navHeight:h.controller().height(),
     });
     h.measure();
     assert.equal(h.progress.dataset.section,'monthly_activity');
