@@ -19,6 +19,13 @@ _PUBLICATION_LINK = "inspection-review:v1:"
 DESTINATIONS = {"activity_summary": "Activity", "equipment_issues": "Equipment Performance Issues"}
 
 
+def open_sections(draft):
+    """The destinations this report prints, in the order they are offered."""
+    from app.monthly_report_model import used_block_keys
+    printed = used_block_keys(draft) - {block.key for block in draft.blocks if block.source == "Omit"}
+    return tuple(name for name in DESTINATIONS if name in printed)
+
+
 def _encoded(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 

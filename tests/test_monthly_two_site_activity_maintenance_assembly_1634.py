@@ -25,14 +25,17 @@ from app.monthly_report_model import (
     Facility, ReportDraft, ReportPeriod, ReportProfile, ReportTable,
     ResolvedBlock, default_sections,
 )
+from app.monthly_report_preview import section_preview_docx
 from app.monthly_report_section_uploads import prepare_section_pages
 from app.monthly_report_setup import start_report_month
 from app.monthly_report_source_scope import contribution_receipt
+from app.monthly_report_source_status import source_manager_status
 from app.monthly_report_vendor_excerpt import reviewed_excerpt_candidates
 from app.monthly_report_work_order_counts import count_reviewed_work_orders
 from app.monthly_report_work_order_coverage import restore_decision, summarize_coverage
 from app.monthly_report_work_order_csv import work_order_evidence
 from conftest import requires_libreoffice
+from test_monthly_inspection_report_section import only_in, pdf_sections, word_sections
 
 PROFILE = ReportProfile(
     "Invented two-site contract", "two-site-1634", "Example Alpha and Example Beta",
@@ -43,6 +46,7 @@ CAPTION = "A-102 feed pump after repair, Example Alpha, 2026-11-06"
 MANUAL = "Editor note: Alpha pump work was reviewed with the November records."
 INCIDENT = ("Findings: The synthetic feed pump stalled on November 12. "
             "Operational impact was not recorded.")
+VENDOR = "Actions: Replaced the synthetic October gasket."
 CSV = (
     b"Work Order,Site,Received Date,Closed Date,Status,Type,Area,Description,Asset Tag,Performed By\n"
     b"A-101,Alpha,2026-11-03,2026-11-05,Closed,PM,Plant,Inspect air handler,AHU-1,ENFRA\n"
@@ -92,29 +96,52 @@ def _incident():
     return replace(content, source=source)
 
 
+def _october_vendor():
+    """Last month's held vendor page, which has one passage a person may use."""
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        for index, line in enumerate(("Vendor service report", "Service date: 2026-10-14",
+                                      "Facility: Example Alpha", VENDOR, "Bank account: 000000000")):
+            page.insert_text((40, 45 + 18 * index), line, fontsize=10)
+        raw = pdf.tobytes()
+    content, _ = sources.ingest(PROFILE, "synthetic-october-vendor.pdf", raw)
+    return replace(content, source=replace(
+        content.source, classification="Vendor service", service_date="2026-10-14",
+        facility="Example Alpha", selected_pages=()))
+
+
 def _compact(text):
     return re.sub(r"\s+", "", text)
 
 
 @requires_libreoffice
-def test_two_site_november_assembly_from_october_reference(tmp_path, monkeypatch):
+@pytest.mark.parametrize("incident_section", ("activity_summary", "equipment_issues"))
+def test_two_site_november_assembly_from_october_reference(tmp_path, monkeypatch, incident_section):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     from app import pdf_converter
     monkeypatch.setattr(pdf_converter, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(pdf_converter, "PDF_BACKEND", "libreoffice")
 
-    # October reference: prior prose and count placeholders never promote.
-    october = ReportDraft(PROFILE, ReportPeriod(2026, 10), "Synthetic AM",
+    # October reference: prior prose, count placeholders and an accepted
+    # vendor passage never promote, nor does re-supplying the same page.
+    vendor, prior = _october_vendor(), ReportPeriod(2026, 10)
+    passage, = reviewed_excerpt_candidates(vendor.source, PROFILE, prior)
+    assert passage.text == VENDOR and not reviewed_excerpt_candidates(vendor.source, PROFILE, PERIOD)
+    october = ReportDraft(PROFILE, prior, "Synthetic AM",
                           default_sections(), (
         ResolvedBlock("work_orders", "This month", extra_tables=(
             ReportTable(("Work order", "Site"), (("OCT-1", "alpha"),), "october-ref"),)),
         ResolvedBlock("activity_summary", "This month",
-                      text="October prose placeholder: [insert count] 99 total, 98 completed."),
+                      text="October prose placeholder: [insert count] 99 total, 98 completed.\n\n" + VENDOR,
+                      references=(passage.reference, contribution_receipt(
+                          passage.reference, PROFILE, prior, "activity_summary",
+                          text=VENDOR, source=vendor.source))),
         ResolvedBlock("service_calls", "This month", text="October maintenance prose."),
-    ), synthetic=True)
+    ), sources=(vendor.source,), synthetic=True)
     rolled = start_report_month(october, PERIOD)
     rolled_blocks = {block.key: block for block in rolled.blocks}
     assert rolled_blocks["activity_summary"].text == ""
+    assert not rolled_blocks["activity_summary"].references and not rolled.sources
     assert rolled_blocks["service_calls"].text == ""
     assert all(not table.rows for table in rolled_blocks["work_orders"].extra_tables)
 
@@ -145,14 +172,14 @@ def test_two_site_november_assembly_from_october_reference(tmp_path, monkeypatch
         PROFILE, (approved_photo,), "improvements",
         {"improvements": photo_block}, period=PERIOD)
 
-    sections = tuple(section for section in default_sections()
-                     if section.key in ("activity", "maintenance"))
+    contents = (records, incident, approved_photo, unscoped_photo, wrong_month_photo, vendor)
+    printed = {"activity", "maintenance"} | ({"issues"} if incident_section == "equipment_issues" else set())
     draft = replace(
-        rolled, sections=sections,
+        rolled, sections=tuple(section for section in default_sections() if section.key in printed),
         blocks=(rolled_blocks["work_orders"], rolled_blocks["activity_summary"],
-                photo_block, rolled_blocks["service_calls"]),
-        sources=(records.source, incident.source, approved_photo.source,
-                 unscoped_photo.source, wrong_month_photo.source))
+                photo_block, rolled_blocks["service_calls"],
+                ResolvedBlock("equipment_issues", "This month")),
+        sources=tuple(content.source for content in contents))
 
     # Review only eligible Alpha rows: exclude the exact duplicate copy and
     # the October lookalike; the remaining A-102 is the one counted job.
@@ -253,23 +280,26 @@ def test_two_site_november_assembly_from_october_reference(tmp_path, monkeypatch
     assert all("Beta" not in cell for block in blocks.values()
                for table in block.extra_tables for row in table.rows for cell in row)
 
-    # Editable, cited Activity: totals + edited manual sentence + tentative
-    # incident paragraph, each source-bound; refresh/reopen preserve wording.
+    # Editable, cited Activity: totals + edited manual sentence, with the
+    # tentative incident paragraph in the section the reviewer chose. Each is
+    # source-bound; refresh/reopen preserve wording.
     summary = blocks["activity_summary"]
     totals_receipt = contribution_receipt(
         evidence.reference, PROFILE, PERIOD, "activity_summary",
         text=evidence.text, source=records.source, prior_block=summary)
-    incident_receipt = contribution_receipt(
-        proposal.reference, PROFILE, PERIOD, "activity_summary",
-        text=proposal.text, source=incident.source, prior_block=summary,
-        purpose="incident-excerpt-v1")
     summary = replace(
-        summary, text="\n\n".join((evidence.text, MANUAL, INCIDENT)),
-        references=(evidence.reference, totals_receipt,
-                    proposal.reference, incident_receipt))
-    draft = replace(draft, blocks=tuple(
-        summary if block.key == "activity_summary" else block
-        for block in draft.blocks))
+        summary, text="\n\n".join((evidence.text, MANUAL)),
+        references=(evidence.reference, totals_receipt))
+    chosen = summary if incident_section == "activity_summary" else blocks["equipment_issues"]
+    incident_receipt = contribution_receipt(
+        proposal.reference, PROFILE, PERIOD, incident_section,
+        text=proposal.text, source=incident.source, prior_block=chosen,
+        purpose="incident-excerpt-v1")
+    chosen = replace(chosen, text="\n\n".join(filter(None, (chosen.text, INCIDENT))),
+                     references=(*chosen.references, proposal.reference, incident_receipt))
+    written = {"activity_summary": summary, chosen.key: chosen}
+    draft = replace(draft, blocks=tuple(written.get(block.key, block) for block in draft.blocks))
+    summary = written["activity_summary"]
 
     library.save_profile(PROFILE, expected_revision=0,
                          actor="Synthetic AM", confirmed=True)
@@ -289,10 +319,22 @@ def test_two_site_november_assembly_from_october_reference(tmp_path, monkeypatch
     assert summary.text.count(evidence.text) == 1
     assert sources.source_bytes(PROFILE, records.source) == CSV
 
-    # Actual Word and PDF match the accepted data, once per placement.
+    # Every file was received; being placed is a separate state for each, and
+    # the ones that were not placed say why or stay simply not included.
+    states = {item.source_id: item for item in source_manager_status(reopened, contents)}
+    placed = {content.source.id: set(states[content.source.id].destinations) for content in contents}
+    assert placed == {
+        records.source.id: {"activity_summary", "work_orders", "service_calls"},
+        incident.source.id: {incident_section}, approved_photo.source.id: {"improvements"},
+        unscoped_photo.source.id: set(), wrong_month_photo.source.id: set(), vendor.source.id: set()}
+    assert states[unscoped_photo.source.id].reason == "Check the source facility."
+    assert states[wrong_month_photo.source.id].reason == "Check the source reporting date."
+    assert states[vendor.source.id].summary == "Not included"
+
+    # Actual previews, Word and PDF match the accepted data, once per placement.
+    load = lambda ref: library.read_asset(PROFILE.contract, PROFILE.key, ref)  # noqa: E731
     package = generate_report(
-        reopened, acknowledged_fingerprint=reopened.fingerprint,
-        asset_loader=lambda ref: library.read_asset(PROFILE.contract, PROFILE.key, ref))
+        reopened, acknowledged_fingerprint=reopened.fingerprint, asset_loader=load)
     assert package.docx and package.pdf and not package.pdf_error
     word = Document(BytesIO(package.docx))
     assert len(word.inline_shapes) == 1
@@ -311,6 +353,16 @@ def test_two_site_november_assembly_from_october_reference(tmp_path, monkeypatch
                  if name.startswith("word/media/")]
         assert len(media) == 1
         assert archive.read(media[0]) == captioned
+    previews = {key: "\n".join(word_sections(section_preview_docx(reopened, key, asset_loader=load)).values())
+                for key in printed}
+    homes = (("maintenance", "Maintenance", "Repair feed pump"), ("activity", "Activity", "Vendor chiller service"),
+             ("activity", "Activity", MANUAL),
+             ("issues", "Equipment Performance Issues", INCIDENT) if "issues" in printed
+             else ("activity", "Activity", INCIDENT))
+    for key, title, phrase in homes:
+        only_in(word_sections(package.docx), title, phrase)
+        only_in(pdf_sections(package.pdf), title, phrase)
+        assert {name for name, text in previews.items() if phrase in text} == {key}
     word_text = "\n".join(
         [paragraph.text for paragraph in word.paragraphs]
         + [cell.text for table in word.tables for row in table.rows for cell in row.cells])
@@ -334,7 +386,7 @@ def test_two_site_november_assembly_from_october_reference(tmp_path, monkeypatch
                 (MANUAL, 1), (INCIDENT, 1),
                 ("Repair feed pump", 1), ("Vendor chiller service", 1),
                 ("Inspect air handler", 0), ("October prose", 0),
-                ("99 total", 0), ("Unscoped photo canary", 0),
+                ("99 total", 0), (VENDOR, 0), ("Unscoped photo canary", 0),
                 ("October photo canary", 0), ("October stale incident canary", 0),
                 ("October lookalike pump", 0)):
             assert compact.count(_compact(phrase)) == expected, (label, phrase)

@@ -1295,13 +1295,14 @@ def _render_section_editor_body_timed(draft, section, blocks, specs, state, pref
 
 
 def _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines):
-    """Apply one delivered source acceptance to the exact Activity revision."""
+    """Apply one delivered source acceptance to the exact revision it reviewed."""
     for suffix, description in (("_pending_accepted_workorders", "work-order totals"),
                                 ("_pending_accepted_vendor_excerpt", "technical passage")):
         request = st.session_state.pop(prefix + suffix, None)
         if not request:
             continue
-        current = blocks.get("activity_summary", ResolvedBlock("activity_summary", "This month"))
+        key = request.get("destination", "activity_summary")
+        current = blocks.get(key, ResolvedBlock(key, "This month"))
         matches = (request["contract"] == draft.profile.contract
                    and request["profile"] == draft.profile.key
                    and request["month"] == draft.period.key
@@ -1311,7 +1312,7 @@ def _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines):
                    and any(source.id == request["source_id"]
                            and request["reference"].split(":")[-1] == source.fingerprint
                            for source in draft.sources))
-        before_capture = capture_baselines.get("activity_summary", current)
+        before_capture = capture_baselines.get(key, current)
         captured_expected = (request["expected"] == before_capture.fingerprint
                              and current != before_capture
                              and _pending_rich_text_edit(prefix, before_capture) == current)
@@ -1327,9 +1328,9 @@ def _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines):
                     references=tuple(dict.fromkeys((*refs, request["reference"],
                                                     *([request["scope_receipt"]] if request.get("scope_receipt") else [])))),
                     reviewed_fingerprint="", client_reviewed_fingerprint="")
-                blocks["activity_summary"] = updated
+                blocks[key] = updated
                 _advance_rich_text_receipt(prefix, current, updated)
-                _forget_block_widgets(prefix, {"activity_summary"})
+                _forget_block_widgets(prefix, {key})
         else:
             st.warning(f"The report changed after you reviewed the {description}. "
                        "Your edits are unchanged. Review the file and select Add again.")
@@ -2481,6 +2482,12 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         # whose choice changed gets a body slot, refilled after the apply;
         # unchanged sections keep their exact element paths.
         changed_bodies = {}
+        passage = st.session_state.get(prefix + "_pending_accepted_vendor_excerpt") or {}
+        if not paged and passage.get("destination", "activity_summary") != "activity_summary":
+            # On a single page, Activity's editor applies what was accepted
+            # for it. A passage for another section cannot wait for that:
+            # Activity may be left out, or come after the section.
+            _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines)
         for section in draft.sections:
             if paged and section.key != page:
                 continue

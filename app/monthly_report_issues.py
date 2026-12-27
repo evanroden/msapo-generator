@@ -81,14 +81,19 @@ def canonical_issues(draft):
     # table with their own source receipt. A measurement is not an issue, and
     # its receipt is not evidence for an issue written beside it.
     from app.monthly_report_inspection_review import without_inspection_tables
-    from app.monthly_report_source_scope import is_inspection_table
+    from app.monthly_report_source_scope import (
+        incident_passages, is_inspection_table, without_incident_passages)
     preserved_tables.update({index: table for index, table in enumerate(block.extra_tables)
                              if is_inspection_table(block, table)})
-    issue_references = without_inspection_tables(block).references
+    # Reviewed incident wording likewise stays exactly as its source states
+    # it. A card would add a status that the incident record may not give.
+    passages = incident_passages(block)
+    issue_references = without_incident_passages(without_inspection_tables(block)).references
     specs = {b.key: b for s in draft.sections for b in s.blocks}
     # Only the latest receipt's note is written back below; a superseded
     # note is neither restored nor converted into an issue card.
-    texts = [text for text in _followup_text_items(block.text) if text not in all_notes]
+    texts = [text for text in _followup_text_items(block.text)
+             if text not in all_notes and text not in passages]
     spec = specs.get(block.key)
     tables = [(tuple(c.title for c in spec.columns) if spec else (), block.rows, "")]
     tables += [(table.columns, table.rows, table.reference)
@@ -191,7 +196,7 @@ def canonical_issues(draft):
                              if not ref.startswith(("report-period:", "report-origin:"))))
     kept_references = tuple(ref for ref in base_references
                             if not ref.startswith(ISSUE_TABLE_PROVENANCE_PREFIX))
-    revised = replace(block, text="\n\n".join(dict.fromkeys((*statements, *bound_notes))), rows=(),
+    revised = replace(block, text="\n\n".join(dict.fromkeys((*statements, *bound_notes, *passages))), rows=(),
                       # Keep bound tables at their recorded index; other
                       # tables become row-less placeholders so indices hold.
                       extra_tables=tuple(preserved_tables[index] if index in preserved_tables
@@ -221,7 +226,9 @@ def remove_issue_statement(draft):
             block = normalize_asset_reviews(block)
             excluded = tuple(_REMOVED_STATEMENT + _digest(text)
                              for text in _followup_text_items(block.text) if _no_equipment_issues(text))
-            block = preserve_asset_reviews(block, replace(block, text="",
+            # Reviewed wording kept beside the statement has its own review.
+            kept = "\n\n".join(text for text in block.text.split("\n\n") if not _no_equipment_issues(text))
+            block = preserve_asset_reviews(block, replace(block, text=kept,
                 references=tuple(dict.fromkeys((*block.references, *excluded)))))
         blocks.append(block)
     return replace(draft, blocks=tuple(blocks))
@@ -873,11 +880,24 @@ def render_issue_cards(draft, prefix, field, *, defer_actions=False, evidence_pa
     visible = _visible_followup_keys([item for item in issues if item.included],
                                     prefix + "_issues", "Issue page")
     block = next((b for b in draft.blocks if b.key == "equipment_issues"), None)
+    from app.monthly_report_source_scope import (
+        incident_passages, is_inspection_table, without_incident_passages)
+    passages = incident_passages(block) if block else ()
     if block and block.text and not block.ai_written and not block.ai_paragraphs:
-        st.text(block.text)
-        if st.button("Remove no-issues statement", key=prefix + "_issue_statement_remove"):
+        wording = [text for text in block.text.split("\n\n") if text not in passages]
+        if wording:
+            st.text("\n\n".join(wording))
+        if any(map(_no_equipment_issues, wording)) and st.button(
+                "Remove no-issues statement", key=prefix + "_issue_statement_remove"):
             draft = remove_issue_statement(draft)
-    from app.monthly_report_source_scope import is_inspection_table
+    for passage in passages:
+        # The wording is tied to its original, so it can leave but not change.
+        st.text(passage)
+        if st.button("Remove reviewed passage", key=prefix + "_issue_passage_remove_" + _digest(passage)[:16]):
+            draft = replace(draft, blocks=tuple(
+                without_incident_passages(b, (passage,)) if b.key == "equipment_issues" else b
+                for b in draft.blocks))
+            st.session_state[prefix + "_period_editor_refresh"] = True
     for table in block.extra_tables if block else ():
         if is_inspection_table(block, table):
             from app.monthly_report_inspection_review_ui import show_included_table

@@ -286,14 +286,6 @@ def _section_block(blocks, name):
     return blocks.get(name) or ResolvedBlock(name, "This month")
 
 
-def _open_sections(draft):
-    """Sections this report prints that can hold readings; Activity by default."""
-    from app.monthly_report_model import used_block_keys
-    used = used_block_keys(draft)
-    omitted = {block.key for block in draft.blocks if block.source == "Omit"}
-    return [name for name in review.DESTINATIONS if name in used and name not in omitted] or ["activity_summary"]
-
-
 def render(draft, blocks, prefix, contents, selected):
     """Keep original evidence and explicit decisions in the current report."""
     contents = _candidates(draft, contents)
@@ -319,7 +311,7 @@ def render(draft, blocks, prefix, contents, selected):
         if included_in:
             st.caption(f"Included in {review.DESTINATIONS[included_in]}."
                        + (" To use another section, remove the included tables first."
-                          if set(_open_sections(draft)) - {included_in} else ""))
+                          if set(review.open_sections(draft)) - {included_in} else ""))
             if st.button("Remove included inspection tables", key=key + "_remove_" + review.revision(bundle)[:16]):
                 try:
                     block = _section_block(blocks, included_in)
@@ -572,7 +564,7 @@ def render(draft, blocks, prefix, contents, selected):
         if entries and not pending:
             # One button per section, rather than a picker and a button: one
             # click carries both the choice and the approval.
-            for name in ([included_in] if included_in else _open_sections(draft)):
+            for name in ((included_in,) if included_in else review.open_sections(draft) or ("activity_summary",)):
                 place = "" if name == "activity_summary" else name + "_"
                 if st.button("Add reviewed inspection tables to " + review.DESTINATIONS[name],
                              key=key + "_publish_" + place + review.revision(bundle)[:16]):
