@@ -1,5 +1,6 @@
 """Client-facing content gates. Original evidence is never edited or deleted."""
 
+from bisect import bisect_right
 import hashlib
 import re
 from dataclasses import replace
@@ -533,26 +534,62 @@ def numeric_only_page(text):
 # Ordinary job, PO, utility-account and equipment identifiers are not proof.
 # Horizontal whitespace plus, at most, the immediately following line. Do
 # not erase page/layout boundaries or sweep an unrelated identifier into a block.
+# One character for one character, so positions still match the source text.
+_PAYMENT_FOLD = str.maketrans(dict.fromkeys("\u00a0\u2007\u2008\u2009\u200a\u202f", " ")
+                              | dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2212", "-") | {"\uff1a": ":"})
+_PAYMENT_HINT = re.compile(r"account|acct|a/c|routing|\bABA|RTN|IBAN|SWIFT|BIC|card|visa|amex|american", re.I)
 _PAYMENT_LABEL_GAP = r"(?:[ \t]+|[ \t]*\r?\n[ \t]*)"
-_PAYMENT_VALUE = r"[ \t]*(?:[#:=|][ \t]*){0,2}(?:\r?\n[ \t]*)?\d(?:[ -]?\d){5,}\b"
+# A label can be followed by punctuation or dotted leaders before its value.
+_PAYMENT_LEADER = r"[ \t]{0,200}(?:[#:=|._\-…][ \t]{0,20}){0,80}(?:\r?\n[ \t]{0,200})?"
+_PAYMENT_NUMBER_LABEL = r"(?:" + _PAYMENT_LABEL_GAP + r"(?:number|no\.?))?"
+_PAYMENT_VALUE = _PAYMENT_LEADER + r"\d(?:[ -]?\d){5,}\b"
+_BANK_ACCOUNT_LABEL = (
+    r"\b(?:(?:bank|checking|savings|deposit|beneficiary|payee|remittance|ACH|EFT|wire)"
+    + _PAYMENT_LABEL_GAP + r"(?:account|acct\.?)|(?:beneficiary|payee)" + _PAYMENT_LABEL_GAP + r"a/c)")
 _PAYMENT_ID = re.compile(
-    r"(?:\b(?:(?:bank|checking|savings)" + _PAYMENT_LABEL_GAP + r"(?:account|acct\.?)|(?:ABA|ACH|wire|bank)"
+    r"(?:" + _BANK_ACCOUNT_LABEL + r"|\b(?:(?:ABA|ACH|wire|bank)"
     + _PAYMENT_LABEL_GAP + r"(?:routing|RTN)|ABA" + _PAYMENT_LABEL_GAP
     + r"(?:number|no\.?|#))|(?:^|[|;•*·])[ \t]*routing" + _PAYMENT_LABEL_GAP
-    + r"(?:number|no\.?|#))(?:" + _PAYMENT_LABEL_GAP + r"(?:number|no\.?))?"
+    + r"(?:number|no\.?|#))" + _PAYMENT_NUMBER_LABEL
     + _PAYMENT_VALUE, re.I | re.M)
+# A US routing number is always nine digits. Requiring exactly nine lets the
+# short labels vendors print ("ABA:", "ABA/Routing", "RTN") stand on their own.
+# A bare "routing" must open its field: pipe, cable and duct routing is
+# ordinary technical wording.
+_ROUTING_VALUE = r"(?:\d{9}|\d{4}[ -]\d{4}[ -]\d|\d{3}[ -]\d{3}[ -]\d{3})(?!\d)"
+_ROUTING_WORD = r"(?:ABA|RTN|routing|transit|number|no\.?|code|#)"
+_ROUTING_TAIL = r"(?:[ \t]{0,8}[(/&,-]?[ \t]{0,8}" + _ROUTING_WORD + r"\)?){"
+_ROUTING_ID = re.compile(
+    r"(?:\b(?:ABA|RTN)\b" + _ROUTING_TAIL + r"0,6}|\brouting\b" + _ROUTING_TAIL + r"1,6}"
+    + r"|(?:^[ \t]*|[|;:,•*·\t][ \t]{0,20})routing\b)" + _PAYMENT_LEADER + _ROUTING_VALUE, re.I | re.M)
+_CARD_LABEL = (r"\b(?:(?:credit|debit|payment)[ \t]+card|visa(?:[ \t]+card)?|master[ \t]?card|amex"
+               r"|american[ \t]+express)(?:[ \t]+(?:number|no\.?))?")
+_CARD_ID = re.compile(r"(?:" + _CARD_LABEL + r"|\bcard[ \t]+(?:number|no\.?|#))"
+                      + _PAYMENT_LEADER + r"\d(?:[ -]?\d){12,18}\b", re.I)
+_MASKED_PAYMENT_ID = re.compile(
+    r"(?:" + _BANK_ACCOUNT_LABEL + _PAYMENT_NUMBER_LABEL + r"|" + _CARD_LABEL + r")"
+    r"(?:" + _PAYMENT_LEADER + r"[X*•](?:[ -]?[X*•]){1,23}[ -]?\d{2,6}\b"
+    r"|[ \t]{0,20}[:(]?[ \t]{0,20}end(?:ing|s)[ \t]{1,20}(?:in|with)[ \t]{0,20}[:#]?[ \t]{0,20}\d{4}\b)", re.I)
+_PAYMENT_SENTENCE_ID = re.compile(
+    r"\b(?:remit|send|make|submit|wire|transfer|deposit)[ \t]+(?:all[ \t]+|your[ \t]+|the[ \t]+)?"
+    r"(?:payments?|funds)\b[^\n]{0,80}?\b(?:account|acct\.?)" + _PAYMENT_NUMBER_LABEL + _PAYMENT_VALUE, re.I)
 # Explicit international bank fields can contain letters as well as digits.
 # Match a labeled, bounded identifier; do not treat an arbitrary account or
 # equipment code as banking information. This is a content hold, not a claim
 # that a recognized identifier is valid or complete.
 _IBAN_BODY = r"[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){11,30}"
-_BIC_BODY = r"[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?"
+# Bank codes are printed in capitals; "Swift response" is ordinary wording.
+_BIC_BODY = r"(?-i:[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?)"
 _BIC_LABEL = r"(?:SWIFT(?:[ \t]*/[ \t]*BIC)?|BIC(?:[ \t]*/[ \t]*SWIFT)?)"
 _BANK_FIELD_GAP = r"(?:[ \t]*[:=#][ \t]*(?:\r?\n[ \t]*)?|[ \t]+|[ \t]*\r?\n[ \t]*)"
+_BIC_CODE_WORD = r"[ \t]+(?:code|identifier|number|no\.?)"
 _INTERNATIONAL_PAYMENT_ID = re.compile(
     r"(?:\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP + _IBAN_BODY
-    + r"|\b" + _BIC_LABEL + r"(?:[ \t]+(?:code|identifier|number|no\.?))?"
-    + _BANK_FIELD_GAP + _BIC_BODY + r")(?![A-Z0-9])", re.I | re.M)
+    # A bare "SWIFT" beside a capitalized word needs a digit in the code.
+    + r"|\b(?:" + _BIC_LABEL + _BIC_CODE_WORD + _BANK_FIELD_GAP
+    + r"|(?:SWIFT[ \t]*/[ \t]*BIC|BIC[ \t]*/[ \t]*SWIFT)" + _BANK_FIELD_GAP
+    + r"|" + _BIC_LABEL + r"(?:[ \t]*[:=#][ \t]*(?:\r?\n[ \t]*)?|" + _BANK_FIELD_GAP
+    + r"(?=[A-Z0-9]{0,10}\d)))" + _BIC_BODY + r")(?![A-Z0-9])", re.I | re.M)
 # PDF text extraction may wrap the identifier itself, not just its heading.
 # Keep this to one adjacent line break and a labeled IBAN-shaped prefix; the
 # projection removes every line touched by the match. This is a privacy hold,
@@ -575,7 +612,13 @@ _PARTIAL_IBAN_ID = re.compile(
 # instructions is not a payment block, especially near a utility account.
 _PAYMENT_CONTEXT = re.compile(
     r"(?:^|[|•*·])[ \t]*(?:remit(?:tance)?[ \t]+(?:info(?:rmation)?|instructions|details)|"
-    r"remit[ \t]+to(?:[ \t]+[A-Za-z][A-Za-z0-9 .,&()/-]{0,75})?|"
+    # An account below a mailing block can be the customer's own number.
+    r"(?P<mailing>remit[ \t]+to(?:[ \t]+[A-Za-z][A-Za-z0-9 .,&()/-]{0,75})?|"
+    r"(?:please[ \t]+)?(?:remit|send|make|submit)[ \t]+(?:all[ \t]+|your[ \t]+)?"
+    r"payments?(?:[ \t]+(?:to|by|via)(?:[ \t]+[A-Za-z][A-Za-z0-9 .,&()/-]{0,75})?)?)|"
+    r"pay(?:ments?)?[ \t]+(?:by|via)[ \t]+(?:wire|ACH|EFT|electronic|direct)(?:[ \t]*[/&][ \t]*(?:wire|ACH|EFT))?|"
+    r"electronic[ \t]+(?:funds[ \t]+)?(?:payments?|transfers?)|"
+    r"(?:bank[ \t]+name|bank|beneficiary(?:[ \t]+(?:name|bank))?)(?=[ \t]*:)|"
     r"(?:bank|banking)[ \t]+(?:instructions|details|info(?:rmation)?)|"
     r"direct[ \t]+deposit|payment[ \t]+(?:instructions|details|info(?:rmation)?)|"
     r"(?:EFT|ACH|wire(?:[ \t]*[/&][ \t]*ACH)?)[ \t]+(?:payments?|transfer|details|instructions)|"
@@ -585,7 +628,8 @@ _PAYMENT_CONTEXT = re.compile(
 _NEGATED_PAYMENT_CONTEXT = re.compile(
     r"^[ \t]*(?:none\b|n[ \t]*/[ \t]*a\b|not\b|no[ \t]+(?:bank|payment|remittance)\b)", re.I)
 _CONTEXTUAL_PAYMENT_ID = re.compile(
-    r"(?:^|[|;•*·])[ \t]*(?:(?:account|acct\.?)[ \t]*(?:\r?\n[ \t]*)?(?:#|no\.?|number)?"
+    r"(?:^[ \t]*|[|;•*·\t][ \t]{0,20})(?:(?:account|acct\.?)[ \t]{0,200}(?:\r?\n[ \t]{0,200})?(?:#|no\.?|number)?"
+    r"|a/c[ \t]*(?:#|no\.?|number)"
     r"|routing(?:(?:" + _PAYMENT_LABEL_GAP + r"(?:number|no\.?|#)))?"
     r"|(?:ABA|RTN)(?:" + _PAYMENT_LABEL_GAP + r"Routing)?)"
     + _PAYMENT_VALUE, re.I | re.M)
@@ -595,10 +639,15 @@ _SPLIT_PAYMENT_LABEL = re.compile(
     re.I,
 )
 _PAYMENT_TABLE_HEADING = re.compile(
-    r"^(?:(?:(?:bank|checking|savings)\s+(?:account|acct\.?)|(?:ABA|ACH|wire|bank)\s+(?:routing|RTN)|"
+    r"^(?:(?:" + _BANK_ACCOUNT_LABEL + r"|(?:ABA|ACH|wire|bank)\s+(?:routing|RTN)|"
     r"routing\s+(?:number|no\.?|#)|ABA\s+(?:number|no\.?|#))"
     r"(?:\s+(?:number|no\.?))?)\s*[:#]?\s*$", re.I)
 _PAYMENT_TABLE_VALUE = re.compile(r"^[ \t]*\d(?:[ -]?\d){5,}[ \t]*$")
+_ROUTING_TABLE_HEADING = re.compile(
+    r"^(?:(?:bank|wire|ACH)[ \t]+)?(?:ABA|RTN|routing)" + _ROUTING_TAIL + r"0,6}[ \t]*[:#]?$", re.I)
+_ROUTING_TABLE_VALUE = re.compile(_ROUTING_VALUE)
+_NUMBER_LINE = re.compile(r"(?:number|no\.?|#)[ \t]*[:#]?", re.I)
+_ACCOUNT_TABLE_HEADING = re.compile(r"^(?:account|acct\.?)(?:[ \t]+(?:number|no\.?))?[ \t]*[:#]?$", re.I)
 _IBAN_TABLE_HEADING = re.compile(
     r"^(?:IBAN(?:[ \t]+(?:number|no\.?))?|international[ \t]+bank[ \t]+account[ \t]+number[ \t]*\([ \t]*IBAN[ \t]*\))[ \t]*[:#]?$", re.I)
 _BIC_TABLE_HEADING = re.compile(
@@ -621,6 +670,7 @@ def _payment_table_has_value(text):
             continue
         headings = tuple((index, pattern) for index, cell in enumerate(cells)
                          for heading, pattern in ((_PAYMENT_TABLE_HEADING, _PAYMENT_TABLE_VALUE),
+                                                  (_ROUTING_TABLE_HEADING, _ROUTING_TABLE_VALUE),
                                                   (_IBAN_TABLE_HEADING, _IBAN_TABLE_VALUE),
                                                   (_BIC_TABLE_HEADING, _BIC_TABLE_VALUE))
                          if heading.fullmatch(cell.strip()))
@@ -661,22 +711,113 @@ def _international_payment_matches(text):
             yield match
 
 
-def source_has_payment_instructions(text):
-    """Recognize readable financial identifiers, not a price or OCR clearance."""
-    # PDF text extraction can split a field heading over two adjacent lines.
-    # Join only a recognized two-word heading; never flatten the entire page.
-    text = _SPLIT_PAYMENT_LABEL.sub(r"\1 ", text)
-    if _payment_table_has_value(text):
-        return True
-    if _PAYMENT_ID.search(text) or next(_international_payment_matches(text), None):
-        return True
+def _payment_field_matches(text):
+    """Labeled payment identifiers that need no surrounding heading."""
+    yield from _PAYMENT_ID.finditer(text)
+    for pattern in (_ROUTING_ID, _CARD_ID, _MASKED_PAYMENT_ID, _PAYMENT_SENTENCE_ID):
+        for match in pattern.finditer(text):
+            if "\n" in match.group():
+                start = text.rfind("\n", 0, match.start()) + 1
+                end = text.find("\n", match.end())
+                lines = text[start:end if end >= 0 else len(text)].split("\n")
+                if "\t" in lines[0] and "\t" in lines[-1]:
+                    continue  # Table columns are bound by position instead.
+            yield match
+    yield from _international_payment_matches(text)
+
+
+def _payment_context_matches(text):
+    """Yield each payment heading with the generic account fields below it."""
     for context in _PAYMENT_CONTEXT.finditer(text):
-        following = text[context.end():context.end() + 220]
+        following = text[context.end():context.end() + (220 if context.group("mailing") else 400)]
         if _NEGATED_PAYMENT_CONTEXT.match(following.lstrip(" \t\r\n")):
             continue
-        if _CONTEXTUAL_PAYMENT_ID.search("\n".join(following.splitlines()[:5])):
+        window = "".join(following.splitlines(keepends=True)[:5 if context.group("mailing") else 8])
+        fields = tuple(_CONTEXTUAL_PAYMENT_ID.finditer(window))
+        if fields:
+            yield context.start(), context.end() + fields[-1].end()
+
+
+def _payment_columns_have_value(text):
+    """Find bank labels whose values were extracted as a separate column.
+
+    A two-column remittance block can come out as every label first and every
+    value after. Only a complete bank label line starts this check; a generic
+    "Account" line also needs a bank heading just above it.
+    """
+    lines = [line.strip() for line in text.splitlines()]
+    heading_until = -1
+    for index, line in enumerate(lines):
+        if not line:
+            continue
+        context = _PAYMENT_CONTEXT.fullmatch(line)
+        if context and not context.group("mailing"):
+            following = next((value for value in lines[index + 1:index + 4] if value), "")
+            if not _NEGATED_PAYMENT_CONTEXT.match(following):
+                heading_until = index + 8
+        value = (_ROUTING_TABLE_VALUE if _ROUTING_TABLE_HEADING.fullmatch(line)
+                 else _PAYMENT_TABLE_VALUE if _PAYMENT_TABLE_HEADING.fullmatch(line)
+                 or (index <= heading_until and _ACCOUNT_TABLE_HEADING.fullmatch(line))
+                 else None)
+        if value is None:
+            continue
+        below = [item for item in lines[index + 1:index + 17] if item]
+        if below and _NUMBER_LINE.fullmatch(below[0]):
+            below = below[1:]  # The label itself wrapped: "Account" / "Number".
+        # A value directly below its own label is an ordinary field.
+        if below and not value.fullmatch(below[0]) and any(value.fullmatch(item) for item in below[1:]):
             return True
     return False
+
+
+def _fold_payment_text(text):
+    """Return joined source text and a same-length copy for matching."""
+    # PDF text extraction can split a field heading over two adjacent lines.
+    # Join only a recognized two-word heading; never flatten the entire page.
+    joined = _SPLIT_PAYMENT_LABEL.sub(r"\1 ", text)
+    return joined, joined.translate(_PAYMENT_FOLD)
+
+
+def _payment_spans(text):
+    """Return (found, character ranges) for readable payment fields.
+
+    The page hold and the reader projection both use this one answer. Ranges
+    are None when a value cannot be tied to its own lines.
+    """
+    if not _PAYMENT_HINT.search(text):
+        return False, ()
+    if _payment_table_has_value(text) or _payment_columns_have_value(text):
+        # A flattened table does not establish which neighboring text or
+        # cells carry the financial context. Keep the entire page local.
+        return True, None
+    fields = tuple(_payment_field_matches(text))
+    complete = tuple(match for match in fields if match.re is not _PARTIAL_IBAN_ID)
+    if any(match.re is _PARTIAL_IBAN_ID and not any(
+            other.start() <= match.start() and other.end() >= match.end() for other in complete)
+           for match in fields):
+        return True, None
+    spans = [match.span() for match in fields]
+    spans.extend(_payment_context_matches(text))
+    if not spans:
+        return False, ()
+    # A generic account field next to an explicit bank field shares its
+    # financial context, whichever of the two is printed first.
+    lines, starts, position = text.splitlines(keepends=True), [], 0
+    for line in lines:
+        starts.append(position)
+        position += len(line)
+    for start, stop in tuple(spans):
+        first, last = bisect_right(starts, start) - 1, bisect_right(starts, max(start, stop - 1)) - 1
+        for begin, end in ((max(0, first - 5), first), (last + 1, last + 6)):
+            offset = starts[begin] if begin < len(starts) else 0
+            spans.extend((offset + match.start(), offset + match.end())
+                         for match in _CONTEXTUAL_PAYMENT_ID.finditer("".join(lines[begin:end])))
+    return True, tuple(spans)
+
+
+def source_has_payment_instructions(text):
+    """Recognize readable financial identifiers, not a price or OCR clearance."""
+    return _payment_spans(_fold_payment_text(text)[1])[0]
 
 
 def _without_payment_instructions(text):
@@ -686,39 +827,14 @@ def _without_payment_instructions(text):
     excerpts. The original stays unchanged, and this makes no claim about
     scanned pixels or about payment forms the detector cannot recognize.
     """
-    if not source_has_payment_instructions(text):
+    joined, folded = _fold_payment_text(text)
+    found, spans = _payment_spans(folded)
+    if not found:
         return text
-    normalized = _SPLIT_PAYMENT_LABEL.sub(r"\1 ", text)
-    if _payment_table_has_value(normalized):
-        # A flattened table does not establish which neighboring text or
-        # cells carry the financial context. Keep the entire page local.
+    if spans is None:
         return ""
-    spans = [match.span() for match in _PAYMENT_ID.finditer(normalized)]
-    international = tuple(_international_payment_matches(normalized))
-    complete = tuple(match for match in international if match.re is not _PARTIAL_IBAN_ID)
-    if any(match.re is _PARTIAL_IBAN_ID and not any(
-            other.start() <= match.start() and other.end() >= match.end() for other in complete)
-           for match in international):
-        return ""
-    spans.extend(match.span() for match in international)
-    for _, stop in tuple(spans):
-        # A second generic account field beside an explicit bank field shares
-        # its financial context even without a repeated payment heading.
-        nearby = "".join(normalized[stop:stop + 220].splitlines(keepends=True)[:5])
-        spans.extend((stop + match.start(), stop + match.end())
-                     for match in _CONTEXTUAL_PAYMENT_ID.finditer(nearby))
-    for context in _PAYMENT_CONTEXT.finditer(normalized):
-        following = normalized[context.end():context.end() + 220]
-        if _NEGATED_PAYMENT_CONTEXT.match(following.lstrip(" \t\r\n")):
-            continue
-        window = "".join(following.splitlines(keepends=True)[:5])
-        matches = tuple(_CONTEXTUAL_PAYMENT_ID.finditer(window))
-        if matches:
-            spans.append((context.start(), context.end() + matches[-1].end()))
-    if not spans:
-        return ""  # The detector and projector must never disagree open.
     kept, position = [], 0
-    for line in normalized.splitlines(keepends=True):
+    for line in joined.splitlines(keepends=True):
         end = position + len(line)
         if not any(position < stop and end > start for start, stop in spans):
             kept.append(line)
