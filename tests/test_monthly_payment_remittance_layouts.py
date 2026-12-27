@@ -92,7 +92,7 @@ def test_ordinary_service_wording_is_not_a_payment_field(text):
 
 @pytest.mark.parametrize("field", [
     "BIC SYNTDEFF", "BIC: SYNTDEFF", "SWIFT SYNTDEFF", "SWIFT code SYNTDEFF", "SWIFT/BIC SYNTDEFFXXX",
-    "BIC: syntdeff", "SWIFT code: syntde00xxx", "Swift: Syntdeff", "swift/bic syntdeff now", "swift syntde00",
+    "BIC: syntdeff", "SWIFT syntdeff", "SWIFT code: syntde00xxx", "Swift: Syntdeff", "swift/bic syntdeff now", "swift syntde00",
     "SWIFT code .... SYNTDE00", "IBAN: XY00 TEST 0000 0000 00 SWIFT:\nSYNTDEFF"])
 def test_bank_code_is_held_in_any_spelling(field):
     text = f"{TECH}\n{field}\nBearing replaced."

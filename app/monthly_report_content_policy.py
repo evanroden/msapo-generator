@@ -613,14 +613,15 @@ _IBAN_ID = re.compile(
     r"\bIBAN\)?(?:[ \t]+(?:number|no\.?))?" + _BANK_FIELD_GAP + _IBAN_BODY + r"(?![A-Z0-9])", re.I | re.M)
 # A clearly labeled code counts in any case, and so does one with a digit.
 # "Swift response" and "Bic lighters" are ordinary wording. After the bare
-# word, a code of letters only must be printed in capitals or end its field;
-# after "SWIFT" it must do both.
+# word, a code of letters only must be printed in capitals or end its field.
+# After "swift" it must end its field, with the word or the code in capitals.
 _BIC_ID = re.compile(
     r"\b(?:" + _BIC_LABEL + r"(?:[ \t]+(?:code|identifier|number|no\.?)" + _BANK_FIELD_GAP
     + r"|[ \t]*[:=#][ \t]*(?:\r?\n[ \t]*)?|" + _BANK_FIELD_GAP + r"(?=[A-Z]{6,10}\d))" + _BIC_BODY
     + r"|" + _BIC_PAIR + _BANK_FIELD_GAP + _BIC_BODY
     + r"|BIC" + _BANK_FIELD_GAP + r"(?:" + _BIC_CAPITALS + r"|" + _BIC_BODY + _FIELD_END + r")"
-    + r"|SWIFT" + _BANK_FIELD_GAP + _BIC_CAPITALS + _FIELD_END + r")(?![A-Z0-9])", re.I | re.M)
+    + r"|(?:SWIFT" + _BANK_FIELD_GAP + _BIC_CAPITALS + r"|(?-i:SWIFT)" + _BANK_FIELD_GAP + _BIC_BODY + r")"
+    + _FIELD_END + r")(?![A-Z0-9])", re.I | re.M)
 # PDF text extraction may wrap the identifier itself, not just its heading.
 # Keep this to one adjacent line break and a labeled IBAN-shaped prefix; the
 # projection removes every line touched by the match. This is a privacy hold,
