@@ -80,11 +80,24 @@ def free_port():
         return server.getsockname()[1]
 
 
+# Accepting a reading runs the page twice. Between the two runs it reports
+# notRunning with the new receipt already drawn, and a click made there is lost
+# when the second run moves the button. Require the state to hold.
+SETTLED = r'''([predicate, call]) => {
+    const element = document.querySelector('[data-inspection-receipt]');
+    const ready = element && !document.querySelector('[data-stale="true"]') &&
+        document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state') === 'notRunning' &&
+        Function('v', 'return (' + predicate + ')(v)')(JSON.parse(element.getAttribute('data-inspection-receipt')));
+    if (!ready || window.__inspectionSettled?.call !== call) {
+        window.__inspectionSettled = ready ? {call, since: performance.now()} : null;
+        return false;
+    }
+    return performance.now() - window.__inspectionSettled.since >= 400;
+}'''
+
+
 def settled(page, predicate):
-    page.wait_for_function("predicate => {const e=document.querySelector('[data-inspection-receipt]'); "
-        "return e && document.querySelector('[data-testid=stApp]')?.getAttribute('data-test-script-state')==='notRunning' "
-        "&& Function('v','return ('+predicate+')(v)')(JSON.parse(e.getAttribute('data-inspection-receipt')));}",
-        arg=predicate, timeout=45000)
+    page.wait_for_function(SETTLED, arg=[predicate, secrets.token_hex(8)], timeout=45000)
     assert page.get_by_test_id("stException").count() == 0
     return json.loads(page.locator("[data-inspection-receipt]").get_attribute("data-inspection-receipt"))
 
