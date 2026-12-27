@@ -528,11 +528,12 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
         if target not in {spec.key for spec in known_sections()}:
             continue
         slot = default_slot(target)
-        if slot in MONTHLY_CARRYOVER_BLOCKS and slot not in grouped:
-            grouped[slot] = ResolvedBlock(
-                slot, "This month",
-                references=tuple(f"docx:{inspection.sha256}:{identity}"
-                                 for identity in plan.get("selected", ())))
+        if slot in MONTHLY_CARRYOVER_BLOCKS:
+            # An empty appendix grid may already hold this section's place.
+            block = grouped.get(slot, ResolvedBlock(slot, "This month"))
+            grouped[slot] = replace(block, references=tuple(dict.fromkeys(
+                (*block.references, *(f"docx:{inspection.sha256}:{identity}"
+                                      for identity in plan.get("selected", ()))))))
             # The accepted mapping is the evidence that this section was
             # deliberately chosen, even though its monthly content
             # starts fresh and contributes no block content.
