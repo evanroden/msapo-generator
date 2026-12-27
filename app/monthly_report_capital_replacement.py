@@ -712,8 +712,13 @@ def check_binding(draft):
 
 
 def mark_carried(block, source_period, target_period, *, sections=()):
-    """Identify prior schedule content without claiming it has been verified."""
-    if (block.key not in _SCHEDULE_BLOCKS or block.source == "Omit" or source_period is None
+    """Identify prior schedule content without claiming it has been verified.
+
+    A left-out block is marked too: its rows are kept, and "Include in this
+    report" makes it current-looking, so the marker must already be there for
+    re-included previous-month timings to keep their needs-review label.
+    """
+    if (block.key not in _SCHEDULE_BLOCKS or source_period is None
             or source_period.start >= target_period.start
             or not (block.rows or any(table.rows for table in block.extra_tables))):
         return block

@@ -1420,3 +1420,30 @@ def test_bound_appendix_table_found_by_reference_after_reorder(case):
     assert 'reviewed replacement record effective 2026-08-05' in appendix.text
     assert check_binding(normalized) == ''
     verify_originals(normalized)
+
+
+def test_omitted_carried_appendix_keeps_needs_review_label_when_included_again(case):
+    # A left-out Training appendix keeps its asset rows over a rollover.
+    # "Include in this report" sets its source to This month, so the carry
+    # marker must already be there or previous timings print as current.
+    from app.monthly_report_capital_replacement import (
+        carried_unverified, label_carried_timings_for_output)
+    from app.monthly_report_setup import new_month_draft
+    draft, _ = case
+    draft = _with_asset_appendix(replace(draft, sources=()))
+    draft = replace(draft, blocks=tuple(
+        replace(block, source='Omit') if block.key == 'training_summary' else
+        replace(block, source='This month') for block in draft.blocks))
+    rolled = new_month_draft(draft, ReportPeriod(2026, 12))
+    appendix = next(b for b in rolled.blocks if b.key == 'training_summary')
+    if not any(table.rows for table in appendix.extra_tables):
+        pytest.skip('Omitted appendix rows are not kept by this rollover.')
+    assert appendix.source == 'Omit'
+    included = replace(rolled, blocks=tuple(
+        replace(b, source='This month') if b.key == 'training_summary' else b
+        for b in rolled.blocks))
+    assert carried_unverified(included)
+    labeled = label_carried_timings_for_output(included)
+    shown = next(b for b in labeled.blocks if b.key == 'training_summary')
+    years = [row[3] for table in shown.extra_tables for row in table.rows if len(row) > 3]
+    assert years and all(year.endswith('(needs review)') for year in years)
