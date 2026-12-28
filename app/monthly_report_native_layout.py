@@ -2699,6 +2699,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         if first_word_end != source_section_plan.first_word_end:
             raise NativeLayoutError("Native source section boundaries changed before rendering.")
     else:
+        titled = set()
         for position, element in enumerate(original, 1):
             group = items[position]
             detected = next((i.section for i in group if i.section), "")
@@ -2711,6 +2712,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             if any(i.note == "Native section heading" or
                    (i.kind == "text" and not i.suggested_slot and _heading(i.text)) for i in group):
                 headings.add(position)
+                titled.add(position)
         # Divider artwork is sometimes anchored before its heading, in a separate
         # paragraph (even dozens of empty paragraphs earlier in the same Word section).
         for heading_position in sorted(headings):
@@ -2719,6 +2721,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 if element.find(".//" + qn("w:sectPr")) is not None:
                     break
                 background = _is_native_divider_background(element, _text(element))
+                if background and position in titled and section_by_pos[position] != section_by_pos[heading_position]:
+                    break  # Another section's title is on this artwork.
                 if background:
                     headings.add(position)
                     for previous in range(position, heading_position):
@@ -3081,34 +3085,18 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             and photo.asset_hashes[0] not in emitted_cover_images):
         raise NativeLayoutError("The source has no native picture frame for cover_photo.")
 
-    def append_native(sec, prototype, *, before=None):
+    def append_native(sec, prototype, *, before):
         clone = deepcopy(prototype)
         # A copied payload must not introduce another Word section boundary.
         for properties in list(clone.iter(qn("w:sectPr"))):
             properties.getparent().remove(properties)
         _clear_images(clone)
         _set_text(clone, "")
-        anchor = before if before is not None else section_ends[sec]
-        if (before is None and anchor in page_plan.headings
-                and anchor.tag == qn("w:p")
-                and anchor.find(".//" + qn("w:sectPr")) is None
-                and not _is_native_divider_background(anchor, _text(anchor))):
-            # A heading-only logical section has no trailing payload anchor.
-            # Insert after its heading, not into the preceding section. Keep
-            # subsequent appended blocks in order without crossing a source
-            # node or borrowing the next section's physical page ownership.
-            tail = anchor
-            while (tail.getnext() is not None
-                   and tail.getnext() not in page_plan.source_positions
-                   and page_plan.logical_owner.get(tail.getnext()) == sec):
-                tail = tail.getnext()
-            tail.addnext(clone)
-        else:
-            anchor.addprevious(clone)
-        page_plan.assigned(clone, anchor)
+        before.addprevious(clone)
+        page_plan.assigned(clone, before)
         return clone
 
-    def text_anchor(sec, *, before=None, role=None):
+    def text_anchor(sec, *, before, role=None):
         choices = [] if (sec, role) in neutral_narrative_scopes else (section_text.get(sec) or global_text)
         if choices:
             prototype = choices[0]
@@ -3200,19 +3188,98 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         if item is not None and item.section == "subcontractors" and item.part == "word/document.xml"
         and 0 < item.position <= len(original) and original[item.position - 1].tag == qn("w:tbl")
     ]
+
+    def new_text(block):
+        """The words no kept source paragraph already prints."""
+        if block.key in preserved_text:
+            return ""
+        return table_context[block.key][1] if block.text and block.key in table_context else block.text
+
+    def new_tables(block):
+        tables = []
+        if block.rows:
+            tables.append((tuple(c.title for c in specs[block.key][1].columns), block.rows, "", ()))
+        tables.extend((t.columns, t.rows, t.reference, getattr(t, "bold_rows", ()))
+                      for t in block.extra_tables
+                      if t.reference not in preserved_table_refs and (t.rows or not master)
+                      and not (block.key == "contact_matrix" and t.reference in suppressed_contact_refs))
+        return tables
+
+    def new_pictures(block):
+        return [index for index, ref in enumerate(block.asset_hashes) if ref not in retained_images[block.key]]
+
+    writing = []
     for block in render_blocks:
         if block.source == "Omit" or block.key not in specs or block.key in unchanged:
             continue
-        sec, spec = specs[block.key]
+        sec = specs[block.key][0]
         if (section_key and sec != section_key) or sec in draft.omitted_sections:
             continue
         if not any((block.text, block.rows, block.extra_tables, block.asset_hashes, block.org_nodes)):
             continue
         if sec not in section_ends:
             raise NativeLayoutError(f"The source has no native layout for {sec}.")
-        text_value = "" if block.key in preserved_text else block.text
-        if text_value and block.key in table_context:
-            text_value = table_context[block.key][1]
+        writing.append(block)
+    from app.monthly_report_native_placement import PICTURE, TABLE, TEXT, PartPlaces
+    places = PartPlaces(page_plan, section_ends, draft.sections)
+    for block in writing:
+        if block.key not in places.order:
+            places.add_last(block.key, specs[block.key][0])
+    cited = defaultdict(set)
+    for block in draft.blocks:
+        if block.source != "Omit":
+            for reference in (*block.references, *(table.reference for table in block.extra_tables)):
+                cited[reference].add(block.key)
+    kinds = {"text": TEXT, "table": TABLE, "image": PICTURE}
+    # An old frame which takes new content is the place of the part written
+    # there, whatever it held in the earlier report.
+    receives = {}
+    for block in writing:
+        for frames, kind, count in ((text_prototypes, TEXT, bool(new_text(block))),
+                                    (table_prototypes, TABLE, len(new_tables(block))),
+                                    (image_prototypes, PICTURE, len(new_pictures(block)) or bool(block.org_nodes))):
+            for frame, _ in frames.get(block.key, ())[:count]:
+                receives[page_plan._root(frame), kind] = block.key
+    for position, element in enumerate(original, 1):
+        sec = section_by_pos[position]
+        if sec == "cover" or position in headings or element.tag == qn("w:sectPr") or element.getparent() is not body:
+            continue
+        places.holds_label(element, sec)
+        for item in items[position]:
+            if item.kind not in kinds:
+                continue
+            key = receives.get((element, kinds[item.kind]))
+            if key is None:
+                named = cited.get(source_ref(item), ())
+                key = (image_proofs[item.id][0] if item.id in image_proofs else
+                       next(iter(named)) if len(named) == 1 else item.suggested_slot or _DEFAULT_TEXT.get(sec))
+                # A line of text near a picture, page or table part may be a
+                # title for any of them. Only a written part's own words show
+                # its place.
+                if item.kind == "text" and (key not in specs or specs[key][1].type not in ("rich_text", "stock_text")):
+                    continue
+            places.holds(element, sec, key, kinds[item.kind])
+    for block in sorted(writing, key=lambda block: places.order[block.key][1]):
+        if (new_text(block) and not text_prototypes.get(block.key) and block.key not in context_anchors
+                and (specs[block.key][0], block.key) not in narrative_role_anchors
+                and not (block.key == "water_monthly_update" and water_update_anchor is not None)):
+            places.reserve(block.key, TEXT)
+        if new_tables(block) and not table_prototypes.get(block.key):
+            places.reserve(block.key, TABLE)
+        if (block.org_nodes or new_pictures(block)) and not image_prototypes.get(block.key):
+            places.reserve(block.key, PICTURE)
+    # Words typed beside a picture share its paragraph, which leaves the
+    # document with the old picture. Give the new words a paragraph of their own.
+    replaced_frames = {frame for block in writing if block.org_nodes or new_pictures(block)
+                       for frame, _ in image_prototypes.get(block.key, ())}
+    noted = {source_ref(item) for item in supplied_notes.values()}
+    own_paragraphs = {
+        block.key: append_native(specs[block.key][0], text_prototypes[block.key][0][1], before=text_prototypes[block.key][0][0])
+        for block in writing if (new_text(block) or noted.intersection(block.references))
+        and text_prototypes.get(block.key) and text_prototypes[block.key][0][0] in replaced_frames}
+    for block in writing:
+        sec, spec = specs[block.key]
+        text_value = new_text(block)
         relocated_notes = []
         duplicate_note_lines = []
         for identity, item in supplied_notes.items():
@@ -3256,13 +3323,16 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 # only prior prose is now retained beside its exact table.
                 anchors = [text_anchor(sec, before=context_anchor, role=block.key)]
             elif not anchors:
-                anchors = [text_anchor(sec, before=role_anchor, role=block.key)]
+                anchors = [text_anchor(sec, before=role_anchor if role_anchor is not None else places.at(block.key, TEXT),
+                                       role=block.key)]
             elif role_anchor is not None and original.index(role_anchor) < original.index(anchors[0][0]):
                 # Borrow body typography without moving a leading note behind
                 # the table that established this source caption's role.
                 prototype = anchors[0][1]
                 anchors = [(append_native(sec, prototype, before=role_anchor), prototype)]
             anchor, prototype = anchors[0]
+            if anchor in replaced_frames:
+                anchor = own_paragraphs[block.key]
             prototype = visible_narrative(prototype)
             # Context placement can select a different target than the old
             # owning paragraph. Prove the actual final narrative prototype,
@@ -3291,13 +3361,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                         properties.append(align); run.append(properties); run.append(note)
                         anchor.append(run)
                 page_plan.emitted(anchor)
-        tables = []
-        if block.rows:
-            tables.append((tuple(c.title for c in spec.columns), block.rows, "", ()))
-        tables.extend((t.columns, t.rows, t.reference, getattr(t, "bold_rows", ()))
-                      for t in block.extra_tables
-                      if t.reference not in preserved_table_refs and (t.rows or not master)
-                      and not (block.key == "contact_matrix" and t.reference in suppressed_contact_refs))
+        tables = new_tables(block)
         if tables:
             anchors = table_prototypes.get(block.key)
             if not anchors:
@@ -3324,7 +3388,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     # unrelated table or sibling column positions.
                     anchors = []
                     for value in weights:
-                        anchor = append_native(sec, _standard_contact_table(9360, value))
+                        anchor = append_native(sec, _standard_contact_table(9360, value), before=places.at(block.key, TABLE))
                         prototype = _standard_contact_table(_section_table_width(document, anchor), value)
                         for child in list(anchor):
                             anchor.remove(child)
@@ -3339,7 +3403,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                         prototype = all_tables[0] if all_tables else None
                     if prototype is None:
                         raise NativeLayoutError(f"The source has no native table geometry for {block.key}.")
-                    anchors = [(append_native(sec, prototype), prototype)]
+                    anchors = [(append_native(sec, prototype, before=places.at(block.key, TABLE)), prototype)]
             last = None
             emitted = set()
             # Column sets already emitted populated in this block: the repeat
@@ -3472,8 +3536,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         elif block.asset_hashes:
             if asset_loader is None:
                 raise NativeLayoutError("Native images require the saved asset resolver.")
-            image_indexes = [index for index, ref in enumerate(block.asset_hashes)
-                             if ref not in retained_images[block.key]]
+            image_indexes = new_pictures(block)
             images = [asset_loader(block.asset_hashes[index]) for index in image_indexes]
         if images:
             from app.monthly_report_asset_layout import document_page_indexes, document_caption_problems, style_document_caption
@@ -3489,7 +3552,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 # Technical content needs the section's page geometry, not an
                 # old photograph. Empty chart pages can accept a new inline frame.
                 prototype = choices[0] if choices else OxmlElement("w:p")
-                anchors = [(append_native(sec, prototype), prototype)]
+                anchors = [(append_native(sec, prototype, before=places.at(block.key, PICTURE)), prototype)]
             last = None
             photo_index = 0
             previous_document = False
@@ -3524,8 +3587,9 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                                                         minimum_width=7200 if source_page and has_caption else 0)
                 else:
                     clone = deepcopy(prototype)
-                    for properties in list(clone.iter(qn("w:sectPr"))):
-                        properties.getparent().remove(properties)
+                    # A footnote mark belongs to the words, not to the new picture.
+                    for node in list(clone.iter(qn("w:sectPr"), qn("w:footnoteReference"), qn("w:endnoteReference"))):
+                        node.getparent().remove(node)
                     _set_text(clone, "")
                     _replace_image(document, clone, data, contain=block.key == "improvements")
                     if previous_document:
@@ -3594,6 +3658,12 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     parent.remove(old_anchor)
                     if parent.tag == qn("w:tc") and not parent.findall(qn("w:p")):
                         parent.append(OxmlElement("w:p"))
+        # Never deliver a file that is quietly missing reviewed content.
+        if page_plan.unplaced or any(node.getparent() is not body for node in page_plan.live):
+            title = next((section.title for section in draft.sections if section.key == sec), sec)
+            raise NativeLayoutError(f"Some reviewed content for {title} has no safe place in this saved design. "
+                                    "Choose another report design, then create the files again.")
+    places.release()
     if section_key:
         selected_positions = [position for position, sec in section_by_pos.items()
                               if sec == section_key and original[position - 1].tag != qn("w:sectPr")
@@ -3899,6 +3969,13 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         from app.monthly_report_issue_evidence_render import selected_issue_pages, append_issue_evidence
         if selected_issue_pages(draft):
             anchor = section_ends.get("issues")
+            written = [node for node in body if node in page_plan.live and page_plan.logical_owner.get(node) == "issues"]
+            if written and (anchor is None or anchor.getparent() is not body or body.index(anchor) <= body.index(written[-1])):
+                # The section's old last line was replaced or is itself new:
+                # these pages follow the last words or picture written here.
+                last = written[-1]
+                closes = last.find(".//" + qn("w:sectPr")) is not None
+                anchor = page_plan.close_after(last) if closes else last.getnext()
             if anchor is None or anchor.getparent() is not body:
                 # Reflow can discard the original final Issues paragraph. Use
                 # the source-owned physical region map after cleanup; never

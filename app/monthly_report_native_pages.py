@@ -19,10 +19,35 @@ class PageRegion:
     original_properties: object
     protected: bool
     split: bool = False
+    divider: bool = False  # Holds a full-page section divider.
+    ordinary: bool = False  # Holds a section's own words, tables or pictures.
 
 
 def _boundary(element):
     return element if element.tag == qn('w:sectPr') else element.find('.//' + qn('w:sectPr'))
+
+
+def boundary_paragraph(properties):
+    """A paragraph with no visible height that only closes a Word section."""
+    paragraph, settings, spacing = OxmlElement('w:p'), OxmlElement('w:pPr'), OxmlElement('w:spacing')
+    for key, value in {'before': '0', 'after': '0', 'line': '20', 'lineRule': 'exact'}.items():
+        spacing.set(qn('w:' + key), value)
+    settings.append(spacing)
+    settings.append(properties)
+    paragraph.append(settings)
+    return paragraph
+
+
+def _blank(node):
+    """An empty paragraph or section settings: nothing prints, though a page may start."""
+    return node.tag == qn('w:sectPr') or (node.tag == qn('w:p') and not any(
+        child.tag in (qn('w:drawing'), qn('w:pict'), qn('w:object'))
+        or (child.tag == qn('w:t') and (child.text or '').strip()) for child in node.iter()))
+
+
+def _turns_page(node):
+    return any(child.tag == qn('w:pageBreakBefore') and child.get(qn('w:val'), '1').lower() not in ('0', 'false', 'off')
+               or child.tag == qn('w:br') and child.get(qn('w:type')) == 'page' for child in node.iter())
 
 
 def _effective(properties, inherited):
@@ -55,7 +80,10 @@ class NativePages:
         # later heading removal may otherwise leave an empty first page, but
         # an original Word section boundary is never disposable on that basis.
         self.reflow_boundaries = {}
+        self.placeholders = set()  # Reserved places, removed before the pages are finished.
+        self.unplaced = False  # Something was written outside the document.
         self.headings = {original[p - 1] for p in headings}
+        self.filled = {node for node in original if node not in self.headings and not _blank(node)}
         divider_sections = {section_by_pos.get(p) for p in headings
                             if _is_native_divider_background(original[p - 1], _text(original[p - 1]))}
         self.redundant_headings = {original[p - 1] for p in headings
@@ -88,7 +116,9 @@ class NativePages:
                 region = len(self.regions)
                 self.source_word_sections.append(word_section)
                 self.regions.append(PageRegion(properties, original_properties, unchanged or cover or divider or len(logical) > 1,
-                                               split=len(boundaries) > 2))
+                                               split=len(boundaries) > 2, divider=divider,
+                                               ordinary=not cover and not divider and any(
+                                                   node in self.filled for node in nodes)))
                 for node in nodes:
                     self.owner[node] = region
             start = end + 1
@@ -102,6 +132,7 @@ class NativePages:
         root = self._root(element)
         source = self._root(origin) if origin is not None else root
         if root is None:
+            self.unplaced = True
             return
         if root not in self.owner and source in self.owner:
             self.owner[root] = self.owner[source]
@@ -116,6 +147,86 @@ class NativePages:
             self.owner[root] = self.owner[source]
             self.logical_owner[root] = self.logical_owner.get(source)
 
+    def only_divider(self, section, end):
+        """Whether this design's section is just a full-page divider."""
+        region = self.owner.get(end)
+        return (region is not None and self.regions[region].divider
+                and all(node in self.headings or (node not in self.filled and _blank(node)) for node in self.body
+                        if self.logical_owner.get(node) == section and node not in self.placeholders))
+
+    def open_pages(self, section, end):
+        """Ordinary pages after a divider page; new content goes before the result.
+
+        Content put on the divider's own page would print over its artwork.
+        """
+        region = self.owner[end]
+        nodes = [node for node in self.body if self.owner.get(node) == region]
+        last = nodes[-1]
+        own = [node for node in nodes if self.logical_owner.get(node) == section and node not in self.placeholders]
+        opened = next((node for node in own if node not in self.headings and _turns_page(node)), None)
+        if opened is not None:
+            # The design already leaves an empty page after this divider.
+            if _boundary(opened) is not None:
+                return self.close_after(opened)
+            if any(_boundary(node) is not None for node in own[own.index(opened):]):
+                return opened.getnext()
+            closing = deepcopy(opened)  # Whatever follows still starts its own page.
+            opened.addnext(closing)
+            self.assigned(closing, opened)
+            return closing
+        if (self.source_header_scope is not None or self.regions[region].split
+                or self.logical_owner.get(last, section) != section):
+            # A verified design keeps exactly its own Word sections, and pages
+            # that share one stay in it: use a new page inside that section.
+            start = OxmlElement('w:p')
+            start.get_or_add_pPr().append(OxmlElement('w:pageBreakBefore'))
+            if _boundary(end) is None:
+                end.addnext(start)
+                closing = start.getnext()
+            else:
+                closing = end if _blank(end) else self.close_after(end)
+                closing.addprevious(start)
+            self.assigned(start, end)
+            self.support.add(start)
+            return closing
+        ordinary = [index for index, item in enumerate(self.regions) if item.ordinary]
+        if ordinary:
+            # The nearest pages that hold content; the later one when equal.
+            nearest = min(ordinary, key=lambda index: (abs(index - region), index < region))
+            properties = deepcopy(self.regions[nearest].properties)
+        else:
+            properties = deepcopy(self.regions[region].properties)
+        for kind in list(properties.findall(qn('w:type'))):
+            properties.remove(kind)
+        for numbering in properties.findall(qn('w:pgNumType')):
+            numbering.attrib.pop(qn('w:start'), None)  # Page numbers continue.
+        self.regions.insert(region + 1, PageRegion(properties, deepcopy(properties), False, ordinary=True))
+        self.source_word_sections.insert(region + 1, max(self.source_word_sections) + 1)
+        for node, index in self.owner.items():
+            if index > region:
+                self.owner[node] = index + 1
+        if last.tag == qn('w:sectPr'):
+            # The divider ends the document: its settings now close its page.
+            own = boundary_paragraph(deepcopy(last))
+            last.addprevious(own)
+            self.owner[own], self.logical_owner[own] = region, section
+            for child in list(last):
+                last.remove(child)
+            last.extend(deepcopy(child) for child in properties)
+            closing = last
+        else:
+            closing = boundary_paragraph(deepcopy(properties))
+            last.addnext(closing)
+        self.owner[closing], self.logical_owner[closing] = region + 1, section
+        return closing
+
+    def close_after(self, node):
+        """Move a Word section break off this paragraph, so more can follow in its section."""
+        closing = boundary_paragraph(_boundary(node))
+        node.addnext(closing)
+        self.assigned(closing, node)
+        return closing
+
     def trailing_picture_space(self, document, origin):
         """Reserve retained empty paragraphs through their next page boundary.
 
@@ -126,7 +237,11 @@ class NativePages:
         total = 0
         node = origin.getnext()
         allowed = {qn('w:p'), qn('w:pPr'), qn('w:r'), qn('w:rPr'), qn('w:t'), qn('w:br')}
+        reserved = getattr(self, 'placeholders', ())  # Gone before the file is finished.
         while node is not None and node.tag == qn('w:p'):
+            if node in reserved:
+                node = node.getnext()
+                continue
             if any((text.text or '').strip() for text in node.iter(qn('w:t'))):
                 break
             if node.find('.//' + qn('w:sectPr')) is not None:
@@ -293,11 +408,7 @@ class NativePages:
                     if node.tag in (qn('w:headerReference'), qn('w:footerReference')) and key not in present:
                         actual.insert(0, deepcopy(node))
             else:
-                paragraph = OxmlElement('w:p'); ppr = OxmlElement('w:pPr')
-                spacing = OxmlElement('w:spacing')
-                for key, value in {'before':'0', 'after':'0', 'line':'20', 'lineRule':'exact'}.items():
-                    spacing.set(qn('w:' + key), value)
-                ppr.append(spacing); ppr.append(properties); paragraph.append(ppr)
+                paragraph = boundary_paragraph(properties)
                 self.body.append(paragraph)
                 self.owner[paragraph] = self.regions.index(region)
                 # The reflow separator closes the preceding logical content.

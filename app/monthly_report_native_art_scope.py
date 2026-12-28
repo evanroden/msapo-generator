@@ -67,7 +67,7 @@ def source_section_plan(original, inspection):
     for item in inspection.items:
         if item.part == 'word/document.xml':
             items[item.position].append(item)
-    section_by_pos, section, headings = {}, 'cover', set()
+    section_by_pos, section, headings, titled = {}, 'cover', set(), set()
     first_word_end = None
     for position, element in enumerate(original, 1):
         if first_word_end is None and (element.tag == W + 'sectPr' or element.find('.//' + W + 'sectPr') is not None):
@@ -83,12 +83,15 @@ def source_section_plan(original, inspection):
         if any(item.note == 'Native section heading' or
                (item.kind == 'text' and not item.suggested_slot and _heading(item.text)) for item in group):
             headings.add(position)
+            titled.add(position)
     for heading_position in sorted(headings):
         for position in range(heading_position - 1, 0, -1):
             element = original[position - 1]
             if element.find('.//' + W + 'sectPr') is not None:
                 break
             if _is_native_divider_background(element, _text(element)):
+                if position in titled and section_by_pos[position] != section_by_pos[heading_position]:
+                    break  # Another section's title is on this artwork.
                 headings.add(position)
                 for previous in range(position, heading_position):
                     section_by_pos[previous] = section_by_pos[heading_position]
