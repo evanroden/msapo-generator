@@ -115,6 +115,8 @@ def render_contract_procedure(draft, block, assets, prefix):
                    + literal(item.origin_profile) + " · " + literal(item.saved_at.split("T")[0]))
     else:
         st.caption("No approved default for this contract. Upload and review its procedure above.")
+    if block.asset_hashes:
+        st.caption("Times shown in a procedure are for reference only. This tool does not check them.")
     st.caption("Saving a shared report can fill a missing default with reviewed pictures. "
                "Use Replace contract default to change an existing one for future reports.")
     receipt = {"scope": scope, "key": block.key, "fingerprint": block.fingerprint,

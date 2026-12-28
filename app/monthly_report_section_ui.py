@@ -420,8 +420,13 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                     blocking.append("Choose a section above, or leave this additional content out of the draft.")
                 elif default_slot(target) in MONTHLY_CARRYOVER_BLOCKS:
                     st.caption("Monthly sections start fresh, so starting-report content routed here will not populate this section's monthly parts.")
+            from app.monthly_report_picture_cards import review_pictures, review_title
+            from app.monthly_report_picture_titles import PictureTitles, keep_titles, read_titles
             from app.monthly_report_source_content_roles import render_role_texts, source_text_role
-            texts = [i for i in items if i.kind == "text" and i.id not in capital_captions]
+            # A picture's or contact table's own title is shown and corrected with it.
+            titles = (read_titles(inspection.items) if section.key == "organization" and inspection is not None
+                      else PictureTitles({}, {}, {}))
+            texts = [i for i in items if i.kind == "text" and i.id not in capital_captions and i.id not in titles.owners]
             if section.key != "other" and (old.get("period_review_items") or old.get("automatic")):
                 # Period review may not bring explicitly old prose back merely
                 # because it shares a section with unfinished, undated work.
@@ -525,6 +530,8 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                     st.text(table_task_label(table, item.suggested_slot or section.key,
                                              position=n - 1,
                                              total=sum(i.kind == "table" for i in items)))
+                    review_title(titles.caption(item.id, table_slot), "table", p, field, old, plan, blocking,
+                                 editing=action == actions[1])
                     if not table.columns:
                         if not monthly_table:
                             blocking.append("Name each table column before including these records.")
@@ -559,7 +566,6 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                     # thermal capacity slot) across card rebuilds, mirroring the
                     # pictures branch below; the import-review Continue feed reads it.
                     plan["destinations"][item.id] = old.get("destinations", {}).get(item.id, item.suggested_slot)
-            from app.monthly_report_picture_cards import review_pictures
             pictures = [i for i in items if i.kind == "image" and i.id not in kept_native]
             if (old.get("automatic") and old.get("source_sha256") == inspection.sha256
                     and old.get("source_site_relation") == "same"):
@@ -600,7 +606,9 @@ def _section_card(section, path, inspection, period, prefix, field, plans, first
                                              for identity in cover_photo_ids}
             if not (section.key == "cover" and cover_photo_ids):
                 review_pictures(pictures, section.key,
-                                path, p, prefix, field, old, plan, blocking, allow_branding=False)
+                                path, p, prefix, field, old, plan, blocking, allow_branding=False,
+                                titles=titles, editing=action == actions[1])
+                keep_titles(plan, titles, old.get("texts"))
             if section.key == "cover":
                 from app.monthly_report_start_import import unresolved_cover_artwork
                 from app.monthly_report_import import read_import_image

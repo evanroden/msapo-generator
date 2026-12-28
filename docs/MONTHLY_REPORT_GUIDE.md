@@ -25,6 +25,17 @@ when the body has already been updated, even if its cover is stale. Historical
 tables remain available. Another site's report supplies layout, headings and
 branding; its people, photos and work do not become this site's content.
 
+The cover photo, organization chart and outage procedures belong to the whole
+contract. Once one site's starting report has been accepted, a new report for
+another of its sites starts with the same cover photo and chart, marked for a
+check, and with the contract's saved outage procedures. Contacts stay with their
+own report. A chart saved as the contract default is used instead.
+
+Titles printed with organization pictures decide their pages: "Non-Business
+Hours" is the after-hours procedure. The tool asks when a picture has no clear
+title. Times shown inside a procedure are for reference only; they are never
+checked or restated.
+
 Without a file, use the ENFRA master report design. Enter your name
 and start the report. The tool remembers the design without a separate permission
 checkbox. The name records the editor; it is not an authenticated login.

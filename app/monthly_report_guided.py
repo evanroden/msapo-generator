@@ -573,13 +573,19 @@ def _initial_draft(state, period, prepared, *, assets=None):
     if assets is not None:
         from app.monthly_report_org_chart_defaults import apply_defaults as apply_chart_defaults
         draft = apply_chart_defaults(draft, assets, initial_profile_state=state)
-        try:
-            from app.monthly_report_reference_visuals import apply_candidates
-            draft = apply_candidates(draft, assets, initial_profile_state=state)
-        except (library.LibraryError, OSError) as exc:
-            st.warning("Saved reference artwork could not be included. Its original is unchanged; "
-                       "review or add the pictures in this report. " + str(exc))
+        draft = _contract_pictures(draft, assets, state)
     return draft
+
+
+def _contract_pictures(draft, assets, state):
+    """Offer a new report the pictures its contract's accepted starting report brought, still to review."""
+    try:
+        from app.monthly_report_reference_visuals import apply_candidates
+        return apply_candidates(draft, assets, initial_profile_state=state)
+    except (library.LibraryError, OSError) as exc:
+        st.warning("Saved reference artwork could not be included. Its original is unchanged; "
+                   "review or add the pictures in this report. " + str(exc))
+        return draft
 
 
 def _retained_content(block):
@@ -2050,6 +2056,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 # normal loader so the resolved gate does not remain above the
                 # reopened editor or offer the same action a second time.
                 st.rerun()
+        from app.monthly_report_reference_visuals import layout_only
         prepared = remembered_report_preparer(browser_token, contract, selected)
         using_import = False
         preserve_saved_defaults = False
@@ -2079,7 +2086,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 st.error(f"The previous work-order grid needs review before starting this month: {exc} Your saved reports are unchanged.")
                 return
             assets.update(prior_assets)
-            preserve_saved_defaults = True
+            # A start that took only a layout holds no choices until someone saves it.
+            preserve_saved_defaults = not (prior_draft == imported and layout_only(imported))
         else:
             draft = _initial_draft(state, period, prepared, assets=assets)
         # A shared report's author is not the identity of a new visitor.
@@ -2099,6 +2107,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         from app.monthly_report_capacity import resolve_capacity
         draft = resolve_capacity(draft)
         if not preserve_saved_defaults:
+            if imported and layout_only(imported):
+                draft = _contract_pictures(draft, assets, replace(state, profile=draft.profile))
             from app.monthly_report_workflow_standards import apply_defaults as apply_workflow_defaults
             draft = apply_workflow_defaults(draft, assets)
             from app.monthly_report_capital_master import apply_capital_defaults

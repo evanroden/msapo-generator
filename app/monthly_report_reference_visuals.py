@@ -298,6 +298,23 @@ def remember_reference(draft, *, source_sha):
             library._atomic_write(path / "manifest.json", library._store_json_bytes(state))
 
 
+def layout_only(draft):
+    """Whether a new report took no more than a layout, so nobody has chosen its pictures yet.
+
+    "Start this report" saves an empty design, and a Word report of other sites
+    supplies its table headings only. A site's own report keeps what its review chose.
+    """
+    source = draft.profile.imported_from
+    if not source:
+        return True
+    try:
+        review = _mutable_review(draft.profile.contract, draft.profile.key, source)
+    except (library.LibraryError, OSError):
+        return False
+    inferred = review.get("inferred_source") if review else None
+    return isinstance(inferred, dict) and inferred.get("site_relation") == "other"
+
+
 def apply_candidates(draft, assets, *, initial_profile_state):
     """Seed a newly created report only, keeping each picture unreviewed."""
     if initial_profile_state.profile != draft.profile:
@@ -313,8 +330,10 @@ def apply_candidates(draft, assets, *, initial_profile_state):
     blocks = {block.key: block for block in draft.blocks}
     prepared, updates, origins, reviews = {}, {}, {}, {}
     for key, record in state["items"].items():
-        block = blocks.get(key)
-        if (block is None or initial_profile_state.block(key) is not None or not _included(draft, key)
+        block = blocks.get(key, ResolvedBlock(key, "This month"))
+        # "No cover photograph" names the pictures it left out; a bare Omit only marks an unused slot.
+        left_out = block.source == "Omit" and block.references
+        if (initial_profile_state.block(key) is not None or not _included(draft, key) or left_out
                 or block.asset_hashes or block.org_nodes or block.text.strip() or block.rows
                 or block.extra_tables or block.ai_paragraphs or key == "org_chart" and chart_default is not None
                 or key in workflow_defaults):
@@ -338,4 +357,4 @@ def apply_candidates(draft, assets, *, initial_profile_state):
         updates[key] = picture
     # Never leave half a batch in the caller's assets after a corrupt source.
     assets.update(prepared)
-    return replace(draft, blocks=tuple(updates.get(block.key, block) for block in draft.blocks))
+    return replace(draft, blocks=tuple({**blocks, **updates}.values()))
