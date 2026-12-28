@@ -9,12 +9,15 @@ from hashlib import sha256
 from io import BytesIO
 
 from docx import Document
+from docx.enum.text import WD_BREAK
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt
 from PIL import Image
+import pymupdf
 import pytest
 
+from app import pdf_converter
 from app.monthly_report_asset_review import approve_all_assets
 from app.monthly_report_import import (
     ImportMapping, _is_native_divider_background, _text, inspect_docx, map_items, read_import_image,
@@ -24,6 +27,7 @@ from app.monthly_report_model import (
 )
 from app.monthly_report_native_layout import NativeLayoutError, build_native_docx
 from app.monthly_report_native_placement import PartPlaces
+from conftest import requires_libreoffice
 from test_monthly_issue_evidence_emission import _setup as issue_pages
 from test_monthly_report_native_art_lifecycle import save_sample
 from test_monthly_report_native_art_review import setup as review_artwork
@@ -75,6 +79,10 @@ def add(document, line):
             cell.text = text
     elif kind == "break":
         document.add_section()
+    elif kind == "page break":
+        document.add_page_break()
+    elif kind == "empty":
+        document.add_paragraph()
 
 
 def saved_design(tmp_path, section, lines, *, close=False):
@@ -210,6 +218,9 @@ def test_issue_pages_follow_everything_else_in_their_section(monkeypatch, tmp_pa
         assert marks[pump:valve].count("earlier picture") == marks[valve:].count("earlier picture") == 3
 
 
+FIRST_LINE = ("a setting of the first line", "a break in the first line")  # Neither is part of the divider.
+
+
 def divider(document, title, close):
     """A full-page section divider in the shape and colours the importer recognizes."""
     paragraph = document.add_paragraph(title)
@@ -237,6 +248,8 @@ def divider(document, title, close):
         line.append(fill)
         picture.find(".//" + qn("pic:spPr")).append(line)
     assert _is_native_divider_background(paragraph._p, _text(paragraph._p))
+    if close in FIRST_LINE:
+        return
     if close == "page break":
         document.add_page_break()
         return
@@ -305,6 +318,111 @@ def test_a_section_with_only_a_divider_gets_its_own_page_after_it(tmp_path, empt
         assert printed(omitted_sections=(omitted,))[:len(kept)] == kept
 
 
+def paged_design(tmp_path, pages):
+    """For each section: what starts the page after its divider, and the lines from there on."""
+    document = Document()
+    document.add_paragraph(SITE.title)
+    document.add_paragraph("Monthly Report September 2026")
+    document.add_section()
+    for key, (start, *lines) in pages.items():
+        if start == "a plain heading":
+            document.add_heading(TITLES[key], 1)
+        else:
+            divider(document, DIVIDERS[key], start)
+        first = len(document.paragraphs)
+        for line in lines:
+            add(document, line)
+        if start == "a setting of the first line":
+            document.paragraphs[first].paragraph_format.page_break_before = True
+        elif start == "a break in the first line":
+            opening = document.paragraphs[first]
+            turn = opening.add_run()
+            turn.add_break(WD_BREAK.PAGE)
+            opening._p.insert(opening._p.index(opening.runs[0]._r), turn._r)
+    path = tmp_path / "paged.docx"
+    document.save(path)
+    return path
+
+
+def kept(path, key):
+    """A part mapped from the design itself, which the report prints unchanged."""
+    original = inspect_docx(path)
+    item = next(item for item in original.items if item.suggested_slot == key)
+    return approve_all_assets(map_items(path, original, (ImportMapping(item.id, key),)).blocks[0])
+
+
+WATER = ResolvedBlock("water_monthly_update", "This month", text="First line.\nSecond line.")
+TRAINING = ResolvedBlock("training_summary", "This month", text="Synthetic training.")
+
+
+def after_water(draft, path, assets, **options):
+    marks = written(draft, path, assets, **options)
+    return marks[marks.index(DIVIDERS["water"]):]
+
+
+@pytest.mark.parametrize("start", ("page break", *FIRST_LINE))
+@pytest.mark.parametrize("first", ("words", "picture", "beside"))
+def test_new_content_after_a_divider_starts_one_page_and_goes_on(tmp_path, first, start):
+    raw = drawing("blue")
+    picture = pictured("water_reports", raw)
+    name = picture.asset_hashes[0]
+    for close, turn in (("page break", "/"), ("a section break after it", "|")):
+        path = paged_design(tmp_path, {"water": (start, first, "words:Synthetic layout line.", "page break"),
+                                       "training": (close, "words:Earlier month's training.")})
+        for blocks, lines in (((WATER, TRAINING), ()), ((picture, WATER, TRAINING), (name,)),
+                              ((picture, WATER, kept(path, "training_summary")), (name,))):
+            # Rewritten pages of its own let the design's Word section end before the next divider.
+            ending = turn if blocks[-1] is TRAINING else "/"
+            assert after_water(report(*blocks), path, {name: raw}) == [
+                DIVIDERS["water"], "earlier picture", "/", "First line.", "Second line.", *lines, ending,
+                DIVIDERS["training"], "earlier picture", turn, blocks[-1].text, "|"]
+
+
+@pytest.mark.parametrize("start", FIRST_LINE)
+def test_new_words_before_a_kept_page_get_their_own(tmp_path, start):
+    path = paged_design(tmp_path, {"water": (start, "picture", "page break"),
+                                   "training": ("page break", "words:Earlier month's training.")})
+    picture, raw = kept(path, "water_reports"), drawing("green")
+    marks = after_water(report(WATER, picture, TRAINING), path, {picture.asset_hashes[0]: raw},
+                        names={sha256(raw).hexdigest(): "kept picture"})
+    assert marks == [DIVIDERS["water"], "earlier picture", "/", "First line.", "Second line.", "/", "kept picture", "/",
+                     DIVIDERS["training"], "earlier picture", "/", "Synthetic training.", "|"]
+
+
+def test_an_empty_line_before_a_divider_gets_no_page(tmp_path):
+    for lines in (("empty",), ("words", "break", "empty")):
+        path = paged_design(tmp_path, {"water": ("its own section break", *lines),
+                                       "training": ("a section break after it", "words:Earlier month's training.")})
+        assert after_water(report(WATER, TRAINING), path, {}) == [
+            DIVIDERS["water"], "earlier picture", "|", "First line.", "Second line.", "|",
+            DIVIDERS["training"], "earlier picture", "|", "Synthetic training.", "|"]
+
+
+def test_a_plain_heading_after_a_divider_page_keeps_its_content(tmp_path):
+    path = paged_design(tmp_path, {"water": ("page break", "words", "page break"),
+                                   "training": ("a plain heading", "words")})
+    assert after_water(report(WATER, TRAINING), path, {}) == [
+        DIVIDERS["water"], "earlier picture", "/", "First line.", "Second line.", "|",
+        TITLES["training"], "Synthetic training.", "|"]
+
+
+@requires_libreoffice
+def test_pictures_that_fill_their_pages_leave_no_empty_ones(tmp_path, monkeypatch):
+    monkeypatch.setattr(pdf_converter, "OUTPUT_DIR", tmp_path)
+    path = paged_design(tmp_path, {
+        "activity": ("page break", "words", "page break"),
+        "water": ("a setting of the first line", "words", "break"),
+        "issues": ("a break in the first line", "beside", "words", "page break"),
+        "training": ("a section break after it", "words")})
+    raw = drawing("blue", (900, 1600))
+    keys = ("improvements", "water_reports", "equipment_issues_evidence", "training_summary")
+    word = tmp_path / "report.docx"
+    word.write_bytes(build_native_docx(report(*(pictured(key, raw) for key in keys)), path, asset_loader=lambda _: raw))
+    with pymupdf.open(pdf_converter.convert_to_pdf(word)) as pdf:
+        pages = [(" ".join(page.get_text().split()), len(page.get_image_info())) for page in pdf]
+    assert pages[1:] == [page for title in DIVIDERS.values() for page in ((title, 1), ("", 1))]
+
+
 @pytest.mark.parametrize("close", ("its own section break", "page break"))
 def test_new_pages_after_a_divider_keep_a_verified_design_as_it_was(tmp_path, monkeypatch, close):
     """Reviewed header artwork is only accepted in exactly the design's own Word sections."""
@@ -338,19 +456,22 @@ def test_new_pages_after_a_divider_keep_a_verified_design_as_it_was(tmp_path, mo
         assert (DIVIDERS["training"] in marks) == (not omitted)
 
 
-def test_a_footnote_stays_with_the_words_beside_a_replaced_picture(tmp_path):
-    path, _ = footnoted(tmp_path)
+@pytest.mark.parametrize("kind", ("footnote", "endnote"))
+@pytest.mark.parametrize("picture_first", (False, True))
+def test_a_note_stays_with_the_words_beside_a_replaced_picture(tmp_path, kind, picture_first):
+    path, _ = footnoted(tmp_path, kind)
     document = Document(path)
     line = next(paragraph for paragraph in document.paragraphs if paragraph.text.startswith("Previous substantive"))
     line.add_run().add_picture(BytesIO(drawing("green")), width=Inches(3))
     document.save(path)
     original = inspect_docx(path)
-    note = next(item for item in original.items if item.note == "footnote:1")
+    note = next(item for item in original.items if item.note == kind + ":1")
     words = map_items(path, original, (ImportMapping(note.id, "activity_summary"),)).blocks[0]
     raw = drawing("blue")
-    draft = report(replace(words, text="Current words.\n" + FOOTNOTE), pictured("improvements", raw))
+    blocks = [replace(words, text="Current words.\n" + FOOTNOTE), pictured("improvements", raw)]
+    draft = report(*(reversed(blocks) if picture_first else blocks))
     result = Document(BytesIO(build_native_docx(draft, path, asset_loader=lambda _: raw)))
-    marked = [paragraph.text for paragraph in result.paragraphs if paragraph._p.findall(".//" + qn("w:footnoteReference"))]
+    marked = [paragraph.text for paragraph in result.paragraphs if paragraph._p.findall(".//" + qn(f"w:{kind}Reference"))]
     assert marked == ["Current words."]
     assert [relation.target_part.blob for blip in result.element.body.iter(qn("a:blip"))
             for relation in (result.part.rels[blip.get(qn("r:embed"))],)] == [raw]

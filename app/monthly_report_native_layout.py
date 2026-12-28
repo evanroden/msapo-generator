@@ -2880,7 +2880,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         sec = section_by_pos[position]
         if element.tag == qn('w:sectPr'):
             continue
-        section_ends[sec] = element
+        if page_plan.reaches(section_ends.get(sec), element):
+            section_ends[sec] = element
         if section_key and (sec != section_key or (section_key == "cover" and position > preview_cover_end)):
             body.remove(element)
             continue
@@ -3277,11 +3278,10 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
         block.key: append_native(specs[block.key][0], text_prototypes[block.key][0][1], before=text_prototypes[block.key][0][0])
         for block in writing if (new_text(block) or noted.intersection(block.references))
         and text_prototypes.get(block.key) and text_prototypes[block.key][0][0] in replaced_frames}
-    for block in writing:
-        sec, spec = specs[block.key]
-        text_value = new_text(block)
-        relocated_notes = []
-        duplicate_note_lines = []
+
+    def own_notes(block):
+        """Take this part's kept notes, and the lines of its text that only repeat one."""
+        relocated_notes, duplicate_note_lines = [], []
         for identity, item in supplied_notes.items():
             kind, note_id = identity.split(":", 1)
             if (source_ref(item) in block.references
@@ -3297,7 +3297,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                               for node in anchor.iter(qn("w:" + kind + "Reference"))
                               if node.get(qn("w:id")) == note_id]
                 original_line = without_trailing_note(block.text, item.text.strip())
-                residual = without_trailing_note(text_value, item.text.strip())
+                residual = without_trailing_note(new_text(block), item.text.strip())
                 if (proof is not None and proof[0] == block.key
                         and len(current_refs) == 1 and current_refs[0] is proof[1]
                         and len(owned_refs) == 1 and owned_refs[0] is proof[1]
@@ -3311,6 +3311,15 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                         relocated_notes.append(deepcopy(references[0]))
                         for node in references:
                             node.getparent().remove(node)
+        return relocated_notes, duplicate_note_lines
+
+    # Before any part is written: replacing a picture takes its paragraph, and
+    # the note marks still in it, out of the document.
+    kept_notes = {block.key: own_notes(block) for block in writing}
+    for block in writing:
+        sec, spec = specs[block.key]
+        text_value = new_text(block)
+        relocated_notes, duplicate_note_lines = kept_notes[block.key]
         if text_value or relocated_notes:
             anchors = text_prototypes.get(block.key)
             context_anchor = context_anchors.get(block.key)
@@ -3577,7 +3586,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 if technical:
                     tail_space = (page_plan.trailing_picture_space(document,
                                   document_origin)
-                                  if source_page and index == len(images) - 1 else 0)
+                                  if (source_page or page_plan.protected(document_origin))
+                                  and index == len(images) - 1 else 0)
                     has_caption = asset_index < len(block.asset_captions) and bool(block.asset_captions[asset_index].strip())
                     if source_page and has_caption:
                         tail_space += 800  # Three controlled 10pt lines plus paragraph spacing.
@@ -3920,6 +3930,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 properties.append(OxmlElement("w:pageBreakBefore"))
                 paragraph.append(properties)
                 target.addprevious(paragraph)
+    page_plan.drop_emptied_lines()
     # Occurrence-local transformation after #754-era native output assembly
     # and scorecard seam processing. Preserve original shared image parts.
     from app.monthly_report_native_section_inclusion import apply_native_section_choices
