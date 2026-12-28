@@ -2304,7 +2304,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                     and source_ref(item) in block.references]
         expected = "\n\n".join(item.text.strip() for item in selected)
         if selected and block.text.strip() == expected.strip():
-            preserved_text[block.key] = True
+            preserved_text[block.key] = selected
             unchanged_items.update(item.id for item in selected)
     # Current images can be unchanged even when another table in their block
     # was edited. Prove the complete selected image sequence independently.
@@ -2813,6 +2813,20 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                            if item.position not in flow_rewrites)
     context_anchors = {key: original[context[0].position - 1]
                        for key, (context, _) in table_context.items()}
+    # A source paragraph or table stays only when everything in it does. Words
+    # beside a picture that is replaced or left out are written again.
+    def cleared(item):
+        position = item.position
+        return (item.part == "word/document.xml" and section_by_pos[position] != "cover" and position not in headings
+                and position not in inplace_table_positions and position not in flow_rewrites
+                and any(other.note.startswith("Unmapped native SmartArt")
+                        or other.kind in ("text", "table", "image") and other.id not in unchanged_items
+                        for other in items[position]))
+
+    stays = set().union(*unchanged.values(), (item.id for context, _ in table_context.values() for item in context))
+    while lost := [key for key, kept in preserved_text.items() if any(map(cleared, kept))]:
+        for key in lost:
+            unchanged_items.difference_update({item.id for item in preserved_text.pop(key)} - stays)
     from app.monthly_report_native_pages import NativePages
     unchanged_positions = {item.position for item in inspection.items
                            if item.part == "word/document.xml" and item.id in unchanged_items}

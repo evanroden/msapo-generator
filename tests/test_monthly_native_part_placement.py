@@ -153,6 +153,30 @@ def test_words_are_not_lost_when_the_picture_beside_them_is_replaced(tmp_path, s
         assert marks.index(NOTE) < marks.index("Synthetic caption") or section == "issues" and other is None
 
 
+@pytest.mark.parametrize("layout", (("beside",), ("words", "beside"), ("beside", "words")), ids=" then ".join)
+@pytest.mark.parametrize("picture", ("kept", "replaced", "left out"))
+@pytest.mark.parametrize("section", ("activity", "water", "issues"))
+def test_words_kept_from_the_design_outlive_the_picture_beside_them(tmp_path, section, picture, layout):
+    path = saved_design(tmp_path, section, layout)
+    key, other = PICTURED[section]
+    original = inspect_docx(path)
+    lines = [item for item in original.items if item.section == section and item.text.startswith("Earlier")]
+    chosen = [ImportMapping(item.id, other) for item in lines]
+    if picture == "kept":
+        chosen += [ImportMapping(item.id, key) for item in original.items
+                   if item.section == section and item.kind == "image"]
+    blocks = [approve_all_assets(block) for block in map_items(path, original, tuple(chosen)).blocks]
+    pictures = {"kept": drawing("green"), "new": drawing("blue")}
+    if picture == "replaced":
+        blocks.append(pictured(key, pictures["new"]))
+    marks = written(report(*blocks), path, {}, names={sha256(raw).hexdigest(): name for name, raw in pictures.items()},
+                    loader=lambda reference: pictures["new"])
+    words = [item.text for item in lines]
+    assert [mark for mark in marks if mark in words] == words
+    assert [mark for mark in marks if mark in (*pictures, "earlier picture")] == {
+        "kept": ["kept"], "replaced": ["new"], "left out": []}[picture]
+
+
 @pytest.mark.parametrize("stored", ("in order", "added last"))
 @pytest.mark.parametrize("beside", (False, True), ids=("plain pictures", "titled pictures"))
 @pytest.mark.parametrize("held", (
@@ -458,21 +482,25 @@ def test_new_pages_after_a_divider_keep_a_verified_design_as_it_was(tmp_path, mo
 
 @pytest.mark.parametrize("kind", ("footnote", "endnote"))
 @pytest.mark.parametrize("picture_first", (False, True))
-def test_a_note_stays_with_the_words_beside_a_replaced_picture(tmp_path, kind, picture_first):
+@pytest.mark.parametrize("edited", (True, False), ids=("edited words", "kept words"))
+def test_a_note_stays_with_the_words_beside_a_replaced_picture(tmp_path, kind, picture_first, edited):
     path, _ = footnoted(tmp_path, kind)
     document = Document(path)
     line = next(paragraph for paragraph in document.paragraphs if paragraph.text.startswith("Previous substantive"))
     line.add_run().add_picture(BytesIO(drawing("green")), width=Inches(3))
     document.save(path)
     original = inspect_docx(path)
-    note = next(item for item in original.items if item.note == kind + ":1")
-    words = map_items(path, original, (ImportMapping(note.id, "activity_summary"),)).blocks[0]
+    chosen = [item for item in original.items if item.note == kind + ":1"
+              or not edited and item.text.startswith("Previous substantive")]
+    words = map_items(path, original, tuple(ImportMapping(item.id, "activity_summary") for item in chosen)).blocks[0]
+    if edited:
+        words = replace(words, text="Current words.\n" + FOOTNOTE)
     raw = drawing("blue")
-    blocks = [replace(words, text="Current words.\n" + FOOTNOTE), pictured("improvements", raw)]
+    blocks = [words, pictured("improvements", raw)]
     draft = report(*(reversed(blocks) if picture_first else blocks))
     result = Document(BytesIO(build_native_docx(draft, path, asset_loader=lambda _: raw)))
     marked = [paragraph.text for paragraph in result.paragraphs if paragraph._p.findall(".//" + qn(f"w:{kind}Reference"))]
-    assert marked == ["Current words."]
+    assert marked == words.text.splitlines()[:1]
     assert [relation.target_part.blob for blip in result.element.body.iter(qn("a:blip"))
             for relation in (result.part.rels[blip.get(qn("r:embed"))],)] == [raw]
 
