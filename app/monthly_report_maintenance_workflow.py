@@ -5,6 +5,7 @@ import json
 from app.monthly_report_model import ReportTable, ResolvedBlock, used_block_keys
 from app.monthly_report_content_policy import table_has_pricing
 from app.monthly_report_non_pm_maintenance import PERFORMER_CHOICES, project_completed_non_pm
+from app.monthly_report_source_scope import unlist_withdrawn_files
 
 _WITHHELD_COLUMNS = ('Facility', 'Work-order source review status')
 
@@ -233,8 +234,8 @@ def publish(draft, bundle, *, expected_revision, expected_blocks, index, confirm
         state['publication']['withheld_sites'] = sorted(withheld)
     value = flow.decoded(flow.encoded(bundle))
     value['maintenance_projection'] = state
-    result = flow.store_bundle(draft, value, expected_revision=expected_revision)
-    return replace(result, blocks=tuple(blocks.values()))
+    result = replace(flow.store_bundle(draft, value, expected_revision=expected_revision), blocks=tuple(blocks.values()))
+    return unlist_withdrawn_files(result, {key for key, _ in previous}, {bundle['source_id']})
 
 
 def remove(draft, bundle, *, expected_revision, expected_blocks, index, confirmed, keep_manual=False):
@@ -267,8 +268,8 @@ def remove(draft, bundle, *, expected_revision, expected_blocks, index, confirme
     state['publication'] = None
     value = flow.decoded(flow.encoded(bundle))
     value['maintenance_projection'] = state
-    result = flow.store_bundle(draft, value, expected_revision=expected_revision)
-    return replace(result, blocks=tuple(blocks.values()))
+    result = replace(flow.store_bundle(draft, value, expected_revision=expected_revision), blocks=tuple(blocks.values()))
+    return unlist_withdrawn_files(result, {key for key, _ in previous}, {bundle['source_id']})
 
 
 def check_binding(draft):

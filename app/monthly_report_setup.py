@@ -578,6 +578,15 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
     draft = normalize_mbcx(draft)
     if period == draft.period:
         return replace(draft, profile=profile) if profile is not None else draft
+    # A reading reviewed for this month is not standing content. Drop it and
+    # its receipts before issues roll forward, so it can neither become an
+    # issue card nor leave a stale review link in the next report.
+    # Reviewed incident wording is a dated finding, so it stays behind too.
+    from app.monthly_report_inspection_review import without_inspection_tables
+    from app.monthly_report_source_scope import without_incident_passages
+    draft = replace(draft, blocks=tuple(
+        without_incident_passages(without_inspection_tables(block)) if block.key == "equipment_issues" else block
+        for block in draft.blocks))
     from app.monthly_report_issues import canonical_issues
     draft = canonical_issues(draft)
     from app.monthly_report_followups import seed_followups

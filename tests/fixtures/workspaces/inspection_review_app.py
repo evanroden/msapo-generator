@@ -45,9 +45,12 @@ prefix = "inspection_browser"
 profile = replace(synthetic_profiles()[0], key="inspection-" + token)
 period = ReportPeriod(2026, 9)
 loaded = library.load_snapshot(profile.contract, profile.key, period)
+# Only one synthetic browser case sets this cookie. Its report prints both
+# sections that can hold readings, so the reviewer has a choice to make.
+two_sections = st.context.cookies.get("inspection_two_sections") == "1"
 if "draft" not in st.session_state:
     st.session_state.draft = loaded.draft if loaded else ReportDraft(
-        profile, period, "Synthetic Editor", tuple(s for s in default_sections() if s.key == "activity"),
+        profile, period, "Synthetic Editor", tuple(s for s in default_sections() if s.key == "activity" or two_sections and s.key == "issues"),
         (ResolvedBlock("activity_summary", "This month", text="Keep this synthetic note."),), synthetic=True)
     st.session_state.saved_revision = loaded.revision if loaded else 0
     if loaded and loaded.draft.sources:
@@ -93,7 +96,8 @@ value = review.saved(draft)
 block = next(item for item in draft.blocks if item.key == "activity_summary")
 receipt = {"fingerprint": draft.fingerprint, "sources": len(draft.sources),
     "decisions": len(value["decisions"]) if value else 0,
-    "tables": [asdict(table) for table in block.extra_tables], "text": block.text,
+    "tables": [asdict(table) for item in draft.blocks for table in item.extra_tables], "text": block.text,
+    "tables_in": [item.key for item in draft.blocks if item.extra_tables],
     "valid": review.check_binding(draft) is None,
     "saved_fingerprint": loaded.draft.fingerprint if loaded else "", "revision": loaded.revision if loaded else 0,
     "originals_valid": all(sources.source_bytes(profile, source) for source in draft.sources)}

@@ -14,8 +14,10 @@ def _signature(value):
     return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
-def render_vendor_excerpt_review(profile, period, prefix, contents, blocks, *, selected_id=None):
+def render_vendor_excerpt_review(profile, period, prefix, contents, blocks, *, selected_id=None,
+                                 destinations=("activity_summary",)):
     from app.monthly_report_guided import _pending_rich_text_edit, _rich_text_scope
+    from app.monthly_report_inspection_review import DESTINATIONS
     from app.monthly_report_source_scope import clear_dormant_incident_references, contribution_receipt
 
     for content in contents:
@@ -25,6 +27,11 @@ def render_vendor_excerpt_review(profile, period, prefix, contents, blocks, *, s
         incident = is_reference_incident(source)
         if not incident and (source.suffix != ".pdf" or source.classification != "Vendor service"
                 or not any(source_has_payment_instructions(text) for text in source.page_texts)):
+            continue
+        # Payment-bearing vendor work belongs to Activity. A dated equipment
+        # finding may instead belong with the equipment issues, never in both.
+        names = tuple(name for name in destinations if incident or name == "activity_summary")
+        if not names:
             continue
         scope = tuple((site.key, site.title, site.aliases) for site in profile.facilities)
         context = _signature((profile.contract, profile.key, scope, period.key,
@@ -37,7 +44,7 @@ def render_vendor_excerpt_review(profile, period, prefix, contents, blocks, *, s
             cached = None
         if incident:
             st.caption("Keep the incident packet as a reference. Review only the independently dated technical wording; no original page is added. "
-                       "The accepted wording is tied to the original. To re-review a changed passage, clear the section, then review and add the verified wording again.")
+                       "The accepted wording is tied to the original. To re-review a changed passage, remove it from its section, then review and add the verified wording again.")
         else:
             st.caption("A vendor page has payment details and remains out of the report. "
                        "You can review separately bounded technical wording from it.")
@@ -61,20 +68,26 @@ def render_vendor_excerpt_review(profile, period, prefix, contents, blocks, *, s
                 format_func=lambda index: f"Page {candidates[index].page} · {candidates[index].text[:90]}",
                 key=state_key + "_choice")
         excerpt = candidates[choice]
-        current = blocks.get("activity_summary", ResolvedBlock("activity_summary", "This month"))
-        if excerpt.text in current.text:
-            st.caption("This wording is already in the Activity summary.")
+        used_in = next((name for name in DESTINATIONS
+                        if name in blocks and excerpt.text in blocks[name].text), "")
+        if used_in:
+            st.caption(f"This wording is already in {DESTINATIONS[used_in]}.")
             continue
-        if current.ai_written or current.ai_paragraphs:
-            st.caption("This Activity uses source-linked paragraphs. Review those paragraphs before adding this passage.")
+        sections = {name: blocks.get(name, ResolvedBlock(name, "This month")) for name in names}
+        open_blocks = {name: block for name, block in sections.items()
+                       if not (block.ai_written or block.ai_paragraphs)}
+        if not open_blocks:
+            st.caption(f"Review the source-linked paragraphs in {' and '.join(DESTINATIONS[name] for name in sections)} "
+                       "before adding this passage.")
             continue
         st.caption(f"{source.filename} · page {excerpt.page}")
         st.text(excerpt.text)
-        stamp = _signature((context, excerpt.span_digest, excerpt.text, current.fingerprint))
+        stamp = _signature((context, excerpt.span_digest, excerpt.text,
+                            *(block.fingerprint for block in open_blocks.values())))
         confirmed = st.checkbox("I checked the original: this passage is client-appropriate, and its site, date, status and units are correct",
                                 key=state_key + "_checked_" + stamp)
 
-        def accept(source=source, excerpt=excerpt, current=current, scope=scope, state_key=state_key,
+        def accept(destination, current, source=source, excerpt=excerpt, scope=scope, state_key=state_key,
                    incident=incident):
             try:
                 if excerpt not in reviewed_excerpt_candidates(source, profile, period):
@@ -85,16 +98,18 @@ def render_vendor_excerpt_review(profile, period, prefix, contents, blocks, *, s
                     "contract": profile.contract, "profile": profile.key, "month": period.key,
                     "expected": previous.fingerprint, "scope": _rich_text_scope(prefix),
                     "site_scope": scope, "source_id": source.id, "reference": excerpt.reference,
-                    "text": excerpt.text,
+                    "text": excerpt.text, "destination": destination,
                     "incident_review": incident,
                     "scope_receipt": contribution_receipt(excerpt.reference, profile, period,
-                        "activity_summary", text=excerpt.text, source=source, prior_block=replace(previous, references=reference_base),
+                        destination, text=excerpt.text, source=source, prior_block=replace(previous, references=reference_base),
                         purpose="incident-excerpt-v1" if incident else ""),
                 }
             except (OSError, ValueError, RuntimeError):
                 st.session_state[state_key + "_error"] = True
 
-        st.button("Add reviewed passage to Activity", key=state_key + "_add_" + stamp,
-                  disabled=not confirmed, on_click=accept)
+        for name, block in open_blocks.items():
+            place = "" if name == "activity_summary" else name + "_"
+            st.button("Add reviewed passage to " + DESTINATIONS[name], key=state_key + "_add_" + place + stamp,
+                      disabled=not confirmed, on_click=accept, args=(name, block))
         if st.session_state.pop(state_key + "_error", False):
             st.warning("The original or its passage could not be verified. Reopen the source and review it again.")

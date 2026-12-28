@@ -1139,8 +1139,11 @@ def suggested_pages(source):
     for number, text in enumerate(source.page_texts, 1):
         kind, _ = source_page_status(source, number)
         if water_measurement_needs_review(source, number):
-            if (kind in {"review", "signature"} and number not in source.needs_vision
-                    and _water_measurement_suggestible(text) and not is_near_blank(text)):
+            # A photo beside a signed result needs the same look at the
+            # original page that the result already needs, so it is no reason
+            # to leave the page out of what is offered for that review.
+            if (kind in {"review", "signature"} and _water_measurement_suggestible(text)
+                    and not is_near_blank(text)):
                 suggested.append(number)
             continue
         if (kind == "technical" or kind == "review" and _signed_ph_result(text)) and not is_near_blank(text):

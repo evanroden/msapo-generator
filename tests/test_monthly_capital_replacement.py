@@ -1108,6 +1108,31 @@ def test_reviewed_replacement_updates_matching_asset_appendix(case, block_key, s
     assert reopened == changed and check_binding(reopened) == ''
 
 
+@requires_libreoffice
+@pytest.mark.parametrize('block_key,section_key', [('training_summary', 'training'),
+                                                   ('equipment_issues', 'issues')])
+def test_reviewed_appendix_year_and_source_are_visible_in_preview_word_and_pdf(case, block_key, section_key):
+    import pymupdf
+    from app.monthly_report_docx import generate_report
+    from app.monthly_report_preview import section_preview_docx
+    draft, _ = case
+    draft = _with_asset_appendix(draft, block_key, section_key)
+    candidate, = propose(draft)[0]
+    changed = apply(draft, candidate, confirmed=True)
+    package = generate_report(changed, acknowledged_fingerprint=changed.fingerprint)
+    assert package.pdf, package.pdf_error
+    note = 'reviewed replacement record effective 2026-08-05'
+    for raw in (section_preview_docx(changed, section_key), package.docx):
+        document = Document(BytesIO(raw))
+        appendix = [table for table in document.tables if table.rows[0].cells[0].text == 'Facility'][-1]
+        # Only the reviewed row changed; its carried neighbour stays unverified.
+        assert [row.cells[3].text for row in appendix.rows[1:]] == ['2041', '2032 (needs review)']
+        assert any(note in paragraph.text for paragraph in document.paragraphs)
+    with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
+        page = [' '.join(page.get_text().split()) for page in pdf if 'PUMP-A' in page.get_text()][-1]
+    assert note in page and '2041' in page and '2032 (needs review)' in page and '2031' not in page
+
+
 def test_equipment_issues_appendix_binding_survives_issue_card_normalization(case):
     from app.monthly_report_issues import canonical_issues
     draft, _ = case

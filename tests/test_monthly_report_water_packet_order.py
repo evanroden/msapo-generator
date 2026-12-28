@@ -197,3 +197,112 @@ def test_late_reviewed_page_order_survives_reopen_word_and_pdf(tmp_path, monkeyp
             offsets = [output.find(caption) for caption in captions]
             assert all(offset >= 0 for offset in offsets)
             assert offsets == sorted(offsets)
+
+
+SITE, OTHER_SITE = "Demonstration North Facility", "Demonstration South Facility"
+SIGNED = "Signed by: Synthetic Reviewer"
+
+
+def _water_pdf(*pages, site=SITE, photo_on=0):
+    """A dated Water file. Each page lists its own lines; one may hold a photo."""
+    with fitz.open() as pdf:
+        for number, lines in enumerate(pages, 1):
+            page = pdf.new_page()
+            for i, text in enumerate(("Water Treatment", f"Facility: {site}", "Service date: 2026-11-12", *lines)):
+                page.insert_text((45, 60 + 17 * i), text, fontsize=11)
+            if number == photo_on:
+                with fitz.open() as picture:
+                    canvas = picture.new_page(width=80, height=80)
+                    canvas.draw_rect(canvas.rect, fill=(0.2, 0.4, 0.6))
+                    page.insert_image(fitz.Rect(45, 300, 245, 500), stream=canvas.get_pixmap().tobytes("png"))
+        return pdf.tobytes()
+
+
+def _printed_pictures(raw):
+    """Digest of every inline picture in printed order."""
+    from hashlib import sha256
+    document = Document(BytesIO(raw))
+    blips = document.element.body.iter("{http://schemas.openxmlformats.org/drawingml/2006/main}blip")
+    embed = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
+    return [sha256(document.part.related_parts[blip.get(embed)].blob).hexdigest() for blip in blips]
+
+
+@pytest.mark.skipif(which("libreoffice") is None, reason="real PDF renderer unavailable")
+def test_packet_ending_in_a_signed_result_prints_before_its_certificate(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from app.monthly_report_content_policy import page_requires_deliberate_include
+    from app.monthly_report_model import ReportDraft, ReportPeriod, default_sections, synthetic_profiles
+    from app.monthly_report_page_controls import revise_included_page
+    from app.monthly_report_preview import section_preview_docx
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile, period = synthetic_profiles()[0], ReportPeriod(2026, 11)
+
+    def upload(name, raw):
+        content, _ = sources.ingest(profile, name, raw)
+        assert content.source.classification == "Water treatment"
+        return content
+
+    def approve(content):
+        source = content.source
+        marks = tuple((n, page_fingerprint(source, n)) for n in source.selected_pages)
+        return replace(content, source=replace(source, client_page_reviews=marks, client_page_include_overrides=tuple(
+            mark for mark in marks if page_requires_deliberate_include(source, mark[0]))))
+
+    def include(content, existing):
+        prior = {} if existing is None else {"water_reports": existing}
+        return merge_blocks(existing, prepare_section_pages(
+            profile, (content,), "water_reports", prior, period=period,
+            only_pages={(content.source.id, n) for n in content.source.selected_pages})["water_reports"])
+
+    # The certificate arrives first and also sorts first by name.
+    certificate = upload("a-certificate.pdf", _water_pdf(("Certificate of analysis: chloride 175 mg/L",)))
+    packet = upload("packet.pdf", _water_pdf(
+        ("Conductivity: 900 uS/cm",), ("Chlorides: 175 mg/L",), ("Free chlorine: 0.8 mg/L",),
+        ("Legionella result: Not detected", SIGNED), (SIGNED,), photo_on=4))
+    # The signed result is offered; the page holding only a signature is not.
+    assert packet.source.selected_pages == (1, 2, 3, 4)
+    foreign = approve(upload("other-site.pdf", _water_pdf(("Conductivity: 950 uS/cm",), site=OTHER_SITE)))
+    with pytest.raises(ValueError, match="wrong-site"):
+        include(foreign, None)
+
+    certificate, packet = approve(certificate), approve(packet)
+    block = include(packet, include(certificate, None))
+    # The reviewer moves the certificate to the end of the package.
+    for _ in packet.source.selected_pages:
+        block, moved = revise_included_page(block, certificate.source, 1, "later")
+    results = tuple((packet.source.id, n) for n in (1, 2, 3, 4))
+    assert _pages(block) == (*results, (certificate.source.id, 1))
+
+    def saved(block, *contents):
+        draft = ReportDraft(profile, period, "Synthetic Editor",
+                            tuple(section for section in default_sections() if section.key == "water"),
+                            (block,), sources=tuple(item.source for item in contents), synthetic=True)
+        return library.draft_from_dict(library.shared_draft_dict(draft))
+
+    def check(draft, last):
+        block, = draft.blocks
+        assert _pages(block) == (*results, (last.source.id, 1)) and not pending_asset_indexes(block)
+        load = lambda ref: library.read_asset(profile.contract, profile.key, ref)  # noqa: E731
+        wanted = [sha256(load(ref)).hexdigest() for ref in block.asset_hashes]
+        assert len(set(wanted)) == 5
+        package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=load)
+        assert package.pdf, package.pdf_error
+        assert [digest for digest in _printed_pictures(package.docx) if digest in wanted] == wanted
+        captions = [f"packet.pdf · page/item {n}" for n in (1, 2, 3, 4)] + [f"{last.source.filename} · page/item 1"]
+        with fitz.open(stream=package.pdf, filetype="pdf") as pdf:
+            text = "\n".join(page.get_text() for page in pdf)
+        words = ["\n".join(p.text for p in Document(BytesIO(raw)).paragraphs)
+                 for raw in (section_preview_docx(draft, "water", asset_loader=load), package.docx)]
+        for printed in (*words, text):
+            assert [printed.count(caption) for caption in captions] == [1] * 5
+            assert sorted(captions, key=printed.index) == captions
+            assert "page/item 5" not in printed and "other-site.pdf" not in printed
+
+    check(saved(block, packet, certificate), certificate)
+
+    # A corrected certificate takes the old one's place; accepted results stay.
+    corrected = approve(upload("a-corrected-certificate.pdf", _water_pdf(("Certificate of analysis: chloride 170 mg/L",))))
+    remaining, _ = revise_included_page(block, moved, 1, "omit")
+    assert _pages(remaining) == results and not pending_asset_indexes(remaining)
+    check(saved(include(corrected, remaining), packet, corrected), corrected)

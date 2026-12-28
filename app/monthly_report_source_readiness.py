@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 
 from app.monthly_report_source_scope import (
-    USE_PREFIX, _covered_use, _decode, _source_id, source_uses,
+    USE_PREFIX, _decode, _source_id, accepted_use, source_uses,
 )
 
 # These exact route disclosures describe normal extraction, not a failed or
@@ -152,14 +152,15 @@ def content_readiness(draft, source):
                     and block.ai_evidence_fingerprint and block.ai_evidence_fingerprint ==
                     evidence_fingerprint(draft.sources, references))
 
-    covered = tuple(_covered_use(use, source, draft.profile, draft.period, sources=draft.sources) for use in uses)
+    covered = tuple(accepted_use(draft, source, use) for use in uses)
     reviewed = tuple(current_review(use) for use in uses)
     accepted = all(a or b for a, b in zip(covered, reviewed))
     # Wording review is not a reporting-date decision. Only current report
     # contribution receipts bind all of this source's included content to it.
     period_bound = all(covered)
     kinds = {use[0] for use in uses}
-    label = ("Totals accepted" if period_bound and kinds == {"text"} else
+    text_label = "Totals accepted" if source.suffix in (".csv", ".xlsx") else "Passage accepted"
+    label = (text_label if period_bound and kinds == {"text"} else
              "Tables accepted" if period_bound and kinds == {"rows"} else
              "Content reviewed" if accepted else "Included content")
     problem = ""

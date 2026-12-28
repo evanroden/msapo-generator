@@ -481,9 +481,12 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
         if selected and has_activity:
             render_workorder_metrics(draft.profile, draft.period, prefix,
                 st.session_state.get(prefix + "_evidence", ()), blocks, selected_id=selected)
+        if selected:
+            from app.monthly_report_inspection_review import open_sections
             from app.monthly_report_vendor_excerpt_ui import render_vendor_excerpt_review
             render_vendor_excerpt_review(draft.profile, draft.period, prefix,
-                st.session_state.get(prefix + "_evidence", ()), blocks, selected_id=selected)
+                st.session_state.get(prefix + "_evidence", ()), blocks, selected_id=selected,
+                destinations=open_sections(replace(draft, blocks=tuple(blocks.values()))))
         if selected:
             selected_content = next((item for item in st.session_state.get(prefix + "_evidence", ())
                                      if item.source.id == selected), None)

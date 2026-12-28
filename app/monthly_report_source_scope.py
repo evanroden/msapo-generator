@@ -297,6 +297,55 @@ def text_edit_references(block, text):
                  if reference not in retired and reference not in origins)
 
 
+def is_design_year_grid(table):
+    """A month-by-month work-order grid of the report design, whoever filled it."""
+    from app.monthly_report_master_tables import is_work_order_history_grid
+    from app.monthly_report_model import BandedWorkOrderTable
+    return (table.reference.startswith(("master-table:", "generic-work-order-grid:v1:"))
+            and (isinstance(table, BandedWorkOrderTable) or is_work_order_history_grid(table)))
+
+
+def unlist_withdrawn_files(draft, keys, source_ids):
+    """Stop listing files in these sections once nothing left there rests on them.
+
+    A file's table names it, and a saved review remembers the year grids it
+    filled. Text, typed rows and pictures name no file, so a section holding
+    one of those keeps its whole list.
+    """
+    from app.monthly_report_row_review_receipts import decoded
+
+    def filled(rows):
+        return any(cell.strip() for row in rows for cell in row)
+
+    def listed(block):
+        tables = [table for table in block.extra_tables if filled(table.rows)]
+        used = {_source_id(table.reference) for table in tables}
+        grids = [table for table in tables if is_design_year_grid(table)]
+        if (block.text.strip() or filled(block.rows) or block.ai_paragraphs or block.asset_hashes or block.org_nodes
+                or any(_source_id(table.reference) is None and table not in grids for table in tables)):
+            return block.references
+        if grids:
+            try:
+                used |= {review["source_id"] for review in map(decoded, draft.source_row_reviews)
+                         if review.get("grid_receipt")}
+            except ValueError:
+                return block.references  # A damaged review can't say what it filled.
+        return tuple(ref for ref in block.references if _source_id(ref) not in set(source_ids) - used)
+
+    return replace(draft, blocks=tuple(
+        replace(block, references=listed(block)) if block.key in keys else block for block in draft.blocks))
+
+
+def accepted_use(draft, source, use):
+    """A current accepted contribution, or rows this file's current row review settles."""
+    if _covered_use(use, source, draft.profile, draft.period, sources=draft.sources):
+        return True
+    if use[0] != "rows":
+        return False
+    from app.monthly_report_work_order_review_flow import row_review_settles
+    return row_review_settles(draft, source, use[1], *use[2])
+
+
 def contribution_dates_bound(draft, source):
     """Every included use has current accepted row/totals reporting dates.
 
@@ -305,8 +354,7 @@ def contribution_dates_bound(draft, source):
     existing file-date path even when this source also supplied accepted rows.
     """
     uses = source_uses(draft, source.id)
-    return bool(uses) and all(use[0] in {"text", "rows"} and _covered_use(
-        use, source, draft.profile, draft.period, sources=draft.sources) for use in uses)
+    return bool(uses) and all(use[0] in {"text", "rows"} and accepted_use(draft, source, use) for use in uses)
 
 
 def artwork_scope_keys(draft, source_id):
@@ -400,6 +448,21 @@ def verify_incident_originals(draft):
         raise ValueError(INCIDENT_EXCERPT_STALE)
 
 
+def _incident_receipts(block):
+    return {ref: record for ref in block.references if ref.startswith(USE_PREFIX)
+            for record in (_decode(ref[len(USE_PREFIX):]),)
+            if record.get("purpose") == "incident-excerpt-v1"}
+
+
+def _without_incident_receipts(block, retired):
+    """Drop these reviews and any page citation that nothing else still uses."""
+    others = {record.get("reference") for ref in block.references
+              if ref.startswith(USE_PREFIX) and ref not in retired
+              for record in (_decode(ref[len(USE_PREFIX):]),)}
+    origins = {record.get("reference") for record in retired.values()} - others
+    return tuple(ref for ref in block.references if ref not in retired and ref not in origins)
+
+
 def clear_dormant_incident_references(block):
     """A new explicit review on an empty block replaces its dormant reviews.
 
@@ -408,12 +471,25 @@ def clear_dormant_incident_references(block):
     """
     if block.text.strip():
         return block.references
-    records = {ref: _decode(ref[len(USE_PREFIX):]) for ref in block.references
-               if ref.startswith(USE_PREFIX)}
-    dormant = {ref for ref, record in records.items() if record.get("purpose") == "incident-excerpt-v1"}
-    other_origins = {record.get("reference") for ref, record in records.items() if ref not in dormant}
-    origins = {records[ref].get("reference") for ref in dormant} - other_origins
-    return tuple(ref for ref in block.references if ref not in dormant | origins)
+    return _without_incident_receipts(block, _incident_receipts(block))
+
+
+def incident_passages(block):
+    """This block's paragraphs that are exact, reviewed incident wording."""
+    recorded = {record.get("text") for record in _incident_receipts(block).values()}
+    return tuple(part for part in block.text.split("\n\n") if part in recorded)
+
+
+def without_incident_passages(block, passages=None):
+    """Remove reviewed incident wording with its own review; all of it by default."""
+    receipts = _incident_receipts(block)
+    if passages is not None:
+        receipts = {ref: record for ref, record in receipts.items() if record.get("text") in passages}
+    if not receipts:
+        return block
+    leaving = {record.get("text") for record in receipts.values()}
+    return replace(block, references=_without_incident_receipts(block, receipts),
+                   text="\n\n".join(part for part in block.text.split("\n\n") if part not in leaving))
 
 
 def inspection_table_receipt(reference, profile, period, key, *, columns, rows, source):
@@ -711,4 +787,4 @@ def included_scope_valid(draft, source):
     scope = reviewed_scope(source, draft.profile)
     if scope:
         return scope["kind"] == "sites" or all(use[0] == "artwork" for use in uses)
-    return all(_covered_use(use, source, draft.profile, draft.period, sources=draft.sources) for use in uses)
+    return all(accepted_use(draft, source, use) for use in uses)

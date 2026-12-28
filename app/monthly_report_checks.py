@@ -195,10 +195,10 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
     if maintenance_problem is not None:
         checks.append(ReportCheck("maintenance_source", maintenance_problem,
                                   True, "service_calls"))
-    from app.monthly_report_inspection_review import check_binding as check_inspection_binding
-    inspection_problem = check_inspection_binding(draft)
+    from app.monthly_report_inspection_review import binding_problem as inspection_binding_problem
+    inspection_problem = inspection_binding_problem(draft)
     if inspection_problem is not None:
-        checks.append(ReportCheck("inspection_source", inspection_problem, True, "activity_summary"))
+        checks.append(ReportCheck("inspection_source", inspection_problem[0], True, inspection_problem[1]))
     from app.monthly_report_designs import is_master
     native_master = is_master(draft.profile)
     sections = included_sections(draft.sections)
