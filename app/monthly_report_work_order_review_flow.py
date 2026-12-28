@@ -14,6 +14,7 @@ import json
 from app.monthly_report_row_review_receipts import decoded as saved_receipt
 
 from app.monthly_report_model import ReportTable, ResolvedBlock
+from app.monthly_report_source_scope import _source_id, is_design_year_grid, unlist_withdrawn_files
 from app.monthly_report_work_order_normalized import (
     FIELDS, ColumnMapping as ColumnMapping, correct_row, exclude_row, restore_review, review_record,
 )
@@ -172,23 +173,35 @@ def _published_tables(text, profile, period, source):
     return frozenset(tables)
 
 
-def published_by_review(draft, key, columns, rows):
-    """Whether a row review that is still current published these exact rows.
+def row_review_settles(draft, source, key, columns, rows):
+    """Whether this file's own current row review settles these rows for it.
 
     A review matched every row it published to one of this report's sites and to
-    its reporting period. Another file can hold the same rows without that
-    review, so every table showing them must be one that a review published,
-    source reference included.
+    its reporting period. A section lists each file it uses, so a file is asked
+    about every table there. Being listed is no review: the file needs a table
+    here that its own review published. After that it need not answer for a table
+    naming another file, which is asked itself, or for a year grid of the design
+    that its review did not fill.
     """
     columns, rows = tuple(columns), tuple(rows)
     block = next((item for item in draft.blocks if item.key == key), None)
     if block is None or block.rows == rows:
         return False  # Rows typed into the section itself name no review.
-    references = {table.reference for table in block.extra_tables if (table.columns, table.rows) == (columns, rows)}
-    return bool(references) and all(any(
-        source.id in text and (key, reference, columns, rows) in _published_tables(
-            text, draft.profile, draft.period, source)
-        for text in draft.source_row_reviews for source in draft.sources) for reference in references)
+    own = frozenset().union(*(_published_tables(text, draft.profile, draft.period, source)
+                              for text in draft.source_row_reviews if source.id in text))
+    own_references = {reference for destination, reference, _, _ in own if destination == key}
+    others = {item.id for item in draft.sources} - {source.id}
+
+    def reviewed(table):
+        return table.reference in own_references and (key, table.reference, table.columns, table.rows) in own
+
+    def answers_itself(table):
+        return (_source_id(table.reference) in others
+                or table.reference not in own_references and is_design_year_grid(table))
+
+    shown = [table for table in block.extra_tables if (table.columns, table.rows) == (columns, rows)]
+    return (bool(shown) and any(map(reviewed, block.extra_tables))
+            and all(reviewed(table) or answers_itself(table) for table in shown))
 
 
 def store_bundle(draft, value, *, expected_revision=""):
@@ -589,7 +602,7 @@ def publish_bundle(draft, bundle, *, expected_revision, expected_block, include_
                     if not row.excluded and not row.issues}
                 if incoming_ids & grid_ids:
                     raise ValueError("Another source already publishes these work orders in annual grids. Compare the source rows before adding list totals.")
-    result = draft
+    result, changed_files = draft, {bundle["source_id"]}
     decisions = {item["binding"]: item["winner"] for item in bundle.get("cross_source_decisions", [])}
     if bundle["kind"] == "workorders":
         candidates = cross_source_candidates(draft, bundle, remaining)
@@ -608,6 +621,7 @@ def publish_bundle(draft, bundle, *, expected_revision, expected_block, include_
         for candidate in candidates:
             if candidate.kind == "conflict" and decisions.get(candidate.binding) == "incoming":
                 remove_old.setdefault(candidate.existing.source_id, set()).add(candidate.existing.row_key)
+        changed_files.update(remove_old)
         # Rebuild only the exact previously published source table(s), retaining
         # unrelated rows and their count summaries. All operations are on a
         # detached draft; a stale/manual table edit leaves the caller unchanged.
@@ -681,4 +695,4 @@ def publish_bundle(draft, bundle, *, expected_revision, expected_block, include_
         return result
     blocks = {b.key: b for b in result.blocks}
     blocks[destination] = updated
-    return replace(result, blocks=tuple(blocks.values()))
+    return unlist_withdrawn_files(replace(result, blocks=tuple(blocks.values())), {destination}, changed_files)

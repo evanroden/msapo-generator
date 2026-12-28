@@ -297,14 +297,53 @@ def text_edit_references(block, text):
                  if reference not in retired and reference not in origins)
 
 
+def is_design_year_grid(table):
+    """A month-by-month work-order grid of the report design, whoever filled it."""
+    from app.monthly_report_master_tables import is_work_order_history_grid
+    from app.monthly_report_model import BandedWorkOrderTable
+    return (table.reference.startswith(("master-table:", "generic-work-order-grid:v1:"))
+            and (isinstance(table, BandedWorkOrderTable) or is_work_order_history_grid(table)))
+
+
+def unlist_withdrawn_files(draft, keys, source_ids):
+    """Stop listing files in these sections once nothing left there rests on them.
+
+    A file's table names it, and a saved review remembers the year grids it
+    filled. Text, typed rows and pictures name no file, so a section holding
+    one of those keeps its whole list.
+    """
+    from app.monthly_report_row_review_receipts import decoded
+
+    def filled(rows):
+        return any(cell.strip() for row in rows for cell in row)
+
+    def listed(block):
+        tables = [table for table in block.extra_tables if filled(table.rows)]
+        used = {_source_id(table.reference) for table in tables}
+        grids = [table for table in tables if is_design_year_grid(table)]
+        if (block.text.strip() or filled(block.rows) or block.ai_paragraphs or block.asset_hashes or block.org_nodes
+                or any(_source_id(table.reference) is None and table not in grids for table in tables)):
+            return block.references
+        if grids:
+            try:
+                used |= {review["source_id"] for review in map(decoded, draft.source_row_reviews)
+                         if review.get("grid_receipt")}
+            except ValueError:
+                return block.references  # A damaged review can't say what it filled.
+        return tuple(ref for ref in block.references if _source_id(ref) not in set(source_ids) - used)
+
+    return replace(draft, blocks=tuple(
+        replace(block, references=listed(block)) if block.key in keys else block for block in draft.blocks))
+
+
 def accepted_use(draft, source, use):
-    """A current accepted contribution, or rows a current row review published."""
+    """A current accepted contribution, or rows this file's current row review settles."""
     if _covered_use(use, source, draft.profile, draft.period, sources=draft.sources):
         return True
     if use[0] != "rows":
         return False
-    from app.monthly_report_work_order_review_flow import published_by_review
-    return published_by_review(draft, use[1], *use[2])
+    from app.monthly_report_work_order_review_flow import row_review_settles
+    return row_review_settles(draft, source, use[1], *use[2])
 
 
 def contribution_dates_bound(draft, source):

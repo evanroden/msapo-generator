@@ -11,6 +11,7 @@ import json
 from app import config
 from app.monthly_report_model import BandedWorkOrderTable, ReportTable, ResolvedBlock
 from app.monthly_report_cross_source_conflicts import work_order_identity
+from app.monthly_report_source_scope import unlist_withdrawn_files
 from app.monthly_report_work_order_coverage import restore_decision
 from app.monthly_report_work_order_rolling import (
     COUNT_POLICY, LEGACY_COUNT_POLICIES, METRICS, CoveredMonth, bind_six_month_bands, bind_template_grids, rolling_labels, rolling_months,
@@ -327,7 +328,8 @@ def remove(draft, bundle, *, expected_revision, expected_block, confirmed, keep_
     value = flow.decoded(flow.encoded(bundle))
     del value["grid_receipt"]
     result = flow.store_bundle(draft, value, expected_revision=expected_revision)
-    return replace(result, blocks=tuple(current if b.key == current.key else b for b in result.blocks))
+    result = replace(result, blocks=tuple(current if b.key == current.key else b for b in result.blocks))
+    return result if keep_manual else unlist_withdrawn_files(result, {"work_orders"}, {bundle["source_id"]})
 
 
 def check_binding(draft):
