@@ -1978,6 +1978,11 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     # after recovery shifts the workspace's delta path and replaces its native
     # editors on the first edit, even when their widget keys and text agree.
     recovery_notice = st.empty()
+    if recovery_available:
+        # Before the copy is read, and again while it stays open: the 30-day
+        # clean-up (#1642) must never clear a copy that is in use.
+        from app import monthly_report_draft_expiry as draft_expiry
+        draft_expiry.note_use(st.session_state, prefix, browser_token, contract, selected, period)
     if draft_key not in st.session_state or resume:
         if resume or completed_setup == selected:
             # A deliberate import/setup replaces the draft incarnation:
@@ -2001,17 +2006,11 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                                      active_work.current_generation(browser_token, contract, selected, period))
             except (library.LibraryError, OSError):
                 st.warning("Unfinished browser work could not be restored. Your saved reports are unchanged.")
-            # Opening the unfinished copy counts as touching it, so the 30-day
-            # clear-out (#1642) never removes a copy that is in use. Advisory:
-            # a failure here never blocks the editor.
-            from app import monthly_report_draft_expiry as draft_expiry
-            try:
-                if draft_expiry.automatic_enabled():
-                    if active is not None:
-                        draft_expiry.note_opened(browser_token, contract, selected, period)
-                    draft_expiry.maybe_sweep_in_background()
-            except Exception:  # noqa: BLE001
-                pass
+            draft_expiry.maybe_sweep_in_background()
+            if active is None and not (resume or completed_setup == selected):
+                from app.monthly_report_draft_expiry_ui import cleared_copy_settled
+                if not cleared_copy_settled(browser_token, contract, selected, period, prefix):
+                    return
         active_sequence = active.revision if active else 0
         if not (resume or completed_setup == selected):
             # Adopt the journal incarnation's editor identity (recorded on

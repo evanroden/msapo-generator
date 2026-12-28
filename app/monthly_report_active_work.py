@@ -3,8 +3,8 @@
 A device cookie is *convenience identity*, not authentication. It scopes one
 working copy to one browser, contract, exact selected-site profile and month.
 No monthly edit is promoted into contract-wide standing storage by this code.
-History is never deleted. An unfinished copy untouched for 30 days is
-cleared by ``monthly_report_draft_expiry`` (#1642), the same way as Discard.
+History is never deleted. ``monthly_report_draft_expiry`` (#1642) can clear a
+copy nobody has used for 30 days, and keeps it aside for its browser first.
 """
 from __future__ import annotations
 
@@ -145,17 +145,30 @@ def load(token: str, contract: str, key: str, period: ReportPeriod) -> ActiveWor
     if value.get("kind") == "browser_active_work_discarded_v1":
         _generation(value)
         return None
+    draft, names = read_copy(value, (contract, key, period))
+    return ActiveWork(draft, value["revision"], value["base_snapshot_revision"], tuple(read_pictures(folder, names)),
+                      _generation(value),
+                      value.get("updated_at", "") if isinstance(value.get("updated_at"), str) else "",
+                      _editor_epoch(value.get("editor_epoch")))
+
+
+def read_copy(value: dict, scope: tuple | None = None) -> tuple[ReportDraft, tuple[str, ...]]:
+    """The verified draft and picture names of one unfinished copy, whole or not at all."""
     if (value.get("kind") != "browser_active_work_v1" or
             not isinstance(value.get("revision"), int) or value["revision"] < 1 or
             not isinstance(value.get("base_snapshot_revision"), int) or
             value["base_snapshot_revision"] < 0):
         raise library.LibraryError("The browser's unfinished report data could not be read safely.")
     draft = _verified_saved_draft(value)
-    if (draft.profile.contract, draft.profile.key, draft.period) != (contract, key, period):
+    if scope is not None and (draft.profile.contract, draft.profile.key, draft.period) != scope:
         raise library.LibraryError("Unfinished browser work belongs to a different report.")
     names = _journal_assets(value)
     _verify_picture_scope(draft, names)
-    result = []
+    return draft, names
+
+
+def read_pictures(folder: Path, names):
+    """Yield each picture of a copy with its verified bytes, one at a time."""
     for name in names:
         path = folder / "assets" / name
         try:
@@ -169,10 +182,7 @@ def load(token: str, contract: str, key: str, period: ReportPeriod) -> ActiveWor
             raise library.LibraryError("An unfinished picture could not be restored. Saved reports are unchanged.") from exc
         if library.asset_reference(raw, name.rsplit(".", 1)[-1]) != name:
             raise library.LibraryError("An unfinished report picture failed its integrity check.")
-        result.append((name, raw))
-    return ActiveWork(draft, value["revision"], value["base_snapshot_revision"], tuple(result), _generation(value),
-                      value.get("updated_at", "") if isinstance(value.get("updated_at"), str) else "",
-                      _editor_epoch(value.get("editor_epoch")))
+        yield name, raw
 
 
 def save(token: str, draft: ReportDraft, *, expected_revision: int,
@@ -352,13 +362,13 @@ def discard(token: str, contract: str, key: str, period: ReportPeriod, *,
         return _write_tombstone(folder, revision, editor_epoch)
 
 
-def _write_tombstone(folder: Path, revision: int, editor_epoch: str = "") -> str:
+def _write_tombstone(folder: Path, revision: int, editor_epoch: str = "", generation: str = "") -> str:
     """Replace the journal with a discard boundary; caller holds the folder lock.
 
     Only this browser copy's private picture aliases are removed. Saved report
     snapshots, history and the shared object pool are never touched.
     """
-    next_generation = uuid.uuid4().hex
+    next_generation = generation or uuid.uuid4().hex
     tombstone = {"schema": 1, "kind": "browser_active_work_discarded_v1",
                  "revision": revision + 1, "generation": next_generation,
                  "editor_epoch": _editor_epoch(editor_epoch)}

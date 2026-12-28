@@ -101,6 +101,7 @@ def rollover_prior_draft(contract, key, period, browser_token=None):
     if not browser_token:
         return imported, prior, prior_draft, assets
     from app import monthly_report_active_work as active_work
+    from app.monthly_report_draft_expiry import set_aside_copy
     if not active_work.enabled(browser_token):
         return imported, prior, prior_draft, assets
     # Search back a full year: reporting months can be skipped, and the
@@ -126,6 +127,10 @@ def rollover_prior_draft(contract, key, period, browser_token=None):
             break
         try:
             active = active_work.load(browser_token, contract, key, candidate)
+            if active is None and (cleared := set_aside_copy(browser_token, contract, key, candidate)):
+                # Cleared after 30 days without use (#1642), but for now still
+                # this browser's latest choices.
+                active = cleared.work
         except (library.LibraryError, OSError):
             continue
         if active is None:
