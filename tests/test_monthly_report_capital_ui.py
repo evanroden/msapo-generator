@@ -292,7 +292,9 @@ def test_unchanged_alias_date_source_reapproval_keeps_contract_wide_item(monkeyp
     item = CapitalItem(
         "pump", "High", "Replace pump",
         extra_fields=(("Inspection date", "2026-11-14"),
+                      ("Service date", "2026-10-02"),
                       ("Source note", "Synthetic inspection note"),
+                      ("Source", "Synthetic work order"),
                       ("Condition", "Worn")))
     master = approve(current, (item,))
     from app.monthly_report_capital_ui import reviewed_capital_items, use_approved_capital

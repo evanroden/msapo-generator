@@ -1366,9 +1366,38 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         if capital_spec is not None and capital_block is not None and capital_block.rows:
             width = len(capital_spec.columns)
             if any(len(row) < width for row in capital_block.rows):
-                blocks["capital_renewal"] = replace(capital_block, rows=tuple(
-                    (*row, *("",) * (width - len(row))) if len(row) < width else row
-                    for row in capital_block.rows))
+                # Legacy approved rows keep Date/Source in the details table;
+                # migrate those values into the new main cells instead of
+                # padding blanks that approval would read as deletions.
+                from app.monthly_report_model import CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES
+                titles = [column.title for column in capital_spec.columns]
+                detail_values = {}
+                for table in capital_block.extra_tables:
+                    for detail in table.rows:
+                        if len(detail) != 4:
+                            continue
+                        facility, capital_id, field, value = detail
+                        normalized = " ".join(field.casefold().split())
+                        kind = ("Date" if normalized in CAPITAL_DATE_TITLES else
+                                "Source" if normalized in CAPITAL_SOURCE_TITLES else "")
+                        if kind:
+                            detail_values.setdefault((facility, capital_id), {}).setdefault(kind, value)
+                queues = {}
+                for (facility, _capital_id), values in detail_values.items():
+                    queues.setdefault(facility, []).append(values)
+                widened = []
+                for row in capital_block.rows:
+                    if len(row) >= width:
+                        widened.append(row)
+                        continue
+                    migrated = queues.get(row[0], [])
+                    values = migrated.pop(0) if migrated else {}
+                    cells = list(row) + [""] * (width - len(row))
+                    for kind in ("Date", "Source"):
+                        if kind in titles and titles.index(kind) >= len(row):
+                            cells[titles.index(kind)] = values.get(kind, "")
+                    widened.append(tuple(cells))
+                blocks["capital_renewal"] = replace(capital_block, rows=tuple(widened))
                 draft = replace(draft, blocks=tuple(blocks.values()))
     profile, period = draft.profile, draft.period
     destination = {"activity": "activity_summary", "capital": "capital_renewal", "proposals": "proposals"}.get(section.key)

@@ -290,11 +290,17 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
                              if " ".join(field.casefold().split()) in titles]
                 original = next(((field, old_value) for field, old_value in (old.extra_fields if old else ())
                                  if " ".join(field.casefold().split()) in titles), None)
-                for position in reversed(positions):
-                    del rebuilt[position]
+                # Only the first matching field is represented by the main
+                # cell; secondary date/source fields stay in the details.
+                # With a details table the represented field is already
+                # absent from ``extra``; without one, remove just that field.
+                insert_at = len(rebuilt)
+                if positions and not has_details:
+                    insert_at = positions[0]
+                    del rebuilt[positions[0]]
                 if value:
                     entry = original if original is not None and original[1] == value else (name, value)
-                    rebuilt.insert(positions[0] if positions else len(rebuilt), entry)
+                    rebuilt.insert(insert_at, entry)
             extra = tuple(rebuilt)
             if old is not None and sorted(extra) == sorted(old.extra_fields):
                 extra = old.extra_fields

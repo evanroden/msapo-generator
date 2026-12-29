@@ -2547,7 +2547,7 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
     scoped = tuple(c for c in scoped if any((c.source.id, n) in eligible
                    for n in range(1, len(c.source.page_texts) + 1)))
     target = read_target()
-    digest = ai.digest(("section-upload-v6", destination, tuple(table_columns or ()),
+    digest = ai.digest(("section-upload-v7", destination, tuple(table_columns or ()),
                         sorted(eligible), target["corrections"], accepted_pages))
     pending = st.session_state.get(local_key + "_pending")
     if pending and pending[0].get("request") != target:
