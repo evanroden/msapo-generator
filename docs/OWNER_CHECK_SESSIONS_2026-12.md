@@ -62,6 +62,10 @@ The code for these is finished. What is left needs a real file, desktop Word or 
 1. Under Administration → Storage maintenance, press "Check available storage".
 2. **Expected:** It says how many unfinished report copies nobody has used for 30 days, how many stay, and why. It deletes nothing. Whether to switch the clean-up on is your decision; the steps are in [the clean-up notes](UNFINISHED_COPY_RETENTION_1642.md).
 
+### N12 — [#305](https://github.com/evanroden/msapo-generator/issues/305) · Phone or tablet
+1. In the Expense form, type a business purpose and stay in the field. Turn the device, then switch flight mode on and off again and wait until the page is back.
+2. **Expected:** The words are still there, also after Next and Back. P19 to P22 below are the longer checks on real devices.
+
 ## One-time fixture preparation (repository checkout, no production changes)
 
 Use Python 3.12, requirements in `requirements-dev.lock`, LibreOffice for the renderer and a newly made disposable local QA folder. The source fixtures are owned by this repository; `tests/fixtures/monthly_report/imperfect_vendor_chemical/MANIFEST.json` records their expected names, SHA-256 and intended review/exclusion.
@@ -608,7 +612,7 @@ Priority packets are indexed even when their narrower child issue is already set
 | [#302](https://github.com/evanroden/msapo-generator/issues/302) | P10, P17, P21, S24 |
 | [#303](https://github.com/evanroden/msapo-generator/issues/303) | P10, S37 |
 | [#304](https://github.com/evanroden/msapo-generator/issues/304) | N01, P02, P03, P04, P05, P06, P18, F04 |
-| [#305](https://github.com/evanroden/msapo-generator/issues/305) | P09, P19, P20, P21, P22, S40 |
+| [#305](https://github.com/evanroden/msapo-generator/issues/305) | N12, P09, P19, P20, P21, P22, S40 |
 | [#428](https://github.com/evanroden/msapo-generator/issues/428) | S03 |
 | [#434](https://github.com/evanroden/msapo-generator/issues/434) | T02 |
 | [#435](https://github.com/evanroden/msapo-generator/issues/435) | T01 |
@@ -664,10 +668,12 @@ Priority packets are indexed even when their narrower child issue is already set
 | [#1170](https://github.com/evanroden/msapo-generator/issues/1170) | P14 |
 | [#1634](https://github.com/evanroden/msapo-generator/issues/1634) | N07 |
 | [#1635](https://github.com/evanroden/msapo-generator/issues/1635) | N08 |
+| [#1637](https://github.com/evanroden/msapo-generator/issues/1637) | N10 |
 | [#1638](https://github.com/evanroden/msapo-generator/issues/1638) | N05 |
 | [#1639](https://github.com/evanroden/msapo-generator/issues/1639) | N03 |
 | [#1640](https://github.com/evanroden/msapo-generator/issues/1640) | N06 |
 | [#1641](https://github.com/evanroden/msapo-generator/issues/1641) | N02 |
+| [#1642](https://github.com/evanroden/msapo-generator/issues/1642) | N11 |
 | [#1699](https://github.com/evanroden/msapo-generator/issues/1699) | N09 |
 | [#1709](https://github.com/evanroden/msapo-generator/issues/1709) | N04 |
 

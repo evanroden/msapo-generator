@@ -233,3 +233,39 @@ The locked Streamlit 1.61.1 app-root `data-test-script-state` is observed by the
 ### Transient compact-to-book image continuity — 15:46 UTC
 
 Head2af357b passed required CI38422533174 and browser38422533195. Screenshot review nevertheless found both native Monthly book captures still blank immediately after geometry acknowledgment; the next tabletop view decoded correctly. A late hidden response can omit all images even though the client returned to book. The viewer now retains only the selected same-generation/layout decoded image while observer-visible, beside fewer than two supplied images. It stores no second cache and never exceeds two images; hidden or new-generation views release the old image. Ordinary IntersectionObserver visibility may lag one frame. The native journey now waits for the specific selected page to decode after book and tabletop, without blurring the active input. Node8 passed; this new revision still requires browser evidence. These screenshot timing and continuity gaps were not marked accepted simply because the earlier job was green.
+
+
+## Unsaved entries through layout changes and lost connections — December 29, 2026
+
+Refs #305. `scripts/qa_layout_continuity.py` opens Purchase, Expense and Monthly
+with one section per page, as people see them, in Chromium and WebKit. The other
+browser checks open the older single page, because that is the default on GitHub's
+runners.
+
+**Layout changes.** One entry that is still being typed goes through 13 window,
+zoom and fold shapes. After each one the check expects the same field with the
+same text, selection and focus, in view, on one side of the fold, with nothing
+running off sideways. Typing then replaces the selected words. In Chromium an
+unfinished input-method composition goes through six of the shapes and stays open.
+None of this may run the form, save a draft or make a document. Only a preview
+that comes into view may be drawn.
+
+**Lost connections.** Streamlit takes typed text when its field is left, and it
+disables every field while the connection is down. A one-line or number field
+loses its focus that way without handing over what was typed. The screen then
+showed the new value while the server kept the old one, even after the next
+press. `app/workspace_pending_text.js` remembers such a field and repeats its own
+"left the field" event once it can be used again. It is generic for every typed
+field, and it reads and writes no values. The check loses the connection with an
+unsent entry, changes the window meanwhile, and expects the entry on the server
+after reconnecting without another press: long text, one line and an amount.
+
+**Late answers.** The server's answer to one entry arrives while the next one is
+being typed, in Monthly together with the new preview. The words being typed stay
+as they are, with their selection and focus, and go out only when the field is left.
+
+A server restart is different: it starts a new session, so entries that were
+never sent are gone, as before.
+
+Not shown here: a real phone, tablet or foldable, its keyboard, and screen
+readers. Those stay in `docs/OWNER_CHECK_SESSIONS_2026-12.md`.

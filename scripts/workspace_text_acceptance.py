@@ -17,11 +17,14 @@ def exercise_larger_text(page, field, *, output: Path, name: str):
         for index, scale in enumerate((1,1.5,2,1)):
             page.evaluate('scale=>{document.documentElement.style.fontSize=(16*scale)+"px";window.dispatchEvent(new Event("resize"));}',scale)
             expected = 'wide' if scale == 1 else 'compact'
-            expect(page.locator('.epc-workspace')).to_have_attribute('data-epc-mode',expected)
-            # Font reflow may complete after the first resolver pass. Wait on
+            # Streamlit can keep the previous report page parked and hidden beside the page in use.
+            expect(page.locator('.epc-workspace:not([data-epc-retired-monthly])')).to_have_attribute('data-epc-mode',expected)
+            # Font reflow may complete after the first resolver pass, and while a run
+            # is in progress the layout is measured only every 600 ms. Wait on
             # final geometry, not a timer or a test-only scroll into view.
             field.evaluate('''async n=>{
-                for(let frame=0;frame<30;frame++){
+                const end=performance.now()+3000;
+                for(let frame=0;performance.now()<end;frame++){
                     const b=n.getBoundingClientRect();
                     if(frame>=4 && b.top>=0 && b.bottom<=innerHeight-4)return;
                     await new Promise(r=>requestAnimationFrame(r));
@@ -30,7 +33,7 @@ def exercise_larger_text(page, field, *, output: Path, name: str):
             }''')
             record = field.evaluate('''n=>({value:n.value,start:n.selectionStart,end:n.selectionEnd,
                 same:n===window.__epcTextAcceptanceField,focused:document.activeElement===n,
-                font:parseFloat(getComputedStyle(document.querySelector('.epc-workspace')).fontSize),
+                font:parseFloat(getComputedStyle(n.closest('.epc-workspace')).fontSize),
                 overflow:document.documentElement.scrollWidth>innerWidth+2,
                 rect:n.getBoundingClientRect().toJSON()})''')
             rows.append({'scale':scale,**record})
