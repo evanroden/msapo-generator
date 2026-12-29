@@ -294,8 +294,12 @@ def expected_header_scope(source_view, section_key=None, *, omitted_sections=())
             or any(not isinstance(key, str) for key in omitted_sections)
             or not set(omitted_sections) <= known):
         _error('unknown report section omission')
+    # Blank lines alone in a Word section above a left-out title go with it.
+    from app.monthly_report_native_pages import blank_above
+    above = blank_above(units, mapping)
+    left_out = {p for key in omitted_sections for p in above.get(key, ())}
     selected = tuple(p for p in plan.selected_positions(section_key)
-                     if mapping[p] not in omitted_sections)
+                     if mapping[p] not in omitted_sections and p not in left_out)
     if not selected:
         _error('empty selected source range')
     source_sections = (tuple(range(1, len(ends) + 1)) if section_key is None and not omitted_sections else

@@ -96,6 +96,13 @@ class UtilitySectionPrune:
     expected_roots: tuple[tuple[int, tuple], ...]
     decoration_sources: tuple = ()
 
+    def applies(self, pages):
+        """Whether nothing this report prints stands in these sections; ``apply`` proves the rest on the finished file."""
+        labelled = {section for section, *_ in self.decoration_sources}  # Their old label and month go with them.
+        used = {pages.word_section(node) for node in pages.live | pages.headings} | pages.reserved_source_sections
+        used |= {pages.word_section(node) for node in pages.support} - labelled
+        return used.isdisjoint(self.source_sections)
+
     def apply(self, raw, proof, active_source_sections, *, decoration_receipt=None):
         """Return the full output unchanged unless every precomputed root matches."""
         verify_header_routing(raw,self.full_scope,emission_proof=proof)

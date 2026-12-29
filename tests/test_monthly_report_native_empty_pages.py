@@ -88,9 +88,9 @@ def test_exact_native_table_survives_while_cleared_shared_pages_reflow(tmp_path)
         for master in (False,True):
             raw=build_native_docx(draft,source,section_key=section,master=master)
             result=Document(BytesIO(raw))
-            # Preview slicing replaces its terminal Word boundary, so that
-            # tail stays conservative. Full-document roots retain exact proof.
-            assert len(list(result.element.iter(qn('w:br')))) == (2 if section else 1)
+            # The dropped prose had a page of its own before and after the
+            # table: neither break may stay and print an empty page.
+            assert not list(result.element.iter(qn('w:br')))
             assert [[c.text for c in r.cells] for r in result.tables[0].rows]==[['Campus','Capacity'],['Synthetic Campus','123']]
             assert 'Old monthly' not in '\n'.join(p.text for p in result.paragraphs)
 

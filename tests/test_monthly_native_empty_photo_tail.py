@@ -148,10 +148,13 @@ def test_public_builder_removes_only_break_from_cleared_caption(tmp_path):
     draft=replace(draft,blocks=tuple(replace(b,extra_tables=(training,)) if b.key=='training_summary' else b for b in draft.blocks))
     source=path.read_bytes()
     from app import monthly_report_native_photo_tail as cleanup
+    from app.monthly_report_native_pages import NativePages
     from unittest.mock import patch
-    with patch.object(cleanup.EmptyPhotoTail,'apply',lambda *args:None):
-        baseline=Document(BytesIO(build_native_docx(draft,path)))
-    fixed=Document(BytesIO(build_native_docx(draft,path)))
+    # The last look at the finished pages would take the same break out.
+    with patch.object(NativePages,'close_gaps',lambda *args:None):
+        with patch.object(cleanup.EmptyPhotoTail,'apply',lambda *args:None):
+            baseline=Document(BytesIO(build_native_docx(draft,path)))
+        fixed=Document(BytesIO(build_native_docx(draft,path)))
     changes=[]
     for a,b in zip(baseline.element.body,fixed.element.body):
         if a.xml!=b.xml:

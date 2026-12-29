@@ -2128,7 +2128,8 @@ def _build_verified_native_docx(draft, source_path, *, asset_loader=None, sectio
                                     master=master, source_view=source_view, original_path=Path(source_path),
                                     source_section_plan=header_scope.source_plan if header_scope else None,
                                     source_header_scope=header_scope,
-                                    source_region_observer=observe_regions if header_scope else None)
+                                    source_region_observer=observe_regions if header_scope else None,
+                                    unused_sections=utility_prune)
     if native_art is not None:
         from app.monthly_report_pdf_image_budget import release_transient_word_memory
         release_transient_word_memory()
@@ -2176,7 +2177,8 @@ def _master_shapes_for_rendition(inspection, *, original_path=None):
 
 
 def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=None, master=False,
-                       source_view=None, original_path=None, source_section_plan=None, source_region_observer=None, source_header_scope=None) -> bytes:
+                       source_view=None, original_path=None, source_section_plan=None, source_region_observer=None, source_header_scope=None,
+                       unused_sections=None) -> bytes:
     """Render current values into source geometry, or raise a visible mapping error.
 
     ``section_key`` selects the actual logical section's contiguous native range;
@@ -4000,8 +4002,6 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     balance_organization(document, page_plan,
                          (*chart_nodes, *current_matrices, *current_workflows), contact_nodes,
                          fit=(*current_matrices, *current_workflows), landscape_charts=chart_nodes)
-    if source_region_observer is not None:
-        source_region_observer(body, page_plan)
     # Issue page links belong to the issue, not the independent Report pages
     # pipeline. Emit them inside the native Issues section only, after all
     # template/section transformations have settled. No source is approved here.
@@ -4009,38 +4009,20 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             and any(section.key == "issues" and section.included for section in draft.sections)):
         from app.monthly_report_issue_evidence_render import selected_issue_pages, append_issue_evidence
         if selected_issue_pages(draft):
-            anchor = section_ends.get("issues")
-            written = [node for node in body if node in page_plan.live and page_plan.logical_owner.get(node) == "issues"]
-            if written and (anchor is None or anchor.getparent() is not body or body.index(anchor) <= body.index(written[-1])):
-                # The section's old last line was replaced or is itself new:
-                # these pages follow the last words or picture written here.
-                last = written[-1]
-                closes = last.find(".//" + qn("w:sectPr")) is not None
-                anchor = page_plan.close_after(last) if closes else last.getnext()
-            if anchor is None or anchor.getparent() is not body:
-                # Reflow can discard the original final Issues paragraph. Use
-                # the source-owned physical region map after cleanup; never
-                # append issue evidence after a different logical section.
-                positions = [p for p, sec in section_by_pos.items()
-                             if sec == "issues" and original[p - 1].tag != qn("w:sectPr")]
-                regions = {page_plan.owner.get(original[p - 1]) for p in positions}
-                regions.discard(None)
-                anchor = None
-                if regions:
-                    last_region = max(regions)
-                    anchor = next((node for node in body
-                                   if (region := page_plan.owner.get(node)) is not None
-                                   and region > last_region), None)
-                    # Only an Issues section that was last in the source may
-                    # append before the document's terminal section property.
-                    if anchor is None and not any(
-                            section_by_pos.get(p) != "issues"
-                            for p in range(max(positions) + 1, len(original) + 1)
-                            if original[p - 1].tag != qn("w:sectPr")):
-                        anchor = body.find(qn("w:sectPr"))
-            if anchor is None or anchor.getparent() is not body:
+            last = page_plan.last_printed("issues")
+            if last is None:
                 raise NativeLayoutError("The native Issues section has no safe evidence anchor. Review the selected design.")
+            closes = last.find(".//" + qn("w:sectPr")) is not None
+            anchor = page_plan.close_after(last) if closes else last.getnext()
             append_issue_evidence(document, draft, before=anchor)
+            for node in last.itersiblings():
+                if node is anchor:
+                    break
+                page_plan.assigned(node, last)
+                page_plan.live.add(node)
+    page_plan.close_gaps(unused_sections)
+    if source_region_observer is not None:
+        source_region_observer(body, page_plan)
     # Exact current client-logo occurrences and a uniquely identified title
     # are the only cover shapes eligible for collision correction.
     from app.monthly_report_cover_collision import avoid_cover_logo_collision

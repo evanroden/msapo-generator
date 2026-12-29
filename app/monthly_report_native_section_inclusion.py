@@ -130,8 +130,12 @@ def apply_native_section_choices(document, draft, original, headings, section_by
                     properties[region] = effective_properties(region, boundary)
     # Each emitted node inherits its origin's logical section. Physical Word
     # sections can span more than one logical section and are not an authority.
+    # Blank lines above a left-out title go with it when they have a Word section
+    # to themselves: they would print an empty page.
+    above = {node for key in omitted for node in getattr(page_plan, 'above', {}).get(key, ())}
+    above.update(node for node, (_, line) in getattr(page_plan, 'reflow_boundaries', {}).items() if line in above)
     for node in list(body):
-        if node.tag != qn('w:sectPr') and page_plan.logical_owner.get(node) in omitted:
+        if node in above or node.tag != qn('w:sectPr') and page_plan.logical_owner.get(node) in omitted:
             body.remove(node)
     # A divider can have both Choice and Fallback paragraphs. Change every
     # proved copy, never an arbitrary numeral inside report prose or a table.

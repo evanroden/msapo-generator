@@ -27,13 +27,19 @@ def _boundary(element):
     return element if element.tag == qn('w:sectPr') else element.find('.//' + qn('w:sectPr'))
 
 
-def _flat_paragraph():
-    """A paragraph with no visible height."""
-    paragraph, spacing = OxmlElement('w:p'), OxmlElement('w:spacing')
+def _flatten(paragraph):
+    """Take away this paragraph's visible height."""
+    properties = paragraph.get_or_add_pPr()
+    properties._remove_spacing()
+    spacing = properties.get_or_add_spacing()
     for key, value in {'before': '0', 'after': '0', 'line': '20', 'lineRule': 'exact'}.items():
         spacing.set(qn('w:' + key), value)
-    paragraph.get_or_add_pPr().append(spacing)
     return paragraph
+
+
+def _flat_paragraph():
+    """A paragraph with no visible height."""
+    return _flatten(OxmlElement('w:p'))
 
 
 def boundary_paragraph(properties):
@@ -61,8 +67,24 @@ def _page_turn(child):
 
 
 def _blank(node):
-    """An empty paragraph or section settings: nothing prints, though a page may start."""
-    return node.tag == qn('w:sectPr') or (node.tag == qn('w:p') and not any(map(_prints, node.iter())))
+    """An empty paragraph, section settings or a bookmark: nothing prints, though a page may start."""
+    return not any(child.tag == qn('w:tbl') or _prints(child) for child in node.iter())
+
+
+def blank_above(units, section_by_position):
+    """Each section's blank lines above its title that have a Word section to themselves, by position."""
+    found, above, blank = {}, [], False
+    for position, unit in enumerate(units, 1):
+        section = section_by_position.get(position)
+        if section != section_by_position.get(position - 1, section):
+            if blank:
+                found.setdefault(section, []).extend(above)
+            above = []
+        above.append(position)
+        blank = blank and _blank(unit)
+        if _boundary(unit) is not None:
+            above, blank = above if blank else [], True
+    return found
 
 
 def turns_page(node):
@@ -134,8 +156,11 @@ class NativePages:
         self.placeholders = set()  # Reserved places, removed before the pages are finished.
         self.unplaced = False  # Something was written outside the document.
         self.replaced = {}  # An old frame: what was first written in its place.
+        self.leaving = frozenset()  # Lines of unused Word sections that go once the file is finished.
         self.headings = {original[p - 1] for p in headings}
         self.filled = {node for node in original if node not in self.headings and not _blank(node)}
+        self.above = {section: {original[p - 1] for p in positions}
+                      for section, positions in blank_above(original, section_by_pos).items()}
         divider_sections = {section_by_pos.get(p) for p in headings
                             if _is_native_divider_background(original[p - 1], _text(original[p - 1]))}
         self.redundant_headings = {original[p - 1] for p in headings
@@ -202,6 +227,11 @@ class NativePages:
                     return node
         return None
 
+    def word_section(self, element):
+        """The design's own Word section that this belongs to."""
+        region = self.owner.get(element)
+        return None if region is None else self.source_word_sections[region]
+
     def _root(self, element):
         while element is not None and element.getparent() is not self.body:
             element = element.getparent()
@@ -236,9 +266,15 @@ class NativePages:
     def reaches(self, end, element):
         """Whether a section that got to ``end`` goes on to this next element of it.
 
-        An empty line on the page of the following title is not part of it.
+        An empty line on the page of the following title, or on a page of its
+        own, is not part of it.
         """
-        return end is None or bool(_sequence(element)) or self.owner.get(element) == self.owner.get(end)
+        return end is None or not _blank(element) or self.owner.get(element) == self.owner.get(end)
+
+    def last_printed(self, section):
+        """The last thing this section prints, kept or new."""
+        return next((node for node in reversed(self.body)
+                     if self.logical_owner.get(node) == section and not _blank(node)), None)
 
     def only_divider(self, section, end):
         """Whether this design's section is just a full-page divider."""
@@ -348,6 +384,58 @@ class NativePages:
                         following = None
                     self.body.remove(line)
                     line = following
+
+    def close_gaps(self, unused=None):
+        """No empty page stays where this build took content out or put less in.
+
+        Empty pages and lines the design itself has between unchanged content stay. The Word sections in
+        ``unused`` go as a whole once this file is finished, so their neighbours follow each other already.
+        """
+        self._keep_titles_apart()  # What ended the page before one may have gone with a left-out section.
+        if unused is not None and unused.applies(self):
+            self.leaving = {node for node in self.body if self.word_section(node) in unused.source_sections}
+        nodes = []  # The last thing that prints, and what follows it without printing.
+        for node in list(self.body):
+            if node in self.leaving:
+                continue
+            if node is self.body[-1] or not _blank(node):
+                if nodes and not self._as_designed([*nodes, node]):
+                    self._close_gap(*nodes, opening=node)
+                nodes = [node]
+            elif nodes:
+                nodes.append(node)
+
+    def _as_designed(self, nodes):
+        """Whether these follow each other in the design too, with nothing emptied between them."""
+        at = [len(self.source_positions) if node is self.body[-1] else self.source_positions.get(node, 0) for node in nodes]
+        leaving = {self.source_positions.get(node) for node in self.leaving}
+        return (at[0] > 0 and at == [place for place in range(at[0], at[-1] + 1) if place not in leaving]
+                and not any(map(self._emptied, nodes[1:-1])))
+
+    def _emptied(self, line):
+        """Whether this blank line held something in the design, or is new."""
+        return line not in self.source_positions or line in self.filled or line in self.headings
+
+    def _close_gap(self, last, *lines, opening):
+        """Let one page at most end between what the first and the last of these print."""
+        nodes = [last, *lines, opening]
+        breaks = _outer_turns(last, -1)[::-1] + [turn for node in nodes[1:] for turn in _outer_turns(node)]
+        ends = [node for node in nodes[:-1] if _boundary(node) is not None and _begins_page(next(
+            settings for item in node.itersiblings()
+            if item not in self.leaving and (settings := _boundary(item)) is not None))]
+        if opening is self.body[-1]:
+            ends.append(opening)
+        above = nodes.index(ends[-1]) if ends else 0  # So many of the lines stand above the last page end.
+        if breaks and not ends:
+            turn = breaks.pop()
+            above = nodes.index(self._root(turn)) - (turn.tag == qn('w:pageBreakBefore'))
+        for turn in breaks:  # The end of a Word section, or of the report, ends its page without one.
+            turn.getparent().remove(turn)
+        # The design's own blank lines still fit below content that did not change.
+        fuller = last in self.live or last not in self.source_positions
+        for line in lines[:above]:
+            if line.tag == qn('w:p') and (fuller or self._emptied(line)):
+                _flatten(line)
 
     def close_after(self, node):
         """Move a Word section break off this paragraph, so more can follow in its section."""
@@ -492,6 +580,10 @@ class NativePages:
                 nodes = kept
             elif region.split and all(empty(node) and not turns_page(node) for node in nodes):
                 continue  # Empty lines above the next title. They have no page of their own.
+            elif (self.source_header_scope is None and not self.filled.isdisjoint(nodes)
+                  and all(_blank(node) and node not in current_nodes for node in nodes)):
+                changed = True
+                continue  # Nothing took the place of its old content.
             if nodes:
                 output.append((region, nodes, rewrite))
         if not changed or not output:

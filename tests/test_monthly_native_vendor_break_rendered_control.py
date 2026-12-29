@@ -79,7 +79,11 @@ def _only_one_break_removed(before, after):
             continue
         trial = etree.fromstring(before)
         node = trial.xpath("//w:pPr/w:pageBreakBefore", namespaces=ns)[n]
-        node.getparent().remove(node)
+        properties = node.getparent()
+        properties.remove(node)
+        # The emptied line joins the page above and takes no room there.
+        etree.SubElement(properties, qn("w:spacing"), {
+            qn("w:before"): "0", qn("w:after"): "0", qn("w:line"): "20", qn("w:lineRule"): "exact"})
         if _canonical(trial) == expected:
             matches.append(n)
     assert len(matches) == 1, matches
@@ -136,6 +140,7 @@ def _record_pdf(folder, label, raw):
 @requires_libreoffice
 def test_same_source_interior_break_rendered_control(tmp_path, monkeypatch):
     import app.monthly_report_native_interior_tail as cleanup
+    from app.monthly_report_native_pages import NativePages
 
     monkeypatch.setattr(pdf_converter, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(pdf_converter, "PDF_BACKEND", "libreoffice")
@@ -146,6 +151,8 @@ def test_same_source_interior_break_rendered_control(tmp_path, monkeypatch):
     fixed = build_native_docx(draft, path)
     with monkeypatch.context() as patch:
         patch.setattr(cleanup, "interior_picture_tails", lambda *args, **kwargs: [])
+        # The last look at the finished pages would take the same break out.
+        patch.setattr(NativePages, "close_gaps", lambda *args, **kwargs: None)
         control = build_native_docx(draft, path)
     (folder / "control.docx").write_bytes(control)
     (folder / "fixed.docx").write_bytes(fixed)
