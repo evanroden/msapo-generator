@@ -1359,6 +1359,17 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         draft = replace(draft, sections=with_capital_date_source(draft.sections))
         section = next((item for item in draft.sections if item.key == "capital"), section)
         specs.update({b.key: b for b in section.blocks})
+        # Widen existing rows with the schema so imported native tables stay
+        # aligned (and approvable) instead of gaining a heading alone.
+        capital_spec = specs.get("capital_renewal")
+        capital_block = blocks.get("capital_renewal")
+        if capital_spec is not None and capital_block is not None and capital_block.rows:
+            width = len(capital_spec.columns)
+            if any(len(row) < width for row in capital_block.rows):
+                blocks["capital_renewal"] = replace(capital_block, rows=tuple(
+                    (*row, *("",) * (width - len(row))) if len(row) < width else row
+                    for row in capital_block.rows))
+                draft = replace(draft, blocks=tuple(blocks.values()))
     profile, period = draft.profile, draft.period
     destination = {"activity": "activity_summary", "capital": "capital_renewal", "proposals": "proposals"}.get(section.key)
     if destination and section.key != "activity":

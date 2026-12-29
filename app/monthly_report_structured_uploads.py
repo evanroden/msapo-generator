@@ -64,6 +64,10 @@ def _heading_score(destination_column, heading):
     preferred = PREFERRED_HEADINGS[destination_column]
     if normalized in preferred:
         return 100 - preferred.index(normalized)
+    if destination_column in ("Date", "Source"):
+        # Planning/completion dates and source-status columns are different
+        # facts; only an explicit inspection date/source heading qualifies.
+        return 0
     # Subheaded source tables may contain additional words after a genuine
     # descriptive column label. This is weaker than a complete label match.
     if any(re.search(r"\b" + re.escape(label) + r"\b", normalized) for label in preferred):

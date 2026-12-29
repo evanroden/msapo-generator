@@ -284,3 +284,21 @@ def test_orphan_detail_identity_cannot_be_silently_discarded(monkeypatch, tmp_pa
     with pytest.raises(ValueError, match="no verified main-table row"):
         reviewed_capital_items(draft(p, changed), changed, master)
     assert load_capital_master(p.contract) == master
+
+
+def test_unchanged_alias_date_source_reapproval_keeps_contract_wide_item(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    current = profile("Synthetic Contract A", ("north", "south"))
+    item = CapitalItem(
+        "pump", "High", "Replace pump",
+        extra_fields=(("Inspection date", "2026-11-14"),
+                      ("Source note", "Synthetic inspection note"),
+                      ("Condition", "Worn")))
+    master = approve(current, (item,))
+    from app.monthly_report_capital_ui import reviewed_capital_items, use_approved_capital
+    report = draft(current)
+    block = use_approved_capital(report, ResolvedBlock("capital_renewal", "This month"), master)
+    assert block.rows[0][3:] == ("2026-11-14", "Synthetic inspection note")
+    proposed, removed = reviewed_capital_items(report, block, master)
+    assert removed == ()
+    assert proposed == (item,)

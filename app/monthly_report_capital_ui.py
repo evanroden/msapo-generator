@@ -120,7 +120,8 @@ def _native_capital_items(draft, block, master, *, confirm_priority_changes=Fals
         extra = tuple((("Source status (historical, not current completion)"
                         if title.strip().casefold() == "status" else title), value)
                       for i, (title, value) in enumerate(zip(headings, row))
-                      if i not in (facility, priority, recommendation, asset))
+                      if i not in (facility, priority, recommendation, asset)
+                      and not (title in ("Date", "Source") and not value.strip()))
         # A duplicate recommendation on a different asset is a separate item.
         # Exact duplicates remain separate numbered source occurrences.
         signature = (site.key, action.casefold(), equipment.casefold())
@@ -276,11 +277,27 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
         extra = (tuple((name, value) for name, value in values.items() if name not in KNOWN)
                  if has_details else old.extra_fields if old else ())
         # Date/Source cells are part of the approved item, never dropped.
-        dated = tuple((name, row[index].strip()) for index, name in ((3, "Date"), (4, "Source"))
-                      if len(row) > index and row[index].strip())
-        if dated:
-            extra = (*tuple((name, value) for name, value in extra
-                             if name not in {"Date", "Source"}), *dated)
+        # Unchanged values keep their original field name (Inspection date,
+        # Source note, ...) so re-approving an untouched contract-wide item
+        # does not manufacture a site-specific override.
+        if len(row) == 5:
+            from app.monthly_report_model import CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES
+            rebuilt = list(extra)
+            for index, name, titles in ((3, "Date", CAPITAL_DATE_TITLES),
+                                        (4, "Source", CAPITAL_SOURCE_TITLES)):
+                value = row[index].strip()
+                positions = [n for n, (field, _value) in enumerate(rebuilt)
+                             if " ".join(field.casefold().split()) in titles]
+                original = next(((field, old_value) for field, old_value in (old.extra_fields if old else ())
+                                 if " ".join(field.casefold().split()) in titles), None)
+                for position in reversed(positions):
+                    del rebuilt[position]
+                if value:
+                    entry = original if original is not None and original[1] == value else (name, value)
+                    rebuilt.insert(positions[0] if positions else len(rebuilt), entry)
+            extra = tuple(rebuilt)
+            if old is not None and sorted(extra) == sorted(old.extra_fields):
+                extra = old.extra_fields
         candidate = CapitalItem(
             key=old.key if old else _new_key(site.key, tuple(row), position),
             priority=priority, recommendation=recommendation,

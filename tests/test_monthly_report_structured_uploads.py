@@ -188,3 +188,11 @@ def test_bulk_visual_budget_is_explicit_bounded_and_content_addressed(monkeypatc
     uploads.reserve_bulk_image(profile, 'a' * 64, b'page two')
     with pytest.raises(ValueError, match='allowance'):
         uploads.reserve_bulk_image(profile, 'a' * 64, b'page three')
+
+
+def test_capital_planning_dates_are_not_inspection_dates():
+    table = SourceTable('Inspection',
+                        ('Facility', 'Priority', 'Recommendation', 'Target date', 'Source status'),
+                        (('Unity', '1', 'Replace the synthetic pump seal', '2028-08-15', 'Open'),))
+    rows = mapped_rows(content(tables=(table,), suffix='.csv'), 'capital_renewal')
+    assert rows == (("Unity", "1", "Replace the synthetic pump seal", "", ""),)
