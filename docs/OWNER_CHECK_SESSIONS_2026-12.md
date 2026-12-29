@@ -10,7 +10,7 @@ Evidence boundary: only CO15 pass 5 was visible on #270 at preparation ([batch](
 - **D2** — [#470](https://github.com/evanroden/msapo-generator/issues/470), [#487](https://github.com/evanroden/msapo-generator/issues/487): Ownership/capacity: apply the approved 29 Nov matrix or defer a newly identified exception? Existing decision stands; no blanket new approval. Record only a specific exception, if any.
 - **D3** — [#439](https://github.com/evanroden/msapo-generator/issues/439): Viewer: current project only or historical access? **Already answered: current project only.** Do not reopen the historical-access requirement.
 - **D4** — [#291](https://github.com/evanroden/msapo-generator/issues/291): Directory originals: indefinite or 30 days after most recent import? **Already answered: 30 days**, preserving history/access. Check disclosure below.
-- **D5** — [#458](https://github.com/evanroden/msapo-generator/issues/458), [#276](https://github.com/evanroden/msapo-generator/issues/276): Accounts Receivable content. **Already answered 9 and 11 December:** the section takes reviewed, client-facing PDFs and may show ENFRA's own billing amounts. The price check stays the same everywhere else.
+- **D5** — [#458](https://github.com/evanroden/msapo-generator/issues/458), [#276](https://github.com/evanroden/msapo-generator/issues/276): Accounts Receivable content. **Already answered 9 and 11 December:** the section takes reviewed, client-facing PDFs and may show ENFRA's own billing amounts, also in its typed notes and rows. The price check stays the same everywhere else.
 - **D6** — [#456](https://github.com/evanroden/msapo-generator/issues/456): Water highlights. **Already answered 11 December:** the tool drafts the Water update and a person reviews it.
 - **D7** — [#450](https://github.com/evanroden/msapo-generator/issues/450), [#498](https://github.com/evanroden/msapo-generator/issues/498): Design and assembly. **Already answered 11 December:** both MBCx improvements were approved. AI may propose readings, a person approves them, and a saved report is never read again on its own.
 
@@ -438,7 +438,7 @@ Use starting.docx, synthetic pack, work-order CSV or directory workbook as named
 2. Record observed result, exact build and output if applicable. **Expected:** the stated preservation/refusal/geometry or accessibility conditions all hold; otherwise FAIL or BLOCKED.
 
 ### S09 — [#458](https://github.com/evanroden/msapo-generator/issues/458)
-1. After integrated code gate, inspect actual synthetic 12-section Word/PDF/preview with mixed monetary text/image canaries; status-only AR, zero leakage in every part/pixel. No additional permission.
+1. In the synthetic 12-section report, type an invoice amount in the Accounts Receivable notes and rows. Then try the same amount in Activity, and a bank account number and a vendor-invoice total in Accounts Receivable. **Expected:** the preview, Word and PDF show the invoice amount in Accounts Receivable; the other three are refused.
 2. Record observed result, exact build and output if applicable. **Expected:** the stated preservation/refusal/geometry or accessibility conditions all hold; otherwise FAIL or BLOCKED.
 
 ### S10 — [#291](https://github.com/evanroden/msapo-generator/issues/291)
@@ -522,7 +522,7 @@ Use starting.docx, synthetic pack, work-order CSV or directory workbook as named
 2. Record observed result, exact build and output if applicable. **Expected:** the stated preservation/refusal/geometry or accessibility conditions all hold; otherwise FAIL or BLOCKED.
 
 ### S30 — [#458](https://github.com/evanroden/msapo-generator/issues/458) ([review](https://github.com/evanroden/msapo-generator/issues/458#issuecomment-7048056709))
-1. Gap: financial permission foundation not integrated into all outputs; graphical/text negative controls missing. Ordinary client AR status-only decision stands. Then owner: After repair mixed text/image monetary canaries in disposable twelve-section report, reopen/roll, inspect native Word and every PDF page; new restricted deliverable needs explicit approval.
+1. Covered by S09 since the December decisions (see D5); nothing separate to do.
 2. Record observed result, exact build and output if applicable. **Expected:** the stated preservation/refusal/geometry or accessibility conditions all hold; otherwise FAIL or BLOCKED.
 
 ### S31 — [#791](https://github.com/evanroden/msapo-generator/issues/791) ([review](https://github.com/evanroden/msapo-generator/issues/791#issuecomment-6994679671))

@@ -3,7 +3,8 @@
 Owner decision (Refs #458, 9 December 2026): the Accounts Receivable section
 takes client-facing PDF statement uploads. Checked pages print as uploaded,
 amounts visible, stay attached across month rolls, and leave only through the
-section's explicit clear. Every other destination keeps the no-prices gate.
+section's explicit clear. Since 11 December the section's typed text may name
+ENFRA's billing amounts too; every other destination keeps the no-prices gate.
 """
 
 from dataclasses import replace
@@ -55,12 +56,14 @@ def test_gate_allows_reviewed_priced_page_only_for_ar_upload(monkeypatch, tmp_pa
     assert not financial_output_gate(source=unreviewed, page=1, destination=AR_PDF).allowed
 
 
-def test_ar_text_destinations_keep_the_amount_gate():
-    assert not financial_output_gate(text="Balance due: $1,234.56",
-                                     destination="accounts_receivable").allowed
-    assert not financial_output_gate(text="Balance due: $1,234.56",
-                                     destination="accounts_receivable_notes").allowed
-    assert financial_output_gate(text="Balance due: $1,234.56", destination=AR_PDF).allowed
+def test_only_the_upload_field_prints_a_priced_source_page(monkeypatch, tmp_path):
+    """Typed amounts are fine in the section's text; a file's page needs the upload field."""
+    _, content = reviewed_statement(monkeypatch, tmp_path)
+    for destination in ("accounts_receivable", "accounts_receivable_notes", AR_PDF):
+        assert financial_output_gate(text="Balance due: $1,234.56", destination=destination).allowed
+        assert financial_output_gate(source=content.source, page=1,
+                                     destination=destination).allowed == (destination == AR_PDF)
+    assert not financial_output_gate(text="Balance due: $1,234.56", destination="proposals").allowed
 
 
 def test_prepare_pages_includes_priced_pages_for_ar_upload_only(monkeypatch, tmp_path):

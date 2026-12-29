@@ -2,6 +2,26 @@
 
 Refs #494, #458, #493 and #270. Original discovery baseline: `a1b2aa61aa92c596d424c95dba29be66135f3441`; integrated with main `9cc96e6265fbf0ce40dbacf8d013cdc6b612e549`.
 
+## Current rule: the section may show what ENFRA bills the client
+
+**Owner decisions of 9 and 11 December 2026 (#458).** Accounts Receivable
+figures are ENFRA's own billing amounts, already invoiced to the client, so this
+one section may show them:
+
+- Checked pages of an uploaded client statement print as they are.
+- The section's typed notes, captions and rows may carry amounts.
+- Bank and remittance details and vendor-invoice totals stay out of typed
+  content. Any other source page with amounts needs the statement upload.
+- An imported invoice list still prints each invoice's status and age only.
+
+Every other section keeps the price check unchanged. The rule lives in
+`app/monthly_report_financial_policy.py` (`financial_output_gate`,
+`may_show_billed_amounts` and `is_ar_upload_destination`). The history below
+explains how the invoice import came about; where it calls the whole section
+status-only, the decisions above replace it.
+
+## Background
+
 This is a prerequisite for future invoice intake, not an approved AR report,
 a blanket financial-output exception, or a completed import workflow.
 **Owner decision recorded in #458 on 28 October 2026:** the tool may show
@@ -11,17 +31,11 @@ MBCx). **Vendor-invoice totals must not appear in monthly client output**;
 other vendor financial fields are not implicitly approved. Unknown or mixed
 source/audience provenance is not an authorization.
 
-**Owner decision for the Accounts Receivable section, 13 November 2026 (#458):**
-the AR section of the monthly client report stays a status-only view. It shows
-invoice identity, status and dated aging, never invoice amounts, payments,
-credits, balances or aged dollar totals, whatever the source or its review. A
-separately scoped financial AR output is not authorized. The tool may still show
-amounts internally during review. `financial_permission` denies any
-`monthly_export` locator in the `accounts_receivable` or
-`accounts_receivable_notes` blocks with `RECEIVABLE_STATUS_ONLY`, even for an
-otherwise permitted contract or ENFRA client-facing source, so a future output
-integration cannot reopen AR amounts by accident. The general 28 October
-allowance for verified contract/ENFRA amounts in other sections is unchanged.
+**Owner decision for the Accounts Receivable section, 13 November 2026 (#458),
+replaced in December:** the section was a status-only view with invoice identity,
+status and dated aging, and no amounts. The imported invoice list still works
+this way. The general 28 October allowance for verified contract/ENFRA amounts in
+other sections is unchanged.
 
 `inspect_receivable_schema` is an isolated, read-only diagnostic, not a
 display/export permission check. No current editor, importer, serializer or
@@ -177,7 +191,7 @@ zero or an inferred balance. This reconciliation is internal only. Original row
 strings and user corrections remain separate; a title/total masquerading as an
 invoice is rejected instead of added to the register.
 
-**Output restriction remains in force.** The app's current Section 10 client
+**Output restriction of the imported list remains in force.** Its client
 Word/PDF/preview contribution is only an explicitly nonfinancial status and
 aging-category derivative. Internally reviewed source amounts are **not**
 proof of client output eligibility. No 7-column monetary aging or 11-column

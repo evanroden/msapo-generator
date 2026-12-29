@@ -19,24 +19,17 @@ def _digest(value: str) -> bool:
     return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) is not None
 
 
-# Owner decision for #458 (13 November 2026): the Accounts Receivable section of
-# the monthly client report is a status-only view. Invoice amounts, payments,
-# credits, balances and aged totals never go into client output from this
-# section, whatever the source or its review. This is narrower than the general
-# 28 October allowance for verified contract/ENFRA client amounts elsewhere.
-RECEIVABLE_STATUS_ONLY = ('Accounts Receivable is a status-only section in monthly client '
-                          'reports; amounts are never exported from it.')
-_RECEIVABLE_BLOCKS = frozenset({'accounts_receivable', 'accounts_receivable_notes'})
-
-# Owner decision for #458 (9 December 2026), superseding the status-only rule
-# for one bounded path only: the Accounts Receivable section takes client-facing
-# PDF statement uploads whose pages print as-is, amounts visible. Anything in
-# that upload field has already been reviewed by the asset manager to be shown
-# to the client (the statement covers work the client pays for directly), so
-# reviewed pages destined for this block are exempt from the no-prices gate.
-# The exemption covers only this block's uploaded pages and captions; the
-# status-only text/table rule above and every other destination are unchanged.
+# Owner decisions for #458 (9 and 11 December 2026), replacing the status-only
+# rule of 13 November: Accounts Receivable figures are ENFRA's own billing
+# amounts, already invoiced to the client, so this one section may show them.
+# 1. Checked pages of an uploaded client statement print as they are. Anything in
+#    that upload field has been reviewed by the asset manager for the client.
 AR_UPLOAD_DESTINATION = 'accounts_receivable_pdf'
+# 2. The section's typed notes, captions and rows may carry amounts too. Bank and
+#    remittance details and vendor-invoice totals still stay out of them, and a
+#    source page enters the section only through the upload field above.
+# Every other section keeps the price check unchanged.
+_RECEIVABLE_BLOCKS = frozenset({'accounts_receivable', 'accounts_receivable_notes'})
 
 
 def is_ar_upload_destination(destination) -> bool:
@@ -44,9 +37,9 @@ def is_ar_upload_destination(destination) -> bool:
     return destination == AR_UPLOAD_DESTINATION
 
 
-def _is_receivable_locator(locator: str) -> bool:
-    head = locator.strip().split(':', 1)[0].strip().lower()
-    return head in _RECEIVABLE_BLOCKS
+def may_show_billed_amounts(destination) -> bool:
+    """True for the typed notes, captions and rows of Accounts Receivable."""
+    return destination in _RECEIVABLE_BLOCKS
 
 
 @dataclass(frozen=True)
@@ -137,8 +130,6 @@ def financial_permission(*, purpose: str, scope: FinancialScope, locator: str,
                 return deny('ENFRA source is not confirmed client-facing.')
         else:
             return deny('Source is not an approved contract or client-facing ENFRA report.')
-    if _is_receivable_locator(locator):
-        return deny(RECEIVABLE_STATUS_ONLY)
     return FinancialDecision(True, 'All monetary dependencies have current permitted provenance.')
 
 
@@ -154,28 +145,28 @@ class ReviewedFinancialPage:
 OUTPUT_PRICE_BLOCK = "Remove pricing before including this content in a client report."
 OUTPUT_UNREADABLE_BLOCK = "Review the unreadable source page as non-financial before including it."
 OUTPUT_PAYMENT_BLOCK = "Remove bank or remittance details before including this content in a client report."
+OUTPUT_VENDOR_BLOCK = ("Remove the vendor-invoice amount. Accounts Receivable shows only what "
+                       "ENFRA bills the client.")
 
-
+_VENDOR_INVOICE = re.compile(r"\b(?:vendor|supplier|subcontractor)(?:'s|s'|s)?[\s-]+invoices?\b", re.I)
 # Bare balance labels are ambiguous outside a receivable section (e.g. air
-# balance). Within AR, use the existing bounded price-value recognizer with
-# an explicit monetary label. Dates, identifiers and technical units retain
-# its existing negative controls.
+# balance). On a source page offered to AR, use the existing bounded price-value
+# recognizer with an explicit monetary label. Dates, identifiers and technical
+# units retain its existing negative controls.
 _AR_BALANCE_LABEL = re.compile(
     r"\b(?:(?:outstanding|open|unpaid|remaining|aged|invoice)\s+)?balance\b",
     re.I,
 )
 
 
-def _contains_output_amount(text, destination):
+def _page_contains_amount(text, destination):
     from app.monthly_report_content_policy import contains_price
 
-    if contains_price(text):
-        return True
-    return bool(destination and _is_receivable_locator(destination)
-                and contains_price(_AR_BALANCE_LABEL.sub("Amount", text)))
+    return contains_price(text) or (may_show_billed_amounts(destination)
+                                    and contains_price(_AR_BALANCE_LABEL.sub("Amount", text)))
 
 
-def financial_output_gate(*, text="", table_pricing=False, source=None, page=None,
+def financial_output_gate(*, text="", table_pricing=False, table_cells=(), source=None, page=None,
                           profile=None, destination=None, output_captions=(),
                           artwork_reviewed=None):
     """Shared output decision for visible content and immutable source artwork.
@@ -188,7 +179,7 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
     exact original occurrence inventory. This function does not read pixels.
     """
     from app.monthly_report_content_policy import (
-        page_status, page_fingerprint, page_include_overridden,
+        contains_price, page_status, page_fingerprint, page_include_overridden,
         source_has_payment_instructions,
     )
 
@@ -196,10 +187,12 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
     if (not ar_upload and (source_has_payment_instructions(text)
             or any(source_has_payment_instructions(c) for c in output_captions))):
         return FinancialDecision(False, OUTPUT_PAYMENT_BLOCK)
-    if (not ar_upload
-            and (table_pricing or _contains_output_amount(text, destination)
-                 or any(_contains_output_amount(c, destination) for c in output_captions))):
-        return FinancialDecision(False, OUTPUT_PRICE_BLOCK)
+    if not ar_upload and (table_pricing or contains_price(text)
+                          or any(contains_price(c) for c in output_captions)):
+        if not may_show_billed_amounts(destination):
+            return FinancialDecision(False, OUTPUT_PRICE_BLOCK)
+        if any(_VENDOR_INVOICE.search(item) for item in (text, *output_captions, *table_cells)):
+            return FinancialDecision(False, OUTPUT_VENDOR_BLOCK)
     if artwork_reviewed is False:
         return FinancialDecision(False, OUTPUT_UNREADABLE_BLOCK)
     if source is None:
@@ -224,8 +217,8 @@ def financial_output_gate(*, text="", table_pricing=False, source=None, page=Non
         return FinancialDecision(allowed, "Existing scoped financial-page review." if allowed else
                                  "Remove or renew the existing financial-page review.")
     if (not ar_upload
-            and (_contains_output_amount(page_text, destination)
-                 or _contains_output_amount(dict(source.captions).get(page, ""), destination))):
+            and (_page_contains_amount(page_text, destination)
+                 or _page_contains_amount(dict(source.captions).get(page, ""), destination))):
         return FinancialDecision(False, OUTPUT_PRICE_BLOCK)
     unreadable = page in source.needs_vision or not page_text.strip()
     status, _ = page_status(page_text, unreadable=page in source.needs_vision)

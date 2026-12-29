@@ -96,36 +96,22 @@ def test_generic_review_is_exact_and_does_not_authorize_changed_raster():
     reviewed = replace(technical, client_page_reviews=((1, page_fingerprint(technical, 1)),))
     assert financial_output_gate(source=reviewed, page=1).allowed
     assert not financial_output_gate(source=replace(reviewed, sha256="c" * 64), page=1).allowed
-    assert not financial_output_gate(text=CANARY, destination="accounts_receivable").allowed
+    assert not financial_output_gate(text=CANARY, destination="activity_summary").allowed
     assert financial_output_gate(text="Status only: invoice pending").allowed
     assert financial_output_gate().allowed  # Direct photographs are unchanged.
 
 
-@pytest.mark.parametrize("route", ["notes", "caption", "reviewed_source_page"])
-def test_ar_currency_free_balance_blocked_before_all_output_routes(route):
-    """An exact page review cannot authorize an AR amount without currency."""
+@pytest.mark.parametrize("canary", ["Balance: 98765.43", CANARY])
+def test_a_source_page_cannot_bring_amounts_into_ar_beside_the_upload_field(canary):
+    """An ordinary page review is no statement review, with or without a currency."""
     profile = synthetic_profiles()[0]
-    sources = ()
-    image = b""
-    if route == "reviewed_source_page":
-        source, block, image = source_picture(
-            profile, raster_only=False, canary="Balance: 98765.43",
-            block_key="accounts_receivable_notes")
-        sources = (source,)
-        assert not financial_output_gate(
-            source=source, page=1, destination=block.key).allowed
-        spec = BlockSpec(block.key, "pdf_pages")
-    elif route == "caption":
-        spec = BlockSpec("accounts_receivable_notes", "pdf_pages")
-        block = approve_all_assets(ResolvedBlock(
-            spec.key, "This month", asset_hashes=("synthetic.png",),
-            asset_captions=("Invoice balance: 98765.43",)))
-    else:
-        spec = BlockSpec("accounts_receivable_notes", "rich_text")
-        block = ResolvedBlock(spec.key, "This month", text="Invoice balance: 98765.43")
-    section = SectionSpec("accounts_receivable", "10", "Accounts Receivables", (spec,))
+    source, block, image = source_picture(
+        profile, raster_only=False, canary=canary, block_key="accounts_receivable_notes")
+    assert not financial_output_gate(source=source, page=1, destination=block.key).allowed
+    section = SectionSpec("accounts_receivable", "10", "Accounts Receivables",
+                          (BlockSpec(block.key, "pdf_pages"),))
     draft = ReportDraft(profile, ReportPeriod(2026, 9), "Synthetic Editor",
-                        (section,), (block,), sources=sources)
+                        (section,), (block,), sources=(source,))
     assert any(c.code == "pricing" and c.blocking for c in preflight(draft))
     loader = lambda ref: image
     with pytest.raises(ValueError, match="pricing|non-financial"):
@@ -139,15 +125,15 @@ def test_ar_currency_free_balance_blocked_before_all_output_routes(route):
 
 
 @pytest.mark.parametrize("text,allowed", [
-    ("Balance: 98765.43", False),
-    ("Outstanding balance: 98765.43", False),
-    ("Balance:\n98765.43", False),
+    ("Invoice balance: $98,765.43", True),
+    ("Outstanding balance:\n98765.43", True),
     ("Partially paid; outstanding balance unknown", True),
-    ("Invoice INV-901; issued 2026-09-15; 3 invoices paid", True),
-    ("Balance check: 83 psi", True),
+    ("Vendor invoice V-901 is under review", True),
+    ("Vendor invoice V-901: $98,765.43", False),
+    ("Remit to bank account number 000123456789", False),
 ])
-def test_ar_status_only_gate_preserves_nonfinancial_context(text, allowed):
+@pytest.mark.parametrize("wording", ["text", "output_captions"])
+def test_ar_wording_may_name_what_enfra_bills(text, allowed, wording):
+    value = text if wording == "text" else (text,)
     assert financial_output_gate(
-        text=text, destination="accounts_receivable_notes").allowed is allowed
-    assert financial_output_gate(text="Balance: 83 psi",
-                                 destination="activity_summary").allowed
+        **{wording: value}, destination="accounts_receivable_notes").allowed is allowed
