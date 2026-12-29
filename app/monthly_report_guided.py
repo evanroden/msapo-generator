@@ -1378,18 +1378,17 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
             canonical_rows = (capital_block.source == "Library" and any(
                 ref.startswith("capital-master:")
                 for ref in capital_block.references))
-            # Remap by old headings even when normalization also adds a
-            # missing Date/Source column: a four-column Source design gains
-            # Date ahead of Source, so appending a blank would put the
-            # Source value under Date. Rows without any metadata column
-            # keep the widening/detail-migration path below untouched.
-            from app.monthly_report_model import (
-                CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES)
-            normalized_old = {" ".join(t.casefold().split()) for t in old_titles}
+            # Remap by old headings whenever normalization moves them,
+            # even when it also adds a missing Date/Source column (a
+            # four-column Source design gains Date ahead of Source, so
+            # appending a blank would put the Source value under Date)
+            # and even when neither metadata column existed (an imported
+            # Priority/Facility/Recommendation table would otherwise swap
+            # facility and priority). Blank added cells still migrate
+            # legacy detail values in the widening path below.
             if (not canonical_rows and old_titles != new_titles
                     and len(set(old_titles)) == len(old_titles)
                     and set(old_titles) <= set(new_titles)
-                    and normalized_old & (CAPITAL_DATE_TITLES | CAPITAL_SOURCE_TITLES)
                     and any(old_titles.index(t) != new_titles.index(t)
                             for t in old_titles)):
                 rows = tuple(

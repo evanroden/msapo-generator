@@ -309,9 +309,18 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
                 # With a details table the represented field is already
                 # absent from ``extra``; without one, remove just that field.
                 insert_at = len(rebuilt)
-                if positions and not has_details:
-                    insert_at = positions[0]
-                    del rebuilt[positions[0]]
+                retained_primary = next(
+                    (n for n in positions
+                     if original is not None
+                     and " ".join(rebuilt[n][0].casefold().split())
+                     == " ".join(original[0].casefold().split())), None)
+                if retained_primary is not None:
+                    # Legacy details still carry the migrated primary field
+                    # itself; it is represented by the main cell now, so
+                    # remove it before reinsertion instead of duplicating
+                    # the field name. Secondary aliases stay behind it.
+                    insert_at = retained_primary
+                    del rebuilt[retained_primary]
                 elif positions:
                     # The details table already dropped the primary field,
                     # leaving only secondary aliases; the primary must go
@@ -319,13 +328,19 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
                     # secondary value as the main Date/Source.
                     insert_at = positions[0]
                 elif original is not None and original in rebuilt:
-                    # Legacy details still carry the migrated primary field;
-                    # it is represented by the main cell now, not a second copy.
                     insert_at = rebuilt.index(original)
                     del rebuilt[insert_at]
-                if value:
-                    entry = (original[0] if original is not None else name, value)
-                    rebuilt.insert(insert_at, entry)
+                if value or positions or original is not None:
+                    # A cleared main cell keeps an empty primary entry
+                    # ahead of any secondary alias, so the reviewed blank
+                    # is preserved instead of substituting secondary
+                    # metadata as the displayed Date/Source.
+                    if value or any(
+                            " ".join(field.casefold().split()) in titles
+                            for field, _v in rebuilt):
+                        entry = (original[0] if original is not None else name,
+                                 value)
+                        rebuilt.insert(insert_at, entry)
             extra = tuple(rebuilt)
             if old is not None and sorted(extra) == sorted(old.extra_fields):
                 extra = old.extra_fields
