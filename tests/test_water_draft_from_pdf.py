@@ -817,3 +817,39 @@ def test_pricing_split_across_wrapped_lines_is_not_drafted():
     assert "repair cost" not in proposal.text
     assert "500" not in proposal.text
     assert "Chloride above limit in loop 1." in proposal.text
+
+
+def test_completed_observation_cites_page_supplying_continuation():
+    """Same first line on two pages: cite only the page completing it."""
+    page1 = ("Site: Synthetic North\n"
+             "Findings: Glycol is within range but the\n")
+    page2 = ("Site: Synthetic North\n"
+             "Findings: Glycol is within range but the\n"
+             "feed pump failed.\n")
+    source = _water_source(
+        findings="Findings: Glycol is within range but the",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page1, page2), selected_pages=(1, 2))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "Glycol is within range but the feed pump failed." in proposal.text
+    assert any(ref.startswith("a" * 64 + ":2:") for ref in proposal.references)
+    assert not any(ref.startswith("a" * 64 + ":1:") for ref in proposal.references)
+
+
+def test_safe_observation_after_pricing_or_contact_line_is_kept():
+    """A pricing/contact line is a boundary, not a wrap predecessor."""
+    page = ("Site: Synthetic North\n"
+            "Repair cost: $500\n"
+            "conductivity above limit in loop 2.\n"
+            "Email: tech@example.com\n"
+            "chloride above limit in loop 1.\n")
+    source = _water_source(
+        findings="", out_of_limit="", follow_ups="", actions="",
+        recommendations="", page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "conductivity above limit in loop 2." in proposal.text
+    assert "chloride above limit in loop 1." in proposal.text
+    assert "$500" not in proposal.text
+    assert "tech@example.com" not in proposal.text

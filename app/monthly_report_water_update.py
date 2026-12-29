@@ -72,6 +72,7 @@ def _dangling(text: str) -> bool:
 def _is_continuation(previous: str, line: str) -> bool:
     """True when `line` continues the wrapped sentence in `previous`."""
     if (not line or _TERMINAL.search(previous.rstrip())
+            or contains_price(previous) or contains_private_contact(previous)
             or contains_price(line) or contains_private_contact(line)
             or _LIST_LINE.match(line) or _FIELD_LINE.match(line)
             or any(line.casefold().startswith(label) for label, _p in _PAGE_LABELS)):
@@ -162,29 +163,38 @@ def _anchored_pages(pages, needle):
     return (number for number, (_page, anchors) in pages.items() if needle in anchors)
 
 
-def _extend_from_page(line: str, pages):
+def _extend_from_page(line: str, pages, want: str | None = None):
     """Complete a wrapped field fragment from its page's following lines.
 
-    Returns (text, supporting page numbers). A fragment that cannot be
-    completed stays dangling and is dropped by the caller rather than
-    drafted as a cut-off sentence.
+    Returns (text, supporting page numbers) where support names only the
+    pages whose own lines produce that exact completed wording — a page
+    repeating the first line without its continuation does not support
+    the completed sentence. A fragment that cannot be completed stays
+    dangling and is dropped by the caller rather than drafted cut off.
     """
-    support = []
-    completed = line
+    candidates: list[tuple[str, int]] = []
     for number, (page, _anchors) in pages.items():
         physical = [raw.strip() for raw in page.splitlines() if raw.strip()]
         for index, candidate in enumerate(physical):
             if _words(candidate) != _words(line):
                 continue
-            support.append(number)
             text = candidate
             for following in physical[index + 1:]:
                 if not _is_continuation(text, following):
                     break
                 text = _join(text, following)
             if not _dangling(text):
-                completed = text
-            break
+                candidates.append((text, number))
+    if want is not None:
+        matching = [number for text, number in candidates
+                    if _words(text) == _words(want)]
+        if matching:
+            return want, sorted(set(matching))
+    if not candidates:
+        return line, []
+    completed = candidates[-1][0]
+    support = sorted({number for text, number in candidates
+                      if _words(text) == _words(completed)})
     return completed, support
 
 
@@ -218,13 +228,17 @@ def _field_observations(source, pages, *, field_only_legacy=False, normalize_lab
                 # Every merged continuation must be proven on the same
                 # eligible page as its anchor; field text alone could
                 # splice in a line from an unselected or foreign page.
-                verified, extended = _extend_from_page(anchor, pages)
+                # Support binds to pages producing the completed wording,
+                # not every page repeating the anchor line.
+                verified, support = _extend_from_page(anchor, pages, want=line)
                 if _words(verified) != _words(line):
                     line = verified
-                support = sorted(set(support) | set(extended))
+                    if not support and not _dangling(line):
+                        # Unverified splice dropped; the complete anchor
+                        # sentence itself is still page-supported.
+                        support = list(_anchored_pages(pages, _words(anchor)))
             elif _dangling(line):
-                line, extended = _extend_from_page(anchor, pages)
-                support = sorted(set(support) | set(extended))
+                line, support = _extend_from_page(anchor, pages)
             if _dangling(line):
                 continue  # never draft a sentence cut off mid-thought
             # A field copy may keep its printed label ("Findings: ...")
