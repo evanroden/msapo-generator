@@ -614,10 +614,13 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
     function scrolled() {
         // The reader's place counts from the scroll itself. The request below
         // waits for a pause and for a running page, and a pane that changes its
-        // size meanwhile goes back to the remembered place. A scroll which that
-        // change causes is not the reader's.
-        if (active && state.dimensions === scroll.clientWidth + 'x' + scroll.clientHeight)
-            rememberReading(visiblePages());
+        // size meanwhile goes back to the remembered place. Only a pane that
+        // became too tall for that place moves the pages by itself.
+        const figure = scroll.querySelector('figure[data-index="'+state.page+'"]');
+        const place = figure ? figure.offsetTop - scroll.offsetTop + (state.offset || 0) : 0;
+        const cutShort = scroll.scrollTop < place - 1 &&
+            scroll.scrollTop >= scroll.scrollHeight - scroll.clientHeight - 1;
+        if (active && !cutShort) rememberReading(visiblePages());
         materializePages(); changed();
     }
     scroll.addEventListener('scroll', scrolled, {passive:true});

@@ -403,6 +403,7 @@ function readingBench() {
     const mount=()=>{
         const {root,panel}=dom(),scroll=panel.querySelector('.report-preview-scroll');
         root.closest=selector=>selector==='[data-testid="stApp"]'?app:null;
+        Object.defineProperty(scroll,'scrollHeight',{get:()=>1800+parseFloat(scroll.style.paddingBottom||0)});
         // Every page element that a render creates is 600px high.
         const append=scroll.append.bind(scroll);
         scroll.append=figure=>{append(figure);
@@ -436,12 +437,26 @@ test('a scroll counts at once: a pane that changes its size while the page runs 
 test('a scroll that a size change causes does not replace the place of the reader',()=>{
     const bench=readingBench(),{scroll,scrollTo,resized,label}=bench.mount();
     scrollTo(1212);
-    // The browser moves the pages itself before the new size is handled.
-    scroll.clientHeight=900;
-    scrollTo(300);
+    // A taller pane cannot scroll that far: the browser moves the pages itself.
+    scroll.clientHeight=1500;
+    scrollTo(scroll.scrollHeight-scroll.clientHeight);
     assert.equal(label(),'3 / 3');
     resized();
     assert.equal(scroll.scrollTop,1212);
+});
+
+test('a scroll that comes before a size change is handled is still the reader\'s',()=>{
+    for (const height of [497,503]) {
+        const bench=readingBench(),{scroll,scrollTo,resized,label}=bench.mount();
+        scrollTo(1212);
+        scroll.clientHeight=height;
+        scrollTo(612);
+        assert.equal(label(),'2 / 3');
+        resized();
+        assert.equal(scroll.scrollTop,612,'the preview must not go back to the page before the scroll');
+        bench.settle();
+        assert.equal(label(),'2 / 3');
+    }
 });
 
 test('a preview that is replaced right after a scroll opens again at that place',()=>{
