@@ -54,6 +54,14 @@ _DANGLING_WORDS = frozenset((
     "this", "these", "those", "not", "no", "will", "would", "should",
     "can", "could", "has", "have", "had",
 ))
+# Phrasal-verb endings that complete an operational result without
+# terminal punctuation ("the dosing pump was switched on"), unlike a
+# genuinely unfinished "...is based on".
+_PHRASAL_VERBS = frozenset((
+    "switched", "turned", "powered", "shut", "left", "kept", "held",
+    "remains", "remained", "stays", "stayed", "is", "are", "was", "were",
+    "back",
+))
 _TERMINAL = re.compile(r'[.!?]["\')\]]*$')
 _FIELD_LINE = re.compile(r"^[A-Za-z][^:\r\n=]{0,60}\s*[:=]")
 _LIST_LINE = re.compile(r"^(?:[-*•‣▪]\s|\d+[.)]\s)")
@@ -74,6 +82,10 @@ def _dangling(text: str) -> bool:
     if last == "A" and len(words) > 1:
         previous = words[-2].strip(".,;:").casefold()
         if previous.isalpha() and previous not in _DANGLING_WORDS:
+            return False
+    if last.casefold() in ("on", "off") and len(words) > 1:
+        previous = words[-2].strip(".,;:").casefold()
+        if previous in _PHRASAL_VERBS:
             return False
     return last.casefold() in _DANGLING_WORDS
 
@@ -118,14 +130,19 @@ def _independent_subgroups(constituents: list[str]) -> list[list[str]]:
 def _logical_lines(text: str) -> list[str]:
     """Physical lines with wrapped-sentence continuations rejoined."""
     lines: list[str] = []
+    boundary = True
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
+            # A blank line ends the paragraph: the next line starts a new
+            # observation, never a wrap continuation of the previous one.
+            boundary = True
             continue
-        if lines and _is_continuation(lines[-1], line):
+        if lines and not boundary and _is_continuation(lines[-1], line):
             lines[-1] = _join(lines[-1], line)
         else:
             lines.append(line)
+        boundary = False
     return lines
 
 
@@ -202,13 +219,15 @@ def _extend_from_page(line: str, pages, want: str | None = None):
     """
     candidates: list[tuple[str, int]] = []
     for number, (page, _anchors) in pages.items():
-        physical = [raw.strip() for raw in page.splitlines() if raw.strip()]
+        # Blank entries stay: a paragraph break ends any wrap, so a
+        # continuation in the next paragraph cannot complete a fragment.
+        physical = [raw.strip() for raw in page.splitlines()]
         for index, candidate in enumerate(physical):
-            if _words(candidate) != _words(line):
+            if not candidate or _words(candidate) != _words(line):
                 continue
             text = candidate
             for following in physical[index + 1:]:
-                if not _is_continuation(text, following):
+                if not following or not _is_continuation(text, following):
                     break
                 text = _join(text, following)
             if not _dangling(text):

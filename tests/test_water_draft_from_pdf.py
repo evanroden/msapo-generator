@@ -906,3 +906,61 @@ def test_observation_ending_in_equipment_identifier_is_kept():
     proposal = propose_water_update(_draft(sources=(source,)))
     assert proposal is not None
     assert "Conductivity above limit in loop A" in proposal.text
+
+
+def test_unpunctuated_phrasal_verb_ending_is_kept():
+    """'switched on' without a period is complete, not truncated."""
+    page = "Site: Synthetic North\nFindings: The dosing pump was switched on\n"
+    source = _water_source(
+        findings="The dosing pump was switched on",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "The dosing pump was switched on" in proposal.text
+
+
+def test_genuinely_dangling_on_ending_is_not_drafted():
+    page = ("Site: Synthetic North\n"
+            "Findings: The dosing schedule is based on\n"
+            "Out of range: Chloride above limit in loop 1.\n")
+    source = _water_source(
+        findings="Findings: The dosing schedule is based on",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "based on" not in proposal.text
+    assert "Chloride above limit in loop 1." in proposal.text
+
+
+def test_blank_line_paragraph_boundary_stops_page_joining():
+    """A separate pricing paragraph must not consume a safe result."""
+    page = ("Site: Synthetic North\n"
+            "Results: All loops within range\n"
+            "\n"
+            "repair cost is\n"
+            "500.\n")
+    source = _water_source(
+        findings="", out_of_limit="", follow_ups="", actions="",
+        recommendations="", page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "All loops within range" in proposal.text
+    assert "500" not in proposal.text
+
+
+def test_blank_line_stops_field_completion_from_page():
+    """Continuation after a paragraph break does not complete a fragment."""
+    page = ("Site: Synthetic North\n"
+            "Findings: Glycol is within range but the\n"
+            "\n"
+            "feed pump failed.\n")
+    source = _water_source(
+        findings="Findings: Glycol is within range but the",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "but the feed pump" not in proposal.text
+    assert "feed pump failed." in proposal.text
