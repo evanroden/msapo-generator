@@ -188,12 +188,20 @@ def _extend_from_page(line: str, pages):
     return completed, support
 
 
-def _field_observations(source, pages, *, field_only_legacy=False, normalize_labels=True):
+def _field_observations(source, pages, *, field_only_legacy=False, normalize_labels=True,
+                        legacy=False):
     fields = ((source.findings, ""), (source.out_of_limit, "Out of range: "),
               (source.follow_ups, "Follow-up: "), (source.actions, ""))
     if not field_only_legacy:
         fields += ((source.recommendations, "Recommendation: "),)
     for field, prefix in fields:
+        if legacy:
+            # Historical writer drafted each physical line as-is: no wrap
+            # merging, completion, dangling drop, or label stripping.
+            # Legacy validation must reproduce exactly that wording.
+            for line in _safe_lines(field):
+                yield line, prefix, _anchored_pages(pages, _words(line))
+            continue
         # Rejoin wraps recorded inside the field itself; the first physical
         # line is the page anchor proving where the observation came from.
         merged: list[list] = []
@@ -238,10 +246,15 @@ def _field_observations(source, pages, *, field_only_legacy=False, normalize_lab
 
 def _observations(source, pages, *, legacy=False):
     """Yield exact printable observations and all pages supporting each."""
-    yield from _field_observations(source, pages, normalize_labels=not legacy)
+    yield from _field_observations(source, pages, normalize_labels=not legacy,
+                                   legacy=legacy)
     # Supplement extracted fields with complete labeled or explicit exception lines.
     for number, (page, _anchors) in pages.items():
-        for line in _logical_lines(page):
+        # Legacy fills were drafted from physical lines; only new proposals
+        # rejoin wrapped sentences into logical lines.
+        page_lines = ([raw.strip() for raw in page.splitlines() if raw.strip()]
+                      if legacy else _logical_lines(page))
+        for line in page_lines:
             if contains_price(line) or contains_private_contact(line):
                 continue
             lowered = line.casefold()
@@ -249,7 +262,7 @@ def _observations(source, pages, *, legacy=False):
             if label is None and not any(phrase in lowered for phrase in _EXCEPTION_PHRASES):
                 continue
             text = line[len(label):].strip() if label else line
-            if text and not _dangling(text):
+            if text and (legacy or not _dangling(text)):
                 prefix = next((p for lab, p in _PAGE_LABELS if lab == label), "") if label else ""
                 yield text, prefix, iter((number,))
 
@@ -548,7 +561,7 @@ def _field_only_legacy_supports(source, eligible, bullets, numbers):
     wanted = Counter(bullets)
     available = Counter()
     cited = set()
-    for line, prefix, support in _field_observations(source, eligible, field_only_legacy=True, normalize_labels=False):
+    for line, prefix, support in _field_observations(source, eligible, field_only_legacy=True, normalize_labels=False, legacy=True):
         bullet = "- " + prefix + line
         if bullet in wanted and (supporting := tuple(support)):
             available[bullet] += 1

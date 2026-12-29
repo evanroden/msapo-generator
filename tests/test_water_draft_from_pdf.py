@@ -778,6 +778,30 @@ def test_legacy_fill_with_printed_label_is_not_cleared():
     assert auto_water_update(filled) == filled
 
 
+def test_legacy_fill_with_unpunctuated_physical_lines_is_not_cleared():
+    from app.monthly_report_model import ResolvedBlock
+    from app.monthly_report_water_update import _AUTO_PAGE, _MARKER, _digest, auto_water_update
+    page = ("Site: Synthetic North\n"
+            "Findings: Glycol within range\n"
+            "conductivity above limit\n")
+    source = _water_source(
+        findings="", out_of_limit="", follow_ups="", actions="",
+        recommendations="", page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    # Legacy writer drafted each physical line as its own bullet; the new
+    # line merging must not retroactively unsupported that saved wording.
+    heading = proposal.text.splitlines()[0]
+    legacy_text = (heading + "\n- Glycol within range"
+                   "\n- conductivity above limit")
+    block = ResolvedBlock(
+        "water_monthly_update", "This month", text=legacy_text,
+        references=(_MARKER + _digest(legacy_text), *proposal.references,
+                    *(_AUTO_PAGE + r for r in proposal.references)))
+    filled = _draft(sources=(source,), blocks=(block,))
+    assert auto_water_update(filled) == filled
+
+
 def test_pricing_split_across_wrapped_lines_is_not_drafted():
     """Fragments safe alone can join into pricing; recheck completed text."""
     page = ("Site: Synthetic North\n"
