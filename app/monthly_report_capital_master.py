@@ -13,7 +13,9 @@ from hashlib import sha256
 import re
 
 from app import monthly_report_library as library
-from app.monthly_report_model import ReportPeriod, ReportProfile, ReportTable, ResolvedBlock
+from app.monthly_report_model import (
+    CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES, ReportPeriod, ReportProfile,
+    ReportTable, ResolvedBlock)
 from app.monthly_report_content_policy import contains_price, price_column, table_has_pricing
 
 MAX_ROWS = 250
@@ -325,21 +327,36 @@ def capital_report_block(profile: ReportProfile, selection: CapitalSelection,
     approved = load_capital_master(profile.contract, int(label.group(2)))
     if select_capital(profile, approved, period, omitted=selection.omitted) != selection:
         raise ValueError("Capital review differs from the approved site-specific source.")
-    rows = tuple((item.site_title, item.item.priority, item.item.recommendation)
+    def extra_value(item, titles):
+        return next((value for name, value in item.extra_fields
+                     if " ".join(name.casefold().split()) in titles), "")
+    rows = tuple((item.site_title, item.item.priority, item.item.recommendation,
+                  extra_value(item.item, CAPITAL_DATE_TITLES),
+                  extra_value(item.item, CAPITAL_SOURCE_TITLES))
                  for item in selection.occurrences)
-    headers = ("Facility", "Priority", "Recommendation")
+    headers = ("Facility", "Priority", "Recommendation", "Date", "Source")
     if table_has_pricing(headers, rows):
         raise ValueError("Capital recommendations contain unreviewed financial content.")
     details = []
     if include_details:
         for chosen in selection.occurrences:
             item = chosen.item
+            shown = set()
+            kept_extra = []
+            for name, value in item.extra_fields:
+                normalized = " ".join(name.casefold().split())
+                kind = ("date" if normalized in CAPITAL_DATE_TITLES else
+                        "source" if normalized in CAPITAL_SOURCE_TITLES else "")
+                if kind and kind not in shown:
+                    shown.add(kind)
+                    continue  # Already in the main table's Date/Source column.
+                kept_extra.append((name, value))
             fields = (
                 ("Capital ID", item.key), ("Asset", item.asset),
                 ("Recorded status", item.status),
                 ("Status recorded month", item.status_period),
                 ("Target date", item.target_date),
-                *item.extra_fields,
+                *kept_extra,
             )
             details.extend((chosen.site_title, item.key, name, value)
                            for name, value in fields if value != "")

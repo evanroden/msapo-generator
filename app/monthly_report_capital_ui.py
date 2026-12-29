@@ -17,7 +17,7 @@ from app.monthly_report_model import ColumnSpec
 from app.monthly_report_ui_text import literal
 
 
-MAIN = ("Facility", "Priority", "Recommendation")
+MAIN = ("Facility", "Priority", "Recommendation", "Date", "Source")
 DETAILS = ("Facility", "Capital ID", "Field", "Value")
 KNOWN = {"Capital ID", "Asset", "Recorded status", "Status recorded month", "Target date"}
 
@@ -71,7 +71,8 @@ def _native_capital_items(draft, block, master, *, confirm_priority_changes=Fals
     if len(specs) != 1:
         raise ValueError("The imported capital column schema cannot be verified.")
     headings = tuple(column.title for column in specs[0].columns)
-    canonical = headings == MAIN and all(len(row) == len(MAIN) for row in block.rows)
+    canonical = (headings in (MAIN, MAIN[:3])
+                 and all(len(row) in (3, 5) for row in block.rows))
     if canonical and not any(ref.startswith("docx:") for ref in block.references):
         return None  # Existing manual and approved-table paths remain unchanged.
     if (len(block.references) != 1 or
@@ -204,8 +205,8 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
     refs = tuple(r for r in block.references if r.startswith("capital-master:"))
     if refs and refs != (master.reference,):
         raise ValueError("This report uses an earlier approved version. Use the current version explicitly before updating it.")
-    if any(len(row) != 3 for row in block.rows) or table_has_pricing(MAIN, block.rows):
-        raise ValueError("Review all three capital columns and remove monetary content before approval.")
+    if any(len(row) not in (3, 5) for row in block.rows) or table_has_pricing(MAIN, block.rows):
+        raise ValueError("Review all capital columns and remove monetary content before approval.")
 
     detail_rows = {}
     for table in block.extra_tables:
@@ -246,7 +247,7 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
     sources = [None] * len(block.rows)
     for position, (row, site) in enumerate(zip(block.rows, sites)):
         exact = next((occ for occ in unused if occ.site_key == site.key and
-                      (occ.site_title, occ.item.priority, occ.item.recommendation) == tuple(row)), None)
+                      (occ.site_title, occ.item.priority, occ.item.recommendation) == tuple(row[:3])), None)
         if exact is not None:
             sources[position] = exact
             unused.remove(exact)
@@ -274,6 +275,12 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
         values = detail_rows.get((row[0], old.key), {}) if old else {}
         extra = (tuple((name, value) for name, value in values.items() if name not in KNOWN)
                  if has_details else old.extra_fields if old else ())
+        # Date/Source cells are part of the approved item, never dropped.
+        dated = tuple((name, row[index].strip()) for index, name in ((3, "Date"), (4, "Source"))
+                      if len(row) > index and row[index].strip())
+        if dated:
+            extra = (*tuple((name, value) for name, value in extra
+                             if name not in {"Date", "Source"}), *dated)
         candidate = CapitalItem(
             key=old.key if old else _new_key(site.key, tuple(row), position),
             priority=priority, recommendation=recommendation,

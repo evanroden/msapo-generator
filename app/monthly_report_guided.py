@@ -1352,6 +1352,13 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines)
     from app.monthly_report_sections import readable_label
     draft = replace(draft, blocks=tuple(blocks.values()))
+    if section.key == "capital":
+        # Inspection Date/Source always display, even in a design whose
+        # capital table predates those columns.
+        from app.monthly_report_model import with_capital_date_source
+        draft = replace(draft, sections=with_capital_date_source(draft.sections))
+        section = next((item for item in draft.sections if item.key == "capital"), section)
+        specs.update({b.key: b for b in section.blocks})
     profile, period = draft.profile, draft.period
     destination = {"activity": "activity_summary", "capital": "capital_renewal", "proposals": "proposals"}.get(section.key)
     if destination and section.key != "activity":

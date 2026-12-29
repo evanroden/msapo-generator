@@ -79,7 +79,7 @@ def test_two_contracts_only_offer_their_own_approved_list(monkeypatch, tmp_path)
     button(app_a, "Use approved Capital Renewal in this report").click().run()
     assert not app_a.exception
     used = app_a.session_state["block"]
-    assert used.rows == (("Synthetic A North", "High", "Replace north pump"),)
+    assert used.rows == (("Synthetic A North", "High", "Replace north pump", "", ""),)
     assert used.references == (first.reference,)
     assert used.source == "Library"
     assert load_capital_master(a.contract) == first

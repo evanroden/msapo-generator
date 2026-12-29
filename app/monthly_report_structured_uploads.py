@@ -16,13 +16,15 @@ from app.monthly_report_pre_model_routing import (
 from app.monthly_report_reconciliation import preserve_noop_block
 
 COLUMNS = {
-    "capital_renewal": ("Facility", "Priority", "Recommendation"),
+    "capital_renewal": ("Facility", "Priority", "Recommendation", "Date", "Source"),
     "proposals": ("Facility", "Vendor", "Scope", "Status"),
 }
 ALIASES = {
     "Facility": ("facility", "site", "building", "location"),
     "Priority": ("priority", "rank"),
     "Recommendation": ("recommendation", "description", "renewal", "project", "scope"),
+    "Date": ("date", "inspection date", "service date", "reading date", "report date"),
+    "Source": ("source", "provenance", "inspection source", "source document", "source note"),
     "Vendor": ("vendor", "contractor", "company", "supplier"),
     "Scope": ("scope", "description", "proposal", "work"),
     "Status": ("status", "decision"),
@@ -34,6 +36,8 @@ PREFERRED_HEADINGS = {
     "Priority": ("priority", "rank"),
     "Recommendation": ("recommendation", "work description", "scope of work",
                        "project description", "summary of deficiency", "description"),
+    "Date": ("inspection date", "service date", "reading date", "report date", "date"),
+    "Source": ("source", "provenance", "inspection source", "source document", "source note"),
     "Vendor": ("vendor", "contractor", "supplier", "company"),
     "Scope": ("scope of work", "work description", "proposal scope", "scope",
               "description of work", "description"),

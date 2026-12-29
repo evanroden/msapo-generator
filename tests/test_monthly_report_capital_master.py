@@ -81,9 +81,9 @@ def test_two_sites_see_selected_current_default_with_site_override_and_no_duplic
         ("Synthetic South", "south-pump", "2026-08", "Deferred"),)
     rows = capital_report_block(both, combined)
     assert rows.rows == (
-        ("Synthetic North", "High", "Replace aging chilled-water pump"),
-        ("Synthetic North", "Medium", "Plan east boiler renewal"),
-        ("Synthetic South", "Critical", "Schedule southern pump replacement"),
+        ("Synthetic North", "High", "Replace aging chilled-water pump", "", ""),
+        ("Synthetic North", "Medium", "Plan east boiler renewal", "", ""),
+        ("Synthetic South", "Critical", "Schedule southern pump replacement", "", ""),
     )
     assert rows.source == "Library"
     assert rows.references == (master.reference,)
@@ -177,7 +177,7 @@ def test_report_omit_is_exact_site_row_and_does_not_republish_next_month(fixture
     next_month = new_month_draft(report(n, block), OCTOBER)
     assert next_month.blocks[0] == block
     assert next_month.blocks[0].rows == (
-        ("Synthetic North", "High", "Replace aging chilled-water pump"),)
+        ("Synthetic North", "High", "Replace aging chilled-water pump", "", ""),)
     following = new_month_draft(next_month, ReportPeriod(2026, 11))
     assert following.blocks[0].rows == next_month.blocks[0].rows
     assert following.blocks[0].references == (master.reference,)
@@ -286,7 +286,7 @@ def test_generic_word_section_nine_prints_approved_rows_and_details_once(fixture
     assert len(doc.tables) == 2
     main, details = doc.tables
     assert [cell.text for cell in main.rows[0].cells] == (
-        ["Facility", "Priority", "Recommendation"])
+        ["Facility", "Priority", "Recommendation", "Date", "Source"])
     assert [tuple(cell.text for cell in row.cells)
             for row in main.rows[1:]] == list(block.rows)
     assert [cell.text for cell in details.rows[0].cells] == [

@@ -607,6 +607,38 @@ PLACEHOLDER_PHRASES = (
 )
 
 
+CAPITAL_DATE_TITLES = {"date", "inspection date", "service date", "reading date", "report date"}
+CAPITAL_SOURCE_TITLES = {"source", "provenance", "inspection source", "source document", "source note"}
+
+
+def capital_table_titles(titles, width=0):
+    """Capital headings widened so inspection Date/Source are always shown."""
+    result = list(titles)
+    normalized = {" ".join(str(title).casefold().split()) for title in result}
+    for title, known in (("Date", CAPITAL_DATE_TITLES), ("Source", CAPITAL_SOURCE_TITLES)):
+        if not normalized & known and (not width or len(result) < width):
+            result.append(title)
+            normalized.add(title.casefold())
+    return tuple(result)
+
+
+def with_capital_date_source(sections):
+    """Append Date/Source columns to a capital spec that lacks them."""
+    result = []
+    for section in sections:
+        blocks = []
+        for block in section.blocks:
+            if block.key == "capital_renewal" and block.columns:
+                titles = capital_table_titles(tuple(c.title for c in block.columns))
+                if len(titles) > len(block.columns):
+                    extra = tuple(ColumnSpec(title.casefold(), title)
+                                  for title in titles[len(block.columns):])
+                    block = replace(block, columns=(*block.columns, *extra))
+            blocks.append(block)
+        result.append(replace(section, blocks=tuple(blocks)))
+    return tuple(result)
+
+
 def default_sections() -> tuple[SectionSpec, ...]:
     """The complete skeleton; library profiles only override these definitions."""
     return (
@@ -648,6 +680,7 @@ def default_sections() -> tuple[SectionSpec, ...]:
         SectionSpec("capital", "9", "Priority Capital Renewal List", (
             BlockSpec("capital_renewal", "table", columns=(
                 ColumnSpec("facility", "Facility"), ColumnSpec("priority", "Priority"), ColumnSpec("recommendation", "Recommendation"),
+                ColumnSpec("date", "Date"), ColumnSpec("source", "Source"),
             )),
             BlockSpec("end_of_life", "table", columns=(ColumnSpec("facility", "Facility"), ColumnSpec("asset", "Asset"), ColumnSpec("end_date", "Expected replacement timing"))),
         )),
@@ -709,7 +742,8 @@ def profile_sections(profile: ReportProfile) -> tuple[SectionSpec, ...]:
         sections[section.key] = replace(section, title=titles.get(section.key, section.title),
                                         included=section.key not in profile.excluded_sections,
                                         blocks=tuple(blocks[k] for k in order))
-    return tuple(sections[k] for k in profile.section_order or tuple(sections))
+    return with_capital_date_source(
+        tuple(sections[k] for k in profile.section_order or tuple(sections)))
 
 
 def display_sections(draft: ReportDraft) -> tuple[SectionSpec, ...]:
