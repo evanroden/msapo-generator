@@ -853,3 +853,56 @@ def test_safe_observation_after_pricing_or_contact_line_is_kept():
     assert "chloride above limit in loop 1." in proposal.text
     assert "$500" not in proposal.text
     assert "tech@example.com" not in proposal.text
+
+
+def test_nonadjacent_field_actions_are_not_lost_to_unverified_merge():
+    """Lowercase next action merged in field but not adjacent on page."""
+    page = ("Site: Synthetic North\n"
+            "Inspected loop 1\n"
+            "pH: 8\n"
+            "repaired feed pump\n")
+    source = _water_source(
+        findings="", out_of_limit="", follow_ups="",
+        actions="Inspected loop 1\nrepaired feed pump", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "Inspected loop 1" in proposal.text
+    assert "repaired feed pump" in proposal.text
+
+
+def test_receiptless_legacy_fill_with_printed_label_is_not_cleared():
+    from app.monthly_report_water_update import _MARKER, _digest, auto_water_update
+    page = "Site: Synthetic North\nFindings: Glycol within range.\n"
+    source = _water_source(
+        findings="Findings: Glycol within range.",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    # Parent writer printed both copies (field copy first); no receipts.
+    heading = proposal.text.splitlines()[0]
+    legacy_text = (heading + "\n- Findings: Glycol within range."
+                   "\n- Glycol within range.")
+    block = ResolvedBlock(
+        "water_monthly_update", "This month", text=legacy_text,
+        references=(_MARKER + _digest(legacy_text),))
+    filled = _draft(sources=(source,), blocks=(block,))
+    assert auto_water_update(filled) == filled
+    # Evidence gone: receipt-less fill still withdraws.
+    withdrawn = auto_water_update(replace(filled, sources=()))
+    assert not _update(withdrawn).text
+
+
+def test_observation_ending_in_equipment_identifier_is_kept():
+    """'loop A' ends in an identifier, not the article 'a'."""
+    page = ("Site: Synthetic North\n"
+            "Findings: Conductivity above limit in loop A\n"
+            "Recommendation: Re-test loop A.\n")
+    source = _water_source(
+        findings="Findings: Conductivity above limit in loop A",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "Conductivity above limit in loop A" in proposal.text

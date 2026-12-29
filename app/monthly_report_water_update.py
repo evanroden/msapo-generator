@@ -66,7 +66,16 @@ def _dangling(text: str) -> bool:
     if stripped.endswith((",", "-")):
         return True
     words = stripped.rstrip('"\')]').split()
-    return bool(words) and words[-1].strip(".,;:").casefold() in _DANGLING_WORDS
+    if not words:
+        return False
+    last = words[-1].strip(".,;:")
+    # An equipment identifier ("loop A", "Unit A") is a complete ending,
+    # not the article "a" dangling mid-sentence.
+    if last == "A" and len(words) > 1:
+        previous = words[-2].strip(".,;:").casefold()
+        if previous.isalpha() and previous not in _DANGLING_WORDS:
+            return False
+    return last.casefold() in _DANGLING_WORDS
 
 
 def _is_continuation(previous: str, line: str) -> bool:
@@ -85,6 +94,25 @@ def _join(previous: str, line: str) -> str:
             and line[:1].islower():
         return previous[:-1] + line
     return previous + " " + line
+
+
+def _join_all(lines: list[str]) -> str:
+    text = lines[0]
+    for line in lines[1:]:
+        text = _join(text, line)
+    return text
+
+
+def _independent_subgroups(constituents: list[str]) -> list[list[str]]:
+    """Split a merged field group where no dangling predecessor forced
+    the join — those boundaries separate independent observations."""
+    subgroups = [[constituents[0]]]
+    for line in constituents[1:]:
+        if _dangling(_join_all(subgroups[-1])):
+            subgroups[-1].append(line)
+        else:
+            subgroups.append([line])
+    return subgroups
 
 
 def _logical_lines(text: str) -> list[str]:
@@ -214,17 +242,25 @@ def _field_observations(source, pages, *, field_only_legacy=False, normalize_lab
             continue
         # Rejoin wraps recorded inside the field itself; the first physical
         # line is the page anchor proving where the observation came from.
-        merged: list[list] = []
+        merged: list[list[str]] = []
         for line in _safe_lines(field):
-            if merged and _is_continuation(merged[-1][0], line):
-                merged[-1][0] = _join(merged[-1][0], line)
-                merged[-1][2] += 1
+            if merged and _is_continuation(_join_all(merged[-1]), line):
+                merged[-1].append(line)
             else:
-                merged.append([line, line, 1])
-        for line, anchor, physical in merged:
+                merged.append([line])
+        # A merged group whose join the page cannot verify may really be
+        # independently anchored observations collected nonadjacently
+        # (joined only because the next starts lowercase); those split
+        # back apart instead of silently discarding all but the anchor.
+        # Joins a dangling predecessor forced stay joined: their parts
+        # are fragments, not observations.
+        groups = list(merged)
+        while groups:
+            constituents = groups.pop(0)
+            line, anchor = _join_all(constituents), constituents[0]
             # Whole-file metadata alone cannot establish a page reference.
             support = list(_anchored_pages(pages, _words(anchor)))
-            if physical > 1:
+            if len(constituents) > 1:
                 # Every merged continuation must be proven on the same
                 # eligible page as its anchor; field text alone could
                 # splice in a line from an unselected or foreign page.
@@ -232,6 +268,10 @@ def _field_observations(source, pages, *, field_only_legacy=False, normalize_lab
                 # not every page repeating the anchor line.
                 verified, support = _extend_from_page(anchor, pages, want=line)
                 if _words(verified) != _words(line):
+                    subgroups = _independent_subgroups(constituents)
+                    if len(subgroups) > 1:
+                        groups = subgroups + groups
+                        continue
                     line = verified
                     if not support and not _dangling(line):
                         # Unverified splice dropped; the complete anchor
@@ -287,14 +327,15 @@ def _group_heading(source, period):
     return f"{label}, {source.service_date or period.label}:"
 
 
-def _evidence(sources: tuple[ReportSource, ...], period: ReportPeriod, profile: ReportProfile):
+def _evidence(sources: tuple[ReportSource, ...], period: ReportPeriod, profile: ReportProfile,
+              *, legacy: bool = False):
     from app.monthly_report_sources import source_reference
 
     groups, references = [], []
     for source in sources:
         pages = _eligible_water_pages(source, period, profile)
         lines, cited, seen = [], set(), set()
-        for line, prefix, support in _observations(source, pages):
+        for line, prefix, support in _observations(source, pages, legacy=legacy):
             key = _words(line)
             if key in seen:
                 continue
@@ -666,9 +707,14 @@ def auto_water_update(draft: ReportDraft) -> ReportDraft:
         if _existing_cited_wording(draft, block.text, old_generated):
             return draft  # New evidence can create a proposal, not printable prose.
     else:
+        # An older marker can lack page receipts; require exact text.
+        # That text was written by the historical extraction, so compare
+        # against it (printed labels, physical lines) as well as today's.
         text, _ = _evidence(draft.sources, draft.period, draft.profile)
-        if block.text == text:
-            return draft  # An older marker can lack page receipts; require exact text.
+        historical, _ = _evidence(draft.sources, draft.period, draft.profile,
+                                   legacy=True)
+        if block.text in (text, historical):
+            return draft
     preserved = tuple(r for r in block.references if r not in old_generated
                       and not r.startswith((_MARKER, _AUTO_PAGE)))
     updated = replace(block, text="", references=preserved,
