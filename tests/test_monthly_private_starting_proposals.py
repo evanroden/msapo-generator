@@ -9,7 +9,7 @@ import pytest
 
 from app import monthly_report_library as library
 from app.monthly_report_designs import BUILTIN_PREFIX
-from app.monthly_report_followups import confirmation
+from app.monthly_report_followups import carry_over_proposals, confirmation
 from app.monthly_report_import import inspect_docx
 from app.monthly_report_model import ReportPeriod, synthetic_profiles
 from app.monthly_report_private_build import (builtin_plans, generate_reviewed,
@@ -47,6 +47,7 @@ def prepared(tmp_path, monkeypatch):
 
 
 def _confirm(draft):
+    draft = carry_over_proposals(draft)
     return replace(draft, follow_ups=tuple(replace(item,
         reviewed_fingerprint=confirmation(item, draft.period)) for item in draft.follow_ups))
 
@@ -57,6 +58,9 @@ def test_private_starting_proposals_generate_without_shared_report_writes(prepar
     before = _files(library._root())
     original = path.read_bytes()
     _, checks = review_prepared(draft, (), reference_assets=assets, starting_reference=reference)
+    assert not [check for check in checks if check.code == 'follow_up' and check.blocking]
+    _, checks = review_prepared(carry_over_proposals(draft), (),
+                                reference_assets=assets, starting_reference=reference)
     assert sum(check.code == 'follow_up' and check.blocking for check in checks) >= 2
     draft = _confirm(draft)
     identity, checks = review_prepared(draft, (), reference_assets=assets, starting_reference=reference)
@@ -135,7 +139,8 @@ def test_duplicate_previous_report_upload_is_not_new_evidence(prepared):
     upload = BytesIO(path.read_bytes())
     upload.name = 'same-original.docx'
     intake = read_reviewed_intake(draft.profile, (upload,))
-    _, checks = review_prepared(draft, (upload,), reference_assets=assets, intake=intake,
+    _, checks = review_prepared(carry_over_proposals(draft), (upload,),
+                                reference_assets=assets, intake=intake,
                                 starting_reference=reference)
     assert any(check.code == 'follow_up' for check in checks)
     with pytest.raises(ValueError, match='reference evidence'):
@@ -162,6 +167,10 @@ def test_private_interface_confirms_carried_proposals_before_download(prepared):
     at.session_state['input_draft'], at.session_state['assets'], at.session_state['reference'] = draft, assets, reference
     at.run()
     next(button for button in at.button if button.label == 'Start a private copy').click().run()
+    assert any(item.value.strip() == 'None' for item in at.markdown)
+    next(button for button in at.button
+         if button.label == 'Carry over proposals from the previous report').click().run()
+    at.run()
     assert not at.exception and len([b for b in at.button if b.label == 'Confirm unchanged']) == 2
     next(button for button in at.button if button.label == 'Update proposal').click().run()
     evidence = next(control for control in at.multiselect if control.label == 'Supporting source pages (optional)')
@@ -197,6 +206,10 @@ def test_actual_starting_review_offers_private_proposals_without_saving(tmp_path
     before = _files(library._root())
     next(button for button in at.button if button.label == 'Start a private copy').click().run()
     assert not at.exception and not at.error, [item.value for item in at.error]
+    assert any(item.value.strip() == 'None' for item in at.markdown)
+    next(button for button in at.button
+         if button.label == 'Carry over proposals from the previous report').click().run()
+    at.run()
     assert len([button for button in at.button if button.label == 'Confirm unchanged']) == 2
     next(button for button in at.button if button.label == 'Confirm unchanged').click().run()
     [button for button in at.button if button.label == 'Confirm unchanged'][1].click().run()

@@ -213,7 +213,166 @@ def output_followups(draft):
     from app.monthly_report_model import included_sections
     sections = {section.key for section in included_sections(draft.sections)}
     return tuple(item for item in draft.follow_ups if item.included
+                 and not item.carryover_candidate
                  and ("issues" if item.category == "issue" else "proposals") in sections)
+
+
+PROPOSAL_CARRYOVER_BLOCK_REFERENCE = "proposal-carryover-candidate"
+_PENDING_COUNT_PREFIX = "proposal-carryover-pending:"
+
+
+def pending_proposal_picture_count(block):
+    """Prior pictures awaiting choice, stored ahead of current pictures."""
+    if PROPOSAL_CARRYOVER_BLOCK_REFERENCE not in block.references:
+        return 0
+    for ref in block.references:
+        if ref.startswith(_PENDING_COUNT_PREFIX):
+            try:
+                return max(0, min(int(ref[len(_PENDING_COUNT_PREFIX):]),
+                                  len(block.asset_hashes)))
+            except ValueError:
+                break
+    return len(block.asset_hashes)
+
+
+def asset_provenance_for_hashes(provenance, hashes):
+    """Hash-to-context entries for ``hashes``, merged by asset hash.
+
+    Provenance holds one entry per distinct picture bytes, not one per
+    occurrence, so it must never be sliced or padded positionally:
+    duplicate pending pictures would otherwise append a bare "" entry
+    (or drop a current picture's context) and break dict() conversion.
+    """
+    keep = set(hashes)
+    contexts = {}
+    for asset, references in provenance:
+        if asset in keep:
+            contexts[asset] = tuple(dict.fromkeys((
+                *contexts.get(asset, ()), *references)))
+    return tuple(contexts.items())
+
+
+def _without_pending(block):
+    count = pending_proposal_picture_count(block)
+    if not count:
+        return block
+    def tail(values):
+        return values[count:] if len(values) >= count else ()
+    # Clear the pending marker on the filtered copy: generation filters
+    # more than once (docx assembly, then native layout), and a retained
+    # marker/count would make the next pass strip current pictures too.
+    return replace(
+        block, asset_hashes=tail(block.asset_hashes),
+        asset_captions=tail(block.asset_captions),
+        asset_instances=tail(block.asset_instances),
+        asset_provenance=asset_provenance_for_hashes(
+            block.asset_provenance, tail(block.asset_hashes)),
+        references=tuple(
+            ref for ref in block.references
+            if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
+            and not ref.startswith(_PENDING_COUNT_PREFIX)))
+
+
+def merge_pending_proposal_pictures(block, edited):
+    """Merge a current-month edit back beside pending prior pictures.
+
+    The editor edits a copy holding only current pictures; pending prior
+    pictures stay ahead of them, counted in a reference, until the
+    explicit carry-over choice (or clearing) resolves them.
+    """
+    count = pending_proposal_picture_count(block)
+    def head(values):
+        return values[:count] if len(values) >= count else values
+    def padded_head(values):
+        # Missing captions are supported; pad the pending prefix so a
+        # current caption cannot shift onto a pending picture.
+        kept = head(values)
+        return kept + ("",) * (count - len(kept))
+    has_current = bool(
+        edited.text.strip() or edited.org_nodes or edited.asset_hashes
+        or any(cell is not None and str(cell).strip()
+               for row in edited.rows for cell in row)
+        or any(cell is not None and str(cell).strip()
+               for table in edited.extra_tables
+               for row in table.rows for cell in row))
+    references = tuple(ref for ref in edited.references
+                       if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
+                       and not ref.startswith(_PENDING_COUNT_PREFIX))
+    return replace(
+        edited,
+        source=edited.source if has_current else "Omit",
+        asset_hashes=head(block.asset_hashes) + edited.asset_hashes,
+        asset_captions=padded_head(block.asset_captions) + edited.asset_captions,
+        asset_instances=head(block.asset_instances) + edited.asset_instances,
+        # Provenance merges by asset hash (see asset_provenance_for_hashes);
+        # only captions, which are positional, get the padded pending head.
+        asset_provenance=asset_provenance_for_hashes(
+            (*asset_provenance_for_hashes(
+                block.asset_provenance, head(block.asset_hashes)),
+             *edited.asset_provenance),
+            head(block.asset_hashes) + edited.asset_hashes),
+        client_asset_reviews=block.client_asset_reviews + edited.client_asset_reviews,
+        client_asset_deferrals=block.client_asset_deferrals + edited.client_asset_deferrals,
+        references=tuple(dict.fromkeys((
+            *references, PROPOSAL_CARRYOVER_BLOCK_REFERENCE,
+            f"{_PENDING_COUNT_PREFIX}{count}"))))
+
+
+def without_pending_proposal_pictures(draft):
+    """Render/check copy with prior proposal pictures still awaiting choice.
+
+    The pictures stay on the saved block beside any current-month entry;
+    they are not current content until carry-over is explicitly chosen.
+    Current-month pictures added beside them remain.
+    """
+    if not any(pending_proposal_picture_count(block)
+               for block in draft.blocks):
+        return draft
+    return replace(draft, blocks=tuple(
+        _without_pending(block) for block in draft.blocks))
+
+
+def proposal_carryover_candidates(draft):
+    """Prior proposals waiting for a person's explicit carry-over choice."""
+    return tuple(item for item in draft.follow_ups
+                 if item.category == "proposal" and item.carryover_candidate
+                 and not item.included)
+
+
+def proposal_carryover_available(draft):
+    if proposal_carryover_candidates(draft):
+        return True
+    proposal_blocks = {"proposals"} | {
+        spec.key for section in draft.sections
+        if section.key == "proposals" for spec in section.blocks}
+    return any(block.key in proposal_blocks
+               and PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references
+               for block in draft.blocks)
+
+
+def carry_over_proposals(draft):
+    """Apply the editor's explicit previous-report carry-over choice.
+
+    Deliberate leave-outs have no candidate marker and stay left out. Carried
+    proposals still need this month's decision confirmation.
+    """
+    follow_ups = tuple(
+        replace(item, included=True, carryover_candidate=False,
+                reviewed_fingerprint="")
+        if item.category == "proposal" and item.carryover_candidate
+        and not item.included else item
+        for item in draft.follow_ups)
+    blocks = tuple(
+        replace(block, source="This month",
+                references=tuple(
+                    ref for ref in block.references
+                    if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
+                    and not ref.startswith(_PENDING_COUNT_PREFIX)))
+        if PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references else block
+        for block in draft.blocks)
+    if follow_ups == draft.follow_ups and blocks == draft.blocks:
+        return draft
+    return replace(draft, follow_ups=follow_ups, blocks=blocks)
 
 
 def _followup_choice_identity(draft, prefix, item):
@@ -552,6 +711,10 @@ def _capture_followup_controls(draft, prefix, category, options):
                     unlinked = missing
                 receipts[key + "_choice"] = receipt
         revised = replace(item, **changes)
+        if revised.included != item.included:
+            # A manual include/leave-out choice is final for this item; it
+            # is no longer merely waiting for the carry-over button.
+            revised = replace(revised, carryover_candidate=False)
         if revised != item:
             revised = replace(revised, reviewed_fingerprint="")
         if receipts:
@@ -602,6 +765,8 @@ def seed_followups(draft):
             # Rollover never re-includes a deliberate omission. An unsupported
             # resolution must remain visible, with its evidence gate intact.
             included=(item.included if item.category != "issue" or item.status != "resolved" else True),
+            carryover_candidate=(item.carryover_candidate
+                                 and item.category == "proposal" and not item.included),
             reviewed_fingerprint="", update_period=_carried_update_period(item, draft.period)
         )
         for item in draft.follow_ups
@@ -613,8 +778,12 @@ def seed_followups(draft):
     represented = Counter((item.category, item.text.strip(), item.status) for item in result)
     occurrences, candidates = {}, []
     specs = {b.key: b for s in draft.sections for b in s.blocks}
+    proposal_blocks = {"proposals"} | {
+        spec.key for section in draft.sections
+        if section.key == "proposals" for spec in section.blocks}
     for block in draft.blocks:
-        if block.key not in ("equipment_issues", "proposals") or block.source == "Omit":
+        if (block.key != "equipment_issues" and block.key not in proposal_blocks) \
+                or block.source == "Omit":
             continue
         if block.key == "equipment_issues" and (block.ai_written or block.ai_paragraphs):
             # Unreviewed source-linked issues must retain their existing gate;
@@ -868,23 +1037,31 @@ def _render_section_followups(draft, prefix, field, category, *, initially_editi
         # Migration is report-wide, not conditional on which page is visible.
         draft = replace(draft, follow_ups=tuple(normalize_proposal(item)
                         for item in draft.follow_ups))
-    st.markdown("**Carried proposals**" if proposal else "**Open and recently resolved issues**")
-    st.caption("Confirm the current decision, or open the proposal to update it." if proposal
-               else "Open an item when its details or status changed.")
+    # Carry-over candidates are not current proposals yet. Their cards stay
+    # hidden until the section's explicit carry-over choice promotes them.
+    display = [item for item in draft.follow_ups
+               if item.category == category and not item.carryover_candidate]
     options = {
         source_reference(s, n): f"{s.filename} · {'item' if s.suffix == '.docx' else 'page'} {n}"
         for s in draft.sources
         for n in range(1, len(s.page_texts) + 1)
     }
     draft = _capture_followup_controls(draft, prefix, category, options)
+    if not display:
+        return draft
+    st.markdown("**Carried proposals**" if proposal else "**Open and recently resolved issues**")
+    st.caption("Confirm the current decision, or open the proposal to update it." if proposal
+               else "Open an item when its details or status changed.")
     from app.monthly_report_followup_navigation import consume_after_capture, field_markup
     consume_after_capture(draft, prefix, category)
     cycle = uuid4().hex
     message = followup_limit_message(draft)
     if message:
         st.error(message)
-    visible = _visible_followup_keys([item for item in draft.follow_ups if item.category == category],
-                                    prefix + "_carried_" + category, "Proposal page")
+    visible = _visible_followup_keys(
+        [item for item in draft.follow_ups
+         if item.category == category and not item.carryover_candidate],
+        prefix + "_carried_" + category, "Proposal page")
     items = []
     for original in draft.follow_ups:
         if original.category != category or original.key not in visible:
@@ -974,6 +1151,8 @@ def _render_section_followups(draft, prefix, field, category, *, initially_editi
                 revised = replace(
                     item, text=text, status=status, update=update, evidence_note=evidence,
                     references=(*selected, *missing), included=not excluded,
+                    carryover_candidate=(item.carryover_candidate
+                                         if excluded == (not item.included) else False),
                 )
                 signature = confirmation(revised, draft.period)
                 revised = replace(revised, reviewed_fingerprint=signature if item.reviewed_fingerprint == signature else "")

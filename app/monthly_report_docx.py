@@ -403,6 +403,8 @@ def _text(document, text: str) -> None:
 
 
 def estimate_bytes(draft: ReportDraft, asset_loader: Callable[[str], bytes] | None = None) -> int:
+    from app.monthly_report_followups import without_pending_proposal_pictures
+    draft = without_pending_proposal_pictures(draft)
     included_keys = used_block_keys(draft)
     used_blocks = [b for b in draft.blocks if b.key in included_keys and b.source != "Omit"]
     references = used_asset_references(draft)
@@ -697,12 +699,14 @@ def _build_docx(draft, *, asset_loader=None, source_view=None):
     from app.monthly_report_asset_site_scope import scope_asset_tables_to_report
     draft, _ = clean_draft(draft)
     draft = scope_asset_tables_to_report(draft)
+    from app.monthly_report_followups import without_pending_proposal_pictures
+    draft = without_pending_proposal_pictures(draft)
     with render_operation(draft, source_view) as operation:
         return _build_verified_docx(draft, asset_loader=asset_loader, source_view=operation.view)
 
 
 def _proposal_has_printable_content(draft, section):
-    """Do not emit an empty proposal heading as if it were a report page."""
+    """Whether current proposal content exists beyond the printed "None"."""
     from app.monthly_report_text_cleanup import _block as clean_block
     blocks = {block.key: block for block in draft.blocks}
 
@@ -716,17 +720,20 @@ def _proposal_has_printable_content(draft, section):
         # Assembly applies the same cleanup before rendering. Use its result
         # here too, including when the editor asks about a not-yet-cleaned draft.
         block = clean_block(block)
-        if (block.text.strip() or block.org_nodes or block.asset_hashes
+        from app.monthly_report_followups import pending_proposal_picture_count
+        pictures = block.asset_hashes[pending_proposal_picture_count(block):]
+        if (block.text.strip() or block.org_nodes or pictures
                 or cells_have_text(block.rows)
                 or any(cells_have_text(table.rows) for table in block.extra_tables)):
             return True
-    return any(item.included and item.category != "issue" for item in draft.follow_ups)
+    return any(item.included and not item.carryover_candidate
+               and item.category == "proposal" for item in draft.follow_ups)
 
 
 def _builtin_semantic_sections(draft):
-    # Keep the section's design number even when its empty page is omitted.
-    sections = tuple(section for section in display_sections(draft)
-                     if section.key != "proposals" or _proposal_has_printable_content(draft, section))
+    # An included Proposals section always prints: current proposals, or
+    # "None" when there are none (owner decision 2026-12-29).
+    sections = display_sections(draft)
     # Built-in organization combines charts, contacts and outage procedures.
     # Its contents, divider and page title must describe the actual blocks,
     # rather than presenting outage diagrams as an organizational chart.
@@ -1044,13 +1051,17 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
             if spec.key in ("org_chart", "business_hours_workflow", "after_hours_workflow") and (
                     block.org_nodes or block.asset_hashes):
                 diagram_emitted = True
-        carried = [item for item in draft.follow_ups if item.included and ("issues" if item.category == "issue" else "proposals") == section.key]
+        carried = [item for item in draft.follow_ups if item.included
+                   and not item.carryover_candidate
+                   and ("issues" if item.category == "issue" else "proposals") == section.key]
         if carried:
             from app.monthly_report_followups import report_text
             if section.key != "issues":
                 document.add_heading("Carried-forward items", 2)
             for item in carried:
                 _text(document, report_text(item))
+        elif section.key == "proposals" and not _proposal_has_printable_content(draft, section):
+            _text(document, "None")
         if section.key == "issues":
             from app.monthly_report_issue_evidence_render import append_issue_evidence
             append_issue_evidence(document, draft)

@@ -215,10 +215,11 @@ def _inventory_only_table(columns, rows, source_period):
 
 
 def carry_starting_proposals(draft, inspection, analysis, plans, *, filename):
-    """Add only same-scope prior table rows as unconfirmed carryover.
+    """Offer only same-scope prior table rows for explicit carry-over.
 
-    The original stays the evidence. Existing edited or excluded follow-ups
-    win on replay, and no source, shared default, or report state is written.
+    The original stays the evidence. Every offered row starts left out as a
+    carry-over candidate; existing edited or excluded follow-ups win on
+    replay, and no source, shared default, or report state is written.
     """
     from app.monthly_report_content_policy import proposal_price_columns
     from app.monthly_report_followups import _digest, _proposal_table_details, seed_followups
@@ -298,7 +299,8 @@ def carry_starting_proposals(draft, inspection, analysis, plans, *, filename):
     scratch = replace(draft, period=source_period, blocks=(block,))
     existing = {item.key for item in draft.follow_ups}
     proposed = tuple(replace(item, source_item_ref=anchors[item.key],
-                             **({'status': 'not_confirmed', 'included': False} if item.key in review_keys else {}))
+                             included=False, carryover_candidate=True,
+                             **({'status': 'not_confirmed'} if item.key in review_keys else {}))
                      for item in seed_followups(scratch)
                      if item.category == 'proposal' and item.key not in existing and item.key in anchors)
     if not proposed:

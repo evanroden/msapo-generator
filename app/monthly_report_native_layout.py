@@ -2077,6 +2077,8 @@ def build_native_docx(draft, source_path, *, asset_loader=None, section_key=None
     from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
     draft, _ = clean_draft(draft)
     draft = scope_asset_tables_to_report(draft)
+    from app.monthly_report_followups import without_pending_proposal_pictures
+    draft = without_pending_proposal_pictures(draft)
     scope = draft if section_key is None else replace(draft, sections=tuple(
         replace(section, included=section.included and section.key == section_key)
         for section in draft.sections))
@@ -3167,16 +3169,28 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             # in a different order. Never move existing custom schema order.
             water_update_anchor = text_anchor("water", before=vendor_anchor, role="water_monthly_update")
     render_blocks = list(draft.blocks)
-    if draft.follow_ups:
-        from app.monthly_report_followups import report_text
-        from app.monthly_report_model import ResolvedBlock
-        for sec in ("issues", "proposals"):
-            texts = [report_text(item) for item in draft.follow_ups
-                     if item.included and ("issues" if item.category == "issue" else "proposals") == sec]
-            if texts:
-                key = "native_followups_" + sec
-                specs[key] = (sec, type("TextSpec", (), {"type": "rich_text", "columns": ()})())
-                render_blocks.append(ResolvedBlock(key, "This month", text="\n".join(texts)))
+    from app.monthly_report_followups import report_text
+    from app.monthly_report_model import ResolvedBlock
+    for sec in ("issues", "proposals"):
+        texts = [report_text(item) for item in draft.follow_ups
+                 if item.included and not item.carryover_candidate
+                 and ("issues" if item.category == "issue" else "proposals") == sec]
+        if texts:
+            key = "native_followups_" + sec
+            specs[key] = (sec, type("TextSpec", (), {"type": "rich_text", "columns": ()})())
+            render_blocks.append(ResolvedBlock(key, "This month", text="\n".join(texts)))
+    proposal_section = next((section for section in draft.sections
+                             if section.key == "proposals"), None)
+    if (proposal_section is not None and "proposals" in included_keys
+            and "proposals" in section_ends):
+        from app.monthly_report_docx import _proposal_has_printable_content
+        if not _proposal_has_printable_content(draft, proposal_section):
+            # Included but empty Proposals prints "None"; the design's old
+            # proposal payload is not current content and stays cleared.
+            key = "native_proposals_none"
+            specs[key] = ("proposals",
+                          type("TextSpec", (), {"type": "rich_text", "columns": ()})())
+            render_blocks.append(ResolvedBlock(key, "This month", text="None"))
     # Bound original chart occurrences are already proved against the exact
     # image bytes and source reference. Their body nodes may be retained rather
     # than emitted again; never infer chart ownership from visual appearance.
