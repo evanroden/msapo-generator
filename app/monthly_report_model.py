@@ -623,7 +623,16 @@ def capital_table_titles(titles, width=0):
 
 
 def with_capital_date_source(sections):
-    """Append Date/Source columns to a capital spec that lacks them."""
+    """Append Date/Source columns to a capital spec that lacks them.
+
+    A canonical-only spec is also ordered Facility/Priority/Recommendation/
+    Date/Source, matching approved-master rows positionally; a design with
+    Source before Date would otherwise label each value as the other.
+    """
+    kinds = (("facility", {"facility", "site", "location"}),
+             ("priority", {"priority", "rank"}),
+             ("recommendation", {"recommendation", "description", "project"}),
+             ("date", CAPITAL_DATE_TITLES), ("source", CAPITAL_SOURCE_TITLES))
     result = []
     for section in sections:
         blocks = []
@@ -634,6 +643,14 @@ def with_capital_date_source(sections):
                     extra = tuple(ColumnSpec(title.casefold(), title)
                                   for title in titles[len(block.columns):])
                     block = replace(block, columns=(*block.columns, *extra))
+                by_kind = {}
+                for column in block.columns:
+                    normalized = " ".join(column.title.casefold().split())
+                    kind = next((name for name, known in kinds if normalized in known), "")
+                    if kind and kind not in by_kind:
+                        by_kind[kind] = column
+                if len(by_kind) == len(block.columns) == 5:
+                    block = replace(block, columns=tuple(by_kind[name] for name, _ in kinds))
             blocks.append(block)
         result.append(replace(section, blocks=tuple(blocks)))
     return tuple(result)

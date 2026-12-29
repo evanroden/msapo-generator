@@ -304,3 +304,10 @@ def test_unchanged_alias_date_source_reapproval_keeps_contract_wide_item(monkeyp
     proposed, removed = reviewed_capital_items(report, block, master)
     assert removed == ()
     assert proposed == (item,)
+    edited = replace(block, rows=tuple(
+        (row[0], row[1], row[2], "2026-11-20", "Corrected note") for row in block.rows))
+    proposed, _removed = reviewed_capital_items(report, edited, master)
+    fields = dict(next(item for item in proposed if item.override_of).extra_fields)
+    assert fields["Inspection date"] == "2026-11-20"
+    assert fields["Source note"] == "Corrected note"
+    assert fields["Source"] == "Synthetic work order"

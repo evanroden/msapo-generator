@@ -304,7 +304,7 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
                     insert_at = rebuilt.index(original)
                     del rebuilt[insert_at]
                 if value:
-                    entry = original if original is not None and original[1] == value else (name, value)
+                    entry = (original[0] if original is not None else name, value)
                     rebuilt.insert(insert_at, entry)
             extra = tuple(rebuilt)
             if old is not None and sorted(extra) == sorted(old.extra_fields):
