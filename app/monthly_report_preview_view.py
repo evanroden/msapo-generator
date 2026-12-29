@@ -469,7 +469,22 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
             state.offset = scroll.scrollTop - (figure.offsetTop-scroll.offsetTop);
         views.delete(viewKey); views.set(viewKey,{page:state.page,offset:state.offset,positioned:state.positioned});
         while (views.size > 64) views.delete(views.keys().next().value);
-        positionLabel.textContent = pagesKnown ? (state.page+1)+' / '+sizes.length : '—';
+        const position = pagesKnown ? (state.page+1)+' / '+sizes.length : '—';
+        if (positionLabel.textContent !== position) positionLabel.textContent = position;
+    }
+    function visiblePages() {
+        const bounds = scroll.getBoundingClientRect();
+        return Array.from(scroll.querySelectorAll('figure')).map(figure => {
+            const rect = figure.getBoundingClientRect();
+            return {index:Number(figure.dataset.index), height:Math.max(0,Math.min(rect.bottom,bounds.bottom)-Math.max(rect.top,bounds.top))};
+        }).filter(page => page.height > 0);
+    }
+    function rememberReading(visible) {
+        // A clamped final page can leave a sliver of the preceding caption visible
+        // when scrolling clamps at the end. Keep the dominant page selected.
+        if (pagesKnown && !state.restore && scroll.clientWidth && scroll.clientHeight && visible.length)
+            state.page = visible.reduce((best,page) => page.height > best.height ? page : best).index;
+        remember();
     }
     function permitted() {
         return !workspace || workspace.dataset.epcMode !== 'tabletop' || pair?.dataset.epcActive === 'true';
@@ -516,22 +531,14 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
         if (!active || !ownsPagedSurface()) return;
         timer = null;
         if (frameworkBusy()) { pollWhenPending(); return; }
-        const bounds = scroll.getBoundingClientRect();
         const figures = Array.from(scroll.querySelectorAll('figure'));
-        const visible = figures.map(figure => {
-            const rect = figure.getBoundingClientRect();
-            return {index:Number(figure.dataset.index), height:Math.max(0,Math.min(rect.bottom,bounds.bottom)-Math.max(rect.top,bounds.top))};
-        }).filter(page => page.height > 0);
+        const visible = visiblePages();
         const pixels = Math.max(1, scroll.clientWidth) * Math.min(window.devicePixelRatio || 1, 2);
         const dpi = pixels > 1100 ? 150 : pixels > 850 ? 120 : 96;
         materializePages();
         const prepare = eager && !document.hidden && (visibleNow() || data.activeForPreparation);
         const shown = previewBatch(visible, figures, prepare, eager ? pageCache : null, dpi);
-        // A clamped final page can leave a sliver of the preceding caption visible
-        // when scrolling clamps at the end. Keep the dominant page selected.
-        if (pagesKnown && !state.restore && scroll.clientWidth && scroll.clientHeight && visible.length)
-            state.page = visible.reduce((best,page) => page.height > best.height ? page : best).index;
-        remember();
+        rememberReading(visible);
         const value = {visible:visibleNow(), pages:pagesKnown && shown.length ? shown : [state.page], dpi, generation:data.generation, ticketKey:data.ticketKey || null};
         const serialized = JSON.stringify(value);
         if (state.requestSignature !== serialized || serialized === applied) {
@@ -604,7 +611,15 @@ function previewBatch(visible, figures, eager, cache=null, dpi=null) {
         });
     });
     resize.observe(scroll);
-    function scrolled() {materializePages(); changed();}
+    function scrolled() {
+        // The reader's place counts from the scroll itself. The request below
+        // waits for a pause and for a running page, and a pane that changes its
+        // size meanwhile goes back to the remembered place. A scroll which that
+        // change causes is not the reader's.
+        if (active && state.dimensions === scroll.clientWidth + 'x' + scroll.clientHeight)
+            rememberReading(visiblePages());
+        materializePages(); changed();
+    }
     scroll.addEventListener('scroll', scrolled, {passive:true});
     function layoutChanged() {sizePages();changed();}
     workspace?.addEventListener('epc-workspace-layout', layoutChanged);

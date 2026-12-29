@@ -223,6 +223,26 @@ def preview_position(pair):
     })""")
 
 
+def pane_changes_right_after_scroll(packet, index, name):
+    """The space above the preview changes before a scroll could be taken over."""
+    before, after = packet.locator('[class*="st-key-epc_preview_slot_"]').evaluate("""(slot,[panel,index])=>
+        new Promise(resolve=>{
+            const scroll=panel.querySelector('.report-preview-scroll');
+            const figure=scroll.querySelector('figure[data-index="'+index+'"]');
+            const seen=()=>({height:scroll.clientHeight,scrollTop:scroll.scrollTop,
+                label:panel.querySelector('.report-preview-position').textContent});
+            scroll.scrollTop=figure.offsetTop-scroll.offsetTop+12;
+            scroll.dispatchEvent(new Event('scroll',{bubbles:true}));
+            const before=seen();
+            slot.style.marginTop='3px';
+            setTimeout(()=>{const after=seen();slot.style.marginTop='';resolve([before,after]);},900);
+        })""",[packet.locator('.report-preview').element_handle(),index])
+    check(name+' pane that changes its size right after a scroll keeps the page of the reader',
+          before['height']!=after['height'] and abs(before['scrollTop']-after['scrollTop'])<=3
+          and before['label']==after['label'] and after['label'].startswith(f'{index+1} /'),
+          {'before':before,'after':after})
+
+
 def active_section(page, pair):
     pair.evaluate("""pair=>{const root=pair.closest('.epc-workspace');
         root.scrollTop+=pair.getBoundingClientRect().top-root.getBoundingClientRect().top+80;}
@@ -290,6 +310,9 @@ def packet_journey(page, first, name):
     scroll_preview_to_page(packet,1)
     expect(packet.locator('.report-preview-position')).to_have_text('2 / 5')
     expect(packet.locator('[data-qa-preview-ack]')).to_have_attribute('data-request-pages',re.compile(r'(^|,)1(,|$)'))
+    loaded_page(packet,1)
+    pane_changes_right_after_scroll(packet,2,name+' packet')
+    scroll_preview_to_page(packet,1)
     loaded_page(packet,1)
     before=preview_position(packet)
     app_runs=page.get_by_text(re.compile(r'^Synthetic full app runs:')).text_content()
