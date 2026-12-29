@@ -122,7 +122,7 @@ def narrative_prototype(element, styles, static_labels, *, scopes=None):
     properties = original.find(qn('w:pPr'))
     if properties is not None:
         properties = deepcopy(properties)
-        for tag in ('sectPr', 'framePr'):
+        for tag in ('sectPr', 'framePr', 'pageBreakBefore'):
             for node in list(properties.findall(qn('w:' + tag))):
                 properties.remove(node)
         if typography is not original:
@@ -150,10 +150,14 @@ def narrative_prototype(element, styles, static_labels, *, scopes=None):
 
 
 def write_narrative(anchor, prototype, value):
-    """Replace this payload, retaining a source section boundary on its anchor."""
+    """Replace this payload, retaining the page and section breaks of its anchor."""
+    from app.monthly_report_native_pages import opens_page
     boundary = anchor.find('./' + qn('w:pPr') + '/' + qn('w:sectPr'))
     boundary = deepcopy(boundary) if boundary is not None else None
+    starts_page = opens_page(anchor)
     anchor[:] = [deepcopy(child) for child in prototype]
+    if starts_page:
+        anchor.get_or_add_pPr().get_or_add_pageBreakBefore().val = True
     if boundary is not None:
         anchor.get_or_add_pPr().append(boundary)
     if not value.strip():

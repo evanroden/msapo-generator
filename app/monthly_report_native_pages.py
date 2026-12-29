@@ -19,10 +19,86 @@ class PageRegion:
     original_properties: object
     protected: bool
     split: bool = False
+    divider: bool = False  # Holds a full-page section divider.
+    ordinary: bool = False  # Holds a section's own words, tables or pictures.
 
 
 def _boundary(element):
     return element if element.tag == qn('w:sectPr') else element.find('.//' + qn('w:sectPr'))
+
+
+def _flat_paragraph():
+    """A paragraph with no visible height."""
+    paragraph, spacing = OxmlElement('w:p'), OxmlElement('w:spacing')
+    for key, value in {'before': '0', 'after': '0', 'line': '20', 'lineRule': 'exact'}.items():
+        spacing.set(qn('w:' + key), value)
+    paragraph.get_or_add_pPr().append(spacing)
+    return paragraph
+
+
+def boundary_paragraph(properties):
+    """A paragraph with no visible height that only closes a Word section."""
+    paragraph = _flat_paragraph()
+    paragraph.pPr.append(properties)
+    return paragraph
+
+
+def page_start():
+    """A paragraph with no visible height that only starts a page."""
+    paragraph = _flat_paragraph()
+    paragraph.pPr.get_or_add_pageBreakBefore()
+    return paragraph
+
+
+def _prints(child):
+    return (child.tag in (qn('w:drawing'), qn('w:pict'), qn('w:object'))
+            or (child.tag == qn('w:t') and bool((child.text or '').strip())))
+
+
+def _page_turn(child):
+    return (child.tag == qn('w:pageBreakBefore') and child.get(qn('w:val'), '1').lower() not in ('0', 'false', 'off')
+            or child.tag == qn('w:br') and child.get(qn('w:type')) == 'page')
+
+
+def _blank(node):
+    """An empty paragraph or section settings: nothing prints, though a page may start."""
+    return node.tag == qn('w:sectPr') or (node.tag == qn('w:p') and not any(map(_prints, node.iter())))
+
+
+def turns_page(node):
+    return any(map(_page_turn, node.iter()))
+
+
+def _outer_turns(node, step=1):
+    """The page breaks before anything this paragraph or table prints, or after it (-1)."""
+    turns = []
+    for child in list(node.iter())[::step]:
+        if _prints(child):
+            break
+        if _page_turn(child):
+            turns.append(child)
+    return turns
+
+
+def opens_page(node):
+    return bool(_outer_turns(node))
+
+
+def _drop_turns(node, step=1):
+    for turn in _outer_turns(node, step):
+        turn.getparent().remove(turn)
+
+
+def _sequence(node):
+    """Whether each thing in this node prints or ends a page, in order."""
+    sequence = [_prints(child) for child in node.iter() if _prints(child) or _page_turn(child)]
+    return sequence if _boundary(node) is None else [*sequence, False]
+
+
+def _begins_page(properties):
+    """Whether a Word section with these settings starts on a new page."""
+    kind = properties.find(qn('w:type'))
+    return kind is None or kind.get(qn('w:val')) not in ('continuous', 'nextColumn')
 
 
 def _effective(properties, inherited):
@@ -55,7 +131,11 @@ class NativePages:
         # later heading removal may otherwise leave an empty first page, but
         # an original Word section boundary is never disposable on that basis.
         self.reflow_boundaries = {}
+        self.placeholders = set()  # Reserved places, removed before the pages are finished.
+        self.unplaced = False  # Something was written outside the document.
+        self.replaced = {}  # An old frame: what was first written in its place.
         self.headings = {original[p - 1] for p in headings}
+        self.filled = {node for node in original if node not in self.headings and not _blank(node)}
         divider_sections = {section_by_pos.get(p) for p in headings
                             if _is_native_divider_background(original[p - 1], _text(original[p - 1]))}
         self.redundant_headings = {original[p - 1] for p in headings
@@ -88,10 +168,39 @@ class NativePages:
                 region = len(self.regions)
                 self.source_word_sections.append(word_section)
                 self.regions.append(PageRegion(properties, original_properties, unchanged or cover or divider or len(logical) > 1,
-                                               split=len(boundaries) > 2))
+                                               split=len(boundaries) > 2, divider=divider,
+                                               ordinary=not cover and not divider and any(
+                                                   node in self.filled for node in nodes)))
                 for node in nodes:
                     self.owner[node] = region
             start = end + 1
+        # Section titles that start a page in this design, and full-page
+        # dividers that nothing follows on their page.
+        self.apart, self.divided = [], set()
+        for position in sorted(headings):
+            title, following = original[position - 1], original[position:]
+            if self._beside(title, reversed(original[:position - 1]), -1) is None:
+                self.apart.append((title, -1, None))
+            if not _is_native_divider_background(title, _text(title)):
+                continue
+            self.divided.add(section_by_pos.get(position))
+            if self._beside(title, following, 1) is None:
+                # The section's own first content may be what starts the next page.
+                opener = next((node for node in following if node not in self.headings and _sequence(node)), None)
+                own = self.logical_owner.get(opener) == self.logical_owner[title]
+                self.apart.append((title, 1, opener if own else None))
+
+    def _beside(self, title, nodes, step):
+        """What else prints on this title's page, looking back (-1) or ahead (1)."""
+        if not next(iter(_sequence(title)[::-step]), True):
+            return None
+        for node in nodes:
+            for prints in _sequence(node)[::step]:
+                if not prints:
+                    return None
+                if node not in self.headings or self.logical_owner.get(node) != self.logical_owner.get(title):
+                    return node
+        return None
 
     def _root(self, element):
         while element is not None and element.getparent() is not self.body:
@@ -102,19 +211,150 @@ class NativePages:
         root = self._root(element)
         source = self._root(origin) if origin is not None else root
         if root is None:
+            self.unplaced = True
             return
         if root not in self.owner and source in self.owner:
             self.owner[root] = self.owner[source]
         if source in self.logical_owner:
             self.logical_owner[root] = self.logical_owner[source]
+        if source in self.source_positions:
+            self.replaced.setdefault(source, root)
         self.live.add(root)
         self.kinds[root] = kind
+
+    def protected(self, element):
+        """Whether this is on pages that keep the design's own empty lines."""
+        region = self.owner.get(self._root(element))
+        return region is not None and self.regions[region].protected
 
     def assigned(self, element, origin):
         root, source = self._root(element), self._root(origin)
         if root is not None and source in self.owner:
             self.owner[root] = self.owner[source]
             self.logical_owner[root] = self.logical_owner.get(source)
+
+    def reaches(self, end, element):
+        """Whether a section that got to ``end`` goes on to this next element of it.
+
+        An empty line on the page of the following title is not part of it.
+        """
+        return end is None or bool(_sequence(element)) or self.owner.get(element) == self.owner.get(end)
+
+    def only_divider(self, section, end):
+        """Whether this design's section is just a full-page divider."""
+        region = self.owner.get(end)
+        return (section in self.divided and region is not None and self.regions[region].divider
+                and all(node in self.headings or (node not in self.filled and _blank(node)) for node in self.body
+                        if self.logical_owner.get(node) == section and node not in self.placeholders))
+
+    def follow(self, node, element):
+        """Put this straight after a node, in the same Word section."""
+        if _boundary(node) is not None:
+            self.close_after(node)
+        node.addnext(element)
+        self.assigned(element, node)
+
+    def open_page(self, section, end, element):
+        """Put this on an ordinary page after its section's divider.
+
+        On the divider's own page it would print over the artwork.
+        """
+        region = self.owner[end]
+        nodes = [node for node in self.body if self.owner.get(node) == region]
+        last = nodes[-1]
+        # The design may already leave an empty page after this divider.
+        opened = next((node for node in nodes if self.logical_owner.get(node) == section and turns_page(node)
+                       and node not in self.headings and node not in self.placeholders), None)
+        if (opened is not None or self.source_header_scope is not None or self.regions[region].split
+                or self.logical_owner.get(last, section) != section):
+            # A verified design keeps exactly its own Word sections, and pages
+            # that share one stay in it. This starts a new page there once
+            # everything is written.
+            self.follow(end if opened is None else opened, element)
+            return
+        ordinary = [index for index, item in enumerate(self.regions) if item.ordinary]
+        if ordinary:
+            # The nearest pages that hold content; the later one when equal.
+            nearest = min(ordinary, key=lambda index: (abs(index - region), index < region))
+            properties = deepcopy(self.regions[nearest].properties)
+        else:
+            properties = deepcopy(self.regions[region].properties)
+        for kind in list(properties.findall(qn('w:type'))):
+            properties.remove(kind)
+        for numbering in properties.findall(qn('w:pgNumType')):
+            numbering.attrib.pop(qn('w:start'), None)  # Page numbers continue.
+        self.regions.insert(region + 1, PageRegion(properties, deepcopy(properties), False, ordinary=True))
+        self.source_word_sections.insert(region + 1, max(self.source_word_sections) + 1)
+        for node, index in self.owner.items():
+            if index > region:
+                self.owner[node] = index + 1
+        if last.tag == qn('w:sectPr'):
+            # The divider ends the document: its settings now close its page.
+            own = boundary_paragraph(deepcopy(last))
+            last.addprevious(own)
+            self.owner[own], self.logical_owner[own] = region, section
+            for child in list(last):
+                last.remove(child)
+            last.extend(deepcopy(child) for child in properties)
+            closing = last
+        else:
+            closing = boundary_paragraph(deepcopy(properties))
+            last.addnext(closing)
+        self.owner[closing], self.logical_owner[closing] = region + 1, section
+        closing.addprevious(element)
+        self.assigned(element, closing)
+
+    def _keep_titles_apart(self):
+        """Whatever was written around them, sections and dividers keep their own pages.
+
+        A page break may have gone with the old content that carried it, or may
+        now come after an earlier part.
+        """
+        for title, step, opener in self.apart:
+            if title.getparent() is not self.body:
+                continue
+            beside = self._beside(title, title.itersiblings(preceding=step < 0), step)
+            if beside is None:
+                continue
+            if step > 0 and beside.tag == qn('w:p') and beside in self.live:
+                beside.get_or_add_pPr().get_or_add_pageBreakBefore().val = True
+            else:
+                start = page_start()
+                (beside.addprevious if step > 0 else beside.addnext)(start)
+                self.assigned(start, beside)
+            # New content goes on under it. Kept content still starts its own page.
+            moved = self.replaced.get(opener, opener)
+            if moved is not None and moved is not beside and (moved in self.live or _blank(moved)):
+                _drop_turns(moved)
+
+    def drop_emptied_lines(self):
+        """Old lines this build emptied leave no gap beside new content.
+
+        They would push a picture that fills its page onto the next one, or be
+        pushed there by it. Spacing the design itself left empty stays.
+        """
+        from app.monthly_report_native_layout import _discardable_picture_anchor
+        kept = self.live | self.support | self.headings
+        for node in [node for node in self.body if node in self.live]:
+            for step in ("getprevious", "getnext"):
+                line = getattr(node, step)()
+                while line in self.filled and line not in kept and _discardable_picture_anchor(line):
+                    following = getattr(line, step)()
+                    if turns_page(line):
+                        start = page_start()
+                        line.addprevious(start)
+                        self.assigned(start, line)
+                        self.replaced.setdefault(line, start)
+                        following = None
+                    self.body.remove(line)
+                    line = following
+
+    def close_after(self, node):
+        """Move a Word section break off this paragraph, so more can follow in its section."""
+        closing = boundary_paragraph(_boundary(node))
+        node.addnext(closing)
+        self.assigned(closing, node)
+        return closing
 
     def trailing_picture_space(self, document, origin):
         """Reserve retained empty paragraphs through their next page boundary.
@@ -126,7 +366,11 @@ class NativePages:
         total = 0
         node = origin.getnext()
         allowed = {qn('w:p'), qn('w:pPr'), qn('w:r'), qn('w:rPr'), qn('w:t'), qn('w:br')}
+        reserved = getattr(self, 'placeholders', ())  # Gone before the file is finished.
         while node is not None and node.tag == qn('w:p'):
+            if node in reserved:
+                node = node.getnext()
+                continue
             if any((text.text or '').strip() for text in node.iter(qn('w:t'))):
                 break
             if node.find('.//' + qn('w:sectPr')) is not None:
@@ -198,8 +442,15 @@ class NativePages:
         return element
 
     def finish(self, *, document=None):
+        self._reflow(document)
+        self._keep_titles_apart()
+
+    def _reflow(self, document):
         """Remove obsolete scaffolding only with positive replacement evidence."""
-        from app.monthly_report_import import _text
+        from app.monthly_report_native_layout import _discardable_picture_anchor
+        current_nodes = self.live | self.support | self.headings
+        def empty(node):
+            return node not in current_nodes and _discardable_picture_anchor(node)
         contents = [[] for _ in self.regions]
         for node in self.body:
             if node.tag == qn('w:sectPr'):
@@ -239,6 +490,8 @@ class NativePages:
                             spacing.set(qn('w:before'), '0'); spacing.set(qn('w:after'), '80')
                             properties.append(spacing)
                 nodes = kept
+            elif region.split and all(empty(node) and not turns_page(node) for node in nodes):
+                continue  # Empty lines above the next title. They have no page of their own.
             if nodes:
                 output.append((region, nodes, rewrite))
         if not changed or not output:
@@ -293,11 +546,13 @@ class NativePages:
                     if node.tag in (qn('w:headerReference'), qn('w:footerReference')) and key not in present:
                         actual.insert(0, deepcopy(node))
             else:
-                paragraph = OxmlElement('w:p'); ppr = OxmlElement('w:pPr')
-                spacing = OxmlElement('w:spacing')
-                for key, value in {'before':'0', 'after':'0', 'line':'20', 'lineRule':'exact'}.items():
-                    spacing.set(qn('w:' + key), value)
-                ppr.append(spacing); ppr.append(properties); paragraph.append(ppr)
+                following = output[index + 1][0]
+                if following.split or _begins_page(following.original_properties):
+                    # This section break now starts the page that follows.
+                    while len(nodes) > 1 and empty(nodes[-1]):
+                        self.body.remove(nodes.pop())
+                    _drop_turns(nodes[-1], -1)
+                paragraph = boundary_paragraph(properties)
                 self.body.append(paragraph)
                 self.owner[paragraph] = self.regions.index(region)
                 # The reflow separator closes the preceding logical content.
