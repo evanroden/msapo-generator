@@ -13,6 +13,7 @@ import json
 import re
 from dataclasses import asdict, dataclass, replace
 from datetime import date
+from itertools import zip_longest
 from typing import Literal
 from app.monthly_report_financial_policy import SourceFinancialReview, ReviewedFinancialPage
 
@@ -607,72 +608,65 @@ PLACEHOLDER_PHRASES = (
 )
 
 
-CAPITAL_DATE_TITLES = {"date", "inspection date", "service date", "reading date", "report date"}
-CAPITAL_SOURCE_TITLES = {"source", "provenance", "inspection source", "source document", "source note"}
+CAPITAL_DATE_TITLES = ("date", "inspection date", "service date", "reading date", "report date")
+CAPITAL_SOURCE_TITLES = ("source", "provenance", "inspection source", "source document", "source note")
+CAPITAL_KINDS = (
+    ("facility", ("facility", "site", "location", "building")), ("priority", ("priority", "rank")),
+    ("recommendation", ("recommendation", "description", "project")),
+    ("date", CAPITAL_DATE_TITLES), ("source", CAPITAL_SOURCE_TITLES),
+    ("asset", ("asset", "asset id", "equipment", "equipment id")))
 
 
-def capital_table_titles(titles, width=0):
-    """Capital headings widened so inspection Date/Source are always shown.
+def heading_name(title):
+    return " ".join(str(title).casefold().split())
 
-    Missing Date/Source insert directly after Recommendation, ahead of any
-    extra design columns (Amount, Remarks, ...): appending them at the end
-    would leave the extra values in the Date/Source positions that approval
-    reads positionally, corrupting saved rows on load/save.
+
+def capital_places(titles):
+    """Which column holds the facility, priority, recommendation, date, source and asset.
+
+    A design may name the first three in its own way. Such a column is known by
+    its usual place, unless its heading says that it holds something else.
     """
-    result = list(titles)
-    normalized = {" ".join(str(title).casefold().split()) for title in result}
-    recommendation = next(
-        (index for index, title in enumerate(result)
-         if " ".join(str(title).casefold().split())
-         in {"recommendation", "description", "project"}), None)
-    insert_at = recommendation + 1 if recommendation is not None else len(result)
-    for title, known in (("Date", CAPITAL_DATE_TITLES), ("Source", CAPITAL_SOURCE_TITLES)):
-        if not normalized & known and (not width or len(result) < width):
-            result.insert(insert_at, title)
-            insert_at += 1
-            normalized.add(title.casefold())
-    return tuple(result)
+    names, places = [heading_name(title) for title in titles], {}
+    for kind, words in CAPITAL_KINDS:
+        place = next((names.index(word) for word in words if word in names), None)
+        if place is not None:
+            places[kind] = place
+    for index, kind in enumerate(("facility", "priority", "recommendation")):
+        if kind not in places and index < len(names) and not any(
+                names[index] in words for _kind, words in CAPITAL_KINDS):
+            places[kind] = index
+    return places
 
 
 def with_capital_date_source(sections):
-    """Append Date/Source columns to a capital spec that lacks them.
+    """Every capital table shows the inspection Date and Source.
 
-    A canonical-only spec is also ordered Facility/Priority/Recommendation/
-    Date/Source, matching approved-master rows positionally; a design with
-    Source before Date would otherwise label each value as the other.
+    A design without them gets them at the end. Its own columns stay where they
+    are, so every row saved earlier is still right under its headings.
     """
-    kinds = (("facility", {"facility", "site", "location"}),
-             ("priority", {"priority", "rank"}),
-             ("recommendation", {"recommendation", "description", "project"}),
-             ("date", CAPITAL_DATE_TITLES), ("source", CAPITAL_SOURCE_TITLES))
-    result = []
-    for section in sections:
-        blocks = []
-        for block in section.blocks:
-            if block.key == "capital_renewal" and block.columns:
-                titles = capital_table_titles(tuple(c.title for c in block.columns))
-                if titles != tuple(c.title for c in block.columns):
-                    existing = list(block.columns)
-                    columns = []
-                    for title in titles:
-                        match = next((c for c in existing if c.title == title), None)
-                        if match is not None:
-                            existing.remove(match)
-                            columns.append(match)
-                        else:
-                            columns.append(ColumnSpec(title.casefold(), title))
-                    block = replace(block, columns=tuple(columns))
-                by_kind = {}
-                for column in block.columns:
-                    normalized = " ".join(column.title.casefold().split())
-                    kind = next((name for name, known in kinds if normalized in known), "")
-                    if kind and kind not in by_kind:
-                        by_kind[kind] = column
-                if len(by_kind) == len(block.columns) == 5:
-                    block = replace(block, columns=tuple(by_kind[name] for name, _ in kinds))
-            blocks.append(block)
-        result.append(replace(section, blocks=tuple(blocks)))
-    return tuple(result)
+    def shown(spec):
+        names = {heading_name(column.title) for column in spec.columns}
+        return replace(spec, columns=(*spec.columns, *(
+            ColumnSpec(title.casefold(), title)
+            for title, words in (("Date", CAPITAL_DATE_TITLES), ("Source", CAPITAL_SOURCE_TITLES))
+            if not names.intersection(words))))
+    return tuple(replace(section, blocks=tuple(
+        shown(spec) if spec.key == "capital_renewal" and spec.columns else spec for spec in section.blocks))
+        for section in sections)
+
+
+def capital_row_within(titles, part, whole):
+    """Whether a row says all that another one says, and adds at most a date or a source."""
+    addable = {index for index, title in enumerate(titles)
+               if heading_name(title) in (*CAPITAL_DATE_TITLES, *CAPITAL_SOURCE_TITLES)}
+    return all(cell == other or not cell and index in addable
+               for index, (cell, other) in enumerate(zip_longest(part, whole, fillvalue="")))
+
+
+def capital_titles(sections):
+    return next((tuple(column.title for column in spec.columns) for section in sections
+                 for spec in section.blocks if spec.key == "capital_renewal"), ())
 
 
 def default_sections() -> tuple[SectionSpec, ...]:

@@ -1,6 +1,7 @@
 """Synthetic AppTest coverage for Section 9's explicit capital approvals."""
 from dataclasses import replace
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from app import monthly_report_library as library
@@ -8,8 +9,8 @@ from app.monthly_report_capital_master import (
     CapitalItem, load_capital_master, save_capital_master,
 )
 from app.monthly_report_model import (
-    Facility, ReportDraft, ReportPeriod, ReportProfile, ResolvedBlock,
-    default_sections,
+    ColumnSpec, Facility, ReportDraft, ReportPeriod, ReportProfile, ReportTable, ResolvedBlock,
+    capital_titles, default_sections,
 )
 
 
@@ -317,16 +318,27 @@ EDITOR = """
 from dataclasses import replace
 from types import SimpleNamespace
 import streamlit as st
-from app.monthly_report_guided import _render_ordered_section
+from app.monthly_report_guided import _render_ordered_section, complete_guided_sections
 from app.monthly_report_ui import _field
-current = st.session_state['report']
-section = current.sections[0]
+current = complete_guided_sections(st.session_state['report'])
+section = next(item for item in current.sections if item.key == 'capital')
 current, blocks = _render_ordered_section(
     current, section, {b.key: b for b in current.blocks},
     {s.key: s for s in section.blocks},
     SimpleNamespace(profile=current.profile), 'capital_probe', {}, _field)
 st.session_state['report'] = replace(current, blocks=tuple(blocks.values()))
 """
+
+
+def titled(report, *titles):
+    """The same report in a design with these capital headings."""
+    return replace(report, sections=tuple(replace(section, blocks=tuple(
+        replace(spec, columns=tuple(ColumnSpec(f"imported_{number}", title) for number, title in enumerate(titles)))
+        if spec.key == "capital_renewal" else spec for spec in section.blocks)) for section in report.sections))
+
+
+def capital(report):
+    return next(block for block in report.blocks if block.key == "capital_renewal")
 
 
 def _render_capital(report):
@@ -337,34 +349,9 @@ def _render_capital(report):
     return app.session_state["report"]
 
 
-def test_source_before_date_headings_reorder_existing_row_cells(monkeypatch, tmp_path):
-    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
-    from app.monthly_report_model import ColumnSpec
-    p = profile("Synthetic Contract A")
-    report = draft(p, ResolvedBlock(
-        "capital_renewal", "This month",
-        rows=(("Synthetic A North", "High", "Replace pump",
-               "Synthetic inspection note", "2026-11-14"),)))
-    section = report.sections[0]
-    spec = next(b for b in section.blocks if b.key == "capital_renewal")
-    swapped = replace(spec, columns=tuple(
-        ColumnSpec(title.casefold(), title) for title in
-        ("Facility", "Priority", "Recommendation", "Source", "Date")))
-    report = replace(report, sections=(replace(section, blocks=tuple(
-        swapped if b.key == "capital_renewal" else b for b in section.blocks)),))
-    rendered = _render_capital(report)
-    titles = tuple(c.title for s in rendered.sections for b in s.blocks
-                   if b.key == "capital_renewal" for c in b.columns)
-    assert titles == ("Facility", "Priority", "Recommendation", "Date", "Source")
-    assert rendered.blocks[0].rows == ((
-        "Synthetic A North", "High", "Replace pump",
-        "2026-11-14", "Synthetic inspection note"),)
-
-
 def test_legacy_details_migrate_by_item_identity_when_rows_reordered(
         monkeypatch, tmp_path):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
-    from app.monthly_report_model import ReportTable
     p = profile("Synthetic Contract A")
     master = approve(p, (
         CapitalItem("pump", "High", "Replace pump", site_keys=("north",),
@@ -388,36 +375,19 @@ def test_legacy_details_migrate_by_item_identity_when_rows_reordered(
             ("Facility", "Capital ID", "Field", "Value"), details,
             master.reference),),
         references=(master.reference,))
+    legacy = replace(legacy, reviewed_fingerprint=legacy.fingerprint)
     rendered = _render_capital(draft(p, legacy))
     assert rendered.blocks[0].rows == (
         ("Synthetic A North", "Medium", "Renew roof",
          "2026-10-02", "Roof survey"),
         ("Synthetic A North", "High", "Replace pump",
          "2026-11-14", "Pump inspection"))
-
-
-def test_missing_date_column_remaps_existing_source_cells(monkeypatch, tmp_path):
-    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
-    from app.monthly_report_model import ColumnSpec
-    p = profile("Synthetic Contract A")
-    report = draft(p, ResolvedBlock(
-        "capital_renewal", "This month",
-        rows=(("Synthetic A North", "High", "Replace pump",
-               "Synthetic inspection note"),)))
-    section = report.sections[0]
-    spec = next(b for b in section.blocks if b.key == "capital_renewal")
-    four = replace(spec, columns=tuple(
-        ColumnSpec(title.casefold(), title) for title in
-        ("Facility", "Priority", "Recommendation", "Source")))
-    report = replace(report, sections=(replace(section, blocks=tuple(
-        four if b.key == "capital_renewal" else b for b in section.blocks)),))
-    rendered = _render_capital(report)
-    titles = tuple(c.title for s in rendered.sections for b in s.blocks
-                   if b.key == "capital_renewal" for c in b.columns)
-    assert titles == ("Facility", "Priority", "Recommendation", "Date", "Source")
-    assert rendered.blocks[0].rows == ((
-        "Synthetic A North", "High", "Replace pump",
-        "", "Synthetic inspection note"),)
+    # Each fact prints once, and the same reviewed facts need no second review.
+    assert rendered.blocks[0].extra_tables[0].rows == (
+        ("Synthetic A North", "pump", "Capital ID", "pump"),
+        ("Synthetic A North", "roof", "Capital ID", "roof"))
+    assert rendered.blocks[0].reviewed_fingerprint == rendered.blocks[0].fingerprint
+    assert _render_capital(rendered).blocks[0] == rendered.blocks[0]
 
 
 def test_edited_primary_date_source_stay_ahead_of_secondary_aliases(
@@ -473,7 +443,6 @@ def test_reordered_identical_rows_match_by_date_and_source(monkeypatch, tmp_path
 def test_widened_legacy_report_reapproves_without_duplicate_primary_fields(
         monkeypatch, tmp_path):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
-    from app.monthly_report_model import ReportTable
     p = profile("Synthetic Contract A")
     item = CapitalItem(
         "pump", "High", "Replace pump", site_keys=("north",),
@@ -503,27 +472,6 @@ def test_widened_legacy_report_reapproves_without_duplicate_primary_fields(
     assert proposed == (item,)
 
 
-def test_reordered_columns_without_metadata_remap_existing_cells(
-        monkeypatch, tmp_path):
-    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
-    from app.monthly_report_model import ColumnSpec
-    p = profile("Synthetic Contract A")
-    report = draft(p, ResolvedBlock(
-        "capital_renewal", "This month",
-        rows=(("High", "Synthetic A North", "Replace pump"),)))
-    section = report.sections[0]
-    spec = next(b for b in section.blocks if b.key == "capital_renewal")
-    reordered = replace(spec, columns=tuple(
-        ColumnSpec(title.casefold(), title) for title in
-        ("Priority", "Facility", "Recommendation")))
-    report = replace(report, sections=(replace(section, blocks=tuple(
-        reordered if b.key == "capital_renewal" else b
-        for b in section.blocks)),))
-    rendered = _render_capital(report)
-    assert rendered.blocks[0].rows == ((
-        "Synthetic A North", "High", "Replace pump", "", ""),)
-
-
 def test_cleared_primary_cells_do_not_substitute_secondary_metadata(
         monkeypatch, tmp_path):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
@@ -547,27 +495,228 @@ def test_cleared_primary_cells_do_not_substitute_secondary_metadata(
         ("Source note", ""), ("Source", "Synthetic work order"))
 
 
-def test_extra_columns_stay_after_inserted_date_source(monkeypatch, tmp_path):
+@pytest.mark.parametrize("titles, row, added", [
+    (("Facility", "Priority", "Recommendation"), ("Replace pump",), ("Date", "Source")),
+    (("Priority", "Facility", "Recommendation"), ("Replace pump",), ("Date", "Source")),
+    (("Facility", "Priority", "Recommendation", "Source"), ("Replace pump", "Synthetic note"), ("Date",)),
+    (("Facility", "Priority", "Recommendation", "Source", "Date"),
+     ("Replace pump", "Synthetic note", "2026-11-14"), ()),
+    (("Facility", "Priority", "Recommendation", "Inspection date", "Source note"),
+     ("Replace pump", "2026-11-14", "Synthetic note"), ()),
+    (("Facility", "Priority", "Recommendation", "Condition", "Remarks"),
+     ("Replace pump", "Worn", "Synthetic remark"), ("Date", "Source")),
+])
+def test_a_design_keeps_its_columns_and_its_saved_rows(monkeypatch, tmp_path, titles, row, added):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
-    from app.monthly_report_model import ColumnSpec
+    first = ("Synthetic A North", "High") if titles[0] == "Facility" else ("High", "Synthetic A North")
+    block = ResolvedBlock("capital_renewal", "This month", rows=((*first, *row),))
+    block = replace(block, reviewed_fingerprint=block.fingerprint)
+    rendered = _render_capital(titled(draft(profile("Synthetic Contract A"), block), *titles))
+    assert capital_titles(rendered.sections) == titles + added
+    # Opening the report changes no saved row, so nothing there needs another review.
+    assert capital(rendered) == block
+
+
+def test_the_saved_rows_of_a_design_start_a_new_report_under_their_own_headings(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_guided import _initial_draft
     p = profile("Synthetic Contract A")
-    report = draft(p, ResolvedBlock(
-        "capital_renewal", "Library",
-        rows=(("Synthetic A North", "High", "Replace pump",
-               "125000", "Legacy note"),)))
-    section = report.sections[0]
-    spec = next(b for b in section.blocks if b.key == "capital_renewal")
-    legacy = replace(spec, columns=tuple(
-        ColumnSpec(title.casefold(), title) for title in
-        ("Facility", "Priority", "Recommendation", "Amount", "Remarks")))
-    report = replace(report, sections=(replace(section, blocks=tuple(
-        legacy if b.key == "capital_renewal" else b
-        for b in section.blocks)),))
-    rendered = _render_capital(report)
-    titles = tuple(c.title for s in rendered.sections for b in s.blocks
-                   if b.key == "capital_renewal" for c in b.columns)
-    assert titles == ("Facility", "Priority", "Recommendation",
-                      "Date", "Source", "Amount", "Remarks")
-    assert rendered.blocks[0].rows == ((
-        "Synthetic A North", "High", "Replace pump",
-        "", "", "125000", "Legacy note"),)
+    report = titled(draft(p), "Facility", "Priority", "Recommendation", "Source")
+    spec = next(spec for spec in report.sections[0].blocks if spec.key == "capital_renewal")
+    state = library.save_profile(replace(p, block_overrides=(spec,)), expected_revision=0,
+                                 actor="Synthetic Reviewer", confirmed=True)
+    row = ("Synthetic A North", "High", "Replace pump", "Synthetic note")
+    state = library.replace_block(p.contract, p.key, "capital_renewal", ResolvedBlock(
+        "capital_renewal", "Library", rows=(row,)), label="Synthetic", expected_revision=state.revision,
+        actor="Synthetic Reviewer", confirmed=True)
+    fresh = _initial_draft(state, PERIOD, "Synthetic Reviewer")
+    shown = dict(zip(capital_titles(fresh.sections), capital(fresh).rows[0]))
+    assert shown == {"Facility": "Synthetic A North", "Priority": "High",
+                     "Recommendation": "Replace pump", "Source": "Synthetic note"}
+    assert capital_titles(fresh.sections)[-1] == "Date"
+
+
+PUMP = CapitalItem(
+    "pump", "High", "Replace pump", asset="P-1", status="Open", status_period="2026-08",
+    extra_fields=(("Inspection date", "2026-11-14"), ("Source", "Synthetic work order"), ("Condition", "Worn")))
+
+
+@pytest.mark.parametrize("titles, row, listed", [
+    (("Facility", "Priority", "Recommendation"), ("Synthetic A North", "High", "Replace pump"),
+     ("Asset", "Inspection date", "Source", "Condition")),
+    (("Facility", "Priority", "Recommendation", "Date", "Source"),
+     ("Synthetic A North", "High", "Replace pump", "2026-11-14", "Synthetic work order"), ("Asset", "Condition")),
+    (("Facility", "Priority", "Recommendation", "Asset", "Inspection date", "Source"),
+     ("Synthetic A North", "High", "Replace pump", "P-1", "2026-11-14", "Synthetic work order"), ("Condition",)),
+    (("Priority", "Facility", "Condition", "Recommendation", "Source", "Date"),
+     ("High", "Synthetic A North", "Worn", "Replace pump", "Synthetic work order", "2026-11-14"), ("Asset",)),
+    # Another kind of date or source is never shown as this one.
+    (("Site", "Rank", "Project", "Service date", "Source document"),
+     ("Synthetic A North", "High", "Replace pump", "", "Synthetic work order"),
+     ("Asset", "Inspection date", "Condition")),
+    # A design with its own words for the first three columns.
+    (("Campus", "Urgency", "Proposed work", "Remarks"),
+     ("Synthetic A North", "High", "Replace pump", ""), ("Asset", "Inspection date", "Source", "Condition")),
+    # What the table has no column for is listed below it, never under a wrong heading.
+    (("Facility", "Equipment", "Recommendation", "Date"),
+     ("Synthetic A North", "P-1", "Replace pump", "2026-11-14"), ("Priority", "Source", "Condition")),
+    (("Priority", "Recommendation"), ("High", "Replace pump"), ("Asset", "Inspection date", "Source", "Condition")),
+])
+@pytest.mark.parametrize("path", ["new report", "chosen in the report"])
+def test_the_approved_list_puts_each_fact_under_its_own_heading(monkeypatch, tmp_path, titles, row, listed, path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_capital_master import apply_capital_defaults
+    from app.monthly_report_capital_ui import use_approved_capital
+    p = profile("Synthetic Contract A")
+    master = approve(p, (PUMP,))
+    empty = ResolvedBlock("capital_renewal", "This month")
+    report = titled(draft(p, empty), *titles)
+    block = (capital(apply_capital_defaults(report)) if path == "new report" else
+             use_approved_capital(report, empty, master))
+    assert block.rows == (row,)
+    details = {line[2]: line[3] for line in block.extra_tables[0].rows}
+    assert {line[:2] for line in block.extra_tables[0].rows} == {("Synthetic A North", "pump")}
+    assert set(details) == {"Capital ID", "Recorded status", "Status recorded month", *listed}
+    # Nothing is lost and nothing is printed twice, also after the two columns are added.
+    from app.monthly_report_capital_master import show_date_and_source
+    shown = show_date_and_source(replace(report, blocks=(block,)))
+    facts = [*capital(shown).rows[0], *(line[3] for line in capital(shown).extra_tables[0].rows)]
+    assert sorted(filter(None, facts)) == sorted(filter(None, [
+        *([] if "Facility" not in titles and titles[0] == "Priority" else ["Synthetic A North"]),
+        "High", "Replace pump", "pump", "P-1", "Open", "2026-08", "2026-11-14", "Synthetic work order", "Worn"]))
+    names = [title.casefold() for title in capital_titles(shown.sections)]
+    if "date" in names:
+        assert capital(shown).rows[0][names.index("date")] == "2026-11-14"
+    if "source" in names:
+        assert capital(shown).rows[0][names.index("source")] == "Synthetic work order"
+
+
+def test_an_approved_list_with_prices_in_a_shown_date_or_source_is_refused(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app import monthly_report_capital_master as capital_master
+    p = profile("Synthetic Contract A")
+    master = approve(p, (PUMP,))
+    selection = capital_master.select_capital(p, master, PERIOD)
+    seen = []
+    monkeypatch.setattr(capital_master, "table_has_pricing",
+                        lambda titles, rows: seen.extend(rows) or any("Synthetic work order" in row for row in rows))
+    with pytest.raises(ValueError, match="financial content"):
+        capital_master.capital_report_block(p, selection)
+    assert ("Synthetic A North", "pump", "Source", "Synthetic work order") in seen
+
+
+@pytest.mark.parametrize("titles, row", [
+    (("Priority", "Facility", "Recommendation"),
+     ("High", "Synthetic A North", "Replace pump", "2026-11-14", "Synthetic work order")),
+    # No column for the priority: the row stays as it was printed, and only the new cells fill.
+    (("Facility", "Equipment", "Recommendation"),
+     ("Synthetic A North", "High", "Replace pump", "2026-11-14", "Synthetic work order")),
+    # Someone already worked in the fourth column.
+    (("Facility", "Priority", "Recommendation", "Condition"),
+     ("Synthetic A North", "High", "Replace pump", "Repaired", "2026-11-14", "Synthetic work order")),
+])
+def test_rows_an_earlier_version_took_from_the_approved_list_gain_their_date_and_source(
+        monkeypatch, tmp_path, titles, row):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_guided import complete_guided_sections
+    p = profile("Synthetic Contract A")
+    master = approve(p, (PUMP,))
+    lines = tuple(("Synthetic A North", "pump", *line) for line in (
+        ("Capital ID", "pump"), ("Asset", "P-1"), ("Recorded status", "Open"),
+        ("Status recorded month", "2026-08"), *PUMP.extra_fields))
+    written = ("Synthetic A North", "High", "Replace pump", *(("Repaired",) if len(titles) == 4 else ()))
+    old = ResolvedBlock("capital_renewal", "Library", rows=(written,), references=(master.reference,),
+                        extra_tables=(ReportTable(("Facility", "Capital ID", "Field", "Value"), lines, master.reference),))
+    report = complete_guided_sections(titled(draft(p, old), *titles))
+    assert capital_titles(report.sections) == (*titles, "Date", "Source")
+    assert capital(report).rows == (row,)
+    assert capital(report).extra_tables[0].rows == tuple(
+        line for line in lines if line[2] not in ("Inspection date", "Source"))
+    assert complete_guided_sections(report) == report
+
+
+def test_a_row_with_cells_beyond_its_headings_waits_for_the_reviewer(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_guided import complete_guided_sections
+    from app.monthly_report_layout_checks import layout_checks
+    wide = ResolvedBlock("capital_renewal", "This month",
+                         rows=(("Synthetic A North", "High", "Replace pump", "Unnamed value"),))
+    report = complete_guided_sections(titled(
+        draft(profile("Synthetic Contract A"), wide), "Facility", "Priority", "Recommendation"))
+    assert capital_titles(report.sections) == ("Facility", "Priority", "Recommendation")
+    assert capital(report) == wide
+    assert any(check.code == "table_columns" and "4 cells" in check.message for check in layout_checks(report))
+
+
+def test_the_report_prints_date_and_source_without_opening_the_capital_page(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from io import BytesIO
+    from docx import Document
+    from app.monthly_report_docx import _build_docx
+    from app.monthly_report_guided import complete_guided_sections
+    p = profile("Synthetic Contract A")
+    master = approve(p, (PUMP,))
+    # Saved by a version whose table had three columns.
+    old = titled(draft(p, ResolvedBlock("capital_renewal", "This month")), "Facility", "Priority", "Recommendation")
+    from app.monthly_report_capital_ui import use_approved_capital
+    old = replace(old, blocks=(use_approved_capital(old, old.blocks[0], master),))
+    printed = Document(BytesIO(_build_docx(complete_guided_sections(old))))
+    rows = [[cell.text for cell in row.cells] for table in printed.tables for row in table.rows]
+    start = rows.index(["Facility", "Priority", "Recommendation", "Date", "Source"])
+    assert rows[start + 1] == ["Synthetic A North", "High", "Replace pump", "2026-11-14", "Synthetic work order"]
+    assert not any("2026-11-14" in row or "Synthetic work order" in row for row in rows[start + 2:])
+
+
+def test_a_table_with_the_standard_columns_in_another_order_can_be_approved(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_capital_ui import reviewed_capital_items, use_approved_capital
+    p = profile("Synthetic Contract A")
+    master = approve(p, (replace(PUMP, site_keys=("north",)),))
+    report = titled(draft(p), "Facility", "Priority", "Recommendation", "Source", "Date")
+    block = use_approved_capital(report, ResolvedBlock("capital_renewal", "This month"), master)
+    assert block.rows == (("Synthetic A North", "High", "Replace pump", "Synthetic work order", "2026-11-14"),)
+    assert reviewed_capital_items(report, block, master) == (master.items, ())
+    edited = replace(block, rows=(("Synthetic A North", "High", "Replace pump", "Synthetic visit", "2026-11-20"),))
+    items, removed = reviewed_capital_items(report, edited, master)
+    assert removed == ()
+    assert items == (replace(master.items[0], extra_fields=(
+        ("Inspection date", "2026-11-20"), ("Source", "Synthetic visit"), ("Condition", "Worn"))),)
+
+
+def test_a_new_row_is_approved_with_the_date_and_source_someone_entered(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_capital_ui import reviewed_capital_items
+    p = profile("Synthetic Contract A")
+    block = ResolvedBlock("capital_renewal", "This month", rows=(
+        ("Synthetic A North", "High", "Replace pump", "2026-11-14", ""),
+        ("Synthetic A North", "Low", "Renew roof"),
+        ("Synthetic A North", "Medium", "Clean coils", "", "Synthetic visit")))
+    items, removed = reviewed_capital_items(draft(p, block), block, load_capital_master(p.contract))
+    assert removed == ()
+    assert [item.extra_fields for item in items] == [
+        (("Date", "2026-11-14"),), (), (("Source", "Synthetic visit"),)]
+
+
+def test_a_table_without_a_recommendation_is_not_a_standard_one(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_capital_ui import reviewed_capital_items
+    p = profile("Synthetic Contract A")
+    block = ResolvedBlock("capital_renewal", "This month", rows=(("Synthetic A North", "High", "2026-11-14"),))
+    report = titled(draft(p, block), "Facility", "Priority", "Date")
+    with pytest.raises(ValueError, match="one verified DOCX source identity"):
+        reviewed_capital_items(report, block, load_capital_master(p.contract))
+
+
+def test_a_date_that_never_moved_into_the_table_is_not_taken_as_cleared(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_capital_ui import reviewed_capital_items
+    p = profile("Synthetic Contract A")
+    master = approve(p, (replace(PUMP, site_keys=("north",)),))
+    lines = (("Capital ID", "pump"), ("Asset", "P-1"), ("Recorded status", "Open"),
+             ("Status recorded month", "2026-08"), *PUMP.extra_fields)
+    block = ResolvedBlock(
+        "capital_renewal", "Library", rows=(("Synthetic A North", "High", "Replace pump", "", ""),),
+        extra_tables=(ReportTable(("Facility", "Capital ID", "Field", "Value"), tuple(
+            ("Synthetic A North", "pump", *line) for line in lines), master.reference),),
+        references=(master.reference,))
+    assert reviewed_capital_items(draft(p, block), block, master) == (master.items, ())

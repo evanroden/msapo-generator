@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from app.monthly_report_model import ReportSource, ResolvedBlock
@@ -52,13 +54,14 @@ def test_capital_inspection_date_and_source_are_always_included():
 
 
 def test_capital_date_and_source_print_in_preview_word_pdf_and_native_design(tmp_path):
-    """Legacy 3-column specs widen instead of dropping Date/Source."""
+    """A saved three-column design prints Date and Source too."""
     from dataclasses import replace
     from io import BytesIO
 
     from docx import Document
     import pymupdf
 
+    from app.monthly_report_capital_master import show_date_and_source
     from app.monthly_report_docx import generate_report
     from app.monthly_report_model import (
         ReportDraft, ReportPeriod, default_sections, synthetic_profiles)
@@ -73,9 +76,10 @@ def test_capital_date_and_source_print_in_preview_word_pdf_and_native_design(tmp
                      for section in default_sections())
     row = (profile.facilities[0].title, '1', 'Replace the synthetic pump seal',
            '2026-11-14', 'Synthetic inspection note')
-    draft = ReportDraft(profile, ReportPeriod(2026, 11), 'Synthetic', sections, (
-        ResolvedBlock('capital_renewal', 'This month', rows=(row,)),
-        ResolvedBlock('end_of_life', 'This month')), synthetic=True)
+    draft = show_date_and_source(ReportDraft(profile, ReportPeriod(2026, 11), 'Synthetic', sections, (
+        ResolvedBlock('capital_renewal', 'This month'),
+        ResolvedBlock('end_of_life', 'This month')), synthetic=True))
+    draft = replace(draft, blocks=(replace(draft.blocks[0], rows=(row,)), draft.blocks[1]))
 
     def tables(raw):
         return [[cell.text for cell in item.cells]
@@ -206,3 +210,81 @@ def test_custom_capital_service_date_column_prefers_exact_heading():
     rows = mapped_rows(content(tables=(table,), suffix='.csv'), 'capital_renewal',
                        ('Facility', 'Priority', 'Recommendation', 'Service date', 'Source'))
     assert rows == (('Unity', '1', 'Replace the synthetic pump seal', '2026-10-02', ''),)
+
+
+PUMP = ('Unity', '1', 'Replace the synthetic pump seal')
+
+
+def capital_file(*rows, columns=('Facility', 'Priority', 'Recommendation', 'Date', 'Source')):
+    return content(tables=(SourceTable('Inspection', columns, rows),), suffix='.csv')
+
+
+@pytest.mark.parametrize('saved, added, expected', [
+    # Read again after an update of the app: the row saved with three cells is the same row.
+    ((PUMP,), (*PUMP, '', ''), (PUMP,)),
+    ((PUMP,), (*PUMP, '2026-11-14', 'Synthetic note'), ((*PUMP, '2026-11-14', 'Synthetic note'),)),
+    (((*PUMP, '2026-11-14', ''),), (*PUMP, '2026-11-14', 'Synthetic note'), ((*PUMP, '2026-11-14', 'Synthetic note'),)),
+    # What someone entered stays, and nothing prints twice.
+    (((*PUMP, '2026-11-20', 'Corrected'),), (*PUMP, '', ''), ((*PUMP, '2026-11-20', 'Corrected'),)),
+    # A source from one row and a date from another are never joined into one inspection.
+    (((*PUMP, '', 'Synthetic visit'),), (*PUMP, '2026-11-14', ''),
+     ((*PUMP, '', 'Synthetic visit'), (*PUMP, '2026-11-14', ''))),
+    # Another inspection of the same item is a row of its own.
+    (((*PUMP, '2026-10-02', ''),), (*PUMP, '2026-11-14', ''), ((*PUMP, '2026-10-02', ''), (*PUMP, '2026-11-14', ''))),
+    # Every other difference makes another row too.
+    ((('Unity', '2', PUMP[2]),), (*PUMP, '', ''), (('Unity', '2', PUMP[2]), (*PUMP, '', ''))),
+])
+@pytest.mark.parametrize('reader', ['native', 'document reader'])
+def test_a_capital_row_added_again_only_gains_the_date_or_source_it_lacks(saved, added, expected, reader):
+    block = ResolvedBlock('capital_renewal', 'This month', rows=saved)
+    if reader == 'native':
+        def add(block):
+            return native_update((capital_file(added),), 'capital_renewal', block)
+    else:
+        source = content(' '.join(added), suffix='.pdf')
+        def add(block):
+            return reader_update((source,), 'capital_renewal', {'items': [
+                {'source': source.source.id, 'page': 1, 'row': list(added)}]}, block)[0]
+    once = add(block)
+    assert once.rows == expected
+    # The same file once more changes nothing, so an approval given in between stays.
+    reviewed = replace(once, reviewed_fingerprint=once.fingerprint)
+    assert add(reviewed) is reviewed
+
+
+def test_two_inspections_in_one_file_both_stay():
+    first, second = (*PUMP, '2026-10-02', 'Visit A'), (*PUMP, '2026-11-14', 'Visit B')
+    block = native_update((capital_file(first, second),), 'capital_renewal')
+    assert block.rows == (first, second)
+
+
+@pytest.mark.parametrize('saved, in_file, placed', [
+    # A row saved before the table had the two columns, from a file without them.
+    (PUMP, PUMP, True), ((*PUMP, '', ''), PUMP, True),
+    # Someone added the date or source by hand.
+    ((*PUMP, '2026-11-14', 'Typed note'), PUMP, True),
+    ((*PUMP, '2026-11-14', 'Synthetic note'), (*PUMP, '2026-11-14', 'Synthetic note'), True),
+    # The report still lacks what the file says, or says something else.
+    (PUMP, (*PUMP, '2026-11-14', 'Synthetic note'), False),
+    ((*PUMP, '2026-11-14', ''), (*PUMP, '2026-11-14', 'Synthetic note'), False),
+    ((*PUMP, '2026-11-20', 'Synthetic note'), (*PUMP, '2026-11-14', 'Synthetic note'), False),
+    (('Unity', '1', 'Another recommendation'), PUMP, False),
+])
+def test_the_file_list_names_a_capital_row_whose_date_or_source_is_missing(saved, in_file, placed):
+    from app.monthly_report_model import (
+        Facility, ReportDraft, ReportPeriod, ReportProfile, default_sections)
+    from app.monthly_report_source_manifest import source_manifest
+    from app.monthly_report_source_scope import correct_scope
+    from app.monthly_report_sources import source_reference
+    profile = ReportProfile('Synthetic contract', 'unity', 'Synthetic report', (Facility('unity', 'Unity'),))
+    source = correct_scope(ReportSource('b' * 64, 'synthetic-capital.csv', 'b' * 64, '.csv',
+                                        classification='Vendor service', service_date='2026-11-07',
+                                        page_texts=('Synthetic capital list',)), profile, facilities=('unity',))
+    titles = ('Facility', 'Priority', 'Recommendation', 'Date', 'Source')[:len(in_file)]
+    file = SourceContent(source, (SourceTable('Inspection', titles, (in_file,)),))
+    section = next(section for section in default_sections() if section.key == 'capital')
+    block = ResolvedBlock('capital_renewal', 'This month', rows=(saved,), references=(source_reference(source, 1),))
+    draft = ReportDraft(profile, ReportPeriod(2026, 11), 'Synthetic Reviewer', (section,), (block,),
+                        sources=(source,), synthetic=True)
+    row = next(item for item in source_manifest(draft, source, file).items if item.kind == 'row')
+    assert (row.status == 'extracted') == placed

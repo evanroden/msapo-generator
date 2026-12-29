@@ -147,7 +147,11 @@ Copilot analysis is visible in that section. Work-order spreadsheet entry remain
 an optional checkbox. Blank, cover-only, standalone-logo/signature and legal-only
 pages are excluded from relevant attachments; original files are retained.
 
-Capital renewal accepts spreadsheets, PDFs, Word files and supported images.
+Capital renewal accepts spreadsheets, PDFs, Word files and supported images. Its
+table always shows the inspection **Date** and **Source**. A design without these
+two columns gets them at the end; its own columns stay where they are. A date or
+source the file does not name stays blank for you to fill in. Adding the same
+file again only fills in what a row still lacks.
 Proposal uploads extract scopes and decisions into editable tables; original
 quote pages and prices are not included in the monthly report. Missing facts
 remain blank. For other source pages requiring a decision, use **Include page

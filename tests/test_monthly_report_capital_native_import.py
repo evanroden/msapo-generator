@@ -103,6 +103,38 @@ def test_real_native_import_maps_rows_once_and_preserves_original_schema(native)
     assert path.read_bytes() == original
 
 
+def test_a_word_table_can_be_approved_after_its_date_column_was_added(native):
+    from app.monthly_report_guided import complete_guided_sections
+
+    both, _, _, _, imported, block, *_ = native
+    draft = complete_guided_sections(imported)
+    titles = [column.title for section in draft.sections for spec in section.blocks
+              if spec.key == "capital_renewal" for column in spec.columns]
+    assert titles == ["Facility", "Priority", "Recommendation", "Asset", "Status", "Source note", "Date"]
+    assert next(item for item in draft.blocks if item.key == "capital_renewal") == block
+    empty = load_capital_master(both.contract)
+    before = reviewed_capital_items(imported, block, empty)
+    assert reviewed_capital_items(draft, block, empty) == before
+
+    # Someone adds the inspection date to one row. The other rows keep their six cells.
+    dated = replace(block, rows=(block.rows[0], (*block.rows[1], "2026-09-14"), block.rows[2]))
+    items, removed = reviewed_capital_items(draft, dated, empty)
+    assert not removed and [item.key for item in items] == [item.key for item in before[0]]
+    assert items[0] == before[0][0] and items[2] == before[0][2]
+    assert items[1].extra_fields == (*before[0][1].extra_fields, ("Date", "2026-09-14"))
+    shown = capital_report_block(both, select_capital(both, approve(both, items), PERIOD))
+    assert shown.rows == (
+        ("Synthetic North", "High", "Renew pump", "", "First unit"),
+        ("Synthetic North", "Low", "Renew pump", "2026-09-14", "Second unit"),
+        ("Synthetic South", "Medium", "Plan roof renewal", "", "Unconfirmed timing"),
+    )
+
+    # A row that lost one of the file's own cells is still refused.
+    torn = replace(block, rows=(block.rows[0][:5], *block.rows[1:]))
+    with pytest.raises(ValueError, match="do not match their original column schema"):
+        reviewed_capital_items(draft, torn, empty)
+
+
 def test_amended_priority_needs_explicit_confirmation_and_retains_row_identity(native):
     both, north, south, _, draft, block, path, original = native
     first_items, _ = reviewed_capital_items(draft, block, load_capital_master(both.contract))

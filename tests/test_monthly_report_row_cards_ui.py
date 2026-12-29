@@ -74,6 +74,25 @@ def test_proposal_summary_exposes_identifiers_status_and_decision_without_a_grid
     assert field(app, 'Work Description', 'text_area').value == PROPOSAL_ROWS[0][3]
 
 
+def test_closing_a_row_saved_before_its_table_had_more_columns_changes_nothing():
+    """A saved capital row has three cells; its table now shows Date and Source too."""
+    rows = (('North', '1', 'Renew the synthetic pump'), ('South', '2', 'Renew the synthetic valve'))
+    app = workspace('capital_renewal', rows)
+    before = app.session_state['block'] = replace(app.session_state['block'], reviewed_fingerprint='reviewed')
+    app.run()
+    button(app, 'Edit capital item').click().run()
+    assert field(app, 'Date').value == field(app, 'Source').value == ''
+    button(app, 'Close editing').click().run()
+    assert not app.exception and not app.text_input
+    assert app.session_state['block'] == before  # Also its review.
+    button(app, 'Edit capital item').click().run()
+    field(app, 'Source').set_value('Synthetic inspection note')
+    button(app, 'Close editing').click().run()
+    changed = app.session_state['block']
+    assert changed.rows == ((*rows[0], '', 'Synthetic inspection note'), rows[1])
+    assert not changed.reviewed_fingerprint
+
+
 def test_same_event_edit_then_close_reopen_keeps_committed_value_and_exact_other_row():
     app = workspace()
     before = app.session_state['block']

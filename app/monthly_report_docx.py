@@ -36,7 +36,7 @@ from app.monthly_report_image_upload import image_upload_limit
 from app.monthly_report_cover_images import image_byte_limit, image_size_error, check_cover_headroom, cover_codec_header
 from app.monthly_report_checks import preflight
 from app.monthly_report_capital_replacement import source_read_session
-from app.monthly_report_model import ReportDraft, capital_table_titles, display_sections, fold_continuation_tables, included_sections, report_filename, used_block_keys, used_asset_references
+from app.monthly_report_model import ReportDraft, display_sections, fold_continuation_tables, included_sections, report_filename, used_block_keys, used_asset_references
 from app.monthly_report_picture_titles import CONTACTS_HEADING, PICTURE_LABELS, letters, title_pages
 
 
@@ -955,15 +955,12 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                 page += 1
             picture_items = _body_items(document)[text_start + len(text_items):]
             if block.rows:
-                titles = tuple(col.title for col in spec.columns)
-                if spec.key == "capital_renewal":
-                    titles = capital_table_titles(titles, max(map(len, block.rows)))
-                width = len(titles) or max(map(len, block.rows))
-                table = document.add_table(rows=1 if titles else 0, cols=width)
+                width = len(spec.columns) or max(map(len, block.rows))
+                table = document.add_table(rows=1 if spec.columns else 0, cols=width)
                 table.style = "Light Shading Accent 1"
-                if titles:
-                    for cell, title in zip(table.rows[0].cells, titles):
-                        cell.text = title
+                if spec.columns:
+                    for cell, col in zip(table.rows[0].cells, spec.columns):
+                        cell.text = col.title
                 for values in block.rows:
                     if len(values) > width:
                         raise ValueError(f"Too many table columns in {spec.key}.")
