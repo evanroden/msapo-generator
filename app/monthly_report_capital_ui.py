@@ -17,7 +17,7 @@ from app.monthly_report_model import ColumnSpec
 from app.monthly_report_ui_text import literal
 
 
-MAIN = ("Facility", "Priority", "Recommendation")
+MAIN = ("Facility", "Priority", "Recommendation", "Date", "Source")
 DETAILS = ("Facility", "Capital ID", "Field", "Value")
 KNOWN = {"Capital ID", "Asset", "Recorded status", "Status recorded month", "Target date"}
 
@@ -71,7 +71,8 @@ def _native_capital_items(draft, block, master, *, confirm_priority_changes=Fals
     if len(specs) != 1:
         raise ValueError("The imported capital column schema cannot be verified.")
     headings = tuple(column.title for column in specs[0].columns)
-    canonical = headings == MAIN and all(len(row) == len(MAIN) for row in block.rows)
+    canonical = (headings in (MAIN, MAIN[:3])
+                 and all(len(row) in (3, 5) for row in block.rows))
     if canonical and not any(ref.startswith("docx:") for ref in block.references):
         return None  # Existing manual and approved-table paths remain unchanged.
     if (len(block.references) != 1 or
@@ -119,7 +120,8 @@ def _native_capital_items(draft, block, master, *, confirm_priority_changes=Fals
         extra = tuple((("Source status (historical, not current completion)"
                         if title.strip().casefold() == "status" else title), value)
                       for i, (title, value) in enumerate(zip(headings, row))
-                      if i not in (facility, priority, recommendation, asset))
+                      if i not in (facility, priority, recommendation, asset)
+                      and not (title in ("Date", "Source") and not value.strip()))
         # A duplicate recommendation on a different asset is a separate item.
         # Exact duplicates remain separate numbered source occurrences.
         signature = (site.key, action.casefold(), equipment.casefold())
@@ -204,8 +206,8 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
     refs = tuple(r for r in block.references if r.startswith("capital-master:"))
     if refs and refs != (master.reference,):
         raise ValueError("This report uses an earlier approved version. Use the current version explicitly before updating it.")
-    if any(len(row) != 3 for row in block.rows) or table_has_pricing(MAIN, block.rows):
-        raise ValueError("Review all three capital columns and remove monetary content before approval.")
+    if any(len(row) not in (3, 5) for row in block.rows) or table_has_pricing(MAIN, block.rows):
+        raise ValueError("Review all capital columns and remove monetary content before approval.")
 
     detail_rows = {}
     for table in block.extra_tables:
@@ -243,10 +245,24 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
             raise ValueError("Every approved capital entry needs a priority and recommendation.")
     # Identity by content first: a row equal to an approved occurrence keeps that
     # occurrence even after rows of one facility were reordered.
+    def displayed(occ, width):
+        values = (occ.site_title, occ.item.priority, occ.item.recommendation)
+        if width == 5:
+            from app.monthly_report_model import (
+                CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES)
+            for titles in (CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES):
+                values += (next((value for name, value in occ.item.extra_fields
+                                 if " ".join(name.casefold().split()) in titles),
+                                ""),)
+        return values
     sources = [None] * len(block.rows)
     for position, (row, site) in enumerate(zip(block.rows, sites)):
+        # Unchanged rows match on every displayed value, Date/Source
+        # included, so identical same-facility rows keep their own
+        # inspection metadata after a reorder; edited rows fall through
+        # to the single-change reconciliation below.
         exact = next((occ for occ in unused if occ.site_key == site.key and
-                      (occ.site_title, occ.item.priority, occ.item.recommendation) == tuple(row)), None)
+                      displayed(occ, len(row)) == tuple(row)), None)
         if exact is not None:
             sources[position] = exact
             unused.remove(exact)
@@ -274,6 +290,60 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
         values = detail_rows.get((row[0], old.key), {}) if old else {}
         extra = (tuple((name, value) for name, value in values.items() if name not in KNOWN)
                  if has_details else old.extra_fields if old else ())
+        # Date/Source cells are part of the approved item, never dropped.
+        # Unchanged values keep their original field name (Inspection date,
+        # Source note, ...) so re-approving an untouched contract-wide item
+        # does not manufacture a site-specific override.
+        if len(row) == 5:
+            from app.monthly_report_model import CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES
+            rebuilt = list(extra)
+            for index, name, titles in ((3, "Date", CAPITAL_DATE_TITLES),
+                                        (4, "Source", CAPITAL_SOURCE_TITLES)):
+                value = row[index].strip()
+                positions = [n for n, (field, _value) in enumerate(rebuilt)
+                             if " ".join(field.casefold().split()) in titles]
+                original = next(((field, old_value) for field, old_value in (old.extra_fields if old else ())
+                                 if " ".join(field.casefold().split()) in titles), None)
+                # Only the first matching field is represented by the main
+                # cell; secondary date/source fields stay in the details.
+                # With a details table the represented field is already
+                # absent from ``extra``; without one, remove just that field.
+                insert_at = len(rebuilt)
+                retained_primary = next(
+                    (n for n in positions
+                     if original is not None
+                     and " ".join(rebuilt[n][0].casefold().split())
+                     == " ".join(original[0].casefold().split())), None)
+                if retained_primary is not None:
+                    # Legacy details still carry the migrated primary field
+                    # itself; it is represented by the main cell now, so
+                    # remove it before reinsertion instead of duplicating
+                    # the field name. Secondary aliases stay behind it.
+                    insert_at = retained_primary
+                    del rebuilt[retained_primary]
+                elif positions:
+                    # The details table already dropped the primary field,
+                    # leaving only secondary aliases; the primary must go
+                    # back ahead of them or the next display selects a
+                    # secondary value as the main Date/Source.
+                    insert_at = positions[0]
+                elif original is not None and original in rebuilt:
+                    insert_at = rebuilt.index(original)
+                    del rebuilt[insert_at]
+                if value or positions or original is not None:
+                    # A cleared main cell keeps an empty primary entry
+                    # ahead of any secondary alias, so the reviewed blank
+                    # is preserved instead of substituting secondary
+                    # metadata as the displayed Date/Source.
+                    if value or any(
+                            " ".join(field.casefold().split()) in titles
+                            for field, _v in rebuilt):
+                        entry = (original[0] if original is not None else name,
+                                 value)
+                        rebuilt.insert(insert_at, entry)
+            extra = tuple(rebuilt)
+            if old is not None and sorted(extra) == sorted(old.extra_fields):
+                extra = old.extra_fields
         candidate = CapitalItem(
             key=old.key if old else _new_key(site.key, tuple(row), position),
             priority=priority, recommendation=recommendation,

@@ -6,7 +6,7 @@ columns. Without these checks Generate looked available and then failed with a
 late "could not be loaded" message. Each check names the item and keys it to
 the block whose editor fixes it. Blank optional content is never flagged.
 """
-from app.monthly_report_model import folded_continuation_indices, included_sections
+from app.monthly_report_model import capital_table_titles, folded_continuation_indices, included_sections
 
 
 def _label(key):
@@ -77,13 +77,16 @@ def layout_checks(draft):
                             "at most four lines.", True, block.key,
                             (picture_target(draft, block, index),)))
             if spec.columns:
-                wide_row = _first_wide_row(block.rows, len(spec.columns))
+                titles = tuple(column.title for column in spec.columns)
+                if spec.key == "capital_renewal":
+                    titles = capital_table_titles(titles, max((len(r) for r in block.rows), default=0))
+                wide_row = _first_wide_row(block.rows, len(titles))
                 if wide_row is not None:
                     row_number, cells = wide_row
                     checks.append(ReportCheck(
                         "table_columns",
                         f"Row {row_number} in {_label(spec.key)} has {cells} cells but only "
-                        f"{len(spec.columns)} columns. Correct the row before creating the report.",
+                        f"{len(titles)} columns. Correct the row before creating the report.",
                         True, block.key))
             folded_continuations = folded_continuation_indices(block.extra_tables)
             for table_number, table in enumerate(block.extra_tables, 1):

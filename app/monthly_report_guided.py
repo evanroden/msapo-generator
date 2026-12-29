@@ -1395,6 +1395,135 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines)
     from app.monthly_report_sections import readable_label
     draft = replace(draft, blocks=tuple(blocks.values()))
+    if section.key == "capital":
+        # Inspection Date/Source always display, even in a design whose
+        # capital table predates those columns.
+        from app.monthly_report_model import with_capital_date_source
+        old_spec = next((b for b in section.blocks if b.key == "capital_renewal"), None)
+        old_titles = tuple(c.title for c in old_spec.columns) if old_spec else ()
+        draft = replace(draft, sections=with_capital_date_source(draft.sections))
+        section = next((item for item in draft.sections if item.key == "capital"), section)
+        specs.update({b.key: b for b in section.blocks})
+        # Heading normalization may reorder Date/Source; existing cells that
+        # followed the old headings move with them. Approved-master rows are
+        # already canonical (Date before Source), so they never move.
+        capital_block = blocks.get("capital_renewal")
+        new_spec = specs.get("capital_renewal")
+        capital_remapped = False
+        if capital_block is not None and new_spec is not None and capital_block.rows:
+            new_titles = tuple(c.title for c in new_spec.columns)
+            canonical_rows = (capital_block.source == "Library" and any(
+                ref.startswith("capital-master:")
+                for ref in capital_block.references))
+            # Remap by old headings whenever normalization moves them,
+            # even when it also adds a missing Date/Source column (a
+            # four-column Source design gains Date ahead of Source, so
+            # appending a blank would put the Source value under Date)
+            # and even when neither metadata column existed (an imported
+            # Priority/Facility/Recommendation table would otherwise swap
+            # facility and priority). Blank added cells still migrate
+            # legacy detail values in the widening path below.
+            if (not canonical_rows and old_titles != new_titles
+                    and len(set(old_titles)) == len(old_titles)
+                    and set(old_titles) <= set(new_titles)
+                    and any(old_titles.index(t) != new_titles.index(t)
+                            for t in old_titles)):
+                rows = tuple(
+                    tuple(row[old_titles.index(title)] if title in old_titles
+                          else "" for title in new_titles)
+                    if len(row) == len(old_titles) else row
+                    for row in capital_block.rows)
+                if rows != capital_block.rows:
+                    capital_remapped = True
+                    blocks["capital_renewal"] = replace(capital_block, rows=rows)
+                    draft = replace(draft, blocks=tuple(blocks.values()))
+        # Widen existing rows with the schema so imported native tables stay
+        # aligned (and approvable) instead of gaining a heading alone.
+        capital_spec = specs.get("capital_renewal")
+        capital_block = blocks.get("capital_renewal")
+        if capital_spec is not None and capital_block is not None and capital_block.rows:
+            width = len(capital_spec.columns)
+            if capital_remapped or any(len(row) < width for row in capital_block.rows):
+                # Legacy approved rows keep Date/Source in the details table;
+                # migrate those values into the new main cells instead of
+                # padding blanks that approval would read as deletions.
+                from app.monthly_report_model import CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES
+                titles = [column.title for column in capital_spec.columns]
+                detail_values = {}
+                for table in capital_block.extra_tables:
+                    for detail in table.rows:
+                        if len(detail) != 4:
+                            continue
+                        facility, capital_id, field, value = detail
+                        normalized = " ".join(field.casefold().split())
+                        kind = ("Date" if normalized in CAPITAL_DATE_TITLES else
+                                "Source" if normalized in CAPITAL_SOURCE_TITLES else "")
+                        if kind:
+                            detail_values.setdefault((facility, capital_id), {}).setdefault(kind, value)
+                # Match legacy details by capital-item identity, never by
+                # facility queue order: reordered same-facility rows must
+                # keep their own Date/Source. Identity comes from the
+                # pinned approved master the details reference; a row that
+                # cannot be verified gets blanks rather than another
+                # item's inspection details.
+                occurrences = []
+                refs = [ref for ref in (*capital_block.references,
+                        *(table.reference for table in capital_block.extra_tables))
+                        if ref.startswith("capital-master:")]
+                if refs:
+                    try:
+                        from app.monthly_report_capital_master import (
+                            load_capital_master, select_capital)
+                        revision = int(refs[0].rsplit(":r", 1)[1])
+                        master = load_capital_master(draft.profile.contract, revision)
+                        occurrences = list(select_capital(
+                            draft.profile, master, draft.period).occurrences)
+                    except (ValueError, IndexError):
+                        occurrences = []
+                matched = [None] * len(capital_block.rows)
+                unused = list(occurrences)
+                for position, row in enumerate(capital_block.rows):
+                    exact = next((occ for occ in unused
+                                  if (occ.site_title, occ.item.priority,
+                                      occ.item.recommendation) == tuple(row[:3])),
+                                 None)
+                    if exact is not None:
+                        matched[position] = exact
+                        unused.remove(exact)
+                if (len(capital_block.rows) == len(occurrences)
+                        and tuple(row[0] for row in capital_block.rows)
+                        == tuple(occ.site_title for occ in occurrences)):
+                    pending = [i for i, occ in enumerate(matched) if occ is None]
+                    if len(pending) == 1 and len(unused) == 1:
+                        matched[pending[0]] = unused[0]
+                widened = []
+                for position, row in enumerate(capital_block.rows):
+                    if len(row) >= width and not capital_remapped:
+                        widened.append(row)
+                        continue
+                    occ = matched[position]
+                    values = {}
+                    if occ is not None:
+                        values = detail_values.get((row[0], occ.item.key), {})
+                        if not values:
+                            by_key = [v for (facility, capital_id), v
+                                      in detail_values.items()
+                                      if capital_id == occ.item.key]
+                            values = by_key[0] if len(by_key) == 1 else {}
+                    cells = list(row) + [""] * (width - len(row))
+                    for kind in ("Date", "Source"):
+                        if kind not in titles:
+                            continue
+                        index = titles.index(kind)
+                        # Newly added columns (index beyond the old row, or
+                        # blank after this render's remap) migrate their
+                        # legacy detail value; existing cells never change.
+                        if index >= len(row) or (capital_remapped
+                                                 and not cells[index]):
+                            cells[index] = values.get(kind, cells[index])
+                    widened.append(tuple(cells))
+                blocks["capital_renewal"] = replace(capital_block, rows=tuple(widened))
+                draft = replace(draft, blocks=tuple(blocks.values()))
     profile, period = draft.profile, draft.period
     destination = {"activity": "activity_summary", "capital": "capital_renewal", "proposals": "proposals"}.get(section.key)
     if destination and section.key != "activity":
