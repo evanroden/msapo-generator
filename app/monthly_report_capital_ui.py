@@ -245,10 +245,24 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
             raise ValueError("Every approved capital entry needs a priority and recommendation.")
     # Identity by content first: a row equal to an approved occurrence keeps that
     # occurrence even after rows of one facility were reordered.
+    def displayed(occ, width):
+        values = (occ.site_title, occ.item.priority, occ.item.recommendation)
+        if width == 5:
+            from app.monthly_report_model import (
+                CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES)
+            for titles in (CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES):
+                values += (next((value for name, value in occ.item.extra_fields
+                                 if " ".join(name.casefold().split()) in titles),
+                                ""),)
+        return values
     sources = [None] * len(block.rows)
     for position, (row, site) in enumerate(zip(block.rows, sites)):
+        # Unchanged rows match on every displayed value, Date/Source
+        # included, so identical same-facility rows keep their own
+        # inspection metadata after a reorder; edited rows fall through
+        # to the single-change reconciliation below.
         exact = next((occ for occ in unused if occ.site_key == site.key and
-                      (occ.site_title, occ.item.priority, occ.item.recommendation) == tuple(row[:3])), None)
+                      displayed(occ, len(row)) == tuple(row)), None)
         if exact is not None:
             sources[position] = exact
             unused.remove(exact)
@@ -298,6 +312,12 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
                 if positions and not has_details:
                     insert_at = positions[0]
                     del rebuilt[positions[0]]
+                elif positions:
+                    # The details table already dropped the primary field,
+                    # leaving only secondary aliases; the primary must go
+                    # back ahead of them or the next display selects a
+                    # secondary value as the main Date/Source.
+                    insert_at = positions[0]
                 elif original is not None and original in rebuilt:
                     # Legacy details still carry the migrated primary field;
                     # it is represented by the main cell now, not a second copy.

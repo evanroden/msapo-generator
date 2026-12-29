@@ -394,3 +394,77 @@ def test_legacy_details_migrate_by_item_identity_when_rows_reordered(
          "2026-10-02", "Roof survey"),
         ("Synthetic A North", "High", "Replace pump",
          "2026-11-14", "Pump inspection"))
+
+
+def test_missing_date_column_remaps_existing_source_cells(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_model import ColumnSpec
+    p = profile("Synthetic Contract A")
+    report = draft(p, ResolvedBlock(
+        "capital_renewal", "This month",
+        rows=(("Synthetic A North", "High", "Replace pump",
+               "Synthetic inspection note"),)))
+    section = report.sections[0]
+    spec = next(b for b in section.blocks if b.key == "capital_renewal")
+    four = replace(spec, columns=tuple(
+        ColumnSpec(title.casefold(), title) for title in
+        ("Facility", "Priority", "Recommendation", "Source")))
+    report = replace(report, sections=(replace(section, blocks=tuple(
+        four if b.key == "capital_renewal" else b for b in section.blocks)),))
+    rendered = _render_capital(report)
+    titles = tuple(c.title for s in rendered.sections for b in s.blocks
+                   if b.key == "capital_renewal" for c in b.columns)
+    assert titles == ("Facility", "Priority", "Recommendation", "Date", "Source")
+    assert rendered.blocks[0].rows == ((
+        "Synthetic A North", "High", "Replace pump",
+        "", "Synthetic inspection note"),)
+
+
+def test_edited_primary_date_source_stay_ahead_of_secondary_aliases(
+        monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    p = profile("Synthetic Contract A")
+    item = CapitalItem(
+        "pump", "High", "Replace pump", site_keys=("north",),
+        extra_fields=(("Inspection date", "2026-11-14"),
+                      ("Service date", "2026-10-02"),
+                      ("Source note", "Synthetic inspection note"),
+                      ("Source", "Synthetic work order")))
+    master = approve(p, (item,))
+    from app.monthly_report_capital_ui import reviewed_capital_items, use_approved_capital
+    report = draft(p)
+    block = use_approved_capital(
+        report, ResolvedBlock("capital_renewal", "This month"), master)
+    edited = replace(block, rows=tuple(
+        (row[0], row[1], row[2], "2026-11-20", "Corrected note")
+        for row in block.rows))
+    proposed, _removed = reviewed_capital_items(report, edited, master)
+    fields = proposed[0].extra_fields
+    assert fields == (("Inspection date", "2026-11-20"),
+                      ("Service date", "2026-10-02"),
+                      ("Source note", "Corrected note"),
+                      ("Source", "Synthetic work order"))
+
+
+def test_reordered_identical_rows_match_by_date_and_source(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    p = profile("Synthetic Contract A")
+    master = approve(p, (
+        CapitalItem("pump-a", "High", "Replace pump", asset="Asset A",
+                    site_keys=("north",),
+                    extra_fields=(("Date", "2026-11-14"),
+                                  ("Source", "Inspection A"))),
+        CapitalItem("pump-b", "High", "Replace pump", asset="Asset B",
+                    site_keys=("north",),
+                    extra_fields=(("Date", "2026-10-02"),
+                                  ("Source", "Inspection B"))),
+    ))
+    from app.monthly_report_capital_ui import reviewed_capital_items, use_approved_capital
+    report = draft(p)
+    block = use_approved_capital(
+        report, ResolvedBlock("capital_renewal", "This month"), master)
+    swapped = replace(block, rows=tuple(reversed(block.rows)))
+    proposed, removed = reviewed_capital_items(report, swapped, master)
+    assert removed == ()
+    assert {item.key: item for item in proposed} == {
+        item.key: item for item in master.items}

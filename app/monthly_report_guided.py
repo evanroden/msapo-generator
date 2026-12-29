@@ -1372,21 +1372,33 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         # already canonical (Date before Source), so they never move.
         capital_block = blocks.get("capital_renewal")
         new_spec = specs.get("capital_renewal")
+        capital_remapped = False
         if capital_block is not None and new_spec is not None and capital_block.rows:
             new_titles = tuple(c.title for c in new_spec.columns)
             canonical_rows = (capital_block.source == "Library" and any(
                 ref.startswith("capital-master:")
                 for ref in capital_block.references))
-            if (not canonical_rows and len(old_titles) == len(new_titles)
-                    and old_titles != new_titles
+            # Remap by old headings even when normalization also adds a
+            # missing Date/Source column: a four-column Source design gains
+            # Date ahead of Source, so appending a blank would put the
+            # Source value under Date. Rows without any metadata column
+            # keep the widening/detail-migration path below untouched.
+            from app.monthly_report_model import (
+                CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES)
+            normalized_old = {" ".join(t.casefold().split()) for t in old_titles}
+            if (not canonical_rows and old_titles != new_titles
                     and len(set(old_titles)) == len(old_titles)
-                    and set(old_titles) == set(new_titles)):
-                order = [old_titles.index(title) for title in new_titles]
+                    and set(old_titles) <= set(new_titles)
+                    and normalized_old & (CAPITAL_DATE_TITLES | CAPITAL_SOURCE_TITLES)
+                    and any(old_titles.index(t) != new_titles.index(t)
+                            for t in old_titles)):
                 rows = tuple(
-                    tuple(row[index] for index in order)
-                    if len(row) == len(new_titles) else row
+                    tuple(row[old_titles.index(title)] if title in old_titles
+                          else "" for title in new_titles)
+                    if len(row) == len(old_titles) else row
                     for row in capital_block.rows)
                 if rows != capital_block.rows:
+                    capital_remapped = True
                     blocks["capital_renewal"] = replace(capital_block, rows=rows)
                     draft = replace(draft, blocks=tuple(blocks.values()))
         # Widen existing rows with the schema so imported native tables stay
@@ -1395,7 +1407,7 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         capital_block = blocks.get("capital_renewal")
         if capital_spec is not None and capital_block is not None and capital_block.rows:
             width = len(capital_spec.columns)
-            if any(len(row) < width for row in capital_block.rows):
+            if capital_remapped or any(len(row) < width for row in capital_block.rows):
                 # Legacy approved rows keep Date/Source in the details table;
                 # migrate those values into the new main cells instead of
                 # padding blanks that approval would read as deletions.
@@ -1450,7 +1462,7 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                         matched[pending[0]] = unused[0]
                 widened = []
                 for position, row in enumerate(capital_block.rows):
-                    if len(row) >= width:
+                    if len(row) >= width and not capital_remapped:
                         widened.append(row)
                         continue
                     occ = matched[position]
@@ -1464,8 +1476,15 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                             values = by_key[0] if len(by_key) == 1 else {}
                     cells = list(row) + [""] * (width - len(row))
                     for kind in ("Date", "Source"):
-                        if kind in titles and titles.index(kind) >= len(row):
-                            cells[titles.index(kind)] = values.get(kind, "")
+                        if kind not in titles:
+                            continue
+                        index = titles.index(kind)
+                        # Newly added columns (index beyond the old row, or
+                        # blank after this render's remap) migrate their
+                        # legacy detail value; existing cells never change.
+                        if index >= len(row) or (capital_remapped
+                                                 and not cells[index]):
+                            cells[index] = values.get(kind, cells[index])
                     widened.append(tuple(cells))
                 blocks["capital_renewal"] = replace(capital_block, rows=tuple(widened))
                 draft = replace(draft, blocks=tuple(blocks.values()))
