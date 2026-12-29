@@ -372,13 +372,91 @@ export default function(component) {
         window.removeEventListener('blur', finishGesture);
     }
     subscriptions.push(removeGestureListeners);
+    // history-press-layout:start
+    // #1529: preview areas above the Shared report history disclosure can
+    // grow between pointerdown and pointerup (streamed fragments, a late
+    // measurement), shifting the summary so the native click lands
+    // elsewhere and the panel needs a second press. Keep the pressed
+    // summary under the pointer by compensating the scroll owner for the
+    // shift, for this press only. No event is consumed or synthesized, so
+    // the click still opens the panel on the press and the preview gate
+    // that click opens is untouched.
+    let historyPress = null;
+    function stopHistoryPress() {
+        if (!historyPress) return;
+        cancelAnimationFrame(historyPress.frame);
+        historyPress = null;
+    }
+    function adjustHistoryPress() {
+        const press = historyPress;
+        if (!press) return;
+        const owner = press.owner;
+        if (disposed || document.hidden || !press.summary.isConnected ||
+                !owner.isConnected ||
+                press.summary.closest('[inert], [data-stale="true"]') ||
+                Math.abs(owner.scrollTop - press.scrollTop) > 1) {
+            stopHistoryPress(); return;
+        }
+        const rect = press.summary.getBoundingClientRect();
+        if (!rect.width || !rect.height || Math.abs(rect.x - press.x) > 1) {
+            stopHistoryPress(); return;
+        }
+        const delta = rect.y - press.y;
+        if (Math.abs(delta) > 0.5) {
+            owner.scrollTop += delta;
+            press.scrollTop = owner.scrollTop;
+            if (Math.abs(press.summary.getBoundingClientRect().y - press.y) > 1)
+                stopHistoryPress();
+        }
+    }
+    function historyPressFrame() {
+        adjustHistoryPress();
+        if (historyPress) historyPress.frame = requestAnimationFrame(historyPressFrame);
+    }
+    const startHistoryPress = event => {
+        stopHistoryPress();
+        if (!event.isTrusted || !event.isPrimary || event.button !== 0) return;
+        const summary = event.target?.closest?.('summary');
+        const holder = summary?.closest('[class*="_history_open"]');
+        if (!summary || !root.contains(summary) ||
+                ![...holder?.classList || []].some(name =>
+                    name.startsWith('st-key-') && name.endsWith('_history_open'))) return;
+        const owner = state.ownsScroll ? root : scrollport;
+        const rect = summary.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        historyPress = {summary, owner, x: rect.x, y: rect.y,
+            pointerId: event.pointerId, pointerX: event.clientX,
+            pointerY: event.clientY, scrollTop: owner.scrollTop, frame: 0};
+        historyPress.frame = requestAnimationFrame(historyPressFrame);
+    };
+    const moveHistoryPress = event => {
+        if (historyPress && (event.pointerId !== historyPress.pointerId ||
+                Math.hypot(event.clientX - historyPress.pointerX,
+                    event.clientY - historyPress.pointerY) > 4)) stopHistoryPress();
+    };
+    document.addEventListener('pointerdown', startHistoryPress, {capture:true, passive:true});
+    document.addEventListener('pointermove', moveHistoryPress, {capture:true, passive:true});
+    for (const type of ['pointerup', 'pointercancel', 'wheel', 'keydown', 'visibilitychange'])
+        document.addEventListener(type, stopHistoryPress, {capture:true, passive:true});
+    for (const type of ['blur', 'pagehide']) window.addEventListener(type, stopHistoryPress);
+    subscriptions.push(() => {
+        stopHistoryPress();
+        document.removeEventListener('pointerdown', startHistoryPress, {capture:true});
+        document.removeEventListener('pointermove', moveHistoryPress, {capture:true});
+        for (const type of ['pointerup', 'pointercancel', 'wheel', 'keydown', 'visibilitychange'])
+            document.removeEventListener(type, stopHistoryPress, {capture:true});
+        for (const type of ['blur', 'pagehide']) window.removeEventListener(type, stopHistoryPress);
+    });
+    // history-press-layout:end
     function measure() {
         frame = null;
         if (disposed || !root.isConnected || document.hidden) return;
-        // A late adapter can resize everything below it, including controls
-        // outside the workspace. Preserve the browser's current native gesture
-        // before this first enhancement; never cancel or synthesize its events.
-        if (!state.mode && document.querySelector(':active')) {
+        // A measurement can resize everything below it, including controls
+        // outside the workspace. Preserve the browser's current native
+        // gesture, first enhancement or not; never cancel or synthesize
+        // its events. The deferred measurement runs on the frame after
+        // the gesture ends, behind the click it was protecting.
+        if (document.querySelector(':active')) {
             if (!waitingForGesture) {
                 waitingForGesture = true;
                 document.addEventListener('pointerup', finishGesture, true);
