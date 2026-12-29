@@ -52,16 +52,33 @@ _DANGLING_WORDS = frozenset((
     "it", "as", "by", "from", "into", "over", "under", "per", "than",
     "then", "so", "if", "when", "while", "which", "who", "its", "their",
     "this", "these", "those", "not", "no", "will", "would", "should",
-    "can", "could", "has", "have", "had",
+    "can", "could", "has", "have", "had", "may", "might", "must", "shall",
+    "our", "your", "every", "very", "due", "during", "between", "within",
+    "because", "although", "unless", "until", "whether", "where", "via",
 ))
-# Phrasal-verb endings that complete an operational result without
-# terminal punctuation ("the dosing pump was switched on"), unlike a
-# genuinely unfinished "...is based on".
-_PHRASAL_VERBS = frozenset((
-    "switched", "turned", "powered", "shut", "left", "kept", "held",
-    "remains", "remained", "stays", "stayed", "is", "are", "was", "were",
-    "back",
-))
+# Vendors often leave out the final period, and these words also end complete
+# results. Taking those for cut off would drop the result or run the next
+# sentence into it. The patterns end at the last word of the line.
+_COMPLETE_ENDING = re.compile("(?:" + "|".join((
+    # An answer or a setting: "Leaks detected: no", "Heat trace: on".
+    r"[:=?] ?(?:no|not|on|in|over|under)", r"[,/\u2013\u2014-] ?no",
+    # "Leave the setpoint as is", "the level is where it should be".
+    r"\bas is", r"\b(?:leave|left|keep|kept|remains?|stays?)\b.*\bas (?:it|they) (?:is|are|was|were)",
+    r"\b(?:where|what|how|than) (?:it|they|this|that) (?:should |has |have |had )?(?:is|are|was|were|be|been)",
+    r"\b(?:do|does|did|done|doing|or|if|even|it|them) so", r"\b(?:or|if|why) not",
+    r"\b(?:since|by|until|before) then", r"\b(?:of|like|after|before|do|does|did|done|doing) (?:this|that|these|those)",
+    # A pronoun that already has its verb or preposition: "in and around it".
+    r"\b(?:in|on|around|of|with|from|to|for|by|above|below|near|under|over|behind|inside|outside|through"
+    r"|into|onto|after|before|against|do|did|done|leave|keep|need|needs|clean|replace|repair|flush|drain"
+    r"|refill|inspect|check|test|monitor|isolate|remove|reset|restart|adjust|correct|verify) it",
+    # "The pump was switched on", "keep the heater on", "both pumps are in".
+    r"\b(?:is|are|was|were|be|been|back|remains?|remained|stays?|stayed|switch(?:ed)?|turn(?:ed)?|power(?:ed)?"
+    r"|shut|leave|left|keep|kept|hold|held|comes?|came|goe?s?|went|put|cuts?|kick(?:ed|s)|sent|brought|called"
+    r"|locked|plugged|valved|changed|took|taken|carried|boiled|spilled|flowed) (?:on|in|over)",
+    r"\b(?:switch(?:ed)?|turn(?:ed)?|power(?:ed)?|leave|left|keep|kept)"
+    r" (?:(?!(?:at|by|for|in|of|to|based|depending|located) )\S+ ){1,3}on",
+    r"\b(?:stand|standing|stood) by",
+)) + ")$", re.IGNORECASE)
 _TERMINAL = re.compile(r'[.!?]["\')\]]*$')
 _FIELD_LINE = re.compile(r"^[A-Za-z][^:\r\n=]{0,60}\s*[:=]")
 _LIST_LINE = re.compile(r"^(?:[-*•‣▪]\s|\d+[.)]\s)")
@@ -83,11 +100,7 @@ def _dangling(text: str) -> bool:
         previous = words[-2].strip(".,;:").casefold()
         if previous.isalpha() and previous not in _DANGLING_WORDS:
             return False
-    if last.casefold() in ("on", "off") and len(words) > 1:
-        previous = words[-2].strip(".,;:").casefold()
-        if previous in _PHRASAL_VERBS:
-            return False
-    return last.casefold() in _DANGLING_WORDS
+    return last.casefold() in _DANGLING_WORDS and not _COMPLETE_ENDING.search(" ".join(words))
 
 
 def _is_continuation(previous: str, line: str) -> bool:
@@ -98,7 +111,8 @@ def _is_continuation(previous: str, line: str) -> bool:
             or _LIST_LINE.match(line) or _FIELD_LINE.match(line)
             or any(line.casefold().startswith(label) for label, _p in _PAGE_LABELS)):
         return False
-    return _dangling(previous) or line[0].islower()
+    # "pH 9.6 above limit" starts a result of its own despite its small letter.
+    return _dangling(previous) or line[0].islower() and not line.startswith("pH")
 
 
 def _join(previous: str, line: str) -> str:
