@@ -1358,6 +1358,57 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines)
     from app.monthly_report_sections import readable_label
     draft = replace(draft, blocks=tuple(blocks.values()))
+    if section.key == "capital":
+        # Inspection Date/Source always display, even in a design whose
+        # capital table predates those columns.
+        from app.monthly_report_model import with_capital_date_source
+        draft = replace(draft, sections=with_capital_date_source(draft.sections))
+        section = next((item for item in draft.sections if item.key == "capital"), section)
+        specs.update({b.key: b for b in section.blocks})
+        # Widen existing rows with the schema so imported native tables stay
+        # aligned (and approvable) instead of gaining a heading alone.
+        capital_spec = specs.get("capital_renewal")
+        capital_block = blocks.get("capital_renewal")
+        if capital_spec is not None and capital_block is not None and capital_block.rows:
+            width = len(capital_spec.columns)
+            if any(len(row) < width for row in capital_block.rows):
+                # Legacy approved rows keep Date/Source in the details table;
+                # migrate those values into the new main cells instead of
+                # padding blanks that approval would read as deletions.
+                from app.monthly_report_model import CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES
+                titles = [column.title for column in capital_spec.columns]
+                detail_values = {}
+                detail_order = {}
+                for table in capital_block.extra_tables:
+                    for detail in table.rows:
+                        if len(detail) != 4:
+                            continue
+                        facility, capital_id, field, value = detail
+                        detail_order.setdefault(facility, [])
+                        if capital_id not in detail_order[facility]:
+                            detail_order[facility].append(capital_id)
+                        normalized = " ".join(field.casefold().split())
+                        kind = ("Date" if normalized in CAPITAL_DATE_TITLES else
+                                "Source" if normalized in CAPITAL_SOURCE_TITLES else "")
+                        if kind:
+                            detail_values.setdefault((facility, capital_id), {}).setdefault(kind, value)
+                queues = {facility: [detail_values.get((facility, capital_id), {})
+                                      for capital_id in capital_ids]
+                          for facility, capital_ids in detail_order.items()}
+                widened = []
+                for row in capital_block.rows:
+                    if len(row) >= width:
+                        widened.append(row)
+                        continue
+                    migrated = queues.get(row[0], [])
+                    values = migrated.pop(0) if migrated else {}
+                    cells = list(row) + [""] * (width - len(row))
+                    for kind in ("Date", "Source"):
+                        if kind in titles and titles.index(kind) >= len(row):
+                            cells[titles.index(kind)] = values.get(kind, "")
+                    widened.append(tuple(cells))
+                blocks["capital_renewal"] = replace(capital_block, rows=tuple(widened))
+                draft = replace(draft, blocks=tuple(blocks.values()))
     profile, period = draft.profile, draft.period
     destination = {"activity": "activity_summary", "capital": "capital_renewal", "proposals": "proposals"}.get(section.key)
     if destination and section.key != "activity":

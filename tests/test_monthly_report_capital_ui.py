@@ -79,7 +79,7 @@ def test_two_contracts_only_offer_their_own_approved_list(monkeypatch, tmp_path)
     button(app_a, "Use approved Capital Renewal in this report").click().run()
     assert not app_a.exception
     used = app_a.session_state["block"]
-    assert used.rows == (("Synthetic A North", "High", "Replace north pump"),)
+    assert used.rows == (("Synthetic A North", "High", "Replace north pump", "", ""),)
     assert used.references == (first.reference,)
     assert used.source == "Library"
     assert load_capital_master(a.contract) == first
@@ -284,3 +284,30 @@ def test_orphan_detail_identity_cannot_be_silently_discarded(monkeypatch, tmp_pa
     with pytest.raises(ValueError, match="no verified main-table row"):
         reviewed_capital_items(draft(p, changed), changed, master)
     assert load_capital_master(p.contract) == master
+
+
+def test_unchanged_alias_date_source_reapproval_keeps_contract_wide_item(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    current = profile("Synthetic Contract A", ("north", "south"))
+    item = CapitalItem(
+        "pump", "High", "Replace pump",
+        extra_fields=(("Inspection date", "2026-11-14"),
+                      ("Service date", "2026-10-02"),
+                      ("Source note", "Synthetic inspection note"),
+                      ("Source", "Synthetic work order"),
+                      ("Condition", "Worn")))
+    master = approve(current, (item,))
+    from app.monthly_report_capital_ui import reviewed_capital_items, use_approved_capital
+    report = draft(current)
+    block = use_approved_capital(report, ResolvedBlock("capital_renewal", "This month"), master)
+    assert block.rows[0][3:] == ("2026-11-14", "Synthetic inspection note")
+    proposed, removed = reviewed_capital_items(report, block, master)
+    assert removed == ()
+    assert proposed == (item,)
+    edited = replace(block, rows=tuple(
+        (row[0], row[1], row[2], "2026-11-20", "Corrected note") for row in block.rows))
+    proposed, _removed = reviewed_capital_items(report, edited, master)
+    fields = dict(next(item for item in proposed if item.override_of).extra_fields)
+    assert fields["Inspection date"] == "2026-11-20"
+    assert fields["Source note"] == "Corrected note"
+    assert fields["Source"] == "Synthetic work order"

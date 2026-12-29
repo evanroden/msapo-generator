@@ -75,4 +75,4 @@ def test_capital_wire_observer_does_not_change_original_clear_actions():
     wire=next(n for n in ast.walk(exercise) if isinstance(n,ast.Call) and getattr(n.func,'id','')=='WaterWidgetDelivery')
     kw={k.arg:ast.literal_eval(k.value) for k in wire.keywords if k.arg!='ports'}
     assert kw['widget_types']=={'button','text_input','text_area'}
-    assert kw['labels']=={'Facility','Priority','Recommendation','Edit capital item','Close editing'}
+    assert kw['labels']=={'Facility','Priority','Recommendation','Date','Source','Edit capital item','Close editing'}

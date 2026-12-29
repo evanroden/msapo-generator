@@ -404,13 +404,13 @@ def test_capital_and_replacement_cards_keep_rows_through_edit_remove_undo(key, n
     button(app, 'Remove ' + noun, 0).click().run()
     labels = [x.label for x in app.text_input]
     assert labels
-    target = app.text_area[-1] if key == 'capital_renewal' else app.text_input[-1]
+    target = next(item for item in app.text_area if item.label == 'Recommendation') if key == 'capital_renewal' else app.text_input[-1]
     target.set_value('Later correction').run()
     button(app, 'Undo last removal').click().run()
     assert not app.exception
     result = app.session_state['result']
     assert result.rows[0] == rows[0]
-    assert result.rows[1][-1] == 'Later correction'
+    assert result.rows[1][2] == 'Later correction'
 
 
 def test_row_removal_undo_refuses_changed_external_identity():
@@ -666,10 +666,10 @@ def test_capital_mixed_render_blurs_keep_exact_pending_lineage(monkeypatch, exte
         state[fields[0][0]] = ''
         cards._queue(key, original, tokens, active, fields, group=(key,))
         first = state[key]['pending']['result']
-        assert first == (('', 'High', 'Inspect pump'),)
+        assert first == (('', 'High', 'Inspect pump', '', ''),)
         state[fields[1][0]] = ''
         cards._queue(key, first, tokens, active, fields, group=(key,))
-        assert state[key]['pending']['result'] == (('', '', 'Inspect pump'),)
+        assert state[key]['pending']['result'] == (('', '', 'Inspect pump', '', ''),)
         # Third blur can arrive with its original callback args even though
         # the second blur was rendered against the first acknowledged edit.
         state[fields[2][0]] = ''

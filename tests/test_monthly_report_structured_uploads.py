@@ -30,7 +30,75 @@ def test_capital_native_tables_omit_prices(suffix):
     table = SourceTable('Renewals', ('Site', 'Rank', 'Description', 'Cost'), (('Unity', '1', 'Replace boiler', '25000'),))
     source = content('Site\tRank\tDescription\tCost\nUnity\t1\tReplace boiler\t25000', suffix=suffix,
                      tables=(table,) if suffix in {'.xlsx', '.csv'} else ())
-    assert mapped_rows(source, 'capital_renewal') == (('Unity', '1', 'Replace boiler'),)
+    assert mapped_rows(source, 'capital_renewal') == (('Unity', '1', 'Replace boiler', '', ''),)
+
+
+def test_capital_inspection_date_and_source_are_always_included():
+    """#1633 owner decision: Date/Source never drop under the default layout."""
+    from app.monthly_report_model import default_sections
+
+    table = SourceTable('Inspection', ('Facility', 'Priority', 'Recommendation', 'Date', 'Source'),
+                        (('Unity', '1', 'Replace the synthetic pump seal', '2026-11-14',
+                          'Synthetic inspection note'),))
+    source = content(tables=(table,), suffix='.csv')
+    expected = (('Unity', '1', 'Replace the synthetic pump seal', '2026-11-14',
+                 'Synthetic inspection note'),)
+    assert mapped_rows(source, 'capital_renewal') == expected
+    assert native_update((source,), 'capital_renewal').rows == expected
+    spec = next(block for section in default_sections() for block in section.blocks
+                if block.key == 'capital_renewal')
+    assert [column.title for column in spec.columns] == [
+        'Facility', 'Priority', 'Recommendation', 'Date', 'Source']
+
+
+def test_capital_date_and_source_print_in_preview_word_pdf_and_native_design(tmp_path):
+    """Legacy 3-column specs widen instead of dropping Date/Source."""
+    from dataclasses import replace
+    from io import BytesIO
+
+    from docx import Document
+    import pymupdf
+
+    from app.monthly_report_docx import generate_report
+    from app.monthly_report_model import (
+        ReportDraft, ReportPeriod, default_sections, synthetic_profiles)
+    from app.monthly_report_native_layout import build_native_docx
+    from app.monthly_report_preview import section_preview_docx
+
+    profile = synthetic_profiles()[0]
+    sections = tuple(replace(section, included=section.key == 'capital',
+                             blocks=tuple(replace(block, columns=block.columns[:3])
+                                          if block.key == 'capital_renewal' else block
+                                          for block in section.blocks))
+                     for section in default_sections())
+    row = (profile.facilities[0].title, '1', 'Replace the synthetic pump seal',
+           '2026-11-14', 'Synthetic inspection note')
+    draft = ReportDraft(profile, ReportPeriod(2026, 11), 'Synthetic', sections, (
+        ResolvedBlock('capital_renewal', 'This month', rows=(row,)),
+        ResolvedBlock('end_of_life', 'This month')), synthetic=True)
+
+    def tables(raw):
+        return [[cell.text for cell in item.cells]
+                for table in Document(BytesIO(raw)).tables for item in table.rows]
+
+    expected = [['Facility', 'Priority', 'Recommendation', 'Date', 'Source'], list(row)]
+    assert tables(section_preview_docx(draft, 'capital')) == expected
+    package = generate_report(draft, acknowledged_fingerprint=draft.fingerprint)
+    assert tables(package.docx) == expected
+    if package.pdf:
+        with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
+            text = ' '.join(' '.join(page.get_text().split()) for page in pdf)
+        assert '2026-11-14' in text and 'Synthetic inspection note' in text
+
+    design = Document()
+    design.add_heading('9 Priority Capital Renewal List', 1)
+    table = design.add_table(rows=2, cols=3)
+    for item, values in zip(table.rows, (expected[0][:3], ('Old', '2', 'Old work'))):
+        for cell, value in zip(item.cells, values):
+            cell.text = value
+    path = tmp_path / 'synthetic-design.docx'
+    design.save(path)
+    assert tables(build_native_docx(draft, path, section_key='capital')) == expected
 
 
 def test_quotes_never_copy_prices_or_infer_pending_status():
@@ -120,3 +188,21 @@ def test_bulk_visual_budget_is_explicit_bounded_and_content_addressed(monkeypatc
     uploads.reserve_bulk_image(profile, 'a' * 64, b'page two')
     with pytest.raises(ValueError, match='allowance'):
         uploads.reserve_bulk_image(profile, 'a' * 64, b'page three')
+
+
+def test_capital_planning_dates_are_not_inspection_dates():
+    table = SourceTable('Inspection',
+                        ('Facility', 'Priority', 'Recommendation', 'Target date', 'Source status'),
+                        (('Unity', '1', 'Replace the synthetic pump seal', '2028-08-15', 'Open'),))
+    rows = mapped_rows(content(tables=(table,), suffix='.csv'), 'capital_renewal')
+    assert rows == (("Unity", "1", "Replace the synthetic pump seal", "", ""),)
+
+
+def test_custom_capital_service_date_column_prefers_exact_heading():
+    table = SourceTable('Inspection',
+                        ('Facility', 'Priority', 'Recommendation', 'Inspection date', 'Service date'),
+                        (('Unity', '1', 'Replace the synthetic pump seal',
+                          '2026-11-14', '2026-10-02'),))
+    rows = mapped_rows(content(tables=(table,), suffix='.csv'), 'capital_renewal',
+                       ('Facility', 'Priority', 'Recommendation', 'Service date', 'Source'))
+    assert rows == (('Unity', '1', 'Replace the synthetic pump seal', '2026-10-02', ''),)
