@@ -61,6 +61,8 @@ _LIST_LINE = re.compile(r"^(?:[-*•‣▪]\s|\d+[.)]\s)")
 
 def _dangling(text: str) -> bool:
     stripped = text.rstrip()
+    if _TERMINAL.search(stripped):
+        return False
     if stripped.endswith((",", "-")):
         return True
     words = stripped.rstrip('"\')]').split()
@@ -186,7 +188,7 @@ def _extend_from_page(line: str, pages):
     return completed, support
 
 
-def _field_observations(source, pages, *, field_only_legacy=False):
+def _field_observations(source, pages, *, field_only_legacy=False, normalize_labels=True):
     fields = ((source.findings, ""), (source.out_of_limit, "Out of range: "),
               (source.follow_ups, "Follow-up: "), (source.actions, ""))
     if not field_only_legacy:
@@ -194,16 +196,25 @@ def _field_observations(source, pages, *, field_only_legacy=False):
     for field, prefix in fields:
         # Rejoin wraps recorded inside the field itself; the first physical
         # line is the page anchor proving where the observation came from.
-        merged: list[list[str]] = []
+        merged: list[list] = []
         for line in _safe_lines(field):
             if merged and _is_continuation(merged[-1][0], line):
                 merged[-1][0] = _join(merged[-1][0], line)
+                merged[-1][2] += 1
             else:
-                merged.append([line, line])
-        for line, anchor in merged:
+                merged.append([line, line, 1])
+        for line, anchor, physical in merged:
             # Whole-file metadata alone cannot establish a page reference.
             support = list(_anchored_pages(pages, _words(anchor)))
-            if _dangling(line):
+            if physical > 1:
+                # Every merged continuation must be proven on the same
+                # eligible page as its anchor; field text alone could
+                # splice in a line from an unselected or foreign page.
+                verified, extended = _extend_from_page(anchor, pages)
+                if _words(verified) != _words(line):
+                    line = verified
+                support = sorted(set(support) | set(extended))
+            elif _dangling(line):
                 line, extended = _extend_from_page(anchor, pages)
                 support = sorted(set(support) | set(extended))
             if _dangling(line):
@@ -213,7 +224,7 @@ def _field_observations(source, pages, *, field_only_legacy=False):
             # drop a label that adds no prefix of its own (or repeats the
             # field's) instead of drafting the sentence twice.
             lowered = line.casefold()
-            for label, label_prefix in _PAGE_LABELS:
+            for label, label_prefix in _PAGE_LABELS if normalize_labels else ():
                 if lowered.startswith(label) and label_prefix in ("", prefix):
                     line = line[len(label):].strip()
                     break
@@ -221,9 +232,9 @@ def _field_observations(source, pages, *, field_only_legacy=False):
                 yield line, prefix, iter(support)
 
 
-def _observations(source, pages):
+def _observations(source, pages, *, legacy=False):
     """Yield exact printable observations and all pages supporting each."""
-    yield from _field_observations(source, pages)
+    yield from _field_observations(source, pages, normalize_labels=not legacy)
     # Supplement extracted fields with complete labeled or explicit exception lines.
     for number, (page, _anchors) in pages.items():
         for line in _logical_lines(page):
@@ -533,7 +544,7 @@ def _field_only_legacy_supports(source, eligible, bullets, numbers):
     wanted = Counter(bullets)
     available = Counter()
     cited = set()
-    for line, prefix, support in _field_observations(source, eligible, field_only_legacy=True):
+    for line, prefix, support in _field_observations(source, eligible, field_only_legacy=True, normalize_labels=False):
         bullet = "- " + prefix + line
         if bullet in wanted and (supporting := tuple(support)):
             available[bullet] += 1
@@ -585,7 +596,7 @@ def _existing_cited_wording(draft: ReportDraft, text: str, references: tuple[str
         wanted = set(bullets)
         keys: dict[str, set[str]] = {}
         cited = set()
-        for line, prefix, support in _observations(source, eligible):
+        for line, prefix, support in _observations(source, eligible, legacy=True):
             bullet = "- " + prefix + line
             if bullet in wanted:
                 supporting = tuple(support)

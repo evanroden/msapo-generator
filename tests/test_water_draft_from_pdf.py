@@ -734,3 +734,45 @@ def test_dangling_water_fragment_without_continuation_is_not_drafted():
     assert proposal is not None
     assert "but the" not in proposal.text
     assert "Chloride above limit in loop 1." in proposal.text
+
+
+def test_complete_sentence_ending_in_dangling_word_is_kept():
+    page = "Site: Synthetic North\nFindings: The dosing pump was switched on.\n"
+    source = _water_source(
+        findings="The dosing pump was switched on.",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "The dosing pump was switched on." in proposal.text
+
+
+def test_field_continuation_from_unselected_page_is_not_cited_to_selected():
+    north = "Site: Synthetic North\nFindings: Glycol is within range but the\n"
+    south = "Site: Synthetic South\nobserved south loop failed.\n"
+    source = _water_source(
+        findings="Findings: Glycol is within range but the\nobserved south loop failed.",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(north, south), selected_pages=(1,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is None or "south loop" not in proposal.text
+
+
+def test_legacy_fill_with_printed_label_is_not_cleared():
+    from app.monthly_report_model import ResolvedBlock
+    from app.monthly_report_water_update import _AUTO_PAGE, _MARKER, _digest, auto_water_update
+    page = "Site: Synthetic North\nFindings: Glycol within range.\n"
+    source = _water_source(
+        findings="Findings: Glycol within range.",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    # Legacy writer printed both the labeled field copy and the page copy.
+    legacy_text = proposal.text + "\n- Findings: Glycol within range."
+    block = ResolvedBlock(
+        "water_monthly_update", "This month", text=legacy_text,
+        references=(_MARKER + _digest(legacy_text), *proposal.references,
+                    *(_AUTO_PAGE + r for r in proposal.references)))
+    filled = _draft(sources=(source,), blocks=(block,))
+    assert auto_water_update(filled) == filled
