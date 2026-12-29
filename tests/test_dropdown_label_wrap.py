@@ -2,10 +2,12 @@
 multiple lines instead of truncating.
 
 The closed Streamlit selectbox value is a native single-line input and
-cannot wrap, so the wrap applies to every label surface that can: open
-multiselect tags and the Monthly navigator's section
-progress / attention labels. The phone pager picker takes its own full
-row so its label has the whole width.
+cannot wrap, so the wrap applies to the labels that can: the tags of a
+multiselect. The phone pager picker takes its own full row so its label has
+the whole width.
+
+The single-page layout's section bar keeps one line. Its Back and Next buttons
+share the row, so a label that wrapped there would move them under a finger.
 """
 import re
 from pathlib import Path
@@ -26,12 +28,10 @@ def test_multiselect_tag_labels_wrap_instead_of_truncating():
                and 'overflow-wrap:anywhere' in r for r in rules)
 
 
-def test_section_progress_and_attention_labels_wrap():
+def test_the_section_bar_beside_back_and_next_keeps_one_line():
     for selector in ('.epc-section-progress', '.epc-navigation-attention'):
         rules = declarations(INITIAL, selector)
-        assert rules and not any('white-space:nowrap' in r for r in rules), selector
-        assert not any('text-overflow:ellipsis' in r for r in rules), selector
-        assert any('overflow-wrap:anywhere' in r for r in rules), selector
+        assert any('white-space:nowrap' in r and 'text-overflow:ellipsis' in r for r in rules), selector
 
 
 def test_phone_pager_picker_takes_full_row_for_its_label():

@@ -282,10 +282,10 @@ def _visible_previews_ready(state):
 
 
 def _raster_candidates(state):
-    """Current panes first, then the single registered immediate successor."""
+    """Current panes first, then the open page's neighbours, next page first."""
     order = state.get('preparation_order', ())
     current = tuple(key for key in order if _is_visible(state, key))
-    following = tuple(key for key in order if key in state.get('preparing', ())
+    following = tuple(key for key in state.get('preparing', ()) if key in order
                       and key not in current) if _visible_previews_ready(state) else ()
     return current + following
 

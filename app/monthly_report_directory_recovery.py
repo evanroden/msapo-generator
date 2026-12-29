@@ -158,6 +158,6 @@ def recover_directory(review, revision, *, actor, confirmed):
             raise library.RevisionConflict("Directory history changed during recovery. Inspect it again.")
         library._atomic_write(history, encoded)
         library._atomic_write(path / "manifest.json", encoded)
-        if directory.load_directory(restored.contract, include_archived=True) != restored:
+        if directory.load_directory(restored.contract, include_archived=True, fresh=True) != restored:
             raise library.LibraryError("Recovered directory could not be verified. Reload before retrying.")
         return restored

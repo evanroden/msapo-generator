@@ -1,4 +1,7 @@
 """Preload: one guided render reuses directory reads; neighbours warm."""
+from contextvars import Context
+from pathlib import Path
+
 import pytest
 
 from app import monthly_report_directory as directory
@@ -36,6 +39,30 @@ def test_preloaded_directory_reads_reuse_then_see_writes(monkeypatch):
         directory.save_directory("Synthetic Contract", (renamed,), expected_revision=1,
                                  actor="Synthetic Reviewer", confirmed=True)
         assert directory.load_directory("Synthetic Contract").revision == 2
+
+
+def test_a_save_compares_with_the_stored_file_not_with_an_earlier_read(monkeypatch):
+    """A network drive can report a file's old size and time for a moment."""
+    contract = "Synthetic Contract"
+    person = {"actor": "Synthetic Reviewer", "confirmed": True}
+    directory.save_directory(contract, (directory.DirectorySite("demo-north", "Demo North"),),
+                             expected_revision=0, **person)
+    manifest = directory._path(contract) / "manifest.json"
+    before, stat = manifest.stat(), Path.stat
+    with directory.preloaded_directory_reads():
+        assert directory.load_directory(contract).revision == 1
+        # Somebody else saves while this page is being drawn.
+        theirs = Context().run(directory.save_directory, contract,
+                               (directory.DirectorySite("demo-north", "Demo North, renamed"),),
+                               expected_revision=1, **person)
+        assert theirs.revision == 2
+        monkeypatch.setattr(Path, "stat", lambda self, **options:
+                            before if self == manifest else stat(self, **options))
+        with pytest.raises(library.RevisionConflict):
+            directory.save_directory(contract, (directory.DirectorySite("demo-south", "Demo South"),),
+                                     expected_revision=1, **person)
+        assert directory.load_directory(contract, fresh=True) == theirs
+    assert directory.load_directory(contract) == theirs
 
 
 def test_both_neighbours_are_prepared():

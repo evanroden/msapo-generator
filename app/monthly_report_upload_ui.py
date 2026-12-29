@@ -324,8 +324,11 @@ def render_source_details(source, profile, prefix, field, *, applied_caption="Co
             with st.container(key=p + "_correction_page"):
                 if source_preview is not None:
                     source_preview()
-            if compact_problems:
-                st.caption("Needs correction: " + "; ".join(compact_problems) + ".")
+            # A fixed place, also while empty: a line that comes or goes above
+            # the form would rebuild it and lose unsent input.
+            with st.container(key=p + "_correction_problems"):
+                if compact_problems:
+                    st.caption("Needs correction: " + "; ".join(compact_problems) + ".")
             if changed_elsewhere:
                 st.info("This source was corrected elsewhere. Check the updated details before saving.")
             if source.service_date and initial_date is None:
