@@ -142,7 +142,13 @@ def render_receivable_intake(draft, blocks, prefix):
         return (content.source.filename + " · " + content.source.sha256[:12] +
                 " · sheet/table " + str(value[1]) +
                 " (" + content.tables[value[1] - 1].name + ")")
-    with st.expander("Review an existing invoice source", expanded=not bool(current and current.rows)):
+    # Saving invoice rows must not open or close this panel.
+    from app.monthly_report_source_expander import seeded_disclosure
+    review_expanded, _ = seeded_disclosure(
+        st.session_state, key + "_review_disclosure_seed", key,
+        not bool(current and current.rows))
+    with st.expander("Review an existing invoice source", expanded=review_expanded,
+                     key=key + "_review_disclosure"):
         choice = st.selectbox("Source invoice sheet", options, format_func=label,
                               key=key + "_source")
         content, number = by_key[choice], choice[1]
