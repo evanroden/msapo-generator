@@ -1342,6 +1342,23 @@ def _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines):
                        "Your edits are unchanged. Review the file and select Add again.")
 
 
+
+def _confirm_changed_proposal_rows(block, prefix):
+    """Decision confirmation for proposal rows a re-upload changed."""
+    from app.monthly_report_structured_uploads import (
+        changed_proposal_rows, clear_proposal_row_review,
+        prune_proposal_row_reviews,
+    )
+    block = prune_proposal_row_reviews(block)
+    for position, (identity, row) in enumerate(changed_proposal_rows(block)):
+        st.warning(
+            f"Proposal {identity} changed in a re-uploaded file. "
+            "Confirm its decision and whether it belongs in this report.")
+        if st.button(f"Confirm proposal {identity} decision",
+                     key=f"{prefix}_proposal_review_{identity}_{position}"):
+            block = clear_proposal_row_review(block, identity, row)
+    return block
+
 def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets, field,
                             *, capture_baselines=None):
     """Edit one report section without splitting standing and monthly content."""
@@ -1459,9 +1476,22 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         blocks = {block.key: block for block in draft.blocks}
         handled.update(("equipment_issues", "equipment_issues_evidence"))
     elif section.key == "proposals":
-        from app.monthly_report_followups import render_followups
+        from app.monthly_report_docx import _proposal_has_printable_content
+        from app.monthly_report_followups import (
+            carry_over_proposals, proposal_carryover_available, render_followups,
+        )
         draft = replace(draft, blocks=tuple(blocks.values()))
+        if not _proposal_has_printable_content(draft, section):
+            st.markdown("None")
+        if proposal_carryover_available(draft) and st.button(
+                "Carry over proposals from the previous report",
+                key=prefix + "_proposals_carry_over"):
+            draft = carry_over_proposals(draft)
+            blocks = {block.key: block for block in draft.blocks}
+            _forget_block_widgets(prefix, {spec.key for spec in section.blocks})
+            st.session_state[prefix + "_period_editor_refresh"] = True
         draft = render_followups(draft, prefix, field, category="proposal", defer_commit=True)
+        blocks = {block.key: block for block in draft.blocks}
     if section.key == "training":
         from app.monthly_report_training_ui import render_training
         blocks = render_training(draft, blocks, prefix, field)
@@ -1504,6 +1534,48 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
             continue
         spec = specs[original_spec.key]
         block = blocks.get(spec.key, ResolvedBlock(spec.key, "This month"))
+        if section.key == "proposals":
+            from app.monthly_report_followups import PROPOSAL_CARRYOVER_BLOCK_REFERENCE
+            if PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references:
+                # Prior pictures wait with the prior proposals; they are not
+                # current section content until carry-over is chosen. The
+                # current-month entry controls stay available beside that
+                # choice: edit a copy without the pending pictures, then
+                # merge the entry back onto the pending block.
+                entry = replace(
+                    block, source="This month", asset_hashes=(),
+                    asset_captions=(), asset_instances=(), asset_provenance=(),
+                    client_asset_reviews=(), client_asset_deferrals=(),
+                    references=tuple(
+                        ref for ref in block.references
+                        if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE))
+                edited = _edit_content(spec, entry, state, prefix, assets,
+                                       field, draft, manage_saved_pictures=False)
+                has_current = bool(
+                    edited.text.strip() or edited.org_nodes
+                    or any(cell is not None and str(cell).strip()
+                           for row in edited.rows for cell in row)
+                    or any(cell is not None and str(cell).strip()
+                           for table in edited.extra_tables
+                           for row in table.rows for cell in row))
+                blocks[spec.key] = replace(
+                    edited,
+                    source=edited.source if has_current else "Omit",
+                    asset_hashes=block.asset_hashes,
+                    asset_captions=block.asset_captions,
+                    asset_instances=block.asset_instances,
+                    asset_provenance=block.asset_provenance,
+                    client_asset_reviews=block.client_asset_reviews,
+                    client_asset_deferrals=block.client_asset_deferrals,
+                    references=tuple(dict.fromkeys((
+                        *edited.references,
+                        PROPOSAL_CARRYOVER_BLOCK_REFERENCE))))
+                # Changed current rows still need their decision confirmed
+                # while the prior pictures wait; do not strand that control
+                # behind the carry-over choice.
+                blocks[spec.key] = _confirm_changed_proposal_rows(
+                    blocks[spec.key], prefix)
+                continue
         if spec.key == "vendor_reports" and not block.asset_hashes:
             # Keep genuine legacy content accessible; an empty compatibility
             # slot does not need its own explanatory monthly report caption.
@@ -1570,27 +1642,17 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         if spec.key in MONTHLY_EDIT_KEYS:
             block = _review_carried_update(block, period, prefix)
         if spec.key == "proposals":
-            from app.monthly_report_structured_uploads import (
-                changed_proposal_rows, clear_proposal_row_review,
-                prune_proposal_row_reviews,
-            )
-            block = prune_proposal_row_reviews(block)
-            for position, (identity, row) in enumerate(changed_proposal_rows(block)):
-                st.warning(
-                    f"Proposal {identity} changed in a re-uploaded file. "
-                    "Confirm its decision and whether it belongs in this report.")
-                if st.button(f"Confirm proposal {identity} decision",
-                             key=f"{prefix}_proposal_review_{identity}_{position}"):
-                    block = clear_proposal_row_review(block, identity, row)
+            block = _confirm_changed_proposal_rows(block, prefix)
         blocks[spec.key] = block
     if section.key == "capital":
         from app.monthly_report_capital_replacement_ui import render_replacement_review
         draft, blocks = render_replacement_review(draft, blocks, prefix)
-    from app.monthly_report_clear_section import CLEARABLE, render_clear_buttons
+    from app.monthly_report_clear_section import CLEARABLE, _clearable_keys, render_clear_buttons
     if section.key in CLEARABLE:
         before, original = blocks, draft
         draft, blocks = render_clear_buttons(draft, blocks, section.key, prefix, _rich_text_scope(prefix))
-        changed = {key for key in CLEARABLE[section.key] if before.get(key) != blocks.get(key)}
+        changed = {key for key in _clearable_keys(draft, section.key)
+                   if before.get(key) != blocks.get(key)}
         for key in changed:
             _advance_rich_text_receipt(prefix, before[key], blocks[key])
         if changed or draft != original:

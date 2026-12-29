@@ -197,8 +197,14 @@ def test_browser_reconnect_returns_to_changed_qa_period_and_recovers_activity(mo
     # the saved two-site profile stays the editor's report.
     set_period(first, month=10).run()
     assert not first.exception
-    # Carrying the September proposal into October is protected by design: it
-    # stays unresolved until the reviewer confirms it for the new month.
+    # October Proposals start as None. The September proposal is only an
+    # explicit carry-over option; after choosing it, the reviewer must still
+    # confirm its decision for the new month.
+    assert carried_proposal_errors(first) == []
+    assert any(item.value.strip() == "None" for item in first.markdown)
+    next(b for b in first.button
+         if b.label == "Carry over proposals from the previous report").click().run()
+    first.run()
     assert carried_proposal_errors(first) == [CARRIED_PROPOSAL_DECISION]
     next(b for b in first.button if b.label == "Confirm unchanged").click().run()
     assert not first.exception
@@ -443,6 +449,12 @@ def test_browser_reconnect_keeps_unresolved_carried_proposal_protection(monkeypa
     first = visit(monkeypatch, tmp_path)
     next(b for b in first.button if b.label == "Load known-value report").click().run()
     set_period(first, month=10).run()
+    # October Proposals start as None; the September proposal waits for the
+    # explicit carry-over choice, then still needs its decision confirmed.
+    assert carried_proposal_errors(first) == []
+    next(b for b in first.button
+         if b.label == "Carry over proposals from the previous report").click().run()
+    first.run()
     expected = "Synthetic reviewed October pump work, left with the proposal unconfirmed."
     next(w for w in first.text_area if w.label == "Activity summary").set_value(expected).run()
     assert carried_proposal_errors(first) == [CARRIED_PROPOSAL_DECISION]

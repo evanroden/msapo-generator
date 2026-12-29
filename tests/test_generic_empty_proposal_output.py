@@ -1,4 +1,4 @@
-"""Synthetic generic reports omit a proposal page with no printable content."""
+"""Included empty Proposals prints None in generic reports (Refs #1639)."""
 from dataclasses import replace
 from io import BytesIO
 
@@ -25,10 +25,10 @@ def report(*, text='', rows=(), follow_ups=()):
 
 
 @pytest.mark.parametrize('rows', [(), (('', '  '),)])
-def test_empty_section_is_not_in_generic_plan(rows):
+def test_empty_section_is_in_generic_plan_as_none(rows):
     draft = report(rows=rows)
     sections = _builtin_semantic_sections(draft)
-    assert 'proposals' not in [section.key for section in sections]
+    assert 'proposals' in [section.key for section in sections]
     assert next(section for section in sections if section.key == 'training').number == '11'
 
 
@@ -41,9 +41,9 @@ def test_populated_section_remains_in_the_plan(draft):
     assert 'proposals' in [section.key for section in _builtin_semantic_sections(draft)]
 
 
-def test_excluded_followup_does_not_produce_an_empty_page():
+def test_excluded_followup_still_leaves_a_none_page():
     item = ReportFollowUp('p', 'proposal', 'Synthetic proposal', '2026-08', included=False)
-    assert 'proposals' not in [section.key for section in _builtin_semantic_sections(report(follow_ups=(item,)))]
+    assert 'proposals' in [section.key for section in _builtin_semantic_sections(report(follow_ups=(item,)))]
 
 
 @pytest.mark.parametrize('field,value', [
@@ -57,18 +57,19 @@ def test_other_printable_content_keeps_the_section(field, value):
     assert 'proposals' in [section.key for section in _builtin_semantic_sections(replace(draft, blocks=blocks))]
 
 
-def test_explicitly_omitted_block_does_not_print_a_heading():
+def test_explicitly_omitted_block_still_leaves_a_none_page():
     draft = report(text='Synthetic excluded proposal')
     blocks = tuple(replace(block, source='Omit') if block.key == 'demo_proposals' else block
                    for block in draft.blocks)
-    assert 'proposals' not in [section.key for section in _builtin_semantic_sections(replace(draft, blocks=blocks))]
+    assert 'proposals' in [section.key for section in _builtin_semantic_sections(replace(draft, blocks=blocks))]
 
 
-def test_template_instruction_does_not_shift_the_following_preview():
+def test_template_instruction_becomes_none_not_a_shifted_preview():
     draft = report(text='Insert image here')
-    assert 'proposals' not in [section.key for section in _builtin_semantic_sections(draft)]
-    with pytest.raises(ValueError, match='no report content'):
-        section_preview_docx(draft, 'proposals')
+    assert 'proposals' in [section.key for section in _builtin_semantic_sections(draft)]
+    preview = Document(BytesIO(section_preview_docx(draft, 'proposals')))
+    paragraphs = [paragraph.text for paragraph in preview.paragraphs]
+    assert 'None' in paragraphs and not any('Insert image' in value for value in paragraphs)
     document = Document(BytesIO(section_preview_docx(draft, 'training')))
     assert any(paragraph.text == '11. Training Summary' for paragraph in document.paragraphs)
 
@@ -84,27 +85,28 @@ def test_word_pdf_and_following_section_preview_agree(text, tmp_path, monkeypatc
     headings = [paragraph.text for paragraph in document.paragraphs if paragraph.style.name == 'Heading 1']
     links = [link.get(qn('w:anchor'), '') for paragraph in document.paragraphs
              for link in paragraph._p.iter(qn('w:hyperlink'))]
-    present = bool(text)
-    assert ('10. Pending & Declined Proposals' in headings) == present
-    assert (anchor_for('proposals') in links) == present
+    assert '10. Pending & Declined Proposals' in headings
+    assert anchor_for('proposals') in links
+    assert ('None' in [paragraph.text for paragraph in document.paragraphs]) == (not text)
     assert '11. Training Summary' in headings
     with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
-        assert any('Pending & Declined Proposals' in item[1] for item in pdf.get_toc()) == present
+        assert any('Pending & Declined Proposals' in item[1] for item in pdf.get_toc())
         training = next(item for item in pdf.get_toc() if '11. Training Summary' in item[1])
         assert '11. Training Summary' in pdf[training[2] - 1].get_text()
-        assert any('Pending & Declined Proposals' in page.get_text() for page in pdf) == present
+        assert any('Pending & Declined Proposals' in page.get_text() for page in pdf)
     preview = Document(BytesIO(section_preview_docx(draft, 'training')))
     paragraphs = [paragraph.text for paragraph in preview.paragraphs]
     assert '11. Training Summary' in paragraphs
     assert not any('Pending & Declined Proposals' in value for value in paragraphs)
 
 
-def test_direct_preview_of_empty_proposals_reports_omission():
-    with pytest.raises(ValueError, match='no report content'):
-        section_preview_docx(report(), 'proposals')
+def test_direct_preview_of_empty_proposals_is_none():
+    document = Document(BytesIO(section_preview_docx(report(), 'proposals')))
+    paragraphs = [paragraph.text for paragraph in document.paragraphs]
+    assert '10. Pending & Declined Proposals' in paragraphs and 'None' in paragraphs
 
 
-def test_editor_explains_empty_section_instead_of_showing_a_page():
+def test_editor_preview_includes_empty_proposals_page():
     app = AppTest.from_string('''
 import streamlit as st
 from app.monthly_report_section_preview_ui import render_ordered_section_preview
@@ -113,4 +115,4 @@ render_ordered_section_preview(st.session_state['report'], 'proposals', {}, 'syn
     app.session_state['report'] = report()
     app.run()
     assert not app.exception
-    assert any('no content to include' in item.value for item in app.info)
+    assert not any('no content to include' in item.value for item in app.info)

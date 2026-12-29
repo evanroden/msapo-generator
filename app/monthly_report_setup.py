@@ -546,9 +546,42 @@ def start_report_month(draft: ReportDraft, period: ReportPeriod, *, profile=None
         draft = replace(draft, blocks=tuple(
             ResolvedBlock(block.key, "Omit" if block.source == "Omit" else "This month")
             if block.key == "utility_analysis" else block for block in draft.blocks))
-    # Pending/declined proposals are an explicitly allowed carryover register.
-    # Their existing decision confirmation gate remains period-bound.
-    return new_month_draft(draft, period, profile=profile)
+    result = new_month_draft(draft, period, profile=profile)
+    if not isinstance(period, ReportPeriod) or draft.period == period:
+        return result
+    # Owner decision 2026-12-29: a new month's Proposals start as "None".
+    # What the previous report included is available only through the
+    # editor's explicit carry-over choice, never automatically. A section
+    # or item the previous report deliberately left out stays left out.
+    from app.monthly_report_followups import PROPOSAL_CARRYOVER_BLOCK_REFERENCE
+    from app.monthly_report_model import included_sections
+    # The saved report's effective section choice decides: a profile
+    # default exclusion does not veto a report that explicitly included it.
+    prior_included = ("proposals" in {
+        section.key for section in included_sections(draft.sections)}
+        and "proposals" not in draft.omitted_sections)
+    follow_ups = tuple(
+        replace(item, included=False,
+                carryover_candidate=bool(prior_included and (
+                    item.included or item.carryover_candidate)),
+                reviewed_fingerprint="")
+        if item.category == "proposal" else item
+        for item in result.follow_ups)
+    proposal_blocks = {spec.key for section in draft.sections
+                       if section.key == "proposals" for spec in section.blocks}
+    prior_blocks = {block.key: block for block in draft.blocks}
+    blocks = []
+    for block in result.blocks:
+        prior = prior_blocks.get(block.key)
+        if block.key in proposal_blocks and prior is not None:
+            if prior_included and prior.source != "Omit" and block.asset_hashes:
+                references = tuple(dict.fromkeys((
+                    *block.references, PROPOSAL_CARRYOVER_BLOCK_REFERENCE)))
+                block = replace(block, source="Omit", references=references)
+            elif not prior_included and block.asset_hashes:
+                block = replace(block, source="Omit")
+        blocks.append(block)
+    return replace(result, follow_ups=follow_ups, blocks=tuple(blocks))
 
 
 def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, fresh_proposals: bool = False) -> ReportDraft:
@@ -596,7 +629,9 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
     # Reviewed Accounts Receivable statement pages carry across months until
     # the operator clears them (owner decision, #458): the statement on file
     # stays attached to the new month's report.
-    carried_keys = {"equipment_issues", "proposals", "accounts_receivable_pdf"}
+    proposal_blocks = {spec.key for section in draft.sections
+                       if section.key == "proposals" for spec in section.blocks}
+    carried_keys = {"equipment_issues", "proposals", "accounts_receivable_pdf"} | proposal_blocks
     from app.monthly_report_training import new_month_training
     from app.monthly_report_subcontractor_standing import rollover_subcontractor_block
     from app.monthly_report_capacity import rollover_capacity_block
@@ -618,12 +653,12 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
         _carry_period_content(preserve_asset_reviews(b, ResolvedBlock(
                       b.key, "Omit" if b.key in carried_keys and b.source == "Omit" else "This month",
                       photos_per_page=b.photos_per_page,
-                      asset_hashes=b.asset_hashes if b.key in carried_keys and not (fresh_proposals and b.key == "proposals") else (),
-                      asset_captions=b.asset_captions if b.key in carried_keys and not (fresh_proposals and b.key == "proposals") else (),
+                      asset_hashes=b.asset_hashes if b.key in carried_keys and not (fresh_proposals and b.key in proposal_blocks) else (),
+                      asset_captions=b.asset_captions if b.key in carried_keys and not (fresh_proposals and b.key in proposal_blocks) else (),
                       references=(tuple(ref for ref in b.references
                                         if not ref.startswith("issue-statement-removed:"))
                                   if b.key == "equipment_issues" else
-                                  b.references if b.key in carried_keys and b.asset_hashes and not (fresh_proposals and b.key == "proposals") else ()),
+                                  b.references if b.key in carried_keys and b.asset_hashes and not (fresh_proposals and b.key in proposal_blocks) else ()),
                       extra_tables=tuple(cleared(t) for t in b.extra_tables))), draft.period)
         if b.key in MONTHLY_BLOCKS or b.key in carried_keys else _carry_period_content(b, draft.period) for b in draft.blocks)
     # A reviewed covered-asset appendix bound into Equipment Performance

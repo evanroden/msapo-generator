@@ -584,8 +584,28 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
                     discard_reference_scope(prefix)
                     st.rerun()
         draft, routes = _active_draft(state['draft'], evidence, state['selections'], notes)
-        if any(item.category == 'proposal' for item in draft.follow_ups):
-            from app.monthly_report_followups import render_followups
+        from app.monthly_report_followups import proposal_carryover_available
+        if (any(item.category == 'proposal' for item in draft.follow_ups)
+                or proposal_carryover_available(draft)):
+            from app.monthly_report_docx import _proposal_has_printable_content
+            from app.monthly_report_followups import carry_over_proposals, render_followups
+            proposal_section = next((section for section in draft.sections
+                                     if section.key == 'proposals'), None)
+            if (proposal_section is not None and proposal_section.included
+                    and not _proposal_has_printable_content(draft, proposal_section)):
+                st.markdown('None')
+            if proposal_carryover_available(draft) and st.button(
+                    'Carry over proposals from the previous report',
+                    key=prefix + '_proposals_carry_over'):
+                draft = carry_over_proposals(draft)
+                carried_blocks = {block.key: block for block in draft.blocks}
+                state['draft'] = replace(
+                    state['draft'], follow_ups=draft.follow_ups,
+                    blocks=tuple(carried_blocks.get(block.key, block)
+                                 if block.key in {spec.key for section in draft.sections
+                                                  if section.key == 'proposals'
+                                                  for spec in section.blocks}
+                                 else block for block in state['draft'].blocks))
             def field(key, value):
                 st.session_state.setdefault(key, value)
                 return key
