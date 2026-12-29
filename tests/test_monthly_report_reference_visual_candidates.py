@@ -168,6 +168,36 @@ def test_candidates_never_replace_report_choices_or_cross_contracts(monkeypatch,
         assert all(not next(block for block in fresh.blocks if block.key == key).asset_hashes for key in KEYS)
 
 
+def test_no_cover_photograph_is_a_choice_and_an_unused_slot_is_not(monkeypatch, tmp_path):
+    source = build_reference_report(tmp_path / "invented-reference.docx")
+    imported = _save(_start_reference(monkeypatch, tmp_path, source))
+    state = library.LibraryState(_other_profile(), 0, (), (), ())
+    fresh, _ = _fresh(_other_profile(), state)
+    for references in ((), ("docx:" + imported.profile.imported_from + ":i1",)):
+        cover = ResolvedBlock("cover_photo", "Omit", references=references)
+        draft = candidates.apply_candidates(
+            replace(fresh, blocks=tuple(cover if block.key == "cover_photo" else block for block in fresh.blocks)),
+            {}, initial_profile_state=state)
+        found = next(block for block in draft.blocks if block.key == "cover_photo")
+        assert (found == cover) == bool(references)
+
+
+def test_only_a_start_without_its_own_report_counts_as_layout_only(monkeypatch, tmp_path):
+    source = build_reference_report(tmp_path / "invented-reference.docx")
+    imported = _save(_start_reference(monkeypatch, tmp_path, source))
+    assert not candidates.layout_only(imported)
+    fresh, _ = _fresh(_other_profile())
+    assert candidates.layout_only(fresh)
+    path = (library._profile_path(CONTRACT, imported.profile.key) / "imports" / (imported.profile.imported_from + ".json"))
+    review = json.loads(path.read_text())
+    for relation, expected in (("other", True), ("subset", False), ("unknown", False), (None, False)):
+        review["inferred_source"]["site_relation"] = relation
+        path.write_text(json.dumps(review))
+        assert candidates.layout_only(imported) == expected
+    path.write_text("damaged")
+    assert not candidates.layout_only(imported)
+
+
 def test_changed_reference_original_does_not_seed_partial_pictures(monkeypatch, tmp_path):
     source = build_reference_report(tmp_path / "invented-reference.docx")
     imported = _save(_start_reference(monkeypatch, tmp_path, source))

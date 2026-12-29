@@ -63,7 +63,7 @@ def image_review_caption(item, number, section):
         roles = {"brand_logo": "ENFRA logo", "client_logo": "Client logo",
                  "cover_photo": "Cover photograph", "org_chart": "Organization chart",
                  "business_hours_workflow": "Daytime outage procedure",
-                 "after_hours_workflow": "After-hours outage procedure"}
+                 "after_hours_workflow": "After-hours outage procedure", "contact_matrix": "Contact list"}
         description = roles.get(item.suggested_slot, "")
         if not description:
             description = "Imported picture in " + ("Cover" if section == "cover" else title)

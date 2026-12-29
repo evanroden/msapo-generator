@@ -37,6 +37,7 @@ from app.monthly_report_model import (
     profile_sections,
 )
 
+from app.monthly_report_picture_titles import names_diagram, one_page, picture_pages, read_titles, title_pages
 from app.monthly_report_size_limits import limit_bytes as _limit_bytes
 
 MAX_DOCX_BYTES = _limit_bytes("MSAPO_MAX_DOCX_MB", 256)
@@ -505,97 +506,16 @@ def _heading(text: str) -> str | None:
     return None
 
 
-def ambiguous_workflow_label(compact: str) -> bool:
-    """Both hour labels, or both named procedure titles, require a choice."""
-    day = "businesshours" in compact or "daytime" in compact
-    night = "afterhours" in compact
-    if day or night:
-        return day and night
-    return ("criticaleventsprotocol" in compact
-            and ("outageplan" in compact or "shutdownplan" in compact))
-
-
-def workflow_slot_for_label(compact: str, *, explicit_only: bool = False) -> str:
-    """Use one label rule in both the Word inspector and Starting Report review."""
-    if ambiguous_workflow_label(compact):
-        return ""
-    if "afterhours" in compact:
-        return "after_hours_workflow"
-    if "businesshours" in compact or "daytime" in compact:
-        return "business_hours_workflow"
-    if not explicit_only:
-        if "criticalevent" in compact:
-            return "after_hours_workflow"
-        if "shutdown" in compact or "outage" in compact:
-            return "business_hours_workflow"
-    return ""
-
-
-def workflow_picture_captions(items):
-    """Associate an outage caption with its own adjacent body picture occurrence.
-
-    Do not borrow a heading across a Word section, table, other picture,
-    header/footer or physical paragraph gap. Multiple pictures sharing the
-    same caption require explicit choices rather than a guessed order.
-    A blank slot in this mapping denotes ambiguous evidence, not absence.
-    """
-    images_per_unit = defaultdict(int)
-    for item in items:
-        if item.kind == "image":
-            images_per_unit[(item.part, item.word_section, item.position)] += 1
-    remaining = images_per_unit.copy()
-    caption = None
-    result = {}
-    for item in items:
-        if item.kind == "text" and item.text.strip():
-            caption = item
-            continue
-        if item.kind != "image":
-            if item.kind != "native_layout":
-                caption = None
-            continue
-        if (caption is not None and item.part == caption.part == "word/document.xml"
-                and item.word_section == caption.word_section
-                and item.section in ("", "cover", "other", "organization")
-                and 0 <= item.position - caption.position <= 1
-                and not item.image_role
-                and item.suggested_slot not in ("contact_matrix", "brand_logo", "client_logo")
-                and not item.suggested_slot.startswith("divider_")):
-            compact = re.sub(r"[^a-z]", "", caption.text.casefold())
-            slot = workflow_slot_for_label(compact)
-            ambiguous = ambiguous_workflow_label(compact)
-            if slot or ambiguous:
-                multiple = images_per_unit[(item.part, item.word_section, item.position)] > 1
-                result[item.id] = ("" if ambiguous or multiple else slot, caption.id)
-        # A caption may name several occurrences in one physical paragraph,
-        # but is consumed after its final image and cannot leak to the next.
-        unit = (item.part, item.word_section, item.position)
-        remaining[unit] -= 1
-        if not remaining[unit]:
-            caption = None
-    return result
-
-
 def _suggest(kind: str, text: str, section: str, *, heading: bool = False, part: str = "") -> str:
-    compact = re.sub(r"[^a-z]", "", text.casefold())
     if kind == "image":
         if part.startswith("word/header"):
             return ""  # Placement alone does not identify a company's mark.
-        if heading and section not in ("", "unmatched"):
+        if heading and section not in ("", "unmatched") and not (section == "organization" and names_diagram(text)):
             return "divider_" + section
-        # Procedure pages are often titled "Outage (Shut-Down) Plan" or
-        # "Critical Events Protocol" with no literal business/after-hours
-        # wording. These suggestions are only defaults the review still shows.
-        if ambiguous_workflow_label(compact):
-            return ""
-        explicit = workflow_slot_for_label(compact, explicit_only=True)
-        if explicit:
-            return explicit
-        if "contact" in compact:
-            return "contact_matrix"
-        inferred = workflow_slot_for_label(compact)
-        if inferred:
-            return inferred
+        # These suggestions are only defaults the review still shows.
+        page = one_page(picture_pages(text, section))
+        if page is not None:
+            return page
         return {"organization": "org_chart", "activity": "improvements", "mbcx": "mbcx_report",
                 "maintenance": "vendor_reports", "water": "water_reports", "issues": "equipment_issues_evidence"}.get(section, "cover_photo" if not section else "")
     if kind == "table":
@@ -814,6 +734,7 @@ def inspect_docx(path: Path) -> DocxInspection:
     mint_background_positions = set()
     alternate_positions = set()
     frame_client_logo_ids = set()
+    labelled_pages = {}
     native_frame_text = {}
     native_frame_image_ids = set()
     revision_changes = comment_changes = 0
@@ -1234,22 +1155,23 @@ def inspect_docx(path: Path) -> DocxInspection:
                                     if ancestor is not None:
                                         caption = _text(ancestor)
                                 role = "header_artwork" if part.startswith("word/header") else ""
-                                if section in ("", "cover") or part.startswith(("word/header", "word/footer")):
-                                    # A descriptor belongs to its drawing, not every picture
-                                    # sharing the paragraph. Only a single-picture paragraph
-                                    # can also use the paragraph's caption as identity proof.
-                                    labels = ([caption_text] if node not in frame_image_nodes
-                                              and len(outside_images) == 1 else [])
+                                # A descriptor belongs to its drawing, not every picture
+                                # sharing the paragraph.
+                                drawing = node
+                                while drawing in parents:
+                                    if drawing.tag.rsplit("}", 1)[-1] in ("inline", "anchor", "shape"):
+                                        break
+                                    drawing = parents[drawing]
+                                if drawing is element and len(image_nodes) != 1:
                                     drawing = node
-                                    while drawing in parents:
-                                        if drawing.tag.rsplit("}", 1)[-1] in ("inline", "anchor", "shape"):
-                                            break
-                                        drawing = parents[drawing]
-                                    if drawing is element and len(image_nodes) != 1:
-                                        drawing = node
-                                    for descriptor in drawing.iter():
-                                        if descriptor.tag.rsplit("}", 1)[-1] in ("docPr", "cNvPr", "imagedata"):
-                                            labels.extend(descriptor.get(attr, "") for attr in ("descr", "title"))
+                                descriptions = [descriptor.get(attr, "") for descriptor in drawing.iter()
+                                                if descriptor.tag.rsplit("}", 1)[-1] in ("docPr", "cNvPr", "imagedata")
+                                                for attr in ("descr", "title")]
+                                if section in ("", "cover") or part.startswith(("word/header", "word/footer")):
+                                    # Only a single-picture paragraph can also use the
+                                    # paragraph's caption as identity proof.
+                                    labels = ([caption_text] if node not in frame_image_nodes
+                                              and len(outside_images) == 1 else []) + descriptions
                                     label_roles = {_logo_label_role(label) for label in labels} - {""}
                                     concrete = label_roles.intersection(("brand_logo", "client_logo"))
                                     if label_roles:
@@ -1270,6 +1192,10 @@ def inspect_docx(path: Path) -> DocxInspection:
                                     native_frame_image_ids.add(added_id)
                                 if supported and node in frame_client_pictures:
                                     frame_client_logo_ids.add(added_id)
+                                own_titles = {title_pages(description) for description in descriptions} - {()}
+                                page = one_page(own_titles.pop()) if len(own_titles) == 1 else ""
+                                if supported and page and part == "word/document.xml" and section in ("", "cover", "organization"):
+                                    labelled_pages[added_id] = page
                                 if target:
                                     image_occurrences[target] = (prior_id or added_id, occurrence + 1)
                             graphics = [e for e in element.iter() if e.tag == A + "graphicData" and not e.get("uri", "").endswith("/picture")]
@@ -1403,9 +1329,14 @@ def inspect_docx(path: Path) -> DocxInspection:
     items = [replace(item, image_role="client_logo" if item.image_role in ("", "logo", "client_logo") else "logo",
                      suggested_slot="client_logo" if item.image_role in ("", "logo", "client_logo") else "")
              if item.kind == "image" and item.id in frame_client_logo_ids else item for item in items]
-    workflow_captions = workflow_picture_captions(items)
-    items = [replace(item, suggested_slot=workflow_captions[item.id][0])
-             if item.id in workflow_captions else item for item in items]
+    # A page label in the picture's own alternative text, as this tool writes it.
+    items = [replace(item, image_role=labelled_pages[item.id])
+             if item.id in labelled_pages and not item.image_role else item for item in items]
+    named = read_titles(items)
+    tables = {item.id for item in items if item.kind == "table"}
+    items = [replace(item, suggested_slot="contact_matrix" if named.owners.get(item.id) in tables
+                     else named.roles.get(item.id, item.suggested_slot) if item.kind == "image"
+                     else item.suggested_slot) for item in items]
     version = 0
     if revision_changes:
         from app.monthly_report_revision_view import VERSION

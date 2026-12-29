@@ -12,6 +12,7 @@ import re
 from app.monthly_report_checks import placeholder_matches
 from app.monthly_report_content_policy import page_status
 from app.monthly_report_docx import ReportImage
+from app.monthly_report_picture_titles import letters, named_hours
 from app.monthly_report_word_pages import preserve_word_pages
 
 
@@ -44,9 +45,8 @@ def organization_page_slot(text, *, require_evidence=False):
     Competing explicit roles remain unresolved for review. This is only the
     default; the page review still shows and confirms it.
     """
-    compact = "".join(ch for ch in str(text).casefold() if "a" <= ch <= "z")
-    day = "businesshours" in compact or "daytime" in compact
-    night = "afterhours" in compact
+    compact = letters(text)
+    day, night = named_hours(text)
     lines = tuple(" ".join(line.casefold().split()) for line in str(text).splitlines())
     contact = any(re.fullmatch(r"(?:facility |regional |site )?(?:contact (?:matrix|directory|list)|contacts)",
                                line) for line in lines)

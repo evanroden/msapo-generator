@@ -5,7 +5,7 @@ from docx.oxml.ns import qn
 from docx.shared import Pt, Twips
 from docx.text.paragraph import Paragraph
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from app.monthly_report_native_organization_balance import _emitted_section_properties
+from app.monthly_report_native_organization_balance import _active_page_break, _emitted_section_properties, _empty_paragraph
 
 
 def _closing(node):
@@ -58,6 +58,26 @@ def _picture_frame(node):
     return frame, extent, inner, width, height
 
 
+def _emptied_lines(node, forward):
+    """The emptied source lines beside this picture's page, and what stands past them."""
+    lines = []
+    step = (lambda item: item.getnext()) if forward else (lambda item: item.getprevious())
+    node = step(node)
+    while (node is not None and _closing(node) is None and _empty_paragraph(node)
+           and not (forward and _active_page_break(node))):
+        lines.append(node)
+        node = step(node)
+    return lines, node
+
+
+def _drop_lines(lines, picture):
+    """Remove lines that would print as a blank page, keeping what links to them."""
+    for line in lines:
+        for mark in [*line.iter(qn('w:bookmarkStart')), *line.iter(qn('w:bookmarkEnd'))]:
+            picture.append(mark)
+        line.getparent().remove(line)
+
+
 def set_uploaded_workflow_pages(document, workflows, captions):
     """Move no unrelated content, change no image bytes, and return handled roots.
 
@@ -75,6 +95,9 @@ def set_uploaded_workflow_pages(document, workflows, captions):
         if caption is not None and node.getnext() is not caption:
             continue
         tail = caption if caption is not None else node
+        lines, following = _emptied_lines(tail, forward=True)
+        if following is not None and _active_page_break(following):
+            _drop_lines(lines, node)
         following = tail.getnext()
         settings = original if original is not None else _emitted_section_properties(tail)
         if settings is None:
@@ -130,8 +153,10 @@ def set_uploaded_workflow_pages(document, workflows, captions):
             cp = Paragraph(caption, document._body)
             cp.alignment = WD_ALIGN_PARAGRAPH.CENTER
             cp.paragraph_format.page_break_before = False
-        previous = node.getprevious()
-        if previous is not None and _closing(previous) is None:
+        lines, previous = _emptied_lines(node, forward=False)
+        if previous is None or _closing(previous) is not None:
+            _drop_lines(lines, node)
+        else:
             before = deepcopy(settings)
             counter = before.find(qn('w:pgNumType'))
             if counter is not None:

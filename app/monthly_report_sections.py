@@ -10,6 +10,7 @@ from app.monthly_report_checks import placeholder_matches
 from app.monthly_report_import import MappedImport, ImportMapping, _heading, read_import_image, _read_import_image, MAX_NORMALIZED_BYTES, is_logo_artwork, is_header_artwork
 from app.monthly_report_model import AnchoredTable, EmphasizedTable, ReportTable, ResolvedBlock, known_sections, layout_blocks
 from app.monthly_report_asset_review import approve_all_assets
+from app.monthly_report_picture_titles import ORGANIZATION_PICTURES, read_titles
 from app.monthly_report_setup import MONTHLY_CARRYOVER_BLOCKS
 
 
@@ -288,6 +289,7 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                 grouped["cover_photo"] = ResolvedBlock(
                     "cover_photo", "Omit", references=tuple(f"docx:{inspection.sha256}:{identity}" for identity in candidates))
         from app.monthly_report_visual_preservation import VISUAL_SLOTS, organization_page_slot
+        captured = set()
         monthly_visual = VISUAL_SLOTS.get(plan["key"]) in MONTHLY_CARRYOVER_BLOCKS
         if monthly_visual and (plan.get("page_layout") or plan.get("auto_native_diagrams")):
             monthly_dropped = True
@@ -365,6 +367,9 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                 contexts[ref] = tuple(dict.fromkeys((*contexts.get(ref, ()), source)))
                 grouped[slot] = replace(block, asset_hashes=(*block.asset_hashes, ref), references=(*block.references, source),
                                         asset_provenance=tuple(contexts.items()))
+                if auto and plan["key"] == "organization":
+                    # The captured pages show everything in their Word sections.
+                    captured.update((number, slot) for number in record["sections"])
         if (not plan.get("page_layout") and not plan.get("auto_native_diagrams")
                 and any(i.kind == "unsupported" and not monthly_unsupported_item(i, plan["key"])
                         for i in sections[plan["key"]].items)
@@ -382,19 +387,20 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
         # unresolvable — the picture-text gate refuses the comparison and the
         # occurrence guard then refuses the save. Pair titles for those slots
         # on every design; other slots keep the saved-design behavior.
+        def _titled_slot(image_id):
+            return plan.get("destinations", {}).get(image_id) or _undecided_slot(plan, items[image_id], known)
+
         picture_titles = _picture_titles(items, selected, plan.get("texts", {}))
         if not _builtin_design(profile):
-            single_image = ("org_chart", "business_hours_workflow",
-                            "after_hours_workflow", "contact_matrix")
-
-            def _titled_slot(image_id):
-                picture = items[image_id]
-                slot = plan.get("destinations", {}).get(image_id)
-                if not slot:
-                    slot = _undecided_slot(plan, picture, known)
-                return slot
             picture_titles = {image_id: title for image_id, title in picture_titles.items()
-                              if _titled_slot(image_id) in single_image}
+                              if _titled_slot(image_id) in ORGANIZATION_PICTURES}
+        if plan["key"] == "organization":
+            # A title on its own line above or below its picture is its caption too.
+            page_titles = read_titles(inspection.items)
+            for image_id in set(selected).intersection(page_titles.pages):
+                title = page_titles.caption(image_id, _titled_slot(image_id))
+                if title is not None and title.id in selected and not items[image_id].text.strip():
+                    picture_titles[image_id] = (title.id, plan.get("texts", {}).get(title.id, title.text).strip())
         title_owner = {text_id: image_id for image_id, (text_id, _) in picture_titles.items()}
         # Per slot: the first text line written after the latest picture.
         after_pictures = {}
@@ -419,7 +425,9 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                 # paragraph. It travels with that picture as its caption.
                 continue
             block = grouped.get(slot, ResolvedBlock(slot, "Last month"))
-            if item.kind == "image":
+            if item.kind == "image" and (item.word_section, slot) in captured:
+                pass  # Already printed on its captured page, with the shapes drawn over it.
+            elif item.kind == "image":
                 if slot == "cover_photo" and is_header_artwork(item):
                     raise ValueError("Header artwork has no confirmed photograph role. Keep it out of the cover photo and confirm its identity first.")
                 if slot == "cover_photo" and is_logo_artwork(item):
