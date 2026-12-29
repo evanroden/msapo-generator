@@ -696,3 +696,41 @@ def test_water_add_control_keeps_committed_wording_and_citations():
     block = _update(app.session_state.report)
     assert proposal_a.text in block.text and "New synthetic result." in block.text
     assert set(proposal_a.references) <= set(block.references)
+
+
+def test_wrapped_water_sentences_are_drafted_complete_not_truncated():
+    """PDF line wraps must not cut drafted sentences off mid-thought."""
+    page = ("Site: Synthetic North\n"
+            "Findings: Glycol is within range but the\n"
+            "concentration in loop 2 is trending low and it is\n"
+            "recommended that the feed pump be inspected.\n"
+            "Conductivity in loop 2 is\n"
+            "above limit this month.\n"
+            "Out of range: Chloride above limit in loop 1.\n")
+    source = _water_source(
+        findings="Findings: Glycol is within range but the",
+        out_of_limit="Conductivity in loop 2 is",
+        follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert ("Glycol is within range but the concentration in loop 2 is "
+            "trending low and it is recommended that the feed pump be "
+            "inspected.") in proposal.text
+    assert "Conductivity in loop 2 is above limit this month." in proposal.text
+    for line in proposal.text.splitlines():
+        assert not line.rstrip().endswith(("but the", "it is", "loop 2 is")), line
+
+
+def test_dangling_water_fragment_without_continuation_is_not_drafted():
+    page = ("Site: Synthetic North\n"
+            "Findings: Glycol is within range but the\n"
+            "Out of range: Chloride above limit in loop 1.\n")
+    source = _water_source(
+        findings="Findings: Glycol is within range but the",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "but the" not in proposal.text
+    assert "Chloride above limit in loop 1." in proposal.text

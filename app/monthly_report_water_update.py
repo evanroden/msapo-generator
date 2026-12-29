@@ -43,6 +43,59 @@ _EXCEPTION_PHRASES = (
     "out of range", "out of limit", "above limit", "below limit",
     "exceeds", "exceeded", "not within", "failed",
 )
+# A physical PDF line ending on one of these words (or a comma/hyphen) is a
+# wrapped sentence, not a complete observation: drafting it as-is cuts the
+# sentence off mid-thought ("...within range but the").
+_DANGLING_WORDS = frozenset((
+    "a", "an", "the", "and", "or", "but", "is", "are", "was", "were", "be",
+    "been", "being", "to", "of", "in", "on", "at", "for", "with", "that",
+    "it", "as", "by", "from", "into", "over", "under", "per", "than",
+    "then", "so", "if", "when", "while", "which", "who", "its", "their",
+    "this", "these", "those", "not", "no", "will", "would", "should",
+    "can", "could", "has", "have", "had",
+))
+_TERMINAL = re.compile(r'[.!?]["\')\]]*$')
+_FIELD_LINE = re.compile(r"^[A-Za-z][^:\r\n=]{0,60}\s*[:=]")
+_LIST_LINE = re.compile(r"^(?:[-*•‣▪]\s|\d+[.)]\s)")
+
+
+def _dangling(text: str) -> bool:
+    stripped = text.rstrip()
+    if stripped.endswith((",", "-")):
+        return True
+    words = stripped.rstrip('"\')]').split()
+    return bool(words) and words[-1].strip(".,;:").casefold() in _DANGLING_WORDS
+
+
+def _is_continuation(previous: str, line: str) -> bool:
+    """True when `line` continues the wrapped sentence in `previous`."""
+    if (not line or _TERMINAL.search(previous.rstrip())
+            or contains_price(line) or contains_private_contact(line)
+            or _LIST_LINE.match(line) or _FIELD_LINE.match(line)
+            or any(line.casefold().startswith(label) for label, _p in _PAGE_LABELS)):
+        return False
+    return _dangling(previous) or line[0].islower()
+
+
+def _join(previous: str, line: str) -> str:
+    if previous.endswith("-") and len(previous) > 1 and previous[-2].isalpha() \
+            and line[:1].islower():
+        return previous[:-1] + line
+    return previous + " " + line
+
+
+def _logical_lines(text: str) -> list[str]:
+    """Physical lines with wrapped-sentence continuations rejoined."""
+    lines: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if lines and _is_continuation(lines[-1], line):
+            lines[-1] = _join(lines[-1], line)
+        else:
+            lines.append(line)
+    return lines
 
 
 def _digest(text: str) -> str:
@@ -107,15 +160,65 @@ def _anchored_pages(pages, needle):
     return (number for number, (_page, anchors) in pages.items() if needle in anchors)
 
 
+def _extend_from_page(line: str, pages):
+    """Complete a wrapped field fragment from its page's following lines.
+
+    Returns (text, supporting page numbers). A fragment that cannot be
+    completed stays dangling and is dropped by the caller rather than
+    drafted as a cut-off sentence.
+    """
+    support = []
+    completed = line
+    for number, (page, _anchors) in pages.items():
+        physical = [raw.strip() for raw in page.splitlines() if raw.strip()]
+        for index, candidate in enumerate(physical):
+            if _words(candidate) != _words(line):
+                continue
+            support.append(number)
+            text = candidate
+            for following in physical[index + 1:]:
+                if not _is_continuation(text, following):
+                    break
+                text = _join(text, following)
+            if not _dangling(text):
+                completed = text
+            break
+    return completed, support
+
+
 def _field_observations(source, pages, *, field_only_legacy=False):
     fields = ((source.findings, ""), (source.out_of_limit, "Out of range: "),
               (source.follow_ups, "Follow-up: "), (source.actions, ""))
     if not field_only_legacy:
         fields += ((source.recommendations, "Recommendation: "),)
     for field, prefix in fields:
+        # Rejoin wraps recorded inside the field itself; the first physical
+        # line is the page anchor proving where the observation came from.
+        merged: list[list[str]] = []
         for line in _safe_lines(field):
+            if merged and _is_continuation(merged[-1][0], line):
+                merged[-1][0] = _join(merged[-1][0], line)
+            else:
+                merged.append([line, line])
+        for line, anchor in merged:
             # Whole-file metadata alone cannot establish a page reference.
-            yield line, prefix, _anchored_pages(pages, _words(line))
+            support = list(_anchored_pages(pages, _words(anchor)))
+            if _dangling(line):
+                line, extended = _extend_from_page(anchor, pages)
+                support = sorted(set(support) | set(extended))
+            if _dangling(line):
+                continue  # never draft a sentence cut off mid-thought
+            # A field copy may keep its printed label ("Findings: ...")
+            # while the page copy strips it; they are one observation, so
+            # drop a label that adds no prefix of its own (or repeats the
+            # field's) instead of drafting the sentence twice.
+            lowered = line.casefold()
+            for label, label_prefix in _PAGE_LABELS:
+                if lowered.startswith(label) and label_prefix in ("", prefix):
+                    line = line[len(label):].strip()
+                    break
+            if line:
+                yield line, prefix, iter(support)
 
 
 def _observations(source, pages):
@@ -123,16 +226,15 @@ def _observations(source, pages):
     yield from _field_observations(source, pages)
     # Supplement extracted fields with complete labeled or explicit exception lines.
     for number, (page, _anchors) in pages.items():
-        for raw in page.splitlines():
-            line = raw.strip()
-            if not line or contains_price(line) or contains_private_contact(line):
+        for line in _logical_lines(page):
+            if contains_price(line) or contains_private_contact(line):
                 continue
             lowered = line.casefold()
             label = next((label for label, _p in _PAGE_LABELS if lowered.startswith(label)), None)
             if label is None and not any(phrase in lowered for phrase in _EXCEPTION_PHRASES):
                 continue
             text = line[len(label):].strip() if label else line
-            if text:
+            if text and not _dangling(text):
                 prefix = next((p for lab, p in _PAGE_LABELS if lab == label), "") if label else ""
                 yield text, prefix, iter((number,))
 
