@@ -470,6 +470,12 @@ def _clear_diagrams(element):
         diagram.getparent().remove(diagram)
 
 
+def _clear_drawings(element):
+    """Remove every drawing with its text boxes, not its paragraph or section break."""
+    for node in list(element.iter(_MC_ALTERNATE, qn("w:drawing"), qn("w:pict"))):
+        node.getparent().remove(node)
+
+
 def _clear_images(element, *, preserve_decoration=False):
     _clear_diagrams(element)
     # Remove the drawing itself, not its paragraph or section break.
@@ -2890,6 +2896,9 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                          if block.key in {"capital_renewal", "end_of_life"} and block.source != "Omit"
                          for ref in block.references if ref.startswith(capital_prefix)} if not master else set()
     cleared_capital = set()
+    from app.monthly_report_picture_titles import read_titles, title_pages
+    from app.monthly_report_visual_preservation import organization_page_slot
+    drawn_pages = read_titles(inspection.items).roles
     for position, element in enumerate(original, 1):
         sec = section_by_pos[position]
         if element.tag == qn('w:sectPr'):
@@ -3047,7 +3056,15 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
                 and element.find(".//" + qn("w:sectPr")) is None
                 and element.find("./" + qn("w:pPr") + "/" + qn("w:pageBreakBefore")) is not None):
             cleared_roster_picture_tails.append(element)
-        # Every non-heading body picture/table is old report content.
+        # Every non-heading body picture/table is old report content. So is a
+        # drawing: without its words it would print as a page of empty boxes.
+        drawing = next((item for item in group if item.kind == "unsupported"
+                        and item.note.startswith("Native Word drawing")), None)
+        if drawing is not None:
+            _clear_drawings(element)
+            page = drawn_pages.get(drawing.id) or organization_page_slot(drawing.text, require_evidence=True)
+            if sec == "organization" and page and element.tag == qn("w:p"):
+                image_prototypes[page].append((element, deepcopy(element)))  # Its current picture goes here.
         _clear_images(element, preserve_decoration=any(
             item.word_section in divider_word_sections for item in group))
         if element.tag == qn("w:tbl"):
@@ -3919,8 +3936,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
             previous = first_table.getprevious()
             if (previous is not None and previous.tag == qn("w:p")
                     and nodes.index(previous) > chart_index
-                    and _text(previous).strip().casefold() in
-                        {"facility contacts", "site contacts", "contacts"}):
+                    and title_pages(_text(previous)) == ("contact_matrix",)):
                 target = previous
             table_index = nodes.index(target)
             intervening = nodes[chart_index + 1:table_index]

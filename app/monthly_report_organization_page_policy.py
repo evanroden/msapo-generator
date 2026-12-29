@@ -6,14 +6,10 @@ does not touch a library/default, re-encode pictures or rewrite contact data.
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
+from app.monthly_report_picture_titles import PICTURE_LABELS
 from app.monthly_report_table_pagination import keep_current_header_with_rows
 
 
-_DIAGRAM_LABELS = {
-    "org_chart": "Organization chart for this report",
-    "business_hours_workflow": "Business-hours workflow diagram for this contract",
-    "after_hours_workflow": "After-hours workflow diagram for this contract",
-}
 _CHART_TITLES = {
     "organizational chart", "organization chart", "organization and reporting lines",
 }
@@ -25,7 +21,7 @@ def label_current_diagram(root, key):
     The pixels, reference and image-part identity are never changed. Descriptions
     cannot import unreviewed source contact information or an old client's title.
     """
-    if root is None or (label := _DIAGRAM_LABELS.get(key)) is None:
+    if root is None or (label := PICTURE_LABELS.get(key)) is None:
         return
     for kind in ("wp:docPr", "pic:cNvPr"):
         for node in root.iter(qn(kind)):

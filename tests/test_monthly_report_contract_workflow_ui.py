@@ -54,6 +54,13 @@ def test_passive_render_never_saves_and_explicit_save_is_once():
     assert any('version 1' in c.value and 'source site' in c.value for c in app.caption)
 
 
+def test_times_inside_a_procedure_are_called_reference_only():
+    note = 'Times shown in a procedure are for reference only. This tool does not check them.'
+    assert note in [caption.value for caption in start().caption]
+    empty = start(report(blocks=(ResolvedBlock('business_hours_workflow', 'This month'),)))
+    assert not empty.exception and note not in [caption.value for caption in empty.caption]
+
+
 def test_explicit_use_reincludes_an_omitted_picture_and_keeps_notes():
     _, expected, _, _ = publish()
     omitted = replace(expected, source='Omit', text='Keep this report note')

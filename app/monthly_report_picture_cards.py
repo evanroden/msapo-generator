@@ -1,8 +1,10 @@
 """Decide what to keep beside its picture, without disconnected image selectors."""
 
+from dataclasses import replace
+
 import streamlit as st
 
-from app.monthly_report_content_policy import page_status
+from app.monthly_report_content_policy import contains_price, page_status
 from app.monthly_report_import import read_import_image
 from app.monthly_report_sections import small_artwork
 from app.monthly_report_content_kind import image_review_caption, image_replacement_guidance
@@ -139,7 +141,22 @@ def review_cover_gallery(images, path, prefix, old, plan):
     plan["cover_choice_explicit"] = bool(st.session_state.get(key + "_explicit"))
 
 
-def review_pictures(images, section, path, prefix, scope, field, old, plan, blocking, *, allow_branding=True):
+def review_title(title, owner, prefix, field, old, plan, blocking, *, editing):
+    """The title prints with its picture or table, so it is corrected there."""
+    if title is None:
+        return
+    text = old.get("texts", {}).get(title.id, title.text)
+    if editing:
+        text = st.text_input(f"Title printed with this {owner}", key=field(prefix + "_title_" + title.id, text))
+        if contains_price(text):
+            blocking.append(f"Remove the pricing from this {owner}'s title before including it.")
+    elif owner == "table":
+        st.text(text)
+    plan["texts"][title.id] = text
+
+
+def review_pictures(images, section, path, prefix, scope, field, old, plan, blocking, *, allow_branding=True,
+                    titles=None, editing=False):
     if not images:
         return
     if section == "cover":
@@ -254,10 +271,13 @@ def review_pictures(images, section, path, prefix, scope, field, old, plan, bloc
     for index, item in enumerate(images[page * 4:page * 4 + 4], page * 4 + 1):
         with st.container(border=True):
             st.caption(f"Picture {index}")
+            title = titles.captions.get(item.id, (None,))[0] if titles else None
+            named = (item if title is None or item.text.strip() else
+                     replace(item, text=old.get("texts", {}).get(title.id, title.text)))
             try:
                 preview = read_import_image(path, item, preview=True)
                 review_image(preview.data, width=min(preview.width, 650),
-                             caption=image_review_caption(item, index, section),
+                             caption=image_review_caption(named, index, section),
                              key=prefix + "_" + item.id)
             except (ValueError, OSError):
                 st.warning("This picture could not be displayed. Check it in the original report before including it.")
@@ -277,6 +297,9 @@ def review_pictures(images, section, path, prefix, scope, field, old, plan, bloc
                 format_func=lambda value: options.get(value, "Not reviewed yet"),
                 key=role_key, horizontal=True, on_change=_choose_role,
                 args=(item.id, role_key, choices, plan, prefix, single))
+            if titles:
+                review_title(titles.caption(item.id, choices[item.id]), "picture", prefix, field, old, plan, blocking,
+                             editing=editing)
             with st.expander("Help me check the date or read small text"):
                 st.caption("Use this only when you need help reading a scanned page. Compare the result with the picture; automatic reading can miss details.")
                 from app.monthly_report_setup_ui import _image_review
