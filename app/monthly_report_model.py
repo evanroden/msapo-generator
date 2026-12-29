@@ -612,12 +612,24 @@ CAPITAL_SOURCE_TITLES = {"source", "provenance", "inspection source", "source do
 
 
 def capital_table_titles(titles, width=0):
-    """Capital headings widened so inspection Date/Source are always shown."""
+    """Capital headings widened so inspection Date/Source are always shown.
+
+    Missing Date/Source insert directly after Recommendation, ahead of any
+    extra design columns (Amount, Remarks, ...): appending them at the end
+    would leave the extra values in the Date/Source positions that approval
+    reads positionally, corrupting saved rows on load/save.
+    """
     result = list(titles)
     normalized = {" ".join(str(title).casefold().split()) for title in result}
+    recommendation = next(
+        (index for index, title in enumerate(result)
+         if " ".join(str(title).casefold().split())
+         in {"recommendation", "description", "project"}), None)
+    insert_at = recommendation + 1 if recommendation is not None else len(result)
     for title, known in (("Date", CAPITAL_DATE_TITLES), ("Source", CAPITAL_SOURCE_TITLES)):
         if not normalized & known and (not width or len(result) < width):
-            result.append(title)
+            result.insert(insert_at, title)
+            insert_at += 1
             normalized.add(title.casefold())
     return tuple(result)
 
@@ -639,10 +651,17 @@ def with_capital_date_source(sections):
         for block in section.blocks:
             if block.key == "capital_renewal" and block.columns:
                 titles = capital_table_titles(tuple(c.title for c in block.columns))
-                if len(titles) > len(block.columns):
-                    extra = tuple(ColumnSpec(title.casefold(), title)
-                                  for title in titles[len(block.columns):])
-                    block = replace(block, columns=(*block.columns, *extra))
+                if titles != tuple(c.title for c in block.columns):
+                    existing = list(block.columns)
+                    columns = []
+                    for title in titles:
+                        match = next((c for c in existing if c.title == title), None)
+                        if match is not None:
+                            existing.remove(match)
+                            columns.append(match)
+                        else:
+                            columns.append(ColumnSpec(title.casefold(), title))
+                    block = replace(block, columns=tuple(columns))
                 by_kind = {}
                 for column in block.columns:
                     normalized = " ".join(column.title.casefold().split())

@@ -545,3 +545,29 @@ def test_cleared_primary_cells_do_not_substitute_secondary_metadata(
     assert proposed[0].extra_fields == (
         ("Inspection date", ""), ("Service date", "2026-10-02"),
         ("Source note", ""), ("Source", "Synthetic work order"))
+
+
+def test_extra_columns_stay_after_inserted_date_source(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_model import ColumnSpec
+    p = profile("Synthetic Contract A")
+    report = draft(p, ResolvedBlock(
+        "capital_renewal", "Library",
+        rows=(("Synthetic A North", "High", "Replace pump",
+               "125000", "Legacy note"),)))
+    section = report.sections[0]
+    spec = next(b for b in section.blocks if b.key == "capital_renewal")
+    legacy = replace(spec, columns=tuple(
+        ColumnSpec(title.casefold(), title) for title in
+        ("Facility", "Priority", "Recommendation", "Amount", "Remarks")))
+    report = replace(report, sections=(replace(section, blocks=tuple(
+        legacy if b.key == "capital_renewal" else b
+        for b in section.blocks)),))
+    rendered = _render_capital(report)
+    titles = tuple(c.title for s in rendered.sections for b in s.blocks
+                   if b.key == "capital_renewal" for c in b.columns)
+    assert titles == ("Facility", "Priority", "Recommendation",
+                      "Date", "Source", "Amount", "Remarks")
+    assert rendered.blocks[0].rows == ((
+        "Synthetic A North", "High", "Replace pump",
+        "", "", "125000", "Legacy note"),)
