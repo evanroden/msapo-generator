@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -183,6 +184,40 @@ def _fresh_native_preview_caches():
     from app import monthly_report_native_layout as layout
     art.clear_physical_cache()
     layout.clear_view_image_digests()
+
+
+@pytest.fixture(autouse=True)
+def _word_can_open_every_report(monkeypatch):
+    """Hold every report file that a test builds to the rules Word insists on (#304).
+
+    LibreOffice opens files that Word calls unreadable, so a PDF of a report
+    says nothing about them. What an uploaded design breaks by itself is not
+    held against the report that is made from it.
+    """
+    import word_file_rules
+    from app import monthly_report_docx, monthly_report_native_layout, monthly_report_word_order
+    built, design, open_design = {}, threading.local(), monthly_report_word_order.design_marks
+
+    def opened(document):
+        design.breaks = word_file_rules.of_design(document)
+        return open_design(document)
+
+    def kept(build):
+        def run(*args, **kwargs):
+            design.breaks = set()
+            raw = build(*args, **kwargs)
+            if isinstance(raw, bytes) and raw.startswith(b"PK"):
+                built.setdefault(raw, design.breaks)
+            return raw
+        return run
+
+    monkeypatch.setattr(monthly_report_word_order, "design_marks", opened)
+    for module, name in ((monthly_report_docx, "_build_verified_docx"),
+                         (monthly_report_native_layout, "_build_verified_native_docx")):
+        monkeypatch.setattr(module, name, kept(getattr(module, name)))
+    yield
+    broken = {rule for raw, own in built.items() for rule in word_file_rules.of_file(raw) - own}
+    assert not broken, "Word may refuse a report file from this test: " + "; ".join(sorted(broken))
 
 
 def _workflow_escape(value: str, *, property_value: bool = False) -> str:

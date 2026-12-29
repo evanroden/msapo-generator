@@ -188,8 +188,8 @@ def only_generated_cache_changed(before, after):
 def ensure_pdf_page_links(pdf, sections):
     """Repair only missing PDF number links when the destination is independently proven.
 
-    LibreOffice can render the correct PAGEREF number while omitting its \h
-    link. The physical section heading, outline, linked contents title and
+    LibreOffice can render the correct PAGEREF number while omitting the link
+    on it. The physical section heading, outline, linked contents title and
     already-printed number must all agree. Do not rewrite a PDF's visible
     number, infer a destination, or touch pinned native report contents.
     """

@@ -2244,6 +2244,8 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     native_tables = {source_ref(item): item for item in inspection.items
                      if item.kind == "table" and item.part == "word/document.xml"}
     document = Document(BytesIO(source_view.rendition_bytes if source_view is not None else passive_docx(source_path)))
+    from app.monthly_report_word_order import design_marks, settle
+    marks = design_marks(document)
     from app.monthly_report_native_empty_contacts import redundant_contact_headers
     suppressed_contact_refs, unused_contact_roots = redundant_contact_headers(
         draft, native_tables, list(document.element.body), source_path, source_digest=source_digest,
@@ -4056,6 +4058,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     for table, expected_xml in capital_review_nodes:
         if table.getparent() is not body or table.xml != expected_xml:
             raise NativeLayoutError("The carried asset schedule changed during rendering. Review its layout before creating this report.")
+    settle(document, marks)
     result = BytesIO()
     document.save(result)
     # Prune image relationships which became unused after old payload removal.
