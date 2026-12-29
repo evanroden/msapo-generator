@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 import hashlib
+from itertools import groupby
 
 from app.monthly_report_content_policy import (
     OVERRIDABLE_PAGE_KINDS, contains_price, page_fingerprint, source_page_status,
@@ -26,8 +27,8 @@ class BatchPlan:
     ``ready`` pages include on the whole-file confirmation. ``decisions``
     need an explicit visual review of the shown pages before they may join
     (unreadable pages, and the deliberate-include kinds). ``blocked`` pages
-    can never join through the batch (pricing, another site's label); they
-    are named, never silently dropped.
+    can never join through the batch (pricing, another site's label, a service
+    date in another month); they are named, never silently dropped.
     """
 
     ready: tuple[int, ...]
@@ -46,6 +47,13 @@ def _captions(source):
                  for number in range(1, len(source.page_texts) + 1))
 
 
+def _named_pages(numbers):
+    """"Page 4", or "Pages 1–3, 7" for several."""
+    runs = [[number for _, number in run] for _, run in groupby(enumerate(numbers), lambda item: item[1] - item[0])]
+    names = ", ".join(str(run[0]) if len(run) == 1 else f"{run[0]}–{run[-1]}" for run in runs)
+    return ("Page " if len(numbers) == 1 else "Pages ") + names
+
+
 def _destination_label(destination):
     labels = {"mbcx_report": "MBCx", "utility_analysis": "Monthly Scorecards"}
     if destination not in labels:
@@ -61,15 +69,15 @@ def _batch_source_fingerprint(source):
     return replace(source, captions=tuple(sorted(captions.items()))).fingerprint
 
 
-def batch_pdf_plan(content, blocks, *, destination="mbcx_report", profile=None):
+def batch_pdf_plan(content, blocks, *, destination="mbcx_report", profile=None, period=None):
     """Divide a fresh PDF's pages for batch inclusion, or explain refusal.
 
     This shortcut never restores a previous page decision or partial
     selection. Existing individual-page controls remain authoritative for
     files with saved decisions. A page is ``ready`` only when its readable
     text is technical and its caption carries no pricing; unreadable and
-    deliberate-include pages become explicit decisions, and pricing or
-    out-of-scope-site pages are blocked by name.
+    deliberate-include pages become explicit decisions, and pricing,
+    out-of-scope-site or other-month pages are blocked by name.
     """
     label = _destination_label(destination)
     source = content.source
@@ -87,6 +95,7 @@ def batch_pdf_plan(content, blocks, *, destination="mbcx_report", profile=None):
         return BatchPlan((), (), (), already_included=True)
     if (any(owned.values()) or source.client_page_reviews or source.client_page_exclusions):
         raise ValueError("This PDF has saved page decisions. Use Review individual pages to keep or change that selection.")
+    from app.monthly_report_source_details import page_service_period_conflict
     from app.monthly_report_source_scope import page_site_conflicts
     ready, decisions, blocked = [], [], []
     for number, caption in _captions(source):
@@ -101,7 +110,10 @@ def batch_pdf_plan(content, blocks, *, destination="mbcx_report", profile=None):
             blocked.append(BatchPageDecision(number, "pricing", detail))
         elif page_site_conflicts(text, profile):
             blocked.append(BatchPageDecision(
-                number, "site", "Names a site outside this report."))
+                number, "site", "Names a site outside this report"))
+        elif page_service_period_conflict(text, period, destination):
+            blocked.append(BatchPageDecision(
+                number, "period", f"The service date is not in {period.label}"))
         elif kind == "technical":
             ready.append(number)
         else:
@@ -172,7 +184,7 @@ def _first_image_budget_overflow(profile, content, blocks, assets, pages):
 
 
 def prepare_whole_pdf(profile, content, blocks, assets=None, *, destination="mbcx_report",
-                      reviewed_decisions=()):
+                      reviewed_decisions=(), period=None):
     """Called only after explicit batch confirmation; failure is atomic.
 
     ``reviewed_decisions`` names decision pages the operator visually
@@ -180,7 +192,7 @@ def prepare_whole_pdf(profile, content, blocks, assets=None, *, destination="mbc
     Blocked pages stay out with an explicit exclusion receipt, so the
     partial inclusion is a recorded decision, never silent truncation.
     """
-    plan = batch_pdf_plan(content, blocks, destination=destination, profile=profile)
+    plan = batch_pdf_plan(content, blocks, destination=destination, profile=profile, period=period)
     if plan.already_included:
         return content, {}
     reviewed = tuple(reviewed_decisions)
@@ -214,7 +226,7 @@ def prepare_whole_pdf(profile, content, blocks, assets=None, *, destination="mbc
     revised = replace(content, source=source)
     try:
         additions = prepare_section_pages(profile, (revised,), destination, blocks, assets,
-                                         only_pages=frozenset((source.id, n) for n in pages))
+                                         only_pages=frozenset((source.id, n) for n in pages), period=period)
     except ValueError as exc:
         if "Prepared images exceed 60 MB" not in str(exc):
             raise
@@ -256,7 +268,7 @@ def render_whole_pdf(profile, content, blocks, assets, prefix, editor_prefix, fi
         render_scorecard_pdf_preview(profile, content, period=period, key=key)
     problem, plan = "", None
     try:
-        plan = batch_pdf_plan(content, blocks, destination=destination, profile=profile)
+        plan = batch_pdf_plan(content, blocks, destination=destination, profile=profile, period=period)
         original = sources.source_bytes(profile, source)
     except (ValueError, OSError) as exc:
         problem = str(exc)
@@ -295,9 +307,11 @@ def render_whole_pdf(profile, content, blocks, assets, prefix, editor_prefix, fi
                 disabled=len(shown) != len(plan.decisions))
             if attested:
                 reviewed = tuple(shown)
-        for item in plan.blocked:
-            st.warning(f"Page {item.number} stays out: {item.reason}")
-        include_count = len(plan.ready) + len(reviewed)
+        for reason in dict.fromkeys(item.reason for item in plan.blocked):
+            numbers = tuple(item.number for item in plan.blocked if item.reason == reason)
+            st.warning(f"{_named_pages(numbers)} {'stays' if len(numbers) == 1 else 'stay'} out: {reason}")
+        # What one click adds. The shown pages join together, after one confirmation.
+        include_count = len(plan.ready) + len(plan.decisions)
         if plan.decisions and not reviewed:
             st.caption("Review and confirm the pages above before including this batch.")
         elif include_count == total:
@@ -323,7 +337,7 @@ def render_whole_pdf(profile, content, blocks, assets, prefix, editor_prefix, fi
             with st.spinner("Including the PDF pages…"):
                 content, additions = prepare_whole_pdf(
                     profile, content, blocks, assets, destination=destination,
-                    reviewed_decisions=reviewed)
+                    reviewed_decisions=reviewed, period=period)
         except (ValueError, OSError) as exc:
             st.error(str(exc))
             st.caption("Your report is unchanged. The PDF remains available to retry or review page by page.")
