@@ -2565,6 +2565,15 @@ def _build_expense_eml(details: ExpenseReportDetails, package: ExpensePackage) -
     )
 
 
+def _render_trip_date_note(package: ExpensePackage) -> None:
+    """The form's formulas follow corrected miles, but not a corrected trip date."""
+    if package.mileage_count:
+        st.caption(
+            "Wrong trip date? Change it on this page and generate the report again. "
+            "Excel keeps the mileage rate of the old date."
+        )
+
+
 def _render_generated_package(
     *,
     details: ExpenseReportDetails,
@@ -2600,6 +2609,7 @@ def _render_generated_package(
             on_click="ignore",
             width="stretch",
         )
+        _render_trip_date_note(package)
         return
 
     st.success("Report ready. Review the PDF before sending.")
@@ -2704,6 +2714,7 @@ def _render_generated_package(
             "Export the edited Excel workbook to PDF and send that PDF instead if you "
             "make changes. Excel is optional and is not attached to the approval email."
         )
+        _render_trip_date_note(package)
         st.link_button(
             "Open a new email without attachments ↗",
             build_mailto_url(

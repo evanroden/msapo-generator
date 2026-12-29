@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 
@@ -138,7 +139,8 @@ def test_the_account_selector_is_never_hidden():
     assert "Account / contract *" in {field.label for field in app.selectbox}
 
 
-def test_pdf_failure_offers_direct_excel_download_without_email(monkeypatch):
+@pytest.mark.parametrize("mileage_count", [0, 1])
+def test_pdf_failure_offers_direct_excel_download_without_email(monkeypatch, mileage_count):
     """Keep the completed workbook one click away when PDF conversion fails."""
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -149,7 +151,7 @@ def test_pdf_failure_offers_direct_excel_download_without_email(monkeypatch):
     monkeypatch.setattr(expense_ui, "st", st)
     package = SimpleNamespace(
         pdf_error="Synthetic timeout", pdf_bytes=b"",
-        workbook_bytes=b"test workbook", basename="Expense",
+        workbook_bytes=b"test workbook", basename="Expense", mileage_count=mileage_count,
     )
     expense_ui._render_generated_package(
         details=object(), package=package, eml_bytes=b"stale draft",
@@ -164,3 +166,6 @@ def test_pdf_failure_offers_direct_excel_download_without_email(monkeypatch):
     assert st.download_button.call_args.args[0] == "Download completed Excel report"
     assert st.download_button.call_args.kwargs["type"] == "primary"
     assert st.download_button.call_args.kwargs["data"] == package.workbook_bytes
+    # Only the page can put a corrected trip date at its own mileage rate.
+    assert st.caption.call_count == mileage_count
+    assert all("Change it on this page" in call.args[0] for call in st.caption.call_args_list)
