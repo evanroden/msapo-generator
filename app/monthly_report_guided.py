@@ -1745,9 +1745,12 @@ def _finish_review_section(prefix):
 def render_guided_workflow(browser_token, browser_timezone, field, move):
     from app.monthly_rerun_timing import timed_page_run
     from app import monthly_report_staged_private_ui as private_build
+    from app.monthly_report_directory import preloaded_directory_reads
     private_build.begin(st)
     try:
-        with timed_page_run("total_run"):
+        # Pre-load shared directory data once for this render so page
+        # changes do not re-read it for every control (owner, #1529).
+        with preloaded_directory_reads(), timed_page_run("total_run"):
             return _render_guided_workflow(browser_token, browser_timezone, field, move)
     finally:
         private_build.finish(st)

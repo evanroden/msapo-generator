@@ -235,7 +235,12 @@ def render_layout_choice(prefix: str) -> None:
 
 
 def prepare_next(draft, assets, prefix: str, page: str) -> None:
-    """Warm the following page's preview; only the open page counts as visible."""
+    """Warm both neighbour pages' previews; only the open page is visible.
+
+    Pre-loading beforehand (owner, #1529) means Back and Next land on a
+    ready preview instead of a loading period. Preparation stays bounded:
+    one background job at a time behind the visible page.
+    """
     from app import monthly_report_section_preview_ui as preview
     from app.monthly_report_preview_preparation import refresh_preparation
     from app.monthly_report_section_preview_ui import section_preview_fingerprint
@@ -253,26 +258,29 @@ def prepare_next(draft, assets, prefix: str, page: str) -> None:
             state["queue"].pop(key, None)
     order = (COVER,) + included
     if page == SOURCES:
-        following, title = COVER, 'Cover'
+        neighbours = [(COVER, 'Cover')]
     else:
         if page not in order:
             return
         index = order.index(page)
-        if index + 1 >= len(order):
-            return
-        following = order[index + 1]
-        section = next(s for s in draft.sections if s.key == following)
-        title = section.title
-    try:
-        fingerprint = section_preview_fingerprint(draft, following)
-    except Exception:
-        return
-    preview._register_preview_request(state, following, fingerprint, draft, assets, title)
-    if page == SOURCES:
-        # There is no mounted preview heartbeat on Sources. Full editor
-        # reruns already commit its inputs, so don't leave a revised cover
-        # waiting for a debounce event that may never arrive.
-        state['ready_after'][following] = 0
+        neighbours = []
+        for neighbour_index in (index + 1, index - 1):
+            if 0 <= neighbour_index < len(order):
+                key = order[neighbour_index]
+                title = 'Cover' if key == COVER else next(
+                    s.title for s in draft.sections if s.key == key)
+                neighbours.append((key, title))
+    for following, title in neighbours:
+        try:
+            fingerprint = section_preview_fingerprint(draft, following)
+        except Exception:
+            continue
+        preview._register_preview_request(state, following, fingerprint, draft, assets, title)
+        if page == SOURCES:
+            # There is no mounted preview heartbeat on Sources. Full editor
+            # reruns already commit its inputs, so don't leave a revised cover
+            # waiting for a debounce event that may never arrive.
+            state['ready_after'][following] = 0
     refresh_preparation(state)
     preview._advance_preview_queue(state)
 
