@@ -10,13 +10,12 @@ import pytest
 from scripts.qa_shared_fixture_testing import _navigation_decode_cancel
 
 
-def test_only_the_identical_webkit_decode_cancel_during_our_primary_reload_is_separate():
+@pytest.mark.parametrize("message", ["EncodingError: Loading was canceled.", "EncodingError: Loading error."])
+def test_only_the_identical_webkit_decode_cancel_during_our_primary_reload_is_separate(message):
     assert _navigation_decode_cancel(
-        "playwright-webkit", "primary", "manual-edit: browser reload", True,
-        "EncodingError: Loading was canceled.")
+        "playwright-webkit", "primary", "manual-edit: browser reload", True, message)
     assert _navigation_decode_cancel(
-        "playwright-webkit", "primary", "reentry: browser reload", True,
-        "EncodingError: Loading was canceled.")
+        "playwright-webkit", "primary", "reentry: browser reload", True, message)
 
 
 @pytest.mark.parametrize(("engine", "role", "stage", "in_reload", "message"), [
@@ -25,6 +24,10 @@ def test_only_the_identical_webkit_decode_cancel_during_our_primary_reload_is_se
     ("playwright-webkit", "primary", "manual-edit: browser reload", False, "EncodingError: Loading was canceled."),
     ("playwright-webkit", "primary", "enter ordered editor", True, "EncodingError: Loading was canceled."),
     ("playwright-webkit", "primary", "manual-edit: loaded and idle", True, "EncodingError: Loading was canceled."),
+    ("chromium", "primary", "manual-edit: browser reload", True, "EncodingError: Loading error."),
+    ("playwright-webkit", "coworker", "manual-edit: browser reload", True, "EncodingError: Loading error."),
+    ("playwright-webkit", "primary", "manual-edit: browser reload", False, "EncodingError: Loading error."),
+    ("playwright-webkit", "primary", "enter ordered editor", True, "EncodingError: Loading error."),
     ("playwright-webkit", "primary", "manual-edit: browser reload", True, "TypeError: Failed to fetch"),
     ("playwright-webkit", "primary", "manual-edit: browser reload", True, "EncodingError: Failed to decode image."),
     ("playwright-webkit", "primary", "manual-edit: browser reload", True, "EncodingError: Loading was canceled by a server error."),
