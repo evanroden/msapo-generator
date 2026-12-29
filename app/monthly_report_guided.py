@@ -29,12 +29,16 @@ STEPS = ("1 · Report", "2 · This month’s work", "3 · Site information", "4 
 
 
 def _retain_reviewed_workflows(draft, assets):
-    """After a successful save, reviewed diagrams may fill missing defaults."""
+    """After a successful save, approved organization pictures are saved
+    for the entire contract, all sites and future reports (#1637)."""
     try:
         from app.monthly_report_workflow_standards import publish_reviewed_workflows
         publish_reviewed_workflows(draft, assets)
+        from app.monthly_report_org_chart_defaults import publish_reviewed_picture
+        for key in ("org_chart", "contact_matrix"):
+            publish_reviewed_picture(draft, assets, key=key)
     except (ValueError, OSError) as exc:
-        st.warning("The report was saved, but its outage procedure defaults were not changed: " + str(exc))
+        st.warning("The report was saved, but its organization picture defaults were not changed: " + str(exc))
 
 
 def _same_recoverable_draft(left, right):
@@ -573,6 +577,7 @@ def _initial_draft(state, period, prepared, *, assets=None):
     if assets is not None:
         from app.monthly_report_org_chart_defaults import apply_defaults as apply_chart_defaults
         draft = apply_chart_defaults(draft, assets, initial_profile_state=state)
+        draft = apply_chart_defaults(draft, assets, initial_profile_state=state, key="contact_matrix")
         try:
             from app.monthly_report_reference_visuals import apply_candidates
             draft = apply_candidates(draft, assets, initial_profile_state=state)
@@ -2100,11 +2105,12 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         draft = resolve_capacity(draft)
         if not preserve_saved_defaults:
             from app.monthly_report_workflow_standards import apply_defaults as apply_workflow_defaults
-            draft = apply_workflow_defaults(draft, assets)
+            draft = apply_workflow_defaults(draft, assets, fresh=True)
             from app.monthly_report_capital_master import apply_capital_defaults
             draft = apply_capital_defaults(draft)
             from app.monthly_report_org_chart_defaults import apply_defaults as apply_chart_defaults
             draft = apply_chart_defaults(draft, assets)
+            draft = apply_chart_defaults(draft, assets, key="contact_matrix")
         st.session_state[draft_key] = draft
         # Shared report copies are independent of each browser's recovery
         # journal. Keep the exact ancestor for field-level shared-save CAS.

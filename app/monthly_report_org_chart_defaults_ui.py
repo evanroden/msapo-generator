@@ -66,7 +66,7 @@ def render_chart_defaults(draft,block,assets,prefix):
                 explicit=True
                 st.success('Saved chart applied to this report only.')
             elif request['action']=='save':
-                state=charts.save_default(draft,block,assets,scope=request['target'],expected_revision=request['revision'],expected_fingerprint=request['fingerprint'],confirmed=True)
+                state=charts.save_default(draft,block,assets,scope=request['target'],expected_revision=request['revision'],expected_fingerprint=request['fingerprint'],confirmed=True,explicit=True)
                 st.success('Chart saved for future reports. Existing reports are unchanged.')
             else:
                 raise ValueError('Review the chart action again.')
@@ -74,7 +74,7 @@ def render_chart_defaults(draft,block,assets,prefix):
         st.warning(literal(exc))
         return block,explicit
     with st.expander('Saved charts for future reports'):
-        st.caption('Contract: '+literal(draft.profile.contract)+'. Publishing is separate from saving this report.')
+        st.caption('Contract: '+literal(draft.profile.contract)+'. An approved chart is saved for all sites and future reports when this report is saved.')
         item=charts.selected_default(draft.profile,state)
         if item:
             st.caption(('Site override' if item.site_key else 'Contract default')+f' · saved version {state.revision}')
@@ -85,9 +85,8 @@ def render_chart_defaults(draft,block,assets,prefix):
         if item:
             st.button('Use saved chart in this report',key=root+'_use_'+token,
                 on_click=_queue,args=(request_key,dict(receipt,action='use')))
-        options=['contract']+(['site'] if len(draft.profile.facilities)==1 else [])
-        target=st.radio('Publish for',options,format_func=lambda v:'All sites in this contract' if v=='contract' else 'This site only',key=root+'_target')
-        confirm=st.checkbox('Make this reviewed chart available to future reports in this scope',key=root+'_confirm_'+token+'_'+target)
+        target='contract'
+        confirm=st.checkbox('Make this reviewed chart available to all sites and future reports in this contract',key=root+'_confirm_'+token+'_'+target)
         checked=charts.refresh_asset_source_context(block,draft.sources)
         reasons=_publish_reasons(draft,checked,confirm)
         st.button('Publish chart default',key=root+'_save_'+token+'_'+target,
