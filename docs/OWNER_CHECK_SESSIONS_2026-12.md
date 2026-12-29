@@ -19,8 +19,8 @@ Evidence boundary: only CO15 pass 5 was visible on #270 at preparation ([batch](
 The code for these is finished. What is left needs a real file, desktop Word or a phone. They are short and need none of the prepared files below. Start with N01.
 
 ### N01 — [#304](https://github.com/evanroden/msapo-generator/issues/304) · Desktop Word
-1. On the live site, create a report with several sections. Open the downloaded Word file in desktop Word.
-2. **Expected:** It opens without the "unreadable content" message, and every section is there. If the message appears, keep the file and note which sections the report had.
+1. On the live site, create a report with several sections from an uploaded design, and leave one section out. Open the downloaded Word file in desktop Word.
+2. **Expected:** It opens without the "unreadable content" message. Every included section is there, and no page is empty where the other one was. The Finish page names the design that was used. If the message appears, keep the file and note which sections the report had.
 
 ### N02 — [#1641](https://github.com/evanroden/msapo-generator/issues/1641) · Desktop Word
 1. Create a report whose Capital table runs onto a second page, and open it in desktop Word.
@@ -53,6 +53,14 @@ The code for these is finished. What is left needs a real file, desktop Word or 
 ### N09 — [#1699](https://github.com/evanroden/msapo-generator/issues/1699) · iPhone
 1. In Inspection measurements, open the "Reading to review" list and scroll the page by touch.
 2. **Expected:** The chosen reading does not change.
+
+### N10 — [#1637](https://github.com/evanroden/msapo-generator/issues/1637) · Real report from a contract with several sites
+1. Upload last month's report for one site. Then start another site of the same contract, check the pictures it starts with, and open its Word file.
+2. **Expected:** The organization chart, both workflow diagrams and the contact page each print once, in that order. The second site starts with the chart and the diagrams already there.
+
+### N11 — [#1642](https://github.com/evanroden/msapo-generator/issues/1642) · Clean-up of unfinished copies, from 28 January 2027
+1. Under Administration → Storage maintenance, press "Check available storage".
+2. **Expected:** It says how many unfinished report copies nobody has used for 30 days, how many stay, and why. It deletes nothing. Whether to switch the clean-up on is your decision; the steps are in [the clean-up notes](UNFINISHED_COPY_RETENTION_1642.md).
 
 ## One-time fixture preparation (repository checkout, no production changes)
 
