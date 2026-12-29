@@ -575,8 +575,15 @@ def start_report_month(draft: ReportDraft, period: ReportPeriod, *, profile=None
         prior = prior_blocks.get(block.key)
         if block.key in proposal_blocks and prior is not None:
             if prior_included and prior.source != "Omit" and block.asset_hashes:
+                # Every retained picture belongs to a previous month now,
+                # including any added beside an earlier pending choice, so
+                # the pending count covers all of them, not just the old
+                # pending head.
                 references = tuple(dict.fromkeys((
-                    *block.references, PROPOSAL_CARRYOVER_BLOCK_REFERENCE)))
+                    *(ref for ref in block.references
+                      if not ref.startswith("proposal-carryover-pending:")),
+                    PROPOSAL_CARRYOVER_BLOCK_REFERENCE,
+                    f"proposal-carryover-pending:{len(block.asset_hashes)}")))
                 block = replace(block, source="Omit", references=references)
             elif not prior_included and block.asset_hashes:
                 block = replace(block, source="Omit")

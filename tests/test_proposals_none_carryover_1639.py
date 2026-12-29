@@ -440,3 +440,45 @@ def test_correction_page_ignores_hidden_carryover_candidates(monkeypatch):
         "nonce": "synthetic"}
     consume_after_capture(draft, "p", "proposal")
     assert state["p_carried_proposal_page"] == 1
+
+
+def test_pending_picture_filtering_is_idempotent():
+    from app.monthly_report_followups import (
+        pending_proposal_picture_count, without_pending_proposal_pictures,
+    )
+    block = _pending_block(
+        asset_hashes=("pending.png", "current.png"),
+        asset_captions=("Pending", "Current"),
+        references=("proposal-carryover-candidate",
+                    "proposal-carryover-pending:1"))
+    draft = replace(_empty_report(), blocks=tuple(
+        block if item.key == "demo_proposals" else item
+        for item in _empty_report().blocks))
+    once = without_pending_proposal_pictures(draft)
+    twice = without_pending_proposal_pictures(once)
+    filtered = next(b for b in twice.blocks if b.key == "demo_proposals")
+    # Native generation filters twice; the current picture must survive both.
+    assert filtered.asset_hashes == ("current.png",)
+    assert filtered.asset_captions == ("Current",)
+    assert pending_proposal_picture_count(filtered) == 0
+    assert "proposal-carryover-candidate" not in filtered.references
+
+
+def test_new_month_pending_count_covers_all_retained_pictures():
+    from app.monthly_report_followups import pending_proposal_picture_count
+    prior = _empty_report()
+    prior = replace(prior, blocks=tuple(
+        replace(block, source="This month",
+                text="Synthetic October proposal",
+                asset_hashes=("september.png", "october.png"),
+                asset_captions=("September", "October"),
+                references=("proposal-carryover-candidate",
+                            "proposal-carryover-pending:1"))
+        if block.key == "demo_proposals" else block
+        for block in prior.blocks))
+    current = start_report_month(prior, ReportPeriod(2026, 11))
+    block = next(b for b in current.blocks if b.key == "demo_proposals")
+    # Both retained pictures are prior-month now; neither is current content.
+    assert block.asset_hashes == ("september.png", "october.png")
+    assert block.source == "Omit"
+    assert pending_proposal_picture_count(block) == 2

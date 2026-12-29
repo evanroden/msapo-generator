@@ -241,11 +241,18 @@ def _without_pending(block):
         return block
     def tail(values):
         return values[count:] if len(values) >= count else ()
+    # Clear the pending marker on the filtered copy: generation filters
+    # more than once (docx assembly, then native layout), and a retained
+    # marker/count would make the next pass strip current pictures too.
     return replace(
         block, asset_hashes=tail(block.asset_hashes),
         asset_captions=tail(block.asset_captions),
         asset_instances=tail(block.asset_instances),
-        asset_provenance=tail(block.asset_provenance))
+        asset_provenance=tail(block.asset_provenance),
+        references=tuple(
+            ref for ref in block.references
+            if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
+            and not ref.startswith(_PENDING_COUNT_PREFIX)))
 
 
 def merge_pending_proposal_pictures(block, edited):
