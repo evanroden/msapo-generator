@@ -573,13 +573,19 @@ def _initial_draft(state, period, prepared, *, assets=None):
     if assets is not None:
         from app.monthly_report_org_chart_defaults import apply_defaults as apply_chart_defaults
         draft = apply_chart_defaults(draft, assets, initial_profile_state=state)
-        try:
-            from app.monthly_report_reference_visuals import apply_candidates
-            draft = apply_candidates(draft, assets, initial_profile_state=state)
-        except (library.LibraryError, OSError) as exc:
-            st.warning("Saved reference artwork could not be included. Its original is unchanged; "
-                       "review or add the pictures in this report. " + str(exc))
+        draft = _contract_pictures(draft, assets, state)
     return draft
+
+
+def _contract_pictures(draft, assets, state):
+    """Offer a new report the pictures its contract's accepted starting report brought, still to review."""
+    try:
+        from app.monthly_report_reference_visuals import apply_candidates
+        return apply_candidates(draft, assets, initial_profile_state=state)
+    except (library.LibraryError, OSError) as exc:
+        st.warning("Saved reference artwork could not be included. Its original is unchanged; "
+                   "review or add the pictures in this report. " + str(exc))
+        return draft
 
 
 def _retained_content(block):
@@ -1972,6 +1978,11 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     # after recovery shifts the workspace's delta path and replaces its native
     # editors on the first edit, even when their widget keys and text agree.
     recovery_notice = st.empty()
+    if recovery_available:
+        # Before the copy is read, and again while it stays open: the 30-day
+        # clean-up (#1642) must never clear a copy that is in use.
+        from app import monthly_report_draft_expiry as draft_expiry
+        draft_expiry.note_use(st.session_state, prefix, browser_token, contract, selected, period)
     if draft_key not in st.session_state or resume:
         if resume or completed_setup == selected:
             # A deliberate import/setup replaces the draft incarnation:
@@ -1995,17 +2006,11 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                                      active_work.current_generation(browser_token, contract, selected, period))
             except (library.LibraryError, OSError):
                 st.warning("Unfinished browser work could not be restored. Your saved reports are unchanged.")
-            # Opening the unfinished copy counts as touching it, so the 30-day
-            # clear-out (#1642) never removes a copy that is in use. Advisory:
-            # a failure here never blocks the editor.
-            from app import monthly_report_draft_expiry as draft_expiry
-            try:
-                if draft_expiry.automatic_enabled():
-                    if active is not None:
-                        draft_expiry.note_opened(browser_token, contract, selected, period)
-                    draft_expiry.maybe_sweep_in_background()
-            except Exception:  # noqa: BLE001
-                pass
+            draft_expiry.maybe_sweep_in_background()
+            if active is None and not (resume or completed_setup == selected):
+                from app.monthly_report_draft_expiry_ui import cleared_copy_settled
+                if not cleared_copy_settled(browser_token, contract, selected, period, prefix):
+                    return
         active_sequence = active.revision if active else 0
         if not (resume or completed_setup == selected):
             # Adopt the journal incarnation's editor identity (recorded on
@@ -2050,6 +2055,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 # normal loader so the resolved gate does not remain above the
                 # reopened editor or offer the same action a second time.
                 st.rerun()
+        from app.monthly_report_reference_visuals import layout_only
         prepared = remembered_report_preparer(browser_token, contract, selected)
         using_import = False
         preserve_saved_defaults = False
@@ -2079,7 +2085,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 st.error(f"The previous work-order grid needs review before starting this month: {exc} Your saved reports are unchanged.")
                 return
             assets.update(prior_assets)
-            preserve_saved_defaults = True
+            # A start that took only a layout holds no choices until someone saves it.
+            preserve_saved_defaults = not (prior_draft == imported and layout_only(imported))
         else:
             draft = _initial_draft(state, period, prepared, assets=assets)
         # A shared report's author is not the identity of a new visitor.
@@ -2099,6 +2106,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         from app.monthly_report_capacity import resolve_capacity
         draft = resolve_capacity(draft)
         if not preserve_saved_defaults:
+            if imported and layout_only(imported):
+                draft = _contract_pictures(draft, assets, replace(state, profile=draft.profile))
             from app.monthly_report_workflow_standards import apply_defaults as apply_workflow_defaults
             draft = apply_workflow_defaults(draft, assets)
             from app.monthly_report_capital_master import apply_capital_defaults
