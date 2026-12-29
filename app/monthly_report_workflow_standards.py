@@ -149,7 +149,7 @@ def _pinned(block, contract):
 
 def _publish(contract, block, assets, *, origin_profile, origin_fingerprint,
              expected_revision, actor, confirmed, source_period="", automatic=False,
-             first_fill_only=False):
+             first_fill_only=False, explicit=False):
     actor = library._confirmation(actor, confirmed)
     if type(expected_revision) is not int or expected_revision < 0:
         raise library.LibraryError("Review the current contract procedure version before saving.")
@@ -171,6 +171,9 @@ def _publish(contract, block, assets, *, origin_profile, origin_fingerprint,
         # concurrent first fills cannot silently replace one another.
         if first_fill_only and previous is not None:
             return current
+        if (previous is not None and not automatic and not explicit and source_period
+                and previous.source_period and source_period < previous.source_period):
+            return current  # An older report's save never rolls the contract default back.
         if automatic:
             from app.monthly_report_workflow_auto_policy import load as load_auto_policy
             policy = load_auto_policy(contract)
@@ -244,7 +247,7 @@ def save_standard(draft, block, assets, *, expected_revision, expected_fingerpri
     return _publish(draft.profile.contract, checked, prepared,
                     origin_profile=draft.profile.key, origin_fingerprint=checked.fingerprint,
                     expected_revision=expected_revision, actor=draft.prepared_by, confirmed=confirmed,
-                    source_period=draft.period.key)
+                    source_period=draft.period.key, explicit=True)
 
 
 def persist_reference_workflows(draft, assets, *, source_sha, source_period="", automatic_slots=()):
@@ -263,13 +266,14 @@ def persist_reference_workflows(draft, assets, *, source_sha, source_period="", 
 
 
 def publish_reviewed_workflows(draft, assets):
-    """Retain reviewed workflow diagrams in unfilled contract slots.
+    """Save reviewed workflow diagrams as the contract defaults.
 
-    Called after a successful report save: a diagram whose pictures the
-    operator has reviewed can fill a missing contract standard without a
-    second approval. Existing defaults require an explicit replacement;
-    a saved historical review is not a new decision. Pending pictures are
-    skipped with their review state intact. Returns the workflow keys published.
+    Called after a successful report save: an approved diagram is saved
+    for the entire contract, all sites and future reports, without a
+    second approval. Copies of the current contract default and automatic
+    import approvals are skipped, and an older report never rolls a newer
+    default back. Pending pictures keep their review state. Returns the
+    workflow keys published.
     """
     return _publish_reviewed_workflows(draft, assets, source_sha=None)
 
@@ -328,7 +332,7 @@ def _publish_reviewed_workflows(draft, assets, *, source_sha, source_period="", 
                           expected_revision=current.revision, actor=draft.prepared_by, confirmed=True,
                           source_period=(source_period if key in automatic_slots else source_period or draft.period.key),
                           automatic=key in automatic_slots,
-                          first_fill_only=key not in automatic_slots)
+                          first_fill_only=source_sha is not None and key not in automatic_slots)
         if result.revision != current.revision:
             published.append(key)
     if failure is not None:
@@ -418,8 +422,13 @@ def use_standard(draft, block, assets, *, expected_revision, expected_fingerprin
     return result
 
 
-def apply_defaults(draft, assets):
-    """Read selected-contract defaults only; keep populated and omitted slots pinned."""
+def apply_defaults(draft, assets, *, fresh=False):
+    """Read selected-contract defaults only; keep populated slots pinned.
+
+    A fresh report's default-omitted slot is filled from the approved
+    contract diagram (owner decision 2026-12-29); an omission in a saved
+    report (fresh=False) is never refilled.
+    """
     current = load_standards(draft.profile.contract)
     blocks = {block.key: block for block in draft.blocks}
     prepared = {}
@@ -430,8 +439,8 @@ def apply_defaults(draft, assets):
         if standard.key in excluded:
             continue
         block = blocks.get(standard.key)
-        if block and (block.source == "Omit" or block.text.strip() or block.rows or block.extra_tables
-                      or block.asset_hashes or block.org_nodes):
+        if block and ((block.source == "Omit" and not fresh) or block.text.strip() or block.rows
+                      or block.extra_tables or block.asset_hashes or block.org_nodes):
             continue
         prepared.update({ref: read_asset(ref, contract=draft.profile.contract)
                          for ref in standard.block.asset_hashes})

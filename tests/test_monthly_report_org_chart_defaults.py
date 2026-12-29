@@ -33,12 +33,12 @@ def publish(p,color='red',scope='contract',revision=0):
     charts.save_default(d,b,a,scope=scope,expected_revision=revision,expected_fingerprint=b.fingerprint,confirmed=True)
     return d,b,a
 
-def test_contract_site_precedence_and_no_cross_contract(scopes):
+def test_contract_chart_wins_for_all_sites_and_no_cross_contract(scopes):
     a1,a2,b1,multi=scopes
     _,red,_=publish(a1)
     _,blue,_=publish(a1,'blue','site',1)
     _,green,_=publish(a2,'green','site',2)
-    for p,expected in ((a1,blue),(a2,green),(multi,red)):
+    for p,expected in ((a1,red),(a2,red),(multi,red)):
         assets={};resolved=charts.apply_defaults(fresh(p),assets)
         assert chart(resolved).asset_hashes==expected.asset_hashes
         assert set(assets)==set(expected.asset_hashes)
@@ -136,8 +136,8 @@ def test_legacy_profile_seed_precedence_preserves_explicit_report_choices(scopes
     if mode=='omitted':local=replace(local,source='Omit')
     state=library.replace_block(a2.contract,a2.key,'org_chart',local,label='Local',expected_revision=1,actor='Synthetic Tester',confirmed=True,assets=tuple(local_assets.items()))
     expected=local
-    if mode!='no_default':publish(a1,'red')
-    if mode=='site_override':_,expected,_=publish(a2,'blue',scope='site',revision=1)
+    if mode!='no_default':_,contract_block,_=publish(a1,'red');expected=contract_block if mode=='site_override' else expected
+    if mode=='site_override':publish(a2,'blue',scope='site',revision=1)
     assets={}
     if mode in ('imported_copy','carried_copy'):
         d=_initial_draft(state,ReportPeriod(2026,10),'Synthetic Tester')
