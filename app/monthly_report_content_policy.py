@@ -81,6 +81,11 @@ _TECHNICAL_HEADING_DETAIL = re.compile(
 # Rates, energy units and extra financial words do not match this proof.
 _ENGINEERING_LOAD_ESTIMATE = re.compile(
     r"(?:est\.?|estimates?)\s+peak\s*coincident\s*load\s*\(\s*(?:tons?|MBH|W|kW|MW)\s*\)", re.I)
+# Dates, times, years and identifiers such as V-1250.00 are not amounts.
+_PLAIN_AMOUNT = re.compile(
+    r"(?:(?<![\w.,/])(?<!\w-)(?<!\d:)(?:\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d+\.\d{2})|"
+    r"\b(?:total(?:s|ed)?|payments?|paid|credit(?:s|ed)?|owed)\b[\s:=]*(?:(?:is|was|of)\s+)?"
+    r"(?!(?:19|20|21)\d{2}\b)\d{3,})(?![\w/]|[.,-]?\d)", re.I)
 _LEGAL_TERMS = ("terms and conditions", "limitation of liability", "indemnif", "governing law", "entire agreement", "waiver", "arbitration", "force majeure", "consequential damages", "jurisdiction", "severability", "warranty disclaimer")
 
 
@@ -259,6 +264,17 @@ def contains_price(text):
     return False
 
 
+def contains_plain_amount(text):
+    """A number written like money, without a currency or a price label.
+
+    1,250 / 1250.00, or a longer whole number right after total, paid and the
+    like. Too broad for ordinary text: readings and versions look the same. Use
+    it only where the text already names something that has an amount.
+    """
+    return any(not _TECHNICAL_VALUE_SUFFIX.match(text[match.end():])
+               for match in _PLAIN_AMOUNT.finditer(text))
+
+
 def _price_heading(title):
     # This complete, unit-qualified engineering heading is not a quotation.
     # Word can wrap or join its words. Extra financial/mixed labels must still
@@ -395,7 +411,34 @@ def schema_price_columns(columns, rows, *, kinds=()):
     return tuple(excluded)
 
 
-def table_has_pricing(columns, rows, *, work_orders=False):
+def table_has_pricing(columns, rows, *, work_orders=False, destination=None):
+    """Check client tables; an explicit AR destination identifies bare financial headings.
+
+    The destination must be the current output block, not the source label.
+    Default behavior remains unchanged for existing non-AR callers.
+    """
+    if destination:
+        from app.monthly_report_financial_policy import may_show_billed_amounts
+        if may_show_billed_amounts(destination):
+            headings = tuple(" ".join(str(c).casefold().split())
+                             for c in logical_table_columns(columns))
+            # These exact headers describe money in Accounts Receivable even
+            # without an invoice or currency heading. Do not reinterpret
+            # explicitly technical headings or status counts.
+            monetary = {
+                "balance", "balance due", "outstanding balance", "open balance",
+                "unpaid balance", "remaining balance", "aged balance",
+                "current balance", "current", "total", "grand total",
+                "payment", "payments", "payment amount", "amount paid",
+                "credit", "credits", "credit amount", "aged total", "aging total",
+            }
+            indexes = (i for i, title in enumerate(headings)
+                       if title in monetary or re.fullmatch(
+                           r"\d+\s*[-–]\s*\d+(?:\s*days?)?|\d+\s*\+(?:\s*days?)?",
+                           title))
+            if any(i < len(row) and re.search(r"\d", row[i])
+                   for i in indexes for row in rows):
+                return True
     if ambiguous_price_columns(columns, rows) and any(any(str(cell).strip() for cell in row) for row in rows):
         return True
     if any(contains_price("\t".join(row)) for row in rows):

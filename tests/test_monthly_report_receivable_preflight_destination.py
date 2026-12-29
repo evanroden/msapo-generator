@@ -169,33 +169,117 @@ def test_the_same_amounts_stay_out_of_every_other_section(block):
 
 
 BANK = "Remit to bank account number 000123456789."
-VENDOR = "Vendor invoice V-12 total: $1,250.00"
 
 
-@pytest.mark.parametrize("draft,message", [
-    (_draft(_ar_notes(BANK)), "bank or remittance"),
-    (_ar_tables(ReportTable(("Invoice", "Bank account number"), (("INV-7", "000123456789"),))),
-     "bank or remittance"),
-    (_draft(_ar_notes(VENDOR)), "vendor-invoice amount"),
-    (_draft(_ar_notes("Subcontractor's invoices, balance due: $90")), "vendor-invoice amount"),
-    (_ar_tables(ReportTable(("Vendor invoice", "Amount"), (("V-12", "1250.00"),))),
-     "vendor-invoice amount"),
-    (_draft(ResolvedBlock("accounts_receivable", "This month",
-                          rows=(("Synthetic North", "Supplier invoice V-12", "$1,250.00"),))),
-     "vendor-invoice amount"),
-], ids=("bank_notes", "bank_table", "vendor_notes", "vendor_plural", "vendor_table", "vendor_row"))
-def test_bank_details_and_vendor_invoices_stay_out_of_receivables(draft, message):
+@pytest.mark.parametrize("draft", [
+    _draft(_ar_notes(BANK)),
+    _ar_tables(ReportTable(("Invoice", "Bank account number"), (("INV-7", "000123456789"),))),
+], ids=("notes", "table"))
+def test_bank_details_stay_out_of_receivables(draft):
     assert _pricing(draft)
-    _assert_all_routes_blocked(draft, message)
+    _assert_all_routes_blocked(draft, "bank or remittance")
+
+
+PLACES = ("notes", "caption", "row", "table")
+
+
+def _picture():
+    from hashlib import sha256
+    raw = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 40), False)
+    raw.clear_with(200)
+    raw = raw.tobytes("png")
+    return sha256(raw).hexdigest() + ".png", raw
+
+
+def _balances(currency="", vendor=None):
+    """One balance in every typed place of the section; `vendor` names the place that shows a vendor's."""
+    from app.monthly_report_asset_review import approve_all_assets
+
+    invoice = {place: "Vendor invoice V-12" if place == vendor else "Invoice INV-7" for place in PLACES}
+    amount = {place: f"{currency}{number}250.00" for number, place in enumerate(PLACES, 1)}
+    picture = _picture()[0]
+    return _draft(
+        ResolvedBlock("accounts_receivable", "This month",
+                      rows=(("Synthetic North", invoice["row"], "Balance " + amount["row"]),),
+                      extra_tables=(ReportTable(("Item", "Balance"), ((invoice["table"], amount["table"]),)),)),
+        approve_all_assets(replace(
+            _ar_notes(f"{invoice['notes']} balance: {amount['notes']}"), asset_hashes=(picture,),
+            asset_captions=(f"{invoice['caption']} balance: {amount['caption']}",)))), tuple(amount.values())
+
+
+@requires_libreoffice
+@pytest.mark.parametrize("currency", ("", "$"), ids=("plain_number", "with_currency"))
+def test_a_reopened_report_prints_every_client_balance_and_no_vendors(monkeypatch, tmp_path, currency):
+    from app import monthly_report_library as library
+
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "data"))
+    pictures = dict([_picture()])
+    revision = 0
+
+    def reopened(draft):
+        nonlocal revision
+        revision = library.save_snapshot(draft, expected_revision=revision, assets=tuple(pictures.items()),
+                                         entered_editor="Synthetic reviewer").revision
+        saved = library.load_snapshot(draft.profile.contract, draft.profile.key, draft.period).draft
+        assert saved == draft
+        return saved
+
+    client, amounts = _balances(currency)
+    client = reopened(client)
+    assert not _pricing(client)
+    package = generate_report(client, acknowledged_fingerprint=client.fingerprint, asset_loader=pictures.get)
+    assert package.docx and package.pdf, package.pdf_error
+    for text in (_word_text(package.docx), _pdf_text(package.pdf),
+                 _pdf_text(preview_report(client, asset_loader=pictures.get, ticket_only=True).pdf),
+                 _word_text(section_preview_docx(client, AR.key, asset_loader=pictures.get))):
+        assert [text.count(amount) for amount in amounts] == [1] * len(PLACES)
+    for place in PLACES:
+        vendor = reopened(_balances(currency, vendor=place)[0])
+        assert {c.block_key for c in _pricing(vendor)} == {
+            "accounts_receivable" if place in ("row", "table") else "accounts_receivable_notes"}
+        _assert_all_routes_blocked(vendor, "vendor invoice")
+
+
+VENDOR_AMOUNTS = {
+    "total": _ar_notes("Vendor invoice V-12 total: $1,250.00"),
+    "total_without_currency": _ar_notes("Vendor invoice V-12 total 1250"),
+    "paid": _ar_notes("Vendor invoice V-12, paid 1250.00 on 12/05/2026"),
+    "bare_number": _ar_notes("Supplier bill V-12 (1,250.00) is open"),
+    "curly_apostrophe": _ar_notes("Vendor\u2019s invoice V-12: 1,250.00"),
+    "plural": _ar_notes("Subcontractors' invoices, balance due: $90"),
+    "from_the_vendor": _ar_notes("The invoice from the vendor has a balance of 90"),
+    "next_line": _ar_notes("Vendor invoices\nV-12: 1,250.00"),
+    "row": ResolvedBlock("accounts_receivable", "This month",
+                         rows=(("Synthetic North", "Supplier invoice V-12", "1250.00"),)),
+    **{name: ResolvedBlock("accounts_receivable", "This month", extra_tables=(ReportTable(columns, rows),))
+       for name, columns, rows in (
+           ("invoice_heading", ("Vendor invoice", "Amount"), (("V-12", "1250"),)),
+           ("vendor_heading", ("Invoice", "Vendor", "Balance"), (("V-12", "Synthetic Mechanical", "1250"),)),
+           ("aging_heading", ("Item", "31-60 days"), (("Vendor invoice V-12", "1250"),)),
+           ("group_row", ("Item", "Amount"), (("Vendor invoices", ""), ("V-12", "1250.00"))),
+       )},
+}
+
+
+@pytest.mark.parametrize("name", VENDOR_AMOUNTS)
+def test_an_amount_beside_a_vendor_invoice_stays_out_of_receivables(name):
+    draft = _draft(VENDOR_AMOUNTS[name])
+    assert _pricing(draft)
+    _assert_all_routes_blocked(draft, "vendor invoice")
 
 
 @pytest.mark.parametrize("text", [
     "Balance check: 83 psi on the north header.",
-    "Vendor invoice V-12 is under review.",
     "Payments were received for 4 of 5 items.",
+    "Vendor invoice V-12 is under review.",
+    "Vendor invoice V-12, PO 123456, paid 12/05/2026; 3 of 4 lines approved.",
+    "Vendor invoices 30-60 days: 2. Subcontractor invoice V-1250.00 is due 2027-01-15.",
+    "Supplier invoice V-12 covers 1,250 hours and a pump at 2.50 gpm.",
 ])
 def test_ar_status_and_technical_text_is_not_blocked(text):
     assert not _pricing(_draft(_ar_notes(text)))
+    row = ResolvedBlock("accounts_receivable", "This month", rows=(("Synthetic North", "Status", text),))
+    assert not _pricing(_draft(row))
 
 
 def test_bare_balance_outside_ar_keeps_existing_behavior():

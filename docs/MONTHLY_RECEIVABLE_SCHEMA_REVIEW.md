@@ -10,8 +10,10 @@ one section may show them:
 
 - Checked pages of an uploaded client statement print as they are.
 - The section's typed notes, captions and rows may carry amounts.
-- Bank and remittance details and vendor-invoice totals stay out of typed
-  content. Any other source page with amounts needs the statement upload.
+- Bank and remittance details and vendor-invoice amounts stay out of typed
+  content. A note, caption or table that names a vendor invoice may not carry
+  any amount, with or without a currency sign; its status may appear.
+- Any other source page with amounts needs the statement upload.
 - An imported invoice list still prints each invoice's status and age only.
 
 Every other section keeps the price check unchanged. The rule lives in

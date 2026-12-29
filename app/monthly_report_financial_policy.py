@@ -145,28 +145,48 @@ class ReviewedFinancialPage:
 OUTPUT_PRICE_BLOCK = "Remove pricing before including this content in a client report."
 OUTPUT_UNREADABLE_BLOCK = "Review the unreadable source page as non-financial before including it."
 OUTPUT_PAYMENT_BLOCK = "Remove bank or remittance details before including this content in a client report."
-OUTPUT_VENDOR_BLOCK = ("Remove the vendor-invoice amount. Accounts Receivable shows only what "
-                       "ENFRA bills the client.")
+OUTPUT_VENDOR_BLOCK = ("Take out the vendor invoice or the amounts beside it. Accounts Receivable "
+                       "shows only what ENFRA bills the client.")
 
-_VENDOR_INVOICE = re.compile(r"\b(?:vendor|supplier|subcontractor)(?:'s|s'|s)?[\s-]+invoices?\b", re.I)
+_VENDOR = r"(?:vendor|supplier|subcontractor)"
+_VENDOR_INVOICE = re.compile(
+    rf"\b{_VENDOR}(?:['\u2019]s|s['\u2019]?)?[\s-]+(?:invoices?|bills?)\b|"
+    rf"\b(?:invoices?|bills?)\s+(?:from|by)\s+(?:(?:the|a|an|our)\s+)?{_VENDOR}s?\b", re.I)
+_VENDOR_HEADING = re.compile(rf"\s*{_VENDOR}s?(?:\s+names?)?\s*", re.I)
 # Bare balance labels are ambiguous outside a receivable section (e.g. air
-# balance). On a source page offered to AR, use the existing bounded price-value
-# recognizer with an explicit monetary label. Dates, identifiers and technical
-# units retain its existing negative controls.
+# balance). Within AR, use the existing bounded price-value recognizer with
+# an explicit monetary label. Dates, identifiers and technical units retain
+# its existing negative controls.
 _AR_BALANCE_LABEL = re.compile(
     r"\b(?:(?:outstanding|open|unpaid|remaining|aged|invoice)\s+)?balance\b",
     re.I,
 )
 
 
-def _page_contains_amount(text, destination):
+def _contains_output_amount(text, destination):
     from app.monthly_report_content_policy import contains_price
 
     return contains_price(text) or (may_show_billed_amounts(destination)
                                     and contains_price(_AR_BALANCE_LABEL.sub("Amount", text)))
 
 
-def financial_output_gate(*, text="", table_pricing=False, table_cells=(), source=None, page=None,
+def _shows_vendor_amount(texts, columns, rows, table_pricing, destination):
+    """A vendor invoice is named and an amount stands in the same text or table.
+
+    Which of several invoices an amount belongs to is not certain, so none may
+    stand beside a vendor's. Once a vendor invoice is named, a plain number that
+    is written like money counts as an amount too.
+    """
+    from app.monthly_report_content_policy import contains_plain_amount
+
+    named = (any(_VENDOR_INVOICE.search(text) for text in (*texts, *columns, *(c for r in rows for c in r)))
+             or any(_VENDOR_HEADING.fullmatch(column) for column in columns))
+    return named and (table_pricing or any(
+        _contains_output_amount(text, destination) or contains_plain_amount(text)
+        for text in (*texts, *("\t".join(row) for row in rows))))
+
+
+def financial_output_gate(*, text="", table_pricing=False, table=((), ()), source=None, page=None,
                           profile=None, destination=None, output_captions=(),
                           artwork_reviewed=None):
     """Shared output decision for visible content and immutable source artwork.
@@ -187,12 +207,12 @@ def financial_output_gate(*, text="", table_pricing=False, table_cells=(), sourc
     if (not ar_upload and (source_has_payment_instructions(text)
             or any(source_has_payment_instructions(c) for c in output_captions))):
         return FinancialDecision(False, OUTPUT_PAYMENT_BLOCK)
-    if not ar_upload and (table_pricing or contains_price(text)
-                          or any(contains_price(c) for c in output_captions)):
-        if not may_show_billed_amounts(destination):
-            return FinancialDecision(False, OUTPUT_PRICE_BLOCK)
-        if any(_VENDOR_INVOICE.search(item) for item in (text, *output_captions, *table_cells)):
+    if may_show_billed_amounts(destination):
+        if _shows_vendor_amount((text, *output_captions), *table, table_pricing, destination):
             return FinancialDecision(False, OUTPUT_VENDOR_BLOCK)
+    elif (not ar_upload
+            and (table_pricing or contains_price(text) or any(contains_price(c) for c in output_captions))):
+        return FinancialDecision(False, OUTPUT_PRICE_BLOCK)
     if artwork_reviewed is False:
         return FinancialDecision(False, OUTPUT_UNREADABLE_BLOCK)
     if source is None:
@@ -217,8 +237,8 @@ def financial_output_gate(*, text="", table_pricing=False, table_cells=(), sourc
         return FinancialDecision(allowed, "Existing scoped financial-page review." if allowed else
                                  "Remove or renew the existing financial-page review.")
     if (not ar_upload
-            and (_page_contains_amount(page_text, destination)
-                 or _page_contains_amount(dict(source.captions).get(page, ""), destination))):
+            and (_contains_output_amount(page_text, destination)
+                 or _contains_output_amount(dict(source.captions).get(page, ""), destination))):
         return FinancialDecision(False, OUTPUT_PRICE_BLOCK)
     unreadable = page in source.needs_vision or not page_text.strip()
     status, _ = page_status(page_text, unreadable=page in source.needs_vision)

@@ -24,7 +24,7 @@ from app.monthly_report_model import (
 from app.monthly_report_page_reference import page_identity
 from app.monthly_report_financial_policy import (
     financial_output_gate, is_ar_upload_destination, may_show_billed_amounts, OUTPUT_PAYMENT_BLOCK,
-    OUTPUT_PRICE_BLOCK, OUTPUT_UNREADABLE_BLOCK,
+    OUTPUT_PRICE_BLOCK, OUTPUT_UNREADABLE_BLOCK, OUTPUT_VENDOR_BLOCK,
 )
 
 
@@ -162,8 +162,8 @@ def _table_money(key, columns, rows, *, work_orders=False):
     if not is_ar_upload_destination(key) and table_has_payment_instructions(columns, rows):
         yield ReportCheck("pricing", OUTPUT_PAYMENT_BLOCK, True, key)
     decision = financial_output_gate(
-        table_pricing=table_has_pricing(columns, rows, work_orders=work_orders), destination=key,
-        table_cells=(*columns, *(cell for row in rows for cell in row)))
+        table_pricing=table_has_pricing(columns, rows, work_orders=work_orders, destination=key),
+        table=(columns, rows), destination=key)
     if not decision.allowed:
         yield ReportCheck("pricing", "Remove pricing or clarify ambiguous total rows in the client table."
                           if decision.reason == OUTPUT_PRICE_BLOCK else decision.reason, True, key)
@@ -389,7 +389,8 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                             # Section preview intentionally tolerates incomplete
                             # ordinary page selection, never detected prices or
                             # an unreadable source raster without page review.
-                            if decision.reason in (OUTPUT_PAYMENT_BLOCK, OUTPUT_PRICE_BLOCK, OUTPUT_UNREADABLE_BLOCK):
+                            if decision.reason in (OUTPUT_PAYMENT_BLOCK, OUTPUT_PRICE_BLOCK,
+                                                   OUTPUT_UNREADABLE_BLOCK, OUTPUT_VENDOR_BLOCK):
                                 checks.append(ReportCheck("pricing", decision.reason,
                                                           True, block.key, targets))
                         # A blank page can only reach here through a deliberate include
