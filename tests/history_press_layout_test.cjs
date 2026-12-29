@@ -8,7 +8,7 @@ const vm = require('node:vm');
 // disclosure 90px so the click landed elsewhere. The pressed summary must stay
 // under the pointer for the whole press, without consuming or synthesizing
 // any event (the native click, and the preview gate it opens, stay intact).
-function harness() {
+function harness(holders = 1) {
     const source = fs.readFileSync('app/workspace_layout.js', 'utf8');
     const start = source.indexOf('// history-press-layout:start');
     const end = source.indexOf('// history-press-layout:end');
@@ -27,10 +27,16 @@ function harness() {
         },
         getBoundingClientRect: () => ({x: 20, y: offset - scrollport.scrollTop, width: 200, height: 40}),
     };
-    const root = {contains: node => node === summary};
+    // Real placement (monthly_report_guided.py): the Shared report history
+    // expander renders after the workspace block, so the summary is NOT
+    // inside root; it is identified only by its unique st-key holder.
+    const root = {contains: () => false};
     const scrollport = {isConnected: true, scrollTop: 0};
     const document = {hidden: false, addEventListener: (t, f) => on(listeners, t, f),
-        removeEventListener: () => {}};
+        removeEventListener: () => {},
+        querySelectorAll: sel => sel === '.st-key-monthly_history_open'
+            ? Array.from({length: holders}, () => owner) : [],
+        querySelector: sel => sel === '.st-key-monthly_history_open' ? owner : null};
     const window = {addEventListener: (t, f) => on(windows, t, f), removeEventListener: () => {}};
     const context = {document, window, root, scrollport, state: {ownsScroll: false},
         disposed: false, subscriptions: [],
@@ -85,6 +91,13 @@ test('unrelated or untrusted presses are ignored', () => {
         h.shift(90);
         assert.equal(h.y, 390);
     }
+});
+
+test('duplicated history holder outside the workspace is ignored', () => {
+    const h = harness(2);
+    h.fire('pointerdown');
+    h.shift(90);
+    assert.equal(h.y, 390);
 });
 
 test('user scroll during the press cancels compensation', () => {

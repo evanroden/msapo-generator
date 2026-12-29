@@ -418,10 +418,17 @@ export default function(component) {
         if (!event.isTrusted || !event.isPrimary || event.button !== 0) return;
         const summary = event.target?.closest?.('summary');
         const holder = summary?.closest('[class*="_history_open"]');
-        if (!summary || !root.contains(summary) ||
-                ![...holder?.classList || []].some(name =>
-                    name.startsWith('st-key-') && name.endsWith('_history_open'))) return;
-        const owner = state.ownsScroll ? root : scrollport;
+        const key = [...holder?.classList || []].find(name =>
+            name.startsWith('st-key-') && name.endsWith('_history_open'));
+        // The Shared report history expander is rendered after (outside)
+        // the workspace block, so root.contains(summary) is false for the
+        // real placement. Accept it there only when its st-key identifies
+        // exactly one holder in the document and that holder is this one.
+        const uniqueOutside = !root.contains(summary) && key &&
+            document.querySelectorAll('.' + key).length === 1 &&
+            document.querySelector('.' + key) === holder;
+        if (!summary || !key || (!root.contains(summary) && !uniqueOutside)) return;
+        const owner = root.contains(summary) && state.ownsScroll ? root : scrollport;
         const rect = summary.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
         historyPress = {summary, owner, x: rect.x, y: rect.y,
