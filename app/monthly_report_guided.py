@@ -2,6 +2,7 @@
 
 from dataclasses import asdict, replace
 from contextlib import nullcontext
+from functools import partial
 import re
 from uuid import uuid4
 
@@ -28,13 +29,30 @@ MONTHLY_EDIT_KEYS = MONTHLY_BLOCKS | {"equipment_issues", "utility_analysis", "c
 STEPS = ("1 · Report", "2 · This month’s work", "3 · Site information", "4 · Review & download")
 
 
-def _retain_reviewed_workflows(draft, assets):
-    """After a successful save, reviewed diagrams may fill missing defaults."""
-    try:
-        from app.monthly_report_workflow_standards import publish_reviewed_workflows
-        publish_reviewed_workflows(draft, assets)
-    except (ValueError, OSError) as exc:
-        st.warning("The report was saved, but its outage procedure defaults were not changed: " + str(exc))
+def _retain_approved_pictures(draft, assets, before):
+    """After a successful save, organization pictures approved since before serve the entire contract.
+
+    Every site and later report starts with them (#1637, owner, 29 Dec 2026).
+    before is the version this save builds on, None for a first save.
+    """
+    from app.monthly_report_org_chart_defaults import publish_reviewed_picture
+    from app.monthly_report_workflow_standards import publish_reviewed_workflows
+    problems = []
+    for publish in (publish_reviewed_workflows, partial(publish_reviewed_picture, key="org_chart"),
+                    partial(publish_reviewed_picture, key="contact_matrix")):
+        try:
+            publish(draft, assets, before=before)
+        except (ValueError, OSError) as exc:
+            problems.append(str(exc))
+    if problems:
+        st.warning("The report was saved, but not all of its organization pictures could be saved for the contract's "
+                   "other reports. You can publish each one in its own editor. " + " ".join(dict.fromkeys(problems)))
+
+
+def _undecided_pictures(state):
+    """The optional organization pictures this site's saved content says nothing about."""
+    from app.monthly_report_workflow_standards import WORKFLOW_KEYS
+    return tuple(key for key in (*WORKFLOW_KEYS, "contact_matrix") if state.block(key) is None)
 
 
 def _same_recoverable_draft(left, right):
@@ -572,7 +590,9 @@ def _initial_draft(state, period, prepared, *, assets=None):
     draft = ReportDraft(state.profile, period, prepared, profile_sections(state.profile), tuple(blocks))
     if assets is not None:
         from app.monthly_report_org_chart_defaults import apply_defaults as apply_chart_defaults
-        draft = apply_chart_defaults(draft, assets, initial_profile_state=state)
+        for key in ("org_chart", "contact_matrix"):
+            draft = apply_chart_defaults(draft, assets, initial_profile_state=state, key=key,
+                                         undecided=_undecided_pictures(state))
         draft = _contract_pictures(draft, assets, state)
     return draft
 
@@ -585,6 +605,23 @@ def _contract_pictures(draft, assets, state):
     except (library.LibraryError, OSError) as exc:
         st.warning("Saved reference artwork could not be included. Its original is unchanged; "
                    "review or add the pictures in this report. " + str(exc))
+        return draft
+
+
+def _follow_contract_pictures(draft, assets):
+    """Last month's unchanged copies of the contract's organization pictures take their current version."""
+    from app.monthly_report_org_chart_defaults import follow_contract as follow_picture
+    from app.monthly_report_workflow_standards import follow_contract as follow_workflows
+    pictures = {}
+    try:
+        followed = follow_workflows(draft, pictures)
+        for key in ("org_chart", "contact_matrix"):
+            followed = follow_picture(followed, pictures, key=key)
+        assets.update(pictures)
+        return followed
+    except (ValueError, OSError) as exc:
+        st.warning("The contract's current organization pictures could not be read. "
+                   "This report keeps last month's pictures. " + str(exc))
         return draft
 
 
@@ -1751,9 +1788,12 @@ def _finish_review_section(prefix):
 def render_guided_workflow(browser_token, browser_timezone, field, move):
     from app.monthly_rerun_timing import timed_page_run
     from app import monthly_report_staged_private_ui as private_build
+    from app.monthly_report_directory import preloaded_directory_reads
     private_build.begin(st)
     try:
-        with timed_page_run("total_run"):
+        # Pre-load shared directory data once for this render so page
+        # changes do not re-read it for every control (owner, #1529).
+        with preloaded_directory_reads(), timed_page_run("total_run"):
             return _render_guided_workflow(browser_token, browser_timezone, field, move)
     finally:
         private_build.finish(st)
@@ -2085,6 +2125,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 st.error(f"The previous work-order grid needs review before starting this month: {exc} Your saved reports are unchanged.")
                 return
             assets.update(prior_assets)
+            draft = _follow_contract_pictures(draft, assets)
             # A start that took only a layout holds no choices until someone saves it.
             preserve_saved_defaults = not (prior_draft == imported and layout_only(imported))
         else:
@@ -2106,14 +2147,18 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         from app.monthly_report_capacity import resolve_capacity
         draft = resolve_capacity(draft)
         if not preserve_saved_defaults:
-            if imported and layout_only(imported):
+            only_layout = bool(imported) and layout_only(imported)
+            if only_layout:
                 draft = _contract_pictures(draft, assets, replace(state, profile=draft.profile))
+            # What a site's own starting report left out stays left out.
+            undecided = _undecided_pictures(state) if only_layout or not using_import else ()
             from app.monthly_report_workflow_standards import apply_defaults as apply_workflow_defaults
-            draft = apply_workflow_defaults(draft, assets)
+            draft = apply_workflow_defaults(draft, assets, undecided=undecided)
             from app.monthly_report_capital_master import apply_capital_defaults
             draft = apply_capital_defaults(draft)
             from app.monthly_report_org_chart_defaults import apply_defaults as apply_chart_defaults
-            draft = apply_chart_defaults(draft, assets)
+            for key in ("org_chart", "contact_matrix"):
+                draft = apply_chart_defaults(draft, assets, key=key, undecided=undecided)
         st.session_state[draft_key] = draft
         # Shared report copies are independent of each browser's recovery
         # journal. Keep the exact ancestor for field-level shared-save CAS.
@@ -2620,8 +2665,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         # substitute a warm session label for verified source or saved issues.
         _, latest_prior, _, _ = read_checked_start()
         ancestor = snapshot or latest_prior
-        return (ancestor.open_issues if ancestor else (),
-                ancestor.pending_proposals if ancestor else ())
+        return ((ancestor.open_issues, ancestor.pending_proposals, ancestor.draft)
+                if ancestor else ((), (), None))
     def retain_work_after_shared_save(saved):
         continued = replace(saved.draft, water_draft_review=draft.water_draft_review)
         st.session_state[draft_key] = continued
@@ -2663,7 +2708,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             render_snapshot_history(draft, prefix, assets, snapshot)
         if st.button("Save shared version", key=prefix + "_save", disabled=conflict or not prepared.strip()):
             try:
-                open_issues, pending_proposals = inherited_metadata_for_save()
+                open_issues, pending_proposals, before = inherited_metadata_for_save()
                 saved = library.save_snapshot(draft, expected_revision=current_revision, assets=tuple(assets.items()), entered_editor=prepared,
                                               open_issues=open_issues,
                                               pending_proposals=pending_proposals)
@@ -2673,7 +2718,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             else:
                 st.session_state[prefix + "_revision"] = saved.revision
                 retain_work_after_shared_save(saved)
-                _retain_reviewed_workflows(saved.draft, assets)
+                _retain_approved_pictures(saved.draft, assets, before)
                 if recovery_available and draft.water_draft_review is None:
                     try:
                         st.session_state[prefix + "_active_generation"] = active_work.discard(
@@ -3026,7 +3071,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 from app.monthly_report_output_ui import record_shared_save
                 record_shared_save(prefix, package)
                 try:
-                    open_issues, pending_proposals = inherited_metadata_for_save()
+                    open_issues, pending_proposals, before = inherited_metadata_for_save()
                     from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
                     verify_capital_sources(draft)
                     saved = library.save_snapshot(draft, expected_revision=current_revision, assets=tuple(assets.items()), entered_editor=prepared,
@@ -3034,7 +3079,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                                                   pending_proposals=pending_proposals)
                     st.session_state[prefix + "_revision"] = saved.revision
                     retain_work_after_shared_save(saved)
-                    _retain_reviewed_workflows(saved.draft, assets)
+                    _retain_approved_pictures(saved.draft, assets, before)
                     if recovery_available and draft.water_draft_review is None:
                         try:
                             st.session_state[prefix + "_active_generation"] = active_work.discard(
@@ -3077,7 +3122,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                               args=(prefix, "save", retry_identity, retry_scope, retry_revision))
                     if matches_retry(output_retries["save"], package, retry_scope, retry_revision) and not conflict and prepared.strip():
                         try:
-                            open_issues, pending_proposals = inherited_metadata_for_save()
+                            open_issues, pending_proposals, before = inherited_metadata_for_save()
                             from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
                             verify_capital_sources(draft)
                             saved = library.save_snapshot(draft, expected_revision=current_revision, assets=tuple(assets.items()), entered_editor=prepared,
@@ -3085,7 +3130,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                                 pending_proposals=pending_proposals)
                             st.session_state[prefix + "_revision"] = saved.revision
                             retain_work_after_shared_save(saved)
-                            _retain_reviewed_workflows(saved.draft, assets)
+                            _retain_approved_pictures(saved.draft, assets, before)
                             record_shared_save(prefix, package, saved=saved)
                         except (ValueError, OSError) as exc:
                             record_shared_save(prefix, package, error=str(exc))

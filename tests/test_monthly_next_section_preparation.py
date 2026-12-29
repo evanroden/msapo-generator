@@ -6,35 +6,50 @@ from app.monthly_report_preview_preparation import next_preparation, refresh_pre
 from app import monthly_report_section_preview_ui as ui
 
 
-def test_only_immediate_registered_included_successor():
+def test_only_registered_included_neighbours_next_page_first():
     order = ('cover', 'activity', 'water', 'training')
     registered = dict.fromkeys(order)
     assert next_preparation(order, {}, registered) == ()
-    assert next_preparation(order, {'activity': True}, registered) == ('water',)
-    assert next_preparation(order, {'activity': True, 'water': True}, registered) == ('training',)
-    assert next_preparation(order, {'training': True}, registered) == ()
+    assert next_preparation(order, {'cover': True}, registered) == ('activity',)
+    assert next_preparation(order, {'activity': True}, registered) == ('water', 'cover')
+    assert next_preparation(order, {'activity': True, 'water': True}, registered) == ('training', 'cover')
+    assert next_preparation(order, {'training': True}, registered) == ('water',)
+    assert next_preparation(order, {'activity': True}, {'cover': 1}) == ('cover',)
     assert next_preparation(order, {'activity': True}, {'training': 1}) == ()
 
 
 def state():
     return {'owner': 'synthetic-preparation', 'visible': {'activity': True},
-            'preparation_order': ('activity', 'water', 'training'),
-            'wanted': {'activity': 'a', 'water': 'w', 'training': 't'},
+            'preparation_order': ('activity', 'water', 'training', 'rfi'),
+            'wanted': {'activity': 'a', 'water': 'w', 'training': 't', 'rfi': 'r'},
             'requests': {'activity': ('a', object(), {}, 'Activity'),
                          'water': ('w', object(), {}, 'Water'),
-                         'training': ('t', object(), {}, 'Training')},
+                         'training': ('t', object(), {}, 'Training'),
+                         'rfi': ('r', object(), {}, 'RFI')},
             'queue': {}, 'cache': {'activity': {'fingerprint': 'a'}}, 'running': None, 'last_good': {}}
 
 
-def test_one_successor_retired_when_visible_selection_changes():
+def test_neighbours_follow_the_open_page_and_distant_work_is_retired():
     s = state()
     refresh_preparation(s)
     assert tuple(s['queue']) == ('water',)
     s['visible'] = {'water': True}
     s['cache']['water'] = {'fingerprint': 'w'}
+    s['queue'].clear()
     refresh_preparation(s)
-    assert s['preparing'] == ('training',)
-    assert 'training' in s['queue']
+    assert s['preparing'] == ('training', 'activity')
+    assert tuple(s['queue']) == ('training',), 'The previous page is ready already.'
+    # Opened with the page picker: neither neighbour was ever shown.
+    s['visible'] = {'training': True}
+    s['cache'] = {'training': {'fingerprint': 't'}}
+    s['queue'].clear()
+    refresh_preparation(s)
+    assert s['preparing'] == ('rfi', 'water')
+    assert tuple(s['queue']) == ('rfi', 'water'), 'The next page is prepared first.'
+    s['visible'] = {'activity': True}
+    s['cache'] = {'activity': {'fingerprint': 'a'}}
+    refresh_preparation(s)
+    assert s['preparing'] == ('water',) and tuple(s['queue']) == ('water',)
     s['visible'] = {}
     refresh_preparation(s)
     assert s['preparing'] == () and not s['queue']
@@ -80,6 +95,9 @@ def test_prepared_pdf_is_not_visible_and_does_not_claim_page_readiness(monkeypat
     s['wanted']['water'] = 'w'
     s['visible'] = {'training': True}
     refresh_preparation(s)
+    assert is_current(), 'It is the previous page now, so its work stays useful.'
+    s['visible'] = {'rfi': True}
+    refresh_preparation(s)
     assert not is_current()
     slot.release()
 
@@ -106,7 +124,7 @@ def test_preparation_does_not_publish_after_navigation_or_aba(monkeypatch):
         with fitz.open() as pdf:
             pdf.new_page().insert_text((72,72), 'Synthetic old preparation')
             ticket = store.put(s['owner'], ReportPreview(pdf.tobytes(), 1, 'Synthetic', 'Synthetic'))
-        s['visible'] = {'training': True}
+        s['visible'] = {'rfi': True}
         refresh_preparation(s)
         futures[0].set_result({'ticket': ticket, 'pages': 1}); slot.release()
         ui._advance_preview_queue(s)
@@ -136,7 +154,7 @@ def test_visible_edit_retains_inflight_unchanged_successor_without_new_work():
     assert s['preparing'] == ('water',)
     assert not s['queue']
     assert ui.eligible(s, 'water')
-    s['visible'] = {'training': True}
+    s['visible'] = {'rfi': True}
     refresh_preparation(s)
     assert not ui.eligible(s, 'water')
 
@@ -184,7 +202,8 @@ def test_successor_pages_are_prepared_initial_page_first_without_claiming_visibl
         s['wanted']['activity'] = 'edited'
         assert not args[-1](), 'Visible edits must cancel speculative work'
         s['wanted']['activity'] = 'a'
-        s['visible'] = {'training': True}
+        s['visible'] = {'rfi': True}
+        s['cache']['rfi'] = {'fingerprint': 'r', 'ticket': current}
         refresh_preparation(s)
         assert not args[-1](), 'Navigation must cancel the old successor'
     finally:
@@ -378,5 +397,39 @@ def test_one_page_successor_is_warmed_and_visible_work_takes_priority(monkeypatc
         assert jobs[0][1][-1]()
         s['queue']['activity'] = s['requests']['activity']
         assert not jobs[0][1][-1]()
+    finally:
+        store.close()
+
+
+def test_page_images_of_the_next_page_are_prepared_before_the_previous_page(monkeypatch):
+    from app.monthly_report_preview_store import PreviewStore
+    from test_monthly_report_preview_store import sample
+
+    store = PreviewStore()
+    submitted = []
+    class Worker:
+        def submit(self, fn, *args):
+            future = Future()
+            submitted.append((fn, args, future))
+            return future
+    monkeypatch.setattr(ui, 'STORE', store)
+    monkeypatch.setattr(ui, '_PREVIEW_WORKER', Worker())
+    monkeypatch.setattr(ui, '_PREVIEW_SLOT', BoundedSemaphore(1))
+    s = state()
+    s['visible'] = {'water': True}
+    s['cache'] = {key: {'fingerprint': fingerprint, 'ticket': store.put(s['owner'], sample(1))}
+                  for key, fingerprint in (('activity', 'a'), ('water', 'w'), ('training', 't'))}
+    refresh_preparation(s)
+    try:
+        order = []
+        for _ in range(2):
+            ui._advance_raster_preparation(s)
+            assert len(submitted) == 1, 'One page of background work at a time.'
+            fn, args, future = submitted.pop()
+            order.append(next(key for key, entry in s['cache'].items() if entry['ticket'] == args[1]))
+            future.set_result(fn(*args))
+        assert order == ['training', 'activity']
+        ui._advance_raster_preparation(s)
+        assert not submitted and not ui._background_preparation_pending(s, 'water')
     finally:
         store.close()

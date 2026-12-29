@@ -28,6 +28,11 @@ SETTLED_PROGRESS = """(quiet) => {
     return Boolean(value) && now - seen.since >= quiet;
 }"""
 SETTLE_QUIET_MS = 400
+# After typing, Back or Next first waits for the run that stores the text. With
+# two browsers on one hosted machine that took 4.8 of the default 5 seconds
+# (8923646b, warning journeys), and the section arrived just after the check
+# had given up. The arrival itself stays required.
+ARRIVAL_MS = 20000
 
 
 def settled_section(page, *, quiet_ms=SETTLE_QUIET_MS, timeout=10000):
@@ -62,7 +67,7 @@ def navigate_sections(page, target, *, keyboard=False):
             control.press('Enter')
         else:
             control.click()
-        expect(progress).to_have_attribute('data-section', ids[index])
+        expect(progress).to_have_attribute('data-section', ids[index], timeout=ARRIVAL_MS)
         expect(progress).to_have_text(f"{index + 1} of {len(entries)} · {entries[index]['title']}")
     if finish == 0:
         expect(page.locator('.epc-section-back')).to_be_disabled()

@@ -297,25 +297,38 @@ def render_source_details(source, profile, prefix, field, *, applied_caption="Co
         st.session_state[p + "_baseline"] = baseline
         missing = (initial_date is None or initial_facility in ("", KEEP_FACILITY)
                    or bool(source.scope_review and reviewed_scope(source, profile) is None))
-        label = ("Correct source details · " + source.filename + " · " + "; ".join(compact_problems)
+        label = ("Correct source details · " + source.filename
                  if compact_problems else "Date and facility · " + source.filename)
         # The manager keeps visited native forms mounted to retain unsent edits.
         # Changing expanded after a correction resets an open native disclosure
         # on a later rerun. Seed its default once; subsequent user toggles stay
-        # owned by the browser, including a deliberate close.
+        # owned by the browser, including a deliberate close. The same holds
+        # for every other caller and for the label (Streamlit includes it in
+        # the disclosure identity): saving/autosave must not rename or close
+        # the panel, so problems are shown inside, never in the label, and
+        # both label and expanded default are seeded once per source.
+        from app.monthly_report_source_expander import seeded_disclosure
         expanded = missing and not compact_problems
         if manager_owner:
             from app.monthly_report_source_expander import disclosure_key, initial_expansion
             expanded = initial_expansion(st.session_state, manager_defaults_key, manager_scope, source.id, expanded)
             expander_key = disclosure_key(p, manager_scope)
         else:
-            expander_key = None
+            expander_key = p + "_disclosure"
+        expanded, label = seeded_disclosure(
+            st.session_state, expander_key + "_seed",
+            (expander_key, source.id), expanded, label)
         with st.expander(label, expanded=expanded, key=expander_key):
             # Reserve the preview subtree even while closed; revealing an
             # exact source page must not relocate buffered form inputs.
             with st.container(key=p + "_correction_page"):
                 if source_preview is not None:
                     source_preview()
+            # A fixed place, also while empty: a line that comes or goes above
+            # the form would rebuild it and lose unsent input.
+            with st.container(key=p + "_correction_problems"):
+                if compact_problems:
+                    st.caption("Needs correction: " + "; ".join(compact_problems) + ".")
             if changed_elsewhere:
                 st.info("This source was corrected elsewhere. Check the updated details before saving.")
             if source.service_date and initial_date is None:

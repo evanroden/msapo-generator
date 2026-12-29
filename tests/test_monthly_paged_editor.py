@@ -323,7 +323,12 @@ def test_native_picker_protects_only_an_activated_selection_until_outcome(monkey
 
 
 def test_pager_picker_width_expands_at_200_percent_zoom_and_respects_editor_width():
-    """The section picker expands within viewport/editor bounds so long labels stay readable."""
+    """The section picker expands within viewport/editor bounds so long labels stay readable.
+
+    Owner decision 2026-12-29 (#1529): at phone widths (<=560px) the
+    picker takes its own full row under Back/Next, so it spans the whole
+    row (viewport minus the 16px body margins) instead of sharing it.
+    """
     import pytest
 
     playwright = pytest.importorskip('playwright.sync_api')
@@ -332,9 +337,9 @@ def test_pager_picker_width_expands_at_200_percent_zoom_and_respects_editor_widt
         f'<style>{css}</style>'
         '<div class="st-key-epc_workspace_monthly" id="ws">'
         '  <div class="st-key-monthly_page_navigation_top" style="display:flex;gap:8px;align-items:center">'
-        '    <button>Back</button>'
+        '    <button id="back">Back</button>'
         '    <div class="st-key-syn_editor_page_select_top" id="sel" style="width:210px">Picker</div>'
-        '    <button>Next</button>'
+        '    <button id="next">Next</button>'
         '  </div>'
         '</div>'
     )
@@ -344,18 +349,29 @@ def test_pager_picker_width_expands_at_200_percent_zoom_and_respects_editor_widt
                 browser = engine.launch(headless=True)
             except playwright.Error as error:
                 pytest.skip(str(error).splitlines()[0])
-            for viewport, editor_width, expected in (
-                ({'width': 512, 'height': 320}, None, 340),   # 1024x640 at 200% zoom
-                ({'width': 1280, 'height': 800}, None, 360),  # Desktop
-                ({'width': 390, 'height': 844}, None, 218),   # Phone
-                ({'width': 900, 'height': 700}, '420px', 248),  # Confined / split pane
+            for viewport, editor_width, expected, own_row in (
+                ({'width': 512, 'height': 320}, None, 496, True),   # 1024x640 at 200% zoom: full row
+                ({'width': 1280, 'height': 800}, None, 360, False),  # Desktop
+                ({'width': 390, 'height': 844}, None, 374, True),   # Phone: full row
+                ({'width': 900, 'height': 700}, '420px', 248, False),  # Confined / split pane
             ):
                 with browser.new_page(viewport=viewport) as page:
                     page.set_content(html)
                     if editor_width:
                         page.locator('#ws').evaluate('(n, w) => n.style.setProperty("--epc-editor-width", w)', editor_width)
-                    width = round(page.locator('#sel').bounding_box()['width'])
+                    picker = page.locator('#sel').bounding_box()
+                    width = round(picker['width'])
                     assert abs(width - expected) <= 2, (engine.name, viewport, editor_width, width, expected)
+                    back = page.locator('#back').bounding_box()
+                    if own_row:
+                        # Separate row below Back/Next, spanning the row.
+                        assert picker['y'] >= back['y'] + back['height'], (
+                            engine.name, viewport, picker, back)
+                        assert abs(picker['x'] - back['x']) <= 2, (
+                            engine.name, viewport, picker, back)
+                    else:
+                        assert abs(picker['y'] - back['y']) <= 2, (
+                            engine.name, viewport, picker, back)
             browser.close()
 
 

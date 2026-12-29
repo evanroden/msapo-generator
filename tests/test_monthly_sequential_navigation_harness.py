@@ -42,9 +42,10 @@ def test_every_intervening_step_is_activated_once_and_verified(monkeypatch, keyb
             events.append(('press', self.selector))
             self.page.index += 1 if self.selector.endswith('next') else -1
 
-        def to_have_attribute(self, name, value):
+        def to_have_attribute(self, name, value, timeout=None):
             if isinstance(value, str):
-                assert value == entries[self.page.index]['id']
+                # The run that stores typed text comes first, on any machine.
+                assert value == entries[self.page.index]['id'] and timeout == qa.ARRIVAL_MS
                 events.append(('arrival', value))
 
         def to_have_text(self, text):
@@ -105,7 +106,7 @@ def test_the_walk_starts_from_the_section_the_layout_settles_on(monkeypatch):
             events.append(self.page.index)
             self.page.index += 1 if self.selector.endswith('next') else -1
 
-        def to_have_attribute(self, name, value):
+        def to_have_attribute(self, name, value, timeout=None):
             if isinstance(value, str):
                 assert value == entries[self.page.index]['id']
 

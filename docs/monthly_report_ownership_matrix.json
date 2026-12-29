@@ -283,14 +283,14 @@
       "scope": "contract",
       "decision": "explicit_requirement",
       "default": "eligible_standing_defaults",
-      "promotion": "review_and_adopt",
-      "next_month": "retain_pinned",
-      "source": "Versioned procedure pictures explicitly published for the canonical contract.",
+      "promotion": "approved_shared_save",
+      "next_month": "refresh_eligible_copy",
+      "source": "Versioned procedure pictures of the canonical contract, shared by the report save that approves them or published explicitly.",
       "notes": "Contract isolation is an explicit requirement. Current code implements it; legacy global records are read-only adoption candidates, not active global defaults.",
-      "report_override": "Keep populated or omitted report pages; explicit Use replaces procedure pictures while retaining adjacent notes and tables.",
+      "report_override": "Keep populated or omitted report pages; explicit Use replaces procedure pictures while retaining adjacent notes and tables. A picture the report added or changed itself stays in this site's later months.",
       "version_conflict": "standing_cas",
       "current_mechanism": {
-        "summary": "Current workflow standards are contract-scoped. Publishing checks the current report block, its fingerprint, reviewed pictures, source-page/site admission and the expected standing revision. Defaults fill only eligible blank included slots; the guided loader suppresses this default path for saved, recovered and rolled-forward reports. Explicit Use replaces pictures while preserving adjacent notes/tables. Legacy adoption requires matching recorded origin contract, an exact review receipt and a recheck under lock; adoption alone does not replace current report pages.",
+        "summary": "Current workflow standards are contract-scoped. A report save shares what was approved since the version it builds on with the whole contract. It skips unchanged copies, approvals the earlier version already had, and pictures that still wait for a review. Pictures that came with an uploaded report count for that report's own month, and an older month never replaces a newer one. The explicit action publishes at once. Automatic import approvals are never republished by a later save. Publishing checks the current report block, its fingerprint, reviewed pictures, source-page/site admission and the expected standing revision. Defaults fill eligible blank included slots of a new report, optional slots nobody has chosen for the site yet, and parts an uploaded report never mentioned. Saved and recovered reports are never changed. A new month takes the current version in place of an unchanged copy (follow_contract); what the report added or changed itself, and a part it omits, stay. Explicit Use replaces pictures while preserving adjacent notes/tables. Legacy adoption requires matching recorded origin contract, an exact review receipt and a recheck under lock; adoption alone does not replace current report pages.",
         "anchors": [
           {
             "path": "app/monthly_report_workflow_standards.py",
@@ -301,7 +301,9 @@
               "use_standard",
               "legacy_candidate",
               "legacy_review_receipt",
-              "adopt_legacy"
+              "adopt_legacy",
+              "publish_reviewed_workflows",
+              "follow_contract"
             ]
           }
         ],
@@ -319,11 +321,19 @@
             "symbols": [
               "test_publication_rechecks_source_page_consent"
             ]
+          },
+          {
+            "path": "tests/test_1637_contract_role_reuse.py",
+            "symbols": [
+              "test_saving_an_unchanged_report_again_keeps_what_another_site_approved_since",
+              "test_a_new_month_takes_the_current_version_in_place_of_an_unchanged_copy",
+              "test_a_new_month_keeps_what_the_site_decided_itself"
+            ]
           }
         ],
         "limitations": [
           "The narrow independent-artifact legacy route does not recover missing original source-page history or validate that lost approval. Current UI states this limitation.",
-          "Default availability for a new report is different from automatically replacing the pinned procedure of a carried or reopened report."
+          "A reopened report keeps the procedure it was saved with. Only the start of a new month refreshes an unchanged copy; adopting newer titled diagrams from imported reports without a review stays off by default."
         ]
       },
       "decision_sources": [
@@ -336,6 +346,11 @@
           "url": "https://github.com/evanroden/msapo-generator/issues/474",
           "kind": "owner_intake",
           "supports": "Requires contract-specific diagrams, deliberate legacy adoption and preservation of report/site content."
+        },
+        {
+          "url": "https://github.com/evanroden/msapo-generator/issues/1637",
+          "kind": "owner_intake",
+          "supports": "Asks to reuse approved organization pages for another site and month of the same contract without a new upload, while saved reports stay as they were."
         }
       ],
       "open_choices": []
@@ -346,14 +361,14 @@
       "scope": "contract",
       "decision": "explicit_requirement",
       "default": "eligible_standing_defaults",
-      "promotion": "review_and_adopt",
-      "next_month": "retain_pinned",
-      "source": "Versioned procedure pictures explicitly published for the canonical contract.",
+      "promotion": "approved_shared_save",
+      "next_month": "refresh_eligible_copy",
+      "source": "Versioned procedure pictures of the canonical contract, shared by the report save that approves them or published explicitly.",
       "notes": "Contract isolation is an explicit requirement. Current code implements it; legacy global records are read-only adoption candidates, not active global defaults.",
-      "report_override": "Keep populated or omitted report pages; explicit Use replaces procedure pictures while retaining adjacent notes and tables.",
+      "report_override": "Keep populated or omitted report pages; explicit Use replaces procedure pictures while retaining adjacent notes and tables. A picture the report added or changed itself stays in this site's later months.",
       "version_conflict": "standing_cas",
       "current_mechanism": {
-        "summary": "Current workflow standards are contract-scoped. Publishing checks the current report block, its fingerprint, reviewed pictures, source-page/site admission and the expected standing revision. Defaults fill only eligible blank included slots; the guided loader suppresses this default path for saved, recovered and rolled-forward reports. Explicit Use replaces pictures while preserving adjacent notes/tables. Legacy adoption requires matching recorded origin contract, an exact review receipt and a recheck under lock; adoption alone does not replace current report pages.",
+        "summary": "Current workflow standards are contract-scoped. A report save shares what was approved since the version it builds on with the whole contract. It skips unchanged copies, approvals the earlier version already had, and pictures that still wait for a review. Pictures that came with an uploaded report count for that report's own month, and an older month never replaces a newer one. The explicit action publishes at once. Automatic import approvals are never republished by a later save. Publishing checks the current report block, its fingerprint, reviewed pictures, source-page/site admission and the expected standing revision. Defaults fill eligible blank included slots of a new report, optional slots nobody has chosen for the site yet, and parts an uploaded report never mentioned. Saved and recovered reports are never changed. A new month takes the current version in place of an unchanged copy (follow_contract); what the report added or changed itself, and a part it omits, stay. Explicit Use replaces pictures while preserving adjacent notes/tables. Legacy adoption requires matching recorded origin contract, an exact review receipt and a recheck under lock; adoption alone does not replace current report pages.",
         "anchors": [
           {
             "path": "app/monthly_report_workflow_standards.py",
@@ -364,7 +379,9 @@
               "use_standard",
               "legacy_candidate",
               "legacy_review_receipt",
-              "adopt_legacy"
+              "adopt_legacy",
+              "publish_reviewed_workflows",
+              "follow_contract"
             ]
           }
         ],
@@ -382,11 +399,19 @@
             "symbols": [
               "test_publication_rechecks_source_page_consent"
             ]
+          },
+          {
+            "path": "tests/test_1637_contract_role_reuse.py",
+            "symbols": [
+              "test_saving_an_unchanged_report_again_keeps_what_another_site_approved_since",
+              "test_a_new_month_takes_the_current_version_in_place_of_an_unchanged_copy",
+              "test_a_new_month_keeps_what_the_site_decided_itself"
+            ]
           }
         ],
         "limitations": [
           "The narrow independent-artifact legacy route does not recover missing original source-page history or validate that lost approval. Current UI states this limitation.",
-          "Default availability for a new report is different from automatically replacing the pinned procedure of a carried or reopened report."
+          "A reopened report keeps the procedure it was saved with. Only the start of a new month refreshes an unchanged copy; adopting newer titled diagrams from imported reports without a review stays off by default."
         ]
       },
       "decision_sources": [
@@ -399,6 +424,11 @@
           "url": "https://github.com/evanroden/msapo-generator/issues/474",
           "kind": "owner_intake",
           "supports": "Requires contract-specific diagrams, deliberate legacy adoption and preservation of report/site content."
+        },
+        {
+          "url": "https://github.com/evanroden/msapo-generator/issues/1637",
+          "kind": "owner_intake",
+          "supports": "Asks to reuse approved organization pages for another site and month of the same contract without a new upload, while saved reports stay as they were."
         }
       ],
       "open_choices": []
@@ -456,17 +486,17 @@
     {
       "id": "org_chart",
       "label": "Organizational chart / site structure",
-      "scope": "contract_site",
+      "scope": "contract",
       "decision": "existing_implementation",
       "default": "eligible_standing_defaults",
       "promotion": "approved_shared_save",
-      "next_month": "retain_pinned",
-      "source": "Versioned contract chart default with optional explicitly published single-site overrides.",
-      "notes": "Current implementation already supports contract defaults and single-site overrides. A combined-site report does not guess one site's chart.",
-      "report_override": "Explicit report use preserves adjacent notes/tables; report edits do not publish a chart until the separate confirmed action.",
+      "next_month": "refresh_eligible_copy",
+      "source": "Versioned contract chart, shared by the report save that approves it or published explicitly; an older single-site entry serves only until a contract chart exists.",
+      "notes": "An approved chart serves every site of the contract. A combined-site report uses the contract chart and does not guess one site's chart.",
+      "report_override": "Explicit report use preserves adjacent notes/tables. A chart the report added or changed itself stays in this site's later months.",
       "version_conflict": "standing_cas",
       "current_mechanism": {
-        "summary": "Chart defaults already have a contract store, immutable revisions and optional single-site overrides. selected_default prefers the selected site's override, then the contract default; a multi-site report uses only the contract fallback. Publication requires an exact current chart, confirmed actor, scope, source-page/artwork review and expected revision. Defaulting preserves authored, omitted and excluded copies, with a narrow exception for a just-copied profile fallback. The guided loader suppresses defaults for saved, recovered and carried reports; an eligible empty imported block can still receive a default, but an imported populated chart does not receive the profile-fallback exception.",
+        "summary": "Charts have a contract store with immutable revisions. A report save shares what was approved since the version it builds on with the whole contract. It skips unchanged copies, approvals the earlier version already had, and pictures that still wait for a review. Pictures that came with an uploaded report count for that report's own month, and an older month never replaces a newer one. The explicit action publishes at once. selected_default returns the contract chart; a single-site entry from before this rule is used only by its own site and only until a contract chart exists. Publication requires an exact current chart, confirmed actor, source-page/artwork review and expected revision. Defaulting fills a new report, including a part an uploaded report never mentioned, and preserves authored, omitted and excluded copies, with a narrow exception for a just-copied profile fallback. Saved and recovered reports are never changed. A new month takes the current version in place of an unchanged copy (follow_contract); what the report added or changed itself, and a part it omits, stay.",
         "anchors": [
           {
             "path": "app/monthly_report_org_chart_defaults.py",
@@ -474,7 +504,9 @@
               "selected_default",
               "save_default",
               "use_default",
-              "apply_defaults"
+              "apply_defaults",
+              "publish_reviewed_picture",
+              "follow_contract"
             ]
           }
         ],
@@ -482,14 +514,29 @@
           {
             "path": "tests/test_monthly_report_org_chart_defaults.py",
             "symbols": [
-              "test_contract_site_precedence_and_no_cross_contract",
+              "test_contract_chart_wins_for_all_sites_and_no_cross_contract",
               "test_explicit_refresh_preserves_notes_and_rollover_snapshot",
               "test_legacy_profile_seed_precedence_preserves_explicit_report_choices"
+            ]
+          },
+          {
+            "path": "tests/test_1637_contract_role_reuse.py",
+            "symbols": [
+              "test_saving_an_unchanged_report_again_keeps_what_another_site_approved_since",
+              "test_an_unchanged_copy_of_a_chart_made_of_boxes_is_not_published_again",
+              "test_a_new_month_takes_the_current_version_in_place_of_an_unchanged_copy"
+            ]
+          },
+          {
+            "path": "tests/test_monthly_organization_artwork_journey.py",
+            "symbols": [
+              "test_an_uploaded_report_counts_for_its_own_month",
+              "test_the_save_button_shares_only_what_that_save_approved"
             ]
           }
         ],
         "limitations": [
-          "This is an implemented scope mechanism, not permission to infer a particular chart's contract-wide suitability from its filename or appearance."
+          "Approving a chart in a report is what makes it the contract chart. Nothing is inferred from a filename or an appearance, and an upload that nobody has reviewed is never shared."
         ]
       },
       "decision_sources": [
@@ -502,6 +549,16 @@
           "url": "https://github.com/evanroden/msapo-generator/issues/474",
           "kind": "owner_intake",
           "supports": "Requires organization/workflow uploads to retain their intended contract/site scope."
+        },
+        {
+          "url": "https://github.com/evanroden/msapo-generator/issues/1637",
+          "kind": "owner_intake",
+          "supports": "Asks to reuse approved organization pages for another site and month of the same contract without a new upload, while saved reports stay as they were."
+        },
+        {
+          "url": "https://github.com/evanroden/msapo-generator/pull/1766",
+          "kind": "implementation_record",
+          "supports": "Records the owner decision of 29 December 2026: an approved organization chart or contact page picture is saved for the entire contract, all sites and reports going forward."
         }
       ],
       "open_choices": []
@@ -514,12 +571,12 @@
       "default": "eligible_standing_defaults",
       "promotion": "qualified_automatic_keep",
       "next_month": "refresh_eligible_copy",
-      "source": "Contract directory with contract-wide contacts and explicit site records; separate report copies.",
+      "source": "Contract directory with contract-wide contacts and explicit site records; separate report copies. A contact page that is a picture has its own contract-wide version.",
       "notes": "Do not apply subcontractor promotion rules to this existing facility-directory mechanism. Saved report history stays distinct from refreshed working copies. Directory refresh and narrow auto-keep stay exactly as observed (owner decision 29 November 2026, Q5); the matrix is not frozen once set.",
       "report_override": "Manual/unproved tables and removals stay report-only; qualifying verified Library edits may also update only their bound directory sites.",
       "version_conflict": "standing_cas",
       "current_mechanism": {
-        "summary": "Directory defaults reuse known contacts for exact selected-site bindings when the named editor and empty-copy guards allow it. automatically_keep_directory_contact_edits can persist a narrowly verified Library-copy edit without another shared-save button: it checks historical rows/bindings, excludes contract-wide rewrites and ordinary additions/removals/reorders, and rejects same-site conflicts while preserving other sites. Explicit add intent has separate checks. refresh_directory_contacts can update an unchanged working copy from newer standing records; it does not rewrite historical snapshot bytes.",
+        "summary": "Directory defaults reuse known contacts for exact selected-site bindings when the named editor and empty-copy guards allow it. automatically_keep_directory_contact_edits can persist a narrowly verified Library-copy edit without another shared-save button: it checks historical rows/bindings, excludes contract-wide rewrites and ordinary additions/removals/reorders, and rejects same-site conflicts while preserving other sites. Explicit add intent has separate checks. refresh_directory_contacts can update an unchanged working copy from newer standing records; it does not rewrite historical snapshot bytes. A contact page that is a picture is stored apart from the directory and follows the rules of the organization chart: a report save shares an approved one with the whole contract, and a new month takes the current version in place of an unchanged copy. It is never placed beside a site's own contact table.",
         "anchors": [
           {
             "path": "app/monthly_report_directory.py",
@@ -529,6 +586,13 @@
               "automatically_keep_directory_contact_edits",
               "refresh_directory_contacts",
               "save_directory"
+            ]
+          },
+          {
+            "path": "app/monthly_report_org_chart_defaults.py",
+            "symbols": [
+              "publish_reviewed_picture",
+              "follow_contract"
             ]
           }
         ],
@@ -545,6 +609,18 @@
             "path": "tests/test_monthly_report_contact_refresh.py",
             "symbols": [
               "test_refresh_never_rewrites_historical_snapshot_bytes"
+            ]
+          },
+          {
+            "path": "tests/test_1637_contract_role_reuse.py",
+            "symbols": [
+              "test_a_sites_contact_table_is_never_printed_beside_the_contracts_picture"
+            ]
+          },
+          {
+            "path": "tests/test_monthly_organization_artwork_journey.py",
+            "symbols": [
+              "test_one_press_takes_the_contracts_contact_page"
             ]
           }
         ],
@@ -563,6 +639,11 @@
           "url": "https://github.com/evanroden/msapo-generator/issues/470#issuecomment-7264455377",
           "kind": "owner_intake",
           "supports": "Owner decision 29 November 2026 (Q5): keep the directory refresh and narrow auto-keep paths exactly as observed under Tier 3; the report's contact matrix is not frozen once set."
+        },
+        {
+          "url": "https://github.com/evanroden/msapo-generator/pull/1766",
+          "kind": "implementation_record",
+          "supports": "Records the owner decision of 29 December 2026: an approved organization chart or contact page picture is saved for the entire contract, all sites and reports going forward."
         }
       ],
       "open_choices": []
@@ -1348,7 +1429,7 @@
       ],
       "current_expected": [
         "These contract-scoping, omission and revision mechanisms are implemented on audited main.",
-        "Saved/recovered/rolled-forward reports do not automatically adopt the newest workflow standing version."
+        "Saved and recovered reports keep the version they were saved with. A new month takes the contract's current version only in place of an unchanged copy."
       ],
       "pending_or_decisions": [
         "Real native/served and genuine output acceptance is separate from these code/test anchors."
@@ -1705,7 +1786,9 @@
     "q8_answer": "Worked examples use real contract and site names: RRH UMMC (one site) and RRH USH + Unity Hospital (two sites in that report).",
     "upload_rule": "Everything in Tier 2 and Tier 3 should be identified by the tool automatically when a reference report is uploaded.",
     "authority_principle": "Anyone can do anything in the tool; access to the tool is already regulated in Azure.",
-    "tester_data_rule": "Tester and example data must not be included anywhere in the Render or Azure tool, especially in site selection boxes."
+    "tester_data_rule": "Tester and example data must not be included anywhere in the Render or Azure tool, especially in site selection boxes.",
+    "owner_decision_2026_12_29": "https://github.com/evanroden/msapo-generator/pull/1766",
+    "owner_decision_2026_12_29_summary": "An approved organization chart or contact page picture is saved for the entire contract, all sites and reports going forward."
   },
   "standing_owner_rules": [
     "Upload identification (owner decision 29 November 2026): everything in Tier 2 and Tier 3 should be identified by the tool automatically when a reference report is uploaded.",

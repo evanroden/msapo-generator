@@ -639,6 +639,12 @@ def edit_contacts(draft, spec, block, prefix, assets, field, *, show_preview=Tru
                     _install(draft, prefix, new)
                 except (ValueError, OSError):
                     st.error("This contact page could not be read. Choose another image; your current pages are retained.")
+        if block.key == "contact_matrix":
+            from app.monthly_report_org_chart_defaults_ui import render_chart_defaults
+            shown = replace(draft, blocks=tuple(block if b.key == block.key else b for b in draft.blocks))
+            saved_page, chosen = render_chart_defaults(shown, block, assets, p)
+            if chosen:
+                _install(draft, prefix, saved_page)
         conversion_supported = False
         try:
             from app.monthly_report_contact_capability import can_create_contact_fields

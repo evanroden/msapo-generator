@@ -615,7 +615,7 @@ def _save_selected_entries(plan, raw, actor, selected, create, accept):
             blocked.append((entry.contract, " ".join(entry.conflicts)))
             continue
         try:
-            current = directory.load_directory(entry.contract, include_archived=True)
+            current = directory.load_directory(entry.contract, include_archived=True, fresh=True)
             if entry.expected_revision != (current.revision if current else 0):
                 raise library.RevisionConflict("This directory changed after the preview. Refresh and review it again.")
             accepted = [change for change in entry.changes if change.id in accept]
@@ -632,7 +632,7 @@ def _save_selected_entries(plan, raw, actor, selected, create, accept):
                 source_sha256=plan.workbook_sha256, source_sheet=entry.source_sheets[0], action="workbook-import")
             # Verify the just-written durable head rather than assuming all
             # contracts completed because an earlier one succeeded.
-            readback = directory.load_directory(entry.contract)
+            readback = directory.load_directory(entry.contract, fresh=True)
             if readback != result:
                 raise library.LibraryError("The saved revision could not be verified. Reload this contract before retrying.")
             saved.append(entry.contract)

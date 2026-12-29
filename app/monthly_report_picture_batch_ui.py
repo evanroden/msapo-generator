@@ -326,7 +326,13 @@ def review_picture_batch(draft, assets, prefix, field, *, incarnation):
         if not removal_active or removal_active['identity'] != identity or removal_active['entries'] != correction_entries:
             removal_active = {'identity': identity, 'entries': correction_entries, 'nonce': uuid4().hex}
         st.session_state[remove_key] = removal_active
-        with st.expander('Correction controls', expanded=not bool(selected)):
+        # Saving a selection/removal must not open or close this panel.
+        from app.monthly_report_source_expander import seeded_disclosure
+        correction_expanded, _ = seeded_disclosure(
+            st.session_state, prefix + '_correction_disclosure_seed', prefix,
+            not bool(selected))
+        with st.expander('Correction controls', expanded=correction_expanded,
+                         key=prefix + '_correction_disclosure'):
             st.caption('Removing changes this draft only; the saved original stays intact.')
             for entry in correction_entries:
                 st.button(f'Remove picture {entry[1] + 1} from {entry[0].replace("_", " ")}',

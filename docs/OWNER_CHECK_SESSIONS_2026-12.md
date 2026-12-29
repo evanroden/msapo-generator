@@ -55,8 +55,8 @@ The code for these is finished. What is left needs a real file, desktop Word or 
 2. **Expected:** The chosen reading does not change.
 
 ### N10 — [#1637](https://github.com/evanroden/msapo-generator/issues/1637) · Real report from a contract with several sites
-1. Upload last month's report for one site. Then start another site of the same contract, check the pictures it starts with, and open its Word file.
-2. **Expected:** The organization chart, both workflow diagrams and the contact page each print once, in that order. The second site starts with the chart and the diagrams already there.
+1. Upload last month's report for one site, check its pictures and save the report. Then start another site of the same contract and open its Word file.
+2. **Expected:** The organization chart, both workflow diagrams and the contact page each print once, in that order. The second site starts with the chart and the diagrams already there, and with the contact page when it is a picture. None of them needs a second check.
 
 ### N11 — [#1642](https://github.com/evanroden/msapo-generator/issues/1642) · Clean-up of unfinished copies, from 28 January 2027
 1. Under Administration → Storage maintenance, press "Check available storage".

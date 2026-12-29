@@ -1,20 +1,24 @@
-"""Choose one bounded next-section PDF preparation behind visible work.
+"""Choose bounded neighbour-section PDF preparation behind visible work.
 
 This does not claim raster-image readiness. Page decoding keeps its separate
-shared cache budget and viewport admission.
+shared cache budget and viewport admission. Both neighbours of the open page
+are warmed (owner, #1529: pre-load beforehand, no loading period), following
+page first; preparation itself stays one bounded job at a time.
 """
 
 
 def next_preparation(order, visible, registered):
-    """Prepare only the immediate included successor to the last visible pane."""
+    """Prepare the included neighbours of the visible panes, next first."""
     positions = [index for index, key in enumerate(order) if visible.get(key)]
     if not positions:
         return ()
-    following = max(positions) + 1
-    if following >= len(order):
-        return ()
-    key = order[following]
-    return (key,) if key in registered else ()
+    selected = []
+    for index in (max(positions) + 1, min(positions) - 1):
+        if 0 <= index < len(order):
+            key = order[index]
+            if key in registered and key not in selected and not visible.get(key):
+                selected.append(key)
+    return tuple(selected)
 
 
 def eligible(state, key):
@@ -24,7 +28,7 @@ def eligible(state, key):
 
 
 def refresh_preparation(state):
-    """Reconcile one successor without changing request identities or budgets."""
+    """Reconcile neighbour preparation without changing identities/budgets."""
     visible = dict(state.get('visible', {}))
     active = state.get('paged_active')
     if active is not None:
@@ -46,7 +50,7 @@ def refresh_preparation(state):
     for key in tuple(state.get('queue', {})):
         if not eligible(state, key) or (not visible_ready and key in selected):
             del state['queue'][key]
-    # An unchanged successor already in flight may finish during a current
+    # An unchanged neighbour already in flight may finish during a current
     # edit. Only admitting new speculative work waits for visible readiness.
     if not visible_ready:
         return

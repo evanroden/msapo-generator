@@ -28,8 +28,9 @@ branding; its people, photos and work do not become this site's content.
 The cover photo, organization chart and outage procedures belong to the whole
 contract. Once one site's starting report has been accepted, a new report for
 another of its sites starts with the same cover photo and chart, marked for a
-check, and with the contract's saved outage procedures. Contacts stay with their
-own report. A chart saved as the contract default is used instead.
+check, and with the contract's saved outage procedures. A chart or contact page
+that was approved in a saved report comes first and needs no second check; see
+**Shared information** below.
 
 Titles printed with organization pictures decide their pages: "Non-Business
 Hours" is the after-hours procedure. The tool asks when a picture has no clear
@@ -106,19 +107,31 @@ chilled-water tables keep their original meanings and headings. Unclear site
 matches or conflicting table structures need a decision; missing numbers are not
 invented. Existing reports retain their saved/manual values.
 
-Outage diagrams belong to the selected contract, not to all ENFRA contracts.
-Open **Contract outage procedures**, then edit the applicable business-hours or
-after-hours procedure. Upload and review its pictures using the existing editor.
-Edits stay in this report unless you choose **Save as contract default** or
-**Replace contract default**. The saved version and source profile are shown
-beside these actions. **Use contract default in this report** replaces only that
-procedure's pictures; report notes, team charts and contacts stay unchanged.
+The organization chart, the contact page picture and the outage diagrams belong
+to the selected contract, not to all ENFRA contracts. Approve one in any report
+and save that report, and it is saved for the whole contract:
 
-Opening a report never discovers other contracts' diagrams or writes shared
-defaults. Existing pages and deliberate omissions remain pinned on reopen and
-monthly rollover. A fresh optional slot marked omitted also requires the explicit
-**Use contract default in this report** action; saving a default does not override
-that choice. Team charts and contacts retain their existing report/site controls.
+- A new report for any of the contract's sites starts with it. It needs no second
+  upload or check. When a site starts from its own uploaded report, the pictures
+  in that report stay, and the contract's fill the parts it does not have.
+- A site that uses the contract's picture gets the current one when its next
+  month is started.
+- A picture or contact table that a site added to its own report stays in that
+  site's reports. **Use saved chart in this report**, **Use saved contact page in
+  this report** and **Use contract default in this report** take the contract's
+  version instead. They replace only that part's pictures; notes and other parts
+  stay unchanged.
+- Saved reports never change. Saving one again, or saving an older month, never
+  replaces a newer approved picture. Pictures from an uploaded report count for
+  that report's own month.
+
+Open **Contract outage procedures** to edit the business-hours or after-hours
+procedure. **Save as contract default**, **Replace contract default**, **Publish
+chart default** and **Publish contact page default** save a reviewed picture for
+the contract at once, without waiting for the report to be saved.
+
+Opening a report never looks at another contract's pictures and never changes
+shared ones. A part left out of a saved report stays left out.
 
 Legacy global diagrams and history are retained without migration on open. A
 legacy diagram is offered only when its recorded origin matches this contract:
