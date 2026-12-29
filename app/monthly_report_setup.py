@@ -550,54 +550,8 @@ def start_report_month(draft: ReportDraft, period: ReportPeriod, *, profile=None
     if not isinstance(period, ReportPeriod) or draft.period == period:
         return result
     # Owner decision 2026-12-29: a new month's Proposals start as "None".
-    # What the previous report included is available only through the
-    # editor's explicit carry-over choice, never automatically. A section
-    # or item the previous report deliberately left out stays left out.
-    from app.monthly_report_followups import PROPOSAL_CARRYOVER_BLOCK_REFERENCE
-    from app.monthly_report_model import included_sections
-    # The saved report's effective section choice decides: a profile
-    # default exclusion does not veto a report that explicitly included it.
-    prior_included = ("proposals" in {
-        section.key for section in included_sections(draft.sections)}
-        and "proposals" not in draft.omitted_sections)
-    follow_ups = tuple(
-        replace(item, included=False,
-                carryover_candidate=bool(prior_included and (
-                    item.included or item.carryover_candidate)),
-                reviewed_fingerprint="")
-        if item.category == "proposal" else item
-        for item in result.follow_ups)
-    proposal_blocks = {spec.key for section in draft.sections
-                       if section.key == "proposals" for spec in section.blocks}
-    prior_blocks = {block.key: block for block in draft.blocks}
-    blocks = []
-    for block in result.blocks:
-        prior = prior_blocks.get(block.key)
-        if block.key in proposal_blocks and prior is not None:
-            if prior_included and prior.source != "Omit" and block.asset_hashes:
-                # Every retained picture belongs to a previous month now,
-                # including any added beside an earlier pending choice, so
-                # the pending count covers all of them, not just the old
-                # pending head.
-                references = tuple(dict.fromkeys((
-                    *(ref for ref in block.references
-                      if not ref.startswith("proposal-carryover-pending:")),
-                    PROPOSAL_CARRYOVER_BLOCK_REFERENCE,
-                    f"proposal-carryover-pending:{len(block.asset_hashes)}")))
-                block = replace(block, source="Omit", references=references)
-            elif not prior_included and block.asset_hashes:
-                # Deliberately omitting the section retires any pending
-                # carry-over offer too: pictures stay as ordinary omitted
-                # content, never revived when the section is re-enabled.
-                block = replace(
-                    block, source="Omit",
-                    references=tuple(
-                        ref for ref in block.references
-                        if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
-                        and not ref.startswith(
-                            "proposal-carryover-pending:")))
-        blocks.append(block)
-    return replace(result, follow_ups=follow_ups, blocks=tuple(blocks))
+    from app.monthly_report_followups import start_proposals_empty
+    return start_proposals_empty(result, draft)
 
 
 def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, fresh_proposals: bool = False) -> ReportDraft:
@@ -638,16 +592,17 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
         for block in draft.blocks))
     from app.monthly_report_issues import canonical_issues
     draft = canonical_issues(draft)
-    from app.monthly_report_followups import seed_followups
+    from app.monthly_report_followups import previous_pictures_key, proposal_block_keys, seed_followups
     follow_ups = seed_followups(draft)
     if fresh_proposals:
         follow_ups = tuple(item for item in follow_ups if item.category != "proposal" or not item.included)
+        waiting = {previous_pictures_key(key) for key in proposal_block_keys(draft)}
+        draft = replace(draft, blocks=tuple(block for block in draft.blocks if block.key not in waiting))
     # Reviewed Accounts Receivable statement pages carry across months until
     # the operator clears them (owner decision, #458): the statement on file
     # stays attached to the new month's report.
-    proposal_blocks = {spec.key for section in draft.sections
-                       if section.key == "proposals" for spec in section.blocks}
-    carried_keys = {"equipment_issues", "proposals", "accounts_receivable_pdf"} | proposal_blocks
+    proposal_blocks = set(proposal_block_keys(draft))
+    carried_keys = {"equipment_issues", "accounts_receivable_pdf"} | proposal_blocks
     from app.monthly_report_training import new_month_training
     from app.monthly_report_subcontractor_standing import rollover_subcontractor_block
     from app.monthly_report_capacity import rollover_capacity_block

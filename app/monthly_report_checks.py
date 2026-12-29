@@ -178,9 +178,6 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
     from app.monthly_report_asset_site_scope import asset_scope_issues, scope_asset_tables_to_report
     asset_site_problems = asset_scope_issues(draft)
     draft = scope_asset_tables_to_report(draft)  # other campuses' asset rows never warn either
-    from app.monthly_report_followups import without_pending_proposal_pictures
-    unfiltered_draft = draft
-    draft = without_pending_proposal_pictures(draft)  # pending pictures never warn either
     checks = []
     from app.monthly_report_source_scope import INCIDENT_EXCERPT_STALE, invalid_incident_excerpt
     if incident := invalid_incident_excerpt(draft):
@@ -618,38 +615,6 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
             checks.append(ReportCheck("source_facility", f"Check uploaded source facility: {source.filename} ({source.facility or 'not established'}).", False, source.id,(source_target(draft,source),)))
     from app.monthly_report_layout_checks import layout_checks
     checks.extend(layout_checks(draft))
-    if draft is not unfiltered_draft:
-        # Filtering pending pictures changed those blocks' fingerprints;
-        # bind correction targets back to the original block and picture
-        # occurrence the Review UI holds, or their links go stale.
-        from dataclasses import replace as _replace
-        from app.monthly_report_asset_instances import asset_instances
-        from app.monthly_report_correction_targets import picture_target
-        from app.monthly_report_followups import pending_proposal_picture_count
-        originals = {block.key: block for block in unfiltered_draft.blocks
-                     if pending_proposal_picture_count(block)}
-        filtered = {block.key: block for block in draft.blocks
-                    if block.key in originals}
-        def _rebind(target):
-            block = originals.get(getattr(target, "block_key", ""))
-            if block is None or not target.occurrence:
-                return target
-            # Legacy occurrence keys embed the picture index, so they
-            # differ after filtering; map by filtered position instead.
-            matches = [n + pending_proposal_picture_count(block)
-                       for n, item in enumerate(
-                           asset_instances(filtered[block.key]))
-                       if item.key == target.occurrence
-                       and item.asset == target.asset]
-            if len(matches) != 1 or matches[0] >= len(block.asset_hashes):
-                return target
-            source = next((s for s in unfiltered_draft.sources
-                           if s.id == target.source_id), None)
-            return picture_target(unfiltered_draft, block, matches[0],
-                                  source=source, page=target.page)
-        checks = [_replace(check, targets=tuple(
-            _rebind(target) for target in check.targets))
-            if check.targets else check for check in checks]
     # Same issue can be reached through the cover and a repeated section
     # binding. Preserve distinct fields/messages but show each exact concern once.
     return tuple(dict.fromkeys(checks))

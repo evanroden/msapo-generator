@@ -2077,8 +2077,6 @@ def build_native_docx(draft, source_path, *, asset_loader=None, section_key=None
     from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
     draft, _ = clean_draft(draft)
     draft = scope_asset_tables_to_report(draft)
-    from app.monthly_report_followups import without_pending_proposal_pictures
-    draft = without_pending_proposal_pictures(draft)
     scope = draft if section_key is None else replace(draft, sections=tuple(
         replace(section, included=section.included and section.key == section_key)
         for section in draft.sections))

@@ -936,7 +936,7 @@
       "report_override": "Saved explicit decisions and report omissions remain attributable to that report; they do not publish a shared contract status.",
       "version_conflict": "report_cas",
       "current_mechanism": {
-        "summary": "Proposal normalization and carryover use source table decisions, existing row identities and saved manual choices. seed_followups retains included proposal context, distinguishes Pending from Declined and avoids treating a manually edited scope phrase as a new status. Report saves use their own revision/history. There is no separate standing proposal-status master in this path; a carried proposal remains historical context rather than a new-month event.",
+        "summary": "Proposal normalization and carryover use source table decisions, existing row identities and saved manual choices. seed_followups retains included proposal context, distinguishes Pending from Declined and avoids treating a manually edited scope phrase as a new status. Report saves use their own revision/history. There is no separate standing proposal-status master in this path; a carried proposal remains historical context rather than a new-month event. A new month starts as \"None\"; earlier proposals return only through the editor's explicit carry-over (owner decision 29 December 2026, #1639).",
         "anchors": [
           {
             "path": "app/monthly_report_followups.py",

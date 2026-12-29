@@ -589,28 +589,23 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
                 or proposal_carryover_available(draft)):
             from app.monthly_report_docx import _proposal_has_printable_content
             from app.monthly_report_followups import carry_over_proposals, render_followups
-            proposal_section = next((section for section in draft.sections
-                                     if section.key == 'proposals'), None)
-            if (proposal_section is not None and proposal_section.included
-                    and not _proposal_has_printable_content(draft, proposal_section)):
-                st.markdown('None')
-            if proposal_carryover_available(draft) and st.button(
-                    'Carry over proposals from the previous report',
-                    key=prefix + '_proposals_carry_over'):
-                draft = carry_over_proposals(draft)
-                carried_blocks = {block.key: block for block in draft.blocks}
-                state['draft'] = replace(
-                    state['draft'], follow_ups=draft.follow_ups,
-                    blocks=tuple(carried_blocks.get(block.key, block)
-                                 if block.key in {spec.key for section in draft.sections
-                                                  if section.key == 'proposals'
-                                                  for spec in section.blocks}
-                                 else block for block in state['draft'].blocks))
+            # Fixed places, as in the report editor: the cards below keep their text.
+            proposals_note = st.container(key=prefix + '_proposals_note')
+            with st.container(key=prefix + '_proposals_start'):
+                if proposal_carryover_available(draft) and st.button(
+                        'Carry over proposals from the previous report',
+                        key=prefix + '_proposals_carry_over'):
+                    state['draft'] = carry_over_proposals(state['draft'])
+                    draft, routes = _active_draft(state['draft'], evidence, state['selections'], notes)
             def field(key, value):
                 st.session_state.setdefault(key, value)
                 return key
             draft = render_followups(draft, prefix, field, category='proposal')
             state['draft'] = replace(state['draft'], follow_ups=draft.follow_ups)
+            proposal_section = next((section for section in draft.sections
+                                     if section.key == 'proposals' and section.included), None)
+            if proposal_section and not _proposal_has_printable_content(draft, proposal_section):
+                proposals_note.markdown('None')
         draft = _apply_approved_pictures(draft, state.get('approved_pictures', ()))
         _review_carried_pictures(st, state, draft)
         from app import monthly_report_contact_layout as contact_layout

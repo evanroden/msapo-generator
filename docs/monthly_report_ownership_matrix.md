@@ -259,7 +259,7 @@ The table is a decision-status summary. Read it with the current mechanisms belo
 
 ### proposals
 
-**Pending and declined proposal items.** Proposal normalization and carryover use source table decisions, existing row identities and saved manual choices. seed_followups retains included proposal context, distinguishes Pending from Declined and avoids treating a manually edited scope phrase as a new status. Report saves use their own revision/history. There is no separate standing proposal-status master in this path; a carried proposal remains historical context rather than a new-month event.
+**Pending and declined proposal items.** Proposal normalization and carryover use source table decisions, existing row identities and saved manual choices. seed_followups retains included proposal context, distinguishes Pending from Declined and avoids treating a manually edited scope phrase as a new status. Report saves use their own revision/history. There is no separate standing proposal-status master in this path; a carried proposal remains historical context rather than a new-month event. A new month starts as "None"; earlier proposals return only through the editor's explicit carry-over (owner decision 29 December 2026, #1639).
 
 **Boundary:** Pending, Declined, unknown and deliberately omitted are different states. Source or scope wording alone does not decide status.
 

@@ -217,137 +217,102 @@ def output_followups(draft):
                  and ("issues" if item.category == "issue" else "proposals") in sections)
 
 
-PROPOSAL_CARRYOVER_BLOCK_REFERENCE = "proposal-carryover-candidate"
-_PENDING_COUNT_PREFIX = "proposal-carryover-pending:"
+def proposal_block_keys(draft):
+    return tuple(dict.fromkeys(("proposals", *(
+        spec.key for section in draft.sections if section.key == "proposals" for spec in section.blocks))))
 
 
-def pending_proposal_picture_count(block):
-    """Prior pictures awaiting choice, stored ahead of current pictures."""
-    if PROPOSAL_CARRYOVER_BLOCK_REFERENCE not in block.references:
-        return 0
-    for ref in block.references:
-        if ref.startswith(_PENDING_COUNT_PREFIX):
-            try:
-                return max(0, min(int(ref[len(_PENDING_COUNT_PREFIX):]),
-                                  len(block.asset_hashes)))
-            except ValueError:
-                break
-    return len(block.asset_hashes)
+def previous_pictures_key(key):
+    """The block that holds a proposal block's older pictures until someone carries them over.
 
-
-def asset_provenance_for_hashes(provenance, hashes):
-    """Hash-to-context entries for ``hashes``, merged by asset hash.
-
-    Provenance holds one entry per distinct picture bytes, not one per
-    occurrence, so it must never be sliced or padded positionally:
-    duplicate pending pictures would otherwise append a bare "" entry
-    (or drop a current picture's context) and break dict() conversion.
+    It belongs to no section. So nothing prints, checks, counts or asks about
+    these pictures, and this month's own entry stays an ordinary block.
     """
-    keep = set(hashes)
-    contexts = {}
-    for asset, references in provenance:
-        if asset in keep:
-            contexts[asset] = tuple(dict.fromkeys((
-                *contexts.get(asset, ()), *references)))
-    return tuple(contexts.items())
+    return "previous_" + key
 
 
-def _without_pending(block):
-    count = pending_proposal_picture_count(block)
-    if not count:
+def _pictures_as(block, key):
+    """A block's pictures under another block key; an approved picture stays approved."""
+    from app.monthly_report_asset_review import asset_fingerprint, asset_reviewed, normalize_asset_reviews
+    from app.monthly_report_model import ResolvedBlock
+    block = normalize_asset_reviews(block)
+    moved = ResolvedBlock(key, "Omit", photos_per_page=block.photos_per_page, references=block.references,
+                          asset_hashes=block.asset_hashes, asset_captions=block.asset_captions,
+                          asset_instances=block.asset_instances, asset_provenance=block.asset_provenance)
+    return replace(moved, client_asset_reviews=tuple(dict.fromkeys(
+        asset_fingerprint(moved, n) for n in range(len(moved.asset_hashes)) if asset_reviewed(block, n))))
+
+
+def _with_older_pictures(block, older):
+    """Put older pictures before a block's own; each keeps its source, caption and approval.
+
+    A picture the block already has is not added again.
+    """
+    from app.monthly_report_asset_instances import asset_instances, source_page_identity, with_asset_instances
+    from app.monthly_report_asset_review import normalize_asset_reviews
+
+    def identities(item):  # The record itself, its source page, or the same plain upload.
+        return {item.key, source_page_identity(item) or item.key, item.key if item.references else item.asset}
+
+    def pictures(block):
+        captions = block.asset_captions + ("",) * (len(block.asset_hashes) - len(block.asset_captions))
+        return list(zip(asset_instances(block), captions))
+
+    block, older = normalize_asset_reviews(block), _pictures_as(older, block.key)
+    own = pictures(block)
+    known = set().union(*(identities(item) for item, _ in own))
+    joined = [(item, caption) for item, caption in pictures(older) if not identities(item) & known] + own
+    if len(joined) == len(own):
         return block
-    def tail(values):
-        return values[count:] if len(values) >= count else ()
-    # Clear the pending marker on the filtered copy: generation filters
-    # more than once (docx assembly, then native layout), and a retained
-    # marker/count would make the next pass strip current pictures too.
-    return replace(
-        block, asset_hashes=tail(block.asset_hashes),
-        asset_captions=tail(block.asset_captions),
-        asset_instances=tail(block.asset_instances),
-        asset_provenance=asset_provenance_for_hashes(
-            block.asset_provenance, tail(block.asset_hashes)),
-        references=tuple(
-            ref for ref in block.references
-            if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
-            and not ref.startswith(_PENDING_COUNT_PREFIX)))
+    joined_block = replace(
+        block, asset_hashes=tuple(item.asset for item, _ in joined),
+        asset_captions=tuple(caption for _, caption in joined),
+        references=tuple(dict.fromkeys((*older.references, *block.references))),
+        photos_per_page=block.photos_per_page if own else older.photos_per_page,
+        client_asset_reviews=(*older.client_asset_reviews, *block.client_asset_reviews),
+        reviewed_fingerprint="", client_reviewed_fingerprint="")
+    return normalize_asset_reviews(with_asset_instances(joined_block, (item for item, _ in joined)))
 
 
-def merge_pending_proposal_pictures(block, edited):
-    """Merge a current-month edit back beside pending prior pictures.
+def start_proposals_empty(current, previous):
+    """A new month's Proposals start as "None"; what the last report showed can be carried over.
 
-    The editor edits a copy holding only current pictures; pending prior
-    pictures stay ahead of them, counted in a reference, until the
-    explicit carry-over choice (or clearing) resolves them.
+    A section or item that the last report deliberately left out stays left out.
+    That report's own section choice decides, not the design's usual one.
     """
-    count = pending_proposal_picture_count(block)
-    def head(values):
-        return values[:count] if len(values) >= count else values
-    def padded_head(values):
-        # Missing captions are supported; pad the pending prefix so a
-        # current caption cannot shift onto a pending picture.
-        kept = head(values)
-        return kept + ("",) * (count - len(kept))
-    has_current = bool(
-        edited.text.strip() or edited.org_nodes or edited.asset_hashes
-        or any(cell is not None and str(cell).strip()
-               for row in edited.rows for cell in row)
-        or any(cell is not None and str(cell).strip()
-               for table in edited.extra_tables
-               for row in table.rows for cell in row))
-    references = tuple(ref for ref in edited.references
-                       if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
-                       and not ref.startswith(_PENDING_COUNT_PREFIX))
-    return replace(
-        edited,
-        source=edited.source if has_current else "Omit",
-        asset_hashes=head(block.asset_hashes) + edited.asset_hashes,
-        asset_captions=padded_head(block.asset_captions) + edited.asset_captions,
-        asset_instances=head(block.asset_instances) + edited.asset_instances,
-        # Provenance merges by asset hash (see asset_provenance_for_hashes);
-        # only captions, which are positional, get the padded pending head.
-        asset_provenance=asset_provenance_for_hashes(
-            (*asset_provenance_for_hashes(
-                block.asset_provenance, head(block.asset_hashes)),
-             *edited.asset_provenance),
-            head(block.asset_hashes) + edited.asset_hashes),
-        client_asset_reviews=block.client_asset_reviews + edited.client_asset_reviews,
-        client_asset_deferrals=block.client_asset_deferrals + edited.client_asset_deferrals,
-        references=tuple(dict.fromkeys((
-            *references, PROPOSAL_CARRYOVER_BLOCK_REFERENCE,
-            f"{_PENDING_COUNT_PREFIX}{count}"))))
-
-
-def without_pending_proposal_pictures(draft):
-    """Render/check copy with prior proposal pictures still awaiting choice.
-
-    The pictures stay on the saved block beside any current-month entry;
-    they are not current content until carry-over is explicitly chosen.
-    Current-month pictures added beside them remain.
-    """
-    if not any(pending_proposal_picture_count(block)
-               for block in draft.blocks):
-        return draft
-    return replace(draft, blocks=tuple(
-        _without_pending(block) for block in draft.blocks))
-
-
-def proposal_carryover_candidates(draft):
-    """Prior proposals waiting for a person's explicit carry-over choice."""
-    return tuple(item for item in draft.follow_ups
-                 if item.category == "proposal" and item.carryover_candidate
-                 and not item.included)
+    from app.monthly_report_model import included_sections
+    shown = ("proposals" in {section.key for section in included_sections(previous.sections)}
+             and "proposals" not in previous.omitted_sections)
+    follow_ups = tuple(
+        replace(item, included=False, reviewed_fingerprint="",
+                carryover_candidate=shown and (item.included or item.carryover_candidate))
+        if item.category == "proposal" else item for item in current.follow_ups)
+    blocks = {block.key: block for block in current.blocks}
+    for key in proposal_block_keys(current):
+        if key not in blocks:
+            continue
+        block, waiting = blocks[key], blocks.pop(previous_pictures_key(key), None)
+        if not shown:
+            # The pictures stay as ordinary left-out content, without an offer.
+            block = _with_older_pictures(block, waiting) if waiting else block
+            blocks[key] = replace(block, source="Omit") if block.asset_hashes else block
+            continue
+        if block.source != "Omit" and block.asset_hashes:
+            last_month = _pictures_as(block, previous_pictures_key(key))
+            waiting = _with_older_pictures(last_month, waiting) if waiting else last_month
+            blocks[key] = replace(
+                block, asset_hashes=(), asset_captions=(), asset_instances=(), asset_provenance=(),
+                client_asset_reviews=(), client_asset_deferrals=(), references=())
+        if waiting:
+            blocks[waiting.key] = waiting
+    return replace(current, follow_ups=follow_ups, blocks=tuple(blocks.values()))
 
 
 def proposal_carryover_available(draft):
-    if proposal_carryover_candidates(draft):
-        return True
-    proposal_blocks = {"proposals"} | {
-        spec.key for section in draft.sections
-        if section.key == "proposals" for spec in section.blocks}
-    return any(block.key in proposal_blocks
-               and PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references
-               for block in draft.blocks)
+    waiting = {previous_pictures_key(key) for key in proposal_block_keys(draft)}
+    return (any(item.category == "proposal" and item.carryover_candidate and not item.included
+                for item in draft.follow_ups)
+            or any(block.key in waiting and block.asset_hashes for block in draft.blocks))
 
 
 def carry_over_proposals(draft):
@@ -356,23 +321,17 @@ def carry_over_proposals(draft):
     Deliberate leave-outs have no candidate marker and stay left out. Carried
     proposals still need this month's decision confirmation.
     """
+    from app.monthly_report_model import ResolvedBlock
     follow_ups = tuple(
-        replace(item, included=True, carryover_candidate=False,
-                reviewed_fingerprint="")
-        if item.category == "proposal" and item.carryover_candidate
-        and not item.included else item
+        replace(item, included=True, carryover_candidate=False, reviewed_fingerprint="")
+        if item.category == "proposal" and item.carryover_candidate and not item.included else item
         for item in draft.follow_ups)
-    blocks = tuple(
-        replace(block, source="This month",
-                references=tuple(
-                    ref for ref in block.references
-                    if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
-                    and not ref.startswith(_PENDING_COUNT_PREFIX)))
-        if PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references else block
-        for block in draft.blocks)
-    if follow_ups == draft.follow_ups and blocks == draft.blocks:
-        return draft
-    return replace(draft, follow_ups=follow_ups, blocks=blocks)
+    blocks = {block.key: block for block in draft.blocks}
+    for key in proposal_block_keys(draft):
+        if waiting := blocks.pop(previous_pictures_key(key), None):
+            block = blocks.get(key) or ResolvedBlock(key, "This month")
+            blocks[key] = replace(_with_older_pictures(block, waiting), source="This month")
+    return replace(draft, follow_ups=follow_ups, blocks=tuple(blocks.values()))
 
 
 def _followup_choice_identity(draft, prefix, item):
@@ -778,12 +737,8 @@ def seed_followups(draft):
     represented = Counter((item.category, item.text.strip(), item.status) for item in result)
     occurrences, candidates = {}, []
     specs = {b.key: b for s in draft.sections for b in s.blocks}
-    proposal_blocks = {"proposals"} | {
-        spec.key for section in draft.sections
-        if section.key == "proposals" for spec in section.blocks}
     for block in draft.blocks:
-        if (block.key != "equipment_issues" and block.key not in proposal_blocks) \
-                or block.source == "Omit":
+        if block.key not in ("equipment_issues", *proposal_block_keys(draft)) or block.source == "Omit":
             continue
         if block.key == "equipment_issues" and (block.ai_written or block.ai_paragraphs):
             # Unreviewed source-linked issues must retain their existing gate;

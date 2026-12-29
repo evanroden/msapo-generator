@@ -27,8 +27,9 @@ The code for these is finished. What is left needs a real file, desktop Word or 
 2. **Expected:** The table's last page has at least two rows, under repeated column headings.
 
 ### N03 — [#1639](https://github.com/evanroden/msapo-generator/issues/1639) · Real prior report
-1. Start next month from a real report that has a proposal schedule.
-2. **Expected:** Each proposal offered shows the decision printed in the old report, or asks when that is unclear. No amounts appear.
+1. Start next month from a real report that has a proposal schedule. The Proposals section says None.
+2. Press **Carry over proposals from the previous report**.
+3. **Expected:** Each proposal shows the decision printed in the old report, or asks when that is unclear. No amounts appear.
 
 ### N04 — [#1709](https://github.com/evanroden/msapo-generator/issues/1709) · Real Capital schedule
 1. Import a real Capital schedule, add a real replacement record for one asset, and apply the year it offers.

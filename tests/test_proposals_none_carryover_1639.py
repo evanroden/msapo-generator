@@ -6,15 +6,24 @@ become current-month content automatically. Refs #1639.
 from dataclasses import replace
 from io import BytesIO
 
+import pytest
 from docx import Document
+from PIL import Image
 from streamlit.testing.v1 import AppTest
 
 from app import monthly_report_library as library
+from app.monthly_report_ai_correction_targets import resolve_paragraph
+from app.monthly_report_asset_review import approve_asset, asset_context, pending_asset_indexes
 from app.monthly_report_checks import preflight
-from app.monthly_report_docx import _builtin_semantic_sections, assemble_docx
-from app.monthly_report_followups import carry_over_proposals, followup_record
+from app.monthly_report_clear_section import clear_section
+from app.monthly_report_correction_targets import resolve_target
+from app.monthly_report_docx import _builtin_semantic_sections, assemble_docx, estimate_bytes
+from app.monthly_report_followups import (
+    carry_over_proposals, followup_record, previous_pictures_key, proposal_carryover_available,
+)
 from app.monthly_report_model import (
-    ReportFollowUp, ReportPeriod, synthetic_draft, synthetic_profiles,
+    DraftParagraph, ReportFollowUp, ReportPeriod, ReportSource, ResolvedBlock, default_sections,
+    synthetic_draft, synthetic_profiles,
 )
 from app.monthly_report_native_layout import build_native_docx
 from app.monthly_report_preview import section_preview_docx
@@ -49,6 +58,42 @@ def _candidate_item(**changes):
 
 def _paragraphs(data):
     return [paragraph.text for paragraph in Document(BytesIO(data)).paragraphs]
+
+
+WAITING = previous_pictures_key("demo_proposals")
+
+
+def _with_block(draft, key="demo_proposals", **changes):
+    """The report with one block changed, or added when it has none."""
+    blocks = {block.key: block for block in draft.blocks}
+    blocks[key] = replace(blocks.get(key) or ResolvedBlock(key, "Omit"), **changes)
+    return replace(draft, blocks=tuple(blocks.values()))
+
+
+def _block(draft, key="demo_proposals"):
+    return next((block for block in draft.blocks if block.key == key), None)
+
+
+def _picture(colour):
+    output = BytesIO()
+    Image.new("RGB", (320, 180), colour).save(output, "PNG")
+    return output.getvalue()
+
+
+PICTURES = {library.asset_reference(raw, "png"): raw for raw in map(_picture, ("teal", "navy", "olive"))}
+OLDER, CURRENT, THIRD = PICTURES
+
+
+def _printed_pictures(draft):
+    """The pictures of the Word report, in their order there."""
+    draft = replace(draft, blocks=tuple(
+        approve_asset(block, 0) if block.key == "demo_proposals" and block.asset_hashes else block
+        for block in draft.blocks))
+    document = Document(BytesIO(assemble_docx(
+        draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=PICTURES.__getitem__)))
+    related = [document.part.related_parts[shape._inline.graphic.graphicData.pic.blipFill.blip.embed].blob
+               for shape in document.inline_shapes]
+    return [reference for raw in related for reference, own in PICTURES.items() if own == raw]
 
 
 def test_included_empty_proposals_prints_none_and_candidate_stays_out():
@@ -101,14 +146,10 @@ def test_native_empty_proposals_replaces_old_source_content_with_none(tmp_path):
 
 
 def test_previous_month_proposals_wait_for_explicit_carry_over():
-    prior = _empty_report()
     prior = replace(
-        prior, period=ReportPeriod(2026, 9),
-        blocks=tuple(
-            replace(block, asset_hashes=("synthetic-proposal.png",),
-                    asset_captions=("Synthetic proposal picture",))
-            if block.key == "demo_proposals" else block
-            for block in prior.blocks),
+        _with_block(_empty_report(), text="Synthetic September text", source="This month",
+                    asset_hashes=("synthetic-proposal.png",), asset_captions=("Synthetic proposal picture",)),
+        period=ReportPeriod(2026, 9),
         follow_ups=(
             ReportFollowUp("kept", "proposal", "Synthetic kept proposal",
                            "2026-09", status="pending"),
@@ -116,24 +157,29 @@ def test_previous_month_proposals_wait_for_explicit_carry_over():
                            "2026-09", status="pending", included=False),
         ))
     current = start_report_month(prior, ReportPeriod(2026, 10))
-    kept, gone = current.follow_ups
+    kept, gone, text = current.follow_ups
     assert not kept.included and kept.carryover_candidate
     assert not gone.included and not gone.carryover_candidate
-    block = next(block for block in current.blocks if block.key == "demo_proposals")
-    assert block.source == "Omit" and block.asset_hashes == ("synthetic-proposal.png",)
+    # Last month's free text becomes an item of its own, which waits as well.
+    assert text.text == "Synthetic September text" and text.carryover_candidate and not text.included
+    assert _block(current).asset_hashes == () and _block(current).text == ""
+    assert _block(current, WAITING).asset_hashes == ("synthetic-proposal.png",)
+    assert proposal_carryover_available(current)
     paragraphs = _paragraphs(assemble_docx(
         current, acknowledged_fingerprint=current.fingerprint))
     assert "None" in paragraphs
-    assert not any("Synthetic kept proposal" in value for value in paragraphs)
+    assert not any(item.text in value for item in current.follow_ups for value in paragraphs)
     assert not [check for check in preflight(current)
                 if check.code == "follow_up" and check.blocking]
 
     carried = carry_over_proposals(current)
-    kept, gone = carried.follow_ups
-    assert kept.included and not kept.carryover_candidate
+    kept, gone, text = carried.follow_ups
+    assert all(item.included and not item.carryover_candidate for item in (kept, text))
     assert not gone.included and not gone.carryover_candidate
-    block = next(block for block in carried.blocks if block.key == "demo_proposals")
+    block = _block(carried)
     assert block.source != "Omit" and block.asset_hashes == ("synthetic-proposal.png",)
+    assert block.asset_captions == ("Synthetic proposal picture",)
+    assert _block(carried, WAITING) is None and not proposal_carryover_available(carried)
     assert any(check.code == "follow_up" and check.blocking
                for check in preflight(carried))
 
@@ -229,15 +275,11 @@ def test_editor_shows_none_without_candidates():
 def test_prior_report_specific_inclusion_offers_carry_over_despite_profile_default():
     # Profile excludes Proposals by default, but the saved report explicitly
     # included it: its proposals appeared, so they stay carry-over candidates.
-    prior = _empty_report()
+    prior = _with_block(_empty_report(), source="This month", asset_hashes=("synthetic-proposal.png",),
+                        asset_captions=("Synthetic proposal picture",))
     prior = replace(
         prior, period=ReportPeriod(2026, 9),
         profile=replace(prior.profile, excluded_sections=("proposals",)),
-        blocks=tuple(
-            replace(block, asset_hashes=("synthetic-proposal.png",),
-                    asset_captions=("Synthetic proposal picture",))
-            if block.key == "demo_proposals" else block
-            for block in prior.blocks),
         follow_ups=(
             ReportFollowUp("kept", "proposal", "Synthetic kept proposal",
                            "2026-09", status="pending"),
@@ -245,69 +287,66 @@ def test_prior_report_specific_inclusion_offers_carry_over_despite_profile_defau
     current = start_report_month(prior, ReportPeriod(2026, 10))
     item, = current.follow_ups
     assert not item.included and item.carryover_candidate
-    block = next(block for block in current.blocks if block.key == "demo_proposals")
-    assert block.source == "Omit" and block.asset_hashes == ("synthetic-proposal.png",)
+    assert _block(current, WAITING).asset_hashes == ("synthetic-proposal.png",)
+    assert proposal_carryover_available(current)
 
 
 def test_editor_keeps_current_entry_available_while_pictures_await_carry_over():
-    prior = _empty_report()
     prior = replace(
-        prior, period=ReportPeriod(2026, 9),
-        blocks=tuple(
-            replace(block, asset_hashes=("synthetic-proposal.png",),
-                    asset_captions=("Synthetic proposal picture",))
-            if block.key == "demo_proposals" else block
-            for block in prior.blocks),
+        _with_block(_empty_report(), source="This month", asset_hashes=(OLDER,),
+                    asset_captions=("Synthetic proposal picture",)),
+        period=ReportPeriod(2026, 9),
         follow_ups=(_candidate_item(included=True, carryover_candidate=False),))
-    current = start_report_month(prior, ReportPeriod(2026, 10))
     app = AppTest.from_string(EDITOR, default_timeout=30)
-    app.session_state["report"] = current
+    app.session_state["report"] = start_report_month(prior, ReportPeriod(2026, 10))
     app.run()
     assert not app.exception
+    assert "None" in [item.value for item in app.markdown]
     assert any(item.label == "Carry over proposals from the previous report"
                for item in app.button)
     # Current-month entry stays available beside the pending choice.
     entry = next(item for item in app.text_area
                  if item.label == "Demo proposals")
     entry.set_value("Synthetic current proposal").run()
-    app.run()
     assert not app.exception
+    # The note belongs to what the page holds now, not to the run before it.
+    assert "None" not in [item.value for item in app.markdown]
     report = app.session_state["report"]
-    block = next(block for block in report.blocks if block.key == "demo_proposals")
-    assert block.text == "Synthetic current proposal"
-    assert block.source != "Omit"
+    assert _block(report).text == "Synthetic current proposal" and _block(report).source != "Omit"
     # Prior pictures still wait for the explicit carry-over choice.
-    assert block.asset_hashes == ("synthetic-proposal.png",)
-    from app.monthly_report_followups import (
-        PROPOSAL_CARRYOVER_BLOCK_REFERENCE, proposal_carryover_available,
-    )
-    assert PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references
-    assert proposal_carryover_available(report)
+    assert _block(report).asset_hashes == () and _block(report, WAITING).asset_hashes == (OLDER,)
     paragraphs = _paragraphs(assemble_docx(
         report, acknowledged_fingerprint=report.fingerprint))
     assert "Synthetic current proposal" in paragraphs
     assert "None" not in paragraphs
     assert not any("Synthetic prior proposal" in value for value in paragraphs)
+    # One press adds them to what was typed meanwhile.
+    next(item for item in app.button
+         if item.label == "Carry over proposals from the previous report").click().run()
+    app.run()
+    assert not app.exception
+    report = app.session_state["report"]
+    assert _block(report).text == "Synthetic current proposal" and _block(report).asset_hashes == (OLDER,)
+    assert _block(report, WAITING) is None
+    assert not any(item.label == "Carry over proposals from the previous report" for item in app.button)
+
+
+def _register_report(**changes):
+    """An ENFRA design: the Proposals section is a table with cards, and older pictures wait."""
+    draft = _empty_report(follow_ups=(_candidate_item(),))
+    section = next(section for section in default_sections() if section.key == "proposals")
+    draft = replace(
+        draft,
+        sections=tuple(section if item.key == "proposals" else item for item in draft.sections),
+        blocks=tuple(block for block in draft.blocks if block.key != "demo_proposals"))
+    draft = _with_block(draft, "proposals", **{"source": "This month", **changes})
+    return _with_block(draft, previous_pictures_key("proposals"), asset_hashes=(OLDER,),
+                       asset_captions=("Synthetic proposal picture",))
 
 
 def test_editor_shows_add_proposal_while_pictures_await_carry_over():
-    from app.monthly_report_model import ResolvedBlock, default_sections
-    builtin = next(section for section in default_sections()
-                   if section.key == "proposals")
-    current = _empty_report(follow_ups=(_candidate_item(),))
-    current = replace(
-        current,
-        sections=tuple(builtin if section.key == "proposals" else section
-                       for section in current.sections),
-        blocks=tuple(
-            ResolvedBlock(
-                "proposals", "Omit", asset_hashes=("synthetic-proposal.png",),
-                asset_captions=("Synthetic proposal picture",),
-                references=("proposal-carryover-candidate",))
-            if block.key == "demo_proposals" else block
-            for block in current.blocks))
     app = AppTest.from_string(EDITOR, default_timeout=30)
-    app.session_state["report"] = current
+    app.session_state["report"] = _register_report()
     app.run()
     assert not app.exception
     labels = [item.label for item in app.button]
@@ -315,47 +354,12 @@ def test_editor_shows_add_proposal_while_pictures_await_carry_over():
     assert "Add proposal" in labels
 
 
-def test_clear_prior_months_preserves_current_proposals_beside_pending_pictures():
-    from app.monthly_report_clear_section import clear_section
-    draft = _empty_report(follow_ups=(_candidate_item(),))
-    blocks = {block.key: block for block in draft.blocks}
-    blocks["demo_proposals"] = replace(
-        blocks["demo_proposals"], source="This month",
-        text="Synthetic current proposal",
-        asset_hashes=("synthetic-proposal.png",),
-        asset_captions=("Synthetic proposal picture",),
-        references=("proposal-carryover-candidate",))
-    _draft, cleared = clear_section(draft, blocks, "proposals", "prior")
-    block = cleared["demo_proposals"]
-    # Only the pending prior pictures go; current entry stays included.
-    assert block.text == "Synthetic current proposal"
-    assert block.source != "Omit"
-    assert block.asset_hashes == ()
-    assert "proposal-carryover-candidate" not in block.references
-
-
 def test_editor_confirms_changed_proposal_rows_while_pictures_await_carry_over():
-    from app.monthly_report_model import ResolvedBlock, default_sections
     from app.monthly_report_structured_uploads import _proposal_row_review_ref
-    builtin = next(section for section in default_sections()
-                   if section.key == "proposals")
     row = ("P-1", "Synthetic changed proposal")
-    current = _empty_report(follow_ups=(_candidate_item(),))
-    current = replace(
-        current,
-        sections=tuple(builtin if section.key == "proposals" else section
-                       for section in current.sections),
-        blocks=tuple(
-            ResolvedBlock(
-                "proposals", "This month", rows=(row,),
-                asset_hashes=("synthetic-proposal.png",),
-                asset_captions=("Synthetic proposal picture",),
-                references=("proposal-carryover-candidate",
-                            _proposal_row_review_ref("P-1", row)))
-            if block.key == "demo_proposals" else block
-            for block in current.blocks))
     app = AppTest.from_string(EDITOR, default_timeout=30)
-    app.session_state["report"] = current
+    app.session_state["report"] = _register_report(
+        rows=(row,), references=(_proposal_row_review_ref("P-1", row),))
     app.run()
     assert not app.exception
     confirm = next(item for item in app.button
@@ -363,54 +367,138 @@ def test_editor_confirms_changed_proposal_rows_while_pictures_await_carry_over()
     confirm.click().run()
     app.run()
     assert not app.exception
-    block = next(block for block in app.session_state["report"].blocks
-                 if block.key == "proposals")
+    report = app.session_state["report"]
     assert not any(ref.startswith("proposal-row-review:")
-                   for ref in block.references)
+                   for ref in _block(report, "proposals").references)
     # Pending pictures still wait for the explicit carry-over choice.
-    assert "proposal-carryover-candidate" in block.references
-    assert block.asset_hashes == ("synthetic-proposal.png",)
+    assert _block(report, previous_pictures_key("proposals")).asset_hashes == (OLDER,)
 
 
-def _pending_block(**changes):
-    from app.monthly_report_model import ResolvedBlock
-    values = dict(
-        source="This month", text="Synthetic current proposal",
-        asset_hashes=("pending.png",), asset_captions=("Pending",),
-        references=("proposal-carryover-candidate",))
-    values.update(changes)
-    return ResolvedBlock("demo_proposals", **values)
+def test_clearing_decides_against_older_pictures_and_can_be_undone():
+    draft = _with_block(_empty_report(follow_ups=(_candidate_item(),)), source="This month",
+                        text="Synthetic current proposal", asset_hashes=(CURRENT,), asset_captions=("Current",))
+    draft = _with_block(draft, WAITING, asset_hashes=(OLDER,), asset_captions=("Older",))
+    cleared, blocks = clear_section(draft, {block.key: block for block in draft.blocks}, "proposals", "prior")
+    # Only what waited goes; this month's entry stays as it is.
+    assert WAITING not in blocks and not any(item.carryover_candidate for item in cleared.follow_ups)
+    assert blocks["demo_proposals"] == _block(draft)
+
+    app = AppTest.from_string(EDITOR, default_timeout=30)
+    app.session_state["report"] = draft
+    app.run()
+    for label, waiting in (("Clear prior months", None), ("Undo clear", _block(draft, WAITING))):
+        next(item for item in app.button if item.label == label).click().run()
+        app.run()
+        assert not app.exception
+        report = app.session_state["report"]
+        assert _block(report, WAITING) == waiting
+        assert proposal_carryover_available(report) is (waiting is not None)
+        assert _block(report).asset_hashes == (CURRENT,) and _block(report).text == "Synthetic current proposal"
 
 
-def test_estimate_bytes_ignores_pending_proposal_pictures():
-    from app.monthly_report_docx import estimate_bytes
-    draft = _empty_report()
-    draft = replace(draft, blocks=tuple(
-        _pending_block() if block.key == "demo_proposals" else block
-        for block in draft.blocks))
-    def loader(ref):
-        raise AssertionError(f"pending picture loaded: {ref}")
-    assert estimate_bytes(draft, loader) > 0
+SOURCE = ReportSource("synthetic-source", "synthetic.pdf", "hash", ".pdf", page_texts=("one", "two"))
+UNSUPPORTED = DraftParagraph("Synthetic crew replaced 99 seals.", (), (), ("Unsupported number: 99",))
 
 
-def test_current_picture_beside_pending_survives_merge_and_render_filter():
-    from app.monthly_report_followups import (
-        merge_pending_proposal_pictures, without_pending_proposal_pictures,
-    )
-    pending = _pending_block(source="Omit", text="")
-    edited = replace(pending, source="This month", text="",
-                     asset_hashes=("current.png",),
-                     asset_captions=("Current",), references=())
-    merged = merge_pending_proposal_pictures(pending, edited)
-    assert merged.source == "This month"
-    assert merged.asset_hashes == ("pending.png", "current.png")
-    draft = replace(_empty_report(), blocks=tuple(
-        merged if block.key == "demo_proposals" else block
-        for block in _empty_report().blocks))
-    filtered = without_pending_proposal_pictures(draft)
-    block = next(b for b in filtered.blocks if b.key == "demo_proposals")
-    assert block.asset_hashes == ("current.png",)
-    assert block.asset_captions == ("Current",)
+@pytest.mark.parametrize("current", (
+    dict(asset_hashes=(CURRENT,), asset_captions=("Repair cost $500",)),
+    # The same bytes as an older picture, whose own source page was left out since.
+    dict(asset_hashes=(OLDER,), asset_captions=("This month's own upload",)),
+    dict(text=UNSUPPORTED.text, ai_written=True, ai_paragraphs=(UNSUPPORTED,)),
+), ids=("priced caption", "same picture", "AI text"))
+def test_pictures_that_wait_change_nothing_in_the_report(current):
+    from app.monthly_report_picture_batch_ui import _manifest
+    report = replace(_with_block(_empty_report(), source="This month", **current), sources=(SOURCE,))
+    waiting = _with_block(report, WAITING, asset_hashes=(OLDER, THIRD), asset_captions=("Older", "Third"),
+                          references=("synthetic-source:1:hash", "synthetic-source:2:hash"))
+    assert proposal_carryover_available(waiting)
+    checks = preflight(waiting)
+    assert checks == preflight(report) and any(check.blocking and check.block_key == "demo_proposals" for check in checks)
+    # Every warning still leads to its place.
+    targets = [target for check in checks if check.block_key == "demo_proposals" for target in check.targets]
+    assert targets and all((resolve_target if hasattr(target, "occurrence") else resolve_paragraph)(waiting, target)
+                           for target in targets)
+    assert _manifest(waiting, "report")[1] == _manifest(report, "report")[1]
+    read = []
+    assert estimate_bytes(waiting, lambda ref: read.append(ref) or PICTURES[ref]) == estimate_bytes(
+        report, PICTURES.__getitem__)
+    assert set(read) == set(current.get("asset_hashes", ()))
+
+
+def test_only_this_months_pictures_are_printed_until_the_older_ones_are_carried_over():
+    draft = _with_block(_empty_report(), source="This month", asset_hashes=(CURRENT,), asset_captions=("Current",))
+    draft = _with_block(draft, WAITING, asset_hashes=(OLDER,), asset_captions=("Older",))
+    assert _printed_pictures(draft) == [CURRENT]
+    carried = carry_over_proposals(draft)
+    assert _block(carried).asset_hashes == (OLDER, CURRENT) and _block(carried).asset_captions == ("Older", "Current")
+
+
+def test_every_later_month_offers_what_was_not_carried_over():
+    september = replace(_with_block(_empty_report(), source="This month", asset_hashes=("september.png",),
+                                    asset_captions=("September",)), period=ReportPeriod(2026, 9))
+    october = start_report_month(september, ReportPeriod(2026, 10))
+    october = _with_block(october, source="This month", text="Synthetic October proposal",
+                          asset_hashes=("october.png",), asset_captions=("October",))
+    for report in (october, carry_over_proposals(october)):
+        november = start_report_month(report, ReportPeriod(2026, 11))
+        # Both are pictures of earlier months now; neither is current content.
+        assert _block(november).asset_hashes == () and _block(november).text == ""
+        assert _block(november, WAITING).asset_hashes == ("september.png", "october.png")
+        assert _block(november, WAITING).asset_captions == ("September", "October")
+    december = start_report_month(november, ReportPeriod(2026, 12))
+    assert _block(december, WAITING) == _block(november, WAITING)
+
+
+def test_a_section_left_out_last_month_makes_no_offer():
+    prior = _with_block(_empty_report(included=False, follow_ups=(_candidate_item(),)), source="Omit",
+                        asset_hashes=("october.png",), asset_captions=("October",))
+    prior = replace(_with_block(prior, WAITING, asset_hashes=("september.png",), asset_captions=("September",)),
+                    period=ReportPeriod(2026, 9))
+    current = start_report_month(prior, ReportPeriod(2026, 10))
+    # The pictures stay as ordinary left-out content. Including the section
+    # again does not bring the offer back.
+    assert _block(current).asset_hashes == ("september.png", "october.png") and _block(current).source == "Omit"
+    assert _block(current, WAITING) is None and not proposal_carryover_available(current)
+    assert _block(carry_over_proposals(current)) == _block(current)
+
+
+def test_carried_pictures_come_first_and_keep_their_own_details():
+    waiting = dict(asset_hashes=("same.png", "same.png", "page.png"), asset_captions=("One",),
+                   references=("synthetic-source:1:hash",), asset_provenance=(
+                       ("same.png", ()), ("page.png", ("synthetic-source:1:hash",))))
+    draft = _with_block(_empty_report(), WAITING, **waiting)
+    draft = _with_block(draft, WAITING, client_asset_reviews=approve_asset(_block(draft, WAITING), 2).client_asset_reviews)
+    draft = _with_block(draft, source="This month", asset_hashes=("current.png",), asset_captions=("Current",),
+                        references=("synthetic-source:2:hash",),
+                        asset_provenance=(("current.png", ("synthetic-source:2:hash",)),))
+    block = _block(carry_over_proposals(draft))
+    assert list(zip(block.asset_hashes, block.asset_captions)) == [
+        ("same.png", "One"), ("same.png", ""), ("page.png", ""), ("current.png", "Current")]
+    assert [asset_context(block, index) for index in range(4)] == [
+        (), (), ("synthetic-source:1:hash",), ("synthetic-source:2:hash",)]
+    assert pending_asset_indexes(block) == (0, 1, 3)  # Only one was approved, and it stays approved.
+
+
+def test_a_picture_that_was_added_again_is_not_carried_over_twice():
+    page, upload = ("synthetic-source:1:hash",), ()
+    draft = _with_block(_empty_report(), WAITING, asset_hashes=("page.png", "upload.png", "older.png"),
+                        asset_captions=("Page", "Upload", "Older"), references=page,
+                        asset_provenance=(("page.png", page), ("upload.png", upload), ("older.png", upload)))
+    draft = _with_block(draft, source="This month", asset_hashes=("upload.png", "page.png"),
+                        asset_captions=("New upload", "New page"), references=page,
+                        asset_provenance=(("upload.png", upload), ("page.png", page)))
+    block = _block(carry_over_proposals(draft))
+    assert block.asset_hashes == ("older.png", "upload.png", "page.png")
+    assert block.asset_captions == ("Older", "New upload", "New page")
+
+
+def test_a_saved_report_keeps_what_waits(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    draft = _with_block(_empty_report(follow_ups=(_candidate_item(),)), WAITING, asset_hashes=(OLDER,),
+                        asset_captions=("Older",))
+    library.save_snapshot(draft, expected_revision=0, assets=tuple(PICTURES.items()))
+    loaded = library.load_snapshot(draft.profile.contract, draft.profile.key, draft.period).draft
+    assert loaded == draft and proposal_carryover_available(loaded)
 
 
 def test_correction_page_ignores_hidden_carryover_candidates(monkeypatch):
@@ -440,167 +528,3 @@ def test_correction_page_ignores_hidden_carryover_candidates(monkeypatch):
         "nonce": "synthetic"}
     consume_after_capture(draft, "p", "proposal")
     assert state["p_carried_proposal_page"] == 1
-
-
-def test_pending_picture_filtering_is_idempotent():
-    from app.monthly_report_followups import (
-        pending_proposal_picture_count, without_pending_proposal_pictures,
-    )
-    block = _pending_block(
-        asset_hashes=("pending.png", "current.png"),
-        asset_captions=("Pending", "Current"),
-        references=("proposal-carryover-candidate",
-                    "proposal-carryover-pending:1"))
-    draft = replace(_empty_report(), blocks=tuple(
-        block if item.key == "demo_proposals" else item
-        for item in _empty_report().blocks))
-    once = without_pending_proposal_pictures(draft)
-    twice = without_pending_proposal_pictures(once)
-    filtered = next(b for b in twice.blocks if b.key == "demo_proposals")
-    # Native generation filters twice; the current picture must survive both.
-    assert filtered.asset_hashes == ("current.png",)
-    assert filtered.asset_captions == ("Current",)
-    assert pending_proposal_picture_count(filtered) == 0
-    assert "proposal-carryover-candidate" not in filtered.references
-
-
-def test_new_month_pending_count_covers_all_retained_pictures():
-    from app.monthly_report_followups import pending_proposal_picture_count
-    prior = _empty_report()
-    prior = replace(prior, blocks=tuple(
-        replace(block, source="This month",
-                text="Synthetic October proposal",
-                asset_hashes=("september.png", "october.png"),
-                asset_captions=("September", "October"),
-                references=("proposal-carryover-candidate",
-                            "proposal-carryover-pending:1"))
-        if block.key == "demo_proposals" else block
-        for block in prior.blocks))
-    current = start_report_month(prior, ReportPeriod(2026, 11))
-    block = next(b for b in current.blocks if b.key == "demo_proposals")
-    # Both retained pictures are prior-month now; neither is current content.
-    assert block.asset_hashes == ("september.png", "october.png")
-    assert block.source == "Omit"
-    assert pending_proposal_picture_count(block) == 2
-
-
-def test_removing_pending_picture_updates_pending_count():
-    from app.monthly_report_followups import (
-        pending_proposal_picture_count, without_pending_proposal_pictures,
-    )
-    from app.monthly_report_saved_pictures_ui import remove_saved_picture
-    block = _pending_block(
-        asset_hashes=("pending.png", "current.png"),
-        asset_captions=("Pending", "Current"),
-        references=("proposal-carryover-candidate",
-                    "proposal-carryover-pending:1"))
-    updated = remove_saved_picture(block, 0)
-    assert updated.asset_hashes == ("current.png",)
-    # The current picture must not inherit the pending marker.
-    assert pending_proposal_picture_count(updated) == 0
-    draft = replace(_empty_report(), blocks=tuple(
-        updated if item.key == "demo_proposals" else item
-        for item in _empty_report().blocks))
-    filtered = next(b for b in without_pending_proposal_pictures(draft).blocks
-                    if b.key == "demo_proposals")
-    assert filtered.asset_hashes == ("current.png",)
-
-
-def test_correction_target_binds_to_original_block_beside_pending():
-    from app.monthly_report_correction_targets import resolve_target
-    block = _pending_block(
-        asset_hashes=("pending.png", "current.png"),
-        asset_captions=("Pending", "Repair cost $500"),
-        references=("proposal-carryover-candidate",
-                    "proposal-carryover-pending:1"))
-    draft = replace(_empty_report(), blocks=tuple(
-        block if item.key == "demo_proposals" else item
-        for item in _empty_report().blocks))
-    targets = [target for check in preflight(draft)
-               for target in check.targets if target.block_key]
-    assert targets
-    resolved = [resolve_target(draft, target) for target in targets]
-    # Current-content warnings keep working correction links against the
-    # original (unfiltered) draft the Review UI holds.
-    assert any(item is not None and item[1] == 1 for item in resolved)
-
-
-def test_merge_pads_pending_caption_slots_before_current_captions():
-    from app.monthly_report_followups import (
-        merge_pending_proposal_pictures, without_pending_proposal_pictures,
-    )
-    pending = _pending_block(source="Omit", text="", asset_captions=())
-    edited = replace(pending, source="This month", text="",
-                     asset_hashes=("current.png",),
-                     asset_captions=("Current proposal caption",),
-                     references=())
-    merged = merge_pending_proposal_pictures(pending, edited)
-    assert merged.asset_hashes == ("pending.png", "current.png")
-    assert merged.asset_captions == ("", "Current proposal caption")
-    draft = replace(_empty_report(), blocks=tuple(
-        merged if item.key == "demo_proposals" else item
-        for item in _empty_report().blocks))
-    filtered = next(b for b in without_pending_proposal_pictures(draft).blocks
-                    if b.key == "demo_proposals")
-    assert filtered.asset_captions == ("Current proposal caption",)
-
-
-def test_merge_provenance_by_hash_for_duplicate_pending_pictures():
-    from app.monthly_report_followups import merge_pending_proposal_pictures
-    pending = _pending_block(
-        source="Omit", text="",
-        asset_hashes=("same.png", "same.png"),
-        asset_captions=("One", "Two"),
-        asset_provenance=(("same.png", ("prior-source",)),),
-        references=("proposal-carryover-candidate",
-                    "proposal-carryover-pending:2"))
-    edited = replace(
-        pending, source="This month", asset_hashes=("current.png",),
-        asset_captions=("Current",),
-        asset_provenance=(("current.png", ("current-source",)),),
-        references=())
-    merged = merge_pending_proposal_pictures(pending, edited)
-    # Provenance is one hash-to-context entry, not one entry per picture:
-    # padding it positionally would append a bare "" and break dict().
-    assert merged.asset_provenance == (
-        ("same.png", ("prior-source",)),
-        ("current.png", ("current-source",)))
-    assert dict(merged.asset_provenance)["same.png"] == ("prior-source",)
-    # A current picture with the pending bytes merges contexts by hash.
-    edited_same = replace(
-        edited, asset_hashes=("same.png",),
-        asset_provenance=(("same.png", ("current-source",)),))
-    merged_same = merge_pending_proposal_pictures(pending, edited_same)
-    assert merged_same.asset_provenance == (
-        ("same.png", ("prior-source", "current-source")),)
-
-
-def test_omitted_proposals_section_rollover_clears_pending_markers():
-    from app.monthly_report_followups import (
-        carry_over_proposals, proposal_carryover_available,
-    )
-    prior = _empty_report(included=False)
-    prior = replace(
-        prior, period=ReportPeriod(2026, 9),
-        blocks=tuple(
-            replace(block, source="Omit",
-                    asset_hashes=("pending.png",),
-                    asset_captions=("Pending",),
-                    references=("proposal-carryover-candidate",
-                                "proposal-carryover-pending:1"))
-            if block.key == "demo_proposals" else block
-            for block in prior.blocks))
-    current = start_report_month(prior, ReportPeriod(2026, 10))
-    block = next(b for b in current.blocks if b.key == "demo_proposals")
-    # Pictures stay as ordinary omitted content; the deliberate section
-    # omission retires the carry-over offer instead of reviving it later.
-    assert block.asset_hashes == ("pending.png",)
-    assert block.source == "Omit"
-    assert "proposal-carryover-candidate" not in block.references
-    assert not any(ref.startswith("proposal-carryover-pending:")
-                   for ref in block.references)
-    assert not proposal_carryover_available(current)
-    carried = carry_over_proposals(current)
-    carried_block = next(
-        b for b in carried.blocks if b.key == "demo_proposals")
-    assert carried_block.source == "Omit"

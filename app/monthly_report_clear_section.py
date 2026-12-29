@@ -132,56 +132,22 @@ def _clear_block(block, period, mode, sources):
 def _clearable_keys(draft, section):
     if section != "proposals":
         return CLEARABLE[section]
-    return tuple(dict.fromkeys((
-        *CLEARABLE[section],
-        *(spec.key for item in draft.sections if item.key == "proposals"
-          for spec in item.blocks))))
+    from app.monthly_report_followups import previous_pictures_key, proposal_block_keys
+    keys = proposal_block_keys(draft)
+    return (*keys, *map(previous_pictures_key, keys))
 
 
 def clear_section(draft, blocks, section, mode):
     if mode not in {"all", "prior"}:
         raise ValueError("Choose a supported clear action.")
     blocks = dict(blocks)
+    if section == "proposals":
+        from app.monthly_report_followups import previous_pictures_key, proposal_block_keys
+        for key in proposal_block_keys(draft):
+            blocks.pop(previous_pictures_key(key), None)  # Clearing decides against carrying them over.
     for key in _clearable_keys(draft, section):
         if key in blocks:
-            block = blocks[key]
-            if section == "proposals":
-                from app.monthly_report_followups import (
-                    PROPOSAL_CARRYOVER_BLOCK_REFERENCE,
-                    asset_provenance_for_hashes,
-                    pending_proposal_picture_count,
-                )
-                if PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references:
-                    # Clearing is a deliberate choice not to carry these
-                    # prior pictures over. Current-month entry beside them
-                    # is not prior content: keep its inclusion and let the
-                    # normal clear logic below judge it.
-                    pending = pending_proposal_picture_count(block)
-                    def current_tail(values):
-                        return values[pending:] if len(values) >= pending else ()
-                    has_current = bool(
-                        block.text.strip() or block.org_nodes
-                        or block.ai_paragraphs or current_tail(block.asset_hashes)
-                        or any(cell is not None and str(cell).strip()
-                               for row in block.rows for cell in row)
-                        or any(cell is not None and str(cell).strip()
-                               for table in block.extra_tables
-                               for row in table.rows for cell in row))
-                    block = replace(
-                        block,
-                        source=block.source if has_current else "Omit",
-                        asset_hashes=current_tail(block.asset_hashes),
-                        asset_captions=current_tail(block.asset_captions),
-                        asset_instances=current_tail(block.asset_instances),
-                        asset_provenance=asset_provenance_for_hashes(
-                            block.asset_provenance,
-                            current_tail(block.asset_hashes)),
-                        references=tuple(
-                            ref for ref in block.references
-                            if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
-                            and not ref.startswith(
-                                "proposal-carryover-pending:")))
-            blocks[key] = _clear_block(block, draft.period, mode, draft.sources)
+            blocks[key] = _clear_block(blocks[key], draft.period, mode, draft.sources)
     if section == "proposals":
         follow_ups = tuple(
             replace(item, included=False, carryover_candidate=False,

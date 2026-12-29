@@ -154,8 +154,10 @@ source the file does not name stays blank for you to fill in. Adding the same
 file again only fills in what a row still lacks.
 Proposal uploads extract scopes and decisions into editable tables; original
 quote pages and prices are not included in the monthly report. Missing facts
-remain blank. For other source pages requiring a decision, use **Include page
-and continue** or **Leave page out and continue**.
+remain blank. Proposals in a new month start as **None**, and that is what an
+empty section prints. To use the earlier ones with their pictures, press **Carry
+over proposals from the previous report**. For other source pages requiring a
+decision, use **Include page and continue** or **Leave page out and continue**.
 
 Previously reviewed, unchanged pictures stay reviewed. New or changed pictures
 receive attention; use the optional all-picture editor when needed. The preview
@@ -167,7 +169,7 @@ prices and outdated statements. Changing reviewed wording or its evidence can
 require a new targeted review.
 
 For carried issues or proposals, record whether the item remains open, changed or
-was resolved, with the basis for that status. Open items carry forward automatically.
+was resolved, with the basis for that status. Open issues carry forward automatically.
 Monthly source files and completed activity start fresh in a new reporting month.
 
 ### Training
