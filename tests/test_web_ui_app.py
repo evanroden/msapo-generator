@@ -14,7 +14,7 @@ from streamlit.testing.v1 import AppTest
 import app.config as config
 import app.expense_ui as expense_ui
 import app.web_ui as web_ui
-from app.expense_report import ExpensePackage
+from app.expense_report import ExpensePackage, _IRS_BUSINESS_MILEAGE_RATES
 from app.quote_analyzer import QuoteAnalysis
 from app.receipt_analyzer import ReceiptAnalysis, ReceiptLineItem
 from tests.conftest import requires_libreoffice
@@ -991,6 +991,11 @@ def test_rrh_mileage_only_flow_uses_service_year_defaults_and_job_columns(
         toggle for toggle in app.toggle
         if toggle.label == "Include reimbursable business mileage"
     ).set_value(True).run()
+    # The form starts with today. In a new year today has no rate until the IRS
+    # rate is added, and the form refuses it, so use the last day that has one.
+    next(
+        field for field in app.date_input if field.label == "Travel date *"
+    ).set_value(min(date.today(), max(through for _, through, _ in _IRS_BUSINESS_MILEAGE_RATES))).run()
     next(
         field for field in app.number_input if field.label == "Business miles *"
     ).set_value(30.0).run()
