@@ -291,6 +291,16 @@ def _field_observations(source, pages, *, field_only_legacy=False, normalize_lab
                     if len(subgroups) > 1:
                         groups = subgroups + groups
                         continue
+                    # The join was dangling-forced but the page disproves
+                    # it (e.g. the fragment came from an unselected page):
+                    # later constituents that stand on their own eligible
+                    # page are independent findings, not part of the
+                    # rejected sentence, so recover them individually.
+                    # Bare amounts carry no finding and stay dropped.
+                    recovered = [[part] for part in constituents[1:]
+                                 if any(ch.isalpha() for ch in part)
+                                 and list(_anchored_pages(pages, _words(part)))]
+                    groups = recovered + groups
                     line = verified
                     if not support and not _dangling(line):
                         # Unverified splice dropped; the complete anchor

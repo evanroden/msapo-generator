@@ -964,3 +964,19 @@ def test_blank_line_stops_field_completion_from_page():
     assert proposal is not None
     assert "but the feed pump" not in proposal.text
     assert "feed pump failed." in proposal.text
+
+
+def test_complete_finding_after_unselected_dangling_fragment_is_kept():
+    """A rejected join must not swallow the next anchored finding."""
+    selected = "Site: Synthetic North\nBoth loops were sampled.\n"
+    unselected = "Site: Synthetic North\nFindings: Glycol is within range but the\n"
+    source = _water_source(
+        findings="Findings: Glycol is within range but the\nBoth loops were sampled.",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(selected, unselected), selected_pages=(1,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "Both loops were sampled." in proposal.text
+    assert "but the" not in proposal.text
+    assert any(ref.startswith("a" * 64 + ":1:") for ref in proposal.references)
+    assert not any(ref.startswith("a" * 64 + ":2:") for ref in proposal.references)
