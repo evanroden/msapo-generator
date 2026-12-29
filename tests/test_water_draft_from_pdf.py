@@ -776,3 +776,20 @@ def test_legacy_fill_with_printed_label_is_not_cleared():
                     *(_AUTO_PAGE + r for r in proposal.references)))
     filled = _draft(sources=(source,), blocks=(block,))
     assert auto_water_update(filled) == filled
+
+
+def test_pricing_split_across_wrapped_lines_is_not_drafted():
+    """Fragments safe alone can join into pricing; recheck completed text."""
+    page = ("Site: Synthetic North\n"
+            "Findings: The estimated repair cost is\n"
+            "500.\n"
+            "Out of range: Chloride above limit in loop 1.\n")
+    source = _water_source(
+        findings="Findings: The estimated repair cost is\n500.",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "repair cost" not in proposal.text
+    assert "500" not in proposal.text
+    assert "Chloride above limit in loop 1." in proposal.text

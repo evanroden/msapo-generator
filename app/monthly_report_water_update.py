@@ -228,7 +228,11 @@ def _field_observations(source, pages, *, field_only_legacy=False, normalize_lab
                 if lowered.startswith(label) and label_prefix in ("", prefix):
                     line = line[len(label):].strip()
                     break
-            if line:
+            # Fragments safe alone can join into pricing or a private
+            # contact (\"cost is\" + \"500.\"); recheck the completed text,
+            # as the page-observation path does, before yielding it.
+            if line and not contains_price(line) \
+                    and not contains_private_contact(line):
                 yield line, prefix, iter(support)
 
 
