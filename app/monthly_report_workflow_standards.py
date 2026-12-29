@@ -61,8 +61,10 @@ def _eligible(block):
 def load_standards(contract=None):
     """Without a contract, read legacy migration input only; never use as defaults."""
     path = _path(contract) / "manifest.json"
-    if not path.exists():
-        return WorkflowStandards(0, ())
+    return _read(path, contract) if path.exists() else WorkflowStandards(0, ())
+
+
+def _read(path, contract):
     try:
         value = library._read(path)
         if contract is not None and (value.get("workflow_scope") != "contract"
@@ -88,6 +90,17 @@ def load_standards(contract=None):
         return WorkflowStandards(value["revision"], workflows)
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise library.LibraryError("The saved outage procedures could not be read. Originals were retained.") from exc
+
+
+def _contract_copy(contract, block):
+    """Whether these are still the contract's own diagrams, in their current or an earlier version."""
+    copied = {ref for index in range(len(block.asset_hashes)) for ref in asset_context(block, index)
+              if ref.startswith("contract-workflow-standard:v1:")}
+    if not copied:
+        return False
+    versions = [item.block for path in sorted((_path(contract) / "history").glob("*.json"))
+                for item in _read(path, contract).workflows if copied & set(item.block.references)]
+    return not versions or any(version.asset_hashes == block.asset_hashes for version in versions)
 
 
 def _verify_asset(reference, raw):
@@ -149,7 +162,7 @@ def _pinned(block, contract):
 
 def _publish(contract, block, assets, *, origin_profile, origin_fingerprint,
              expected_revision, actor, confirmed, source_period="", automatic=False,
-             first_fill_only=False, explicit=False):
+             first_fill_only=False):
     actor = library._confirmation(actor, confirmed)
     if type(expected_revision) is not int or expected_revision < 0:
         raise library.LibraryError("Review the current contract procedure version before saving.")
@@ -166,14 +179,11 @@ def _publish(contract, block, assets, *, origin_profile, origin_fingerprint,
             raise library.RevisionConflict("Contract procedures changed. Review the current version before saving again.")
         previous = next((item for item in current.workflows if item.key == block.key), None)
         # An old report may contain a valid, manually reviewed picture. Its
-        # later save or re-import is not a new decision to replace a contract
-        # default. Make this check under the same lock as publication so two
-        # concurrent first fills cannot silently replace one another.
+        # re-import is not a new decision to replace a contract default. Make
+        # this check under the same lock as publication so two concurrent
+        # first fills cannot silently replace one another.
         if first_fill_only and previous is not None:
             return current
-        if (previous is not None and not automatic and not explicit and source_period
-                and previous.source_period and source_period < previous.source_period):
-            return current  # An older report's save never rolls the contract default back.
         if automatic:
             from app.monthly_report_workflow_auto_policy import load as load_auto_policy
             policy = load_auto_policy(contract)
@@ -247,7 +257,7 @@ def save_standard(draft, block, assets, *, expected_revision, expected_fingerpri
     return _publish(draft.profile.contract, checked, prepared,
                     origin_profile=draft.profile.key, origin_fingerprint=checked.fingerprint,
                     expected_revision=expected_revision, actor=draft.prepared_by, confirmed=confirmed,
-                    source_period=draft.period.key, explicit=True)
+                    source_period=draft.period.key)
 
 
 def persist_reference_workflows(draft, assets, *, source_sha, source_period="", automatic_slots=()):
@@ -265,20 +275,38 @@ def persist_reference_workflows(draft, assets, *, source_sha, source_period="", 
                                        source_period=source_period, automatic_slots=automatic_slots)
 
 
-def publish_reviewed_workflows(draft, assets):
-    """Save reviewed workflow diagrams as the contract defaults.
+def publish_reviewed_workflows(draft, assets, *, before=None):
+    """Save approved workflow diagrams as the contract defaults.
 
     Called after a successful report save: an approved diagram is saved
     for the entire contract, all sites and future reports, without a
-    second approval. Copies of the current contract default and automatic
-    import approvals are skipped, and an older report never rolls a newer
-    default back. Pending pictures keep their review state. Returns the
-    workflow keys published.
+    second approval. before is the report this save builds on; contract_month
+    has the rule for what replaces the current version. Unchanged copies of a
+    contract diagram and automatic import approvals are skipped, and an older
+    report never rolls a newer default back. Pending pictures keep their
+    review state. Returns the workflow keys published.
     """
-    return _publish_reviewed_workflows(draft, assets, source_sha=None)
+    return _publish_reviewed_workflows(draft, assets, source_sha=None, before=before)
 
 
-def _publish_reviewed_workflows(draft, assets, *, source_sha, source_period="", automatic_slots=()):
+def _printed(draft, key):
+    return any(section.included
+               and section.key not in draft.omitted_sections
+               and section.key not in draft.profile.excluded_sections
+               and any(part.key == key for part in section.blocks)
+               for section in draft.sections)
+
+
+def _approved(draft, block):
+    """Whether saving this report shares these diagrams: printed, reviewed, and only from approved source pages."""
+    if block.source == "Omit" or not block.asset_hashes or not _printed(draft, block.key):
+        return False
+    checked = refresh_asset_source_context(block, draft.sources)
+    return _eligible(checked) and source_pages_allowed(checked, draft.sources, draft.profile)
+
+
+def _publish_reviewed_workflows(draft, assets, *, source_sha, source_period="", automatic_slots=(), before=None):
+    from app.monthly_report_reference_visuals import contract_month
     if draft.synthetic:
         return ()
     if source_sha is not None and (not isinstance(source_sha, str)
@@ -300,16 +328,9 @@ def _publish_reviewed_workflows(draft, assets, *, source_sha, source_period="", 
                 continue
             # Likewise, merely using a contract default in a report does not
             # re-publish that historical copy over a newer contract default.
-            if any(ref.startswith("contract-workflow-standard:v1:")
-                   for index in range(len(block.asset_hashes)) for ref in asset_context(block, index)):
+            if _contract_copy(draft.profile.contract, block):
                 continue
-        if not any(
-            section.included
-            and section.key not in draft.omitted_sections
-            and section.key not in draft.profile.excluded_sections
-            and any(part.key == key for part in section.blocks)
-            for section in draft.sections
-        ):
+        if not _printed(draft, key):
             continue
         if source_sha is not None:
             contexts = {ref for index in range(len(block.asset_hashes))
@@ -327,10 +348,16 @@ def _publish_reviewed_workflows(draft, assets, *, source_sha, source_period="", 
         prepared = {ref: (assets[ref] if ref in assets else library.read_asset(
             draft.profile.contract, draft.profile.key, ref)) for ref in checked.asset_hashes}
         current = load_standards(draft.profile.contract)
+        month = source_period if key in automatic_slots else source_period or draft.period.key
+        if source_sha is None:
+            month = contract_month(draft, block, before,
+                                   next((item for item in current.workflows if item.key == key), None), _approved)
+            if month is None:
+                continue
         result = _publish(draft.profile.contract, checked, prepared,
                           origin_profile=draft.profile.key, origin_fingerprint=checked.fingerprint,
                           expected_revision=current.revision, actor=draft.prepared_by, confirmed=True,
-                          source_period=(source_period if key in automatic_slots else source_period or draft.period.key),
+                          source_period=month,
                           automatic=key in automatic_slots,
                           first_fill_only=source_sha is not None and key not in automatic_slots)
         if result.revision != current.revision:
@@ -422,12 +449,30 @@ def use_standard(draft, block, assets, *, expected_revision, expected_fingerprin
     return result
 
 
-def apply_defaults(draft, assets, *, fresh=False):
-    """Read selected-contract defaults only; keep populated slots pinned.
+def follow_contract(draft, assets):
+    """Give a new month the contract's current version of the diagrams last month copied from the contract.
 
-    A fresh report's default-omitted slot is filled from the approved
-    contract diagram (owner decision 2026-12-29); an omission in a saved
-    report (fresh=False) is never refilled.
+    A diagram this report added or changed itself stays, and one it left out stays left out.
+    """
+    from app.monthly_report_reference_visuals import with_own_captions
+    current = load_standards(draft.profile.contract)
+    for standard in current.workflows:
+        block = next((b for b in draft.blocks if b.key == standard.key), None)
+        if (block is None or block.source == "Omit" or block.asset_hashes == standard.block.asset_hashes
+                or not _contract_copy(draft.profile.contract, block)):
+            continue
+        updated = with_own_captions(use_standard(draft, block, assets, expected_revision=current.revision,
+                                                 expected_fingerprint=block.fingerprint), block)
+        draft = replace(draft, blocks=tuple(updated if b.key == standard.key else b for b in draft.blocks))
+    return draft
+
+
+def apply_defaults(draft, assets, *, undecided=()):
+    """Read selected-contract defaults only; keep populated and omitted slots pinned.
+
+    undecided names the diagrams nobody has chosen for this site yet. A new
+    report leaves those out by itself, which is not a person's choice, so the
+    approved contract diagram fills them (owner decision 2026-12-29).
     """
     current = load_standards(draft.profile.contract)
     blocks = {block.key: block for block in draft.blocks}
@@ -439,7 +484,8 @@ def apply_defaults(draft, assets, *, fresh=False):
         if standard.key in excluded:
             continue
         block = blocks.get(standard.key)
-        if block and ((block.source == "Omit" and not fresh) or block.text.strip() or block.rows
+        left_out = block and block.source == "Omit" and (standard.key not in undecided or block.references)
+        if block and (left_out or block.text.strip() or block.rows
                       or block.extra_tables or block.asset_hashes or block.org_nodes):
             continue
         prepared.update({ref: read_asset(ref, contract=draft.profile.contract)

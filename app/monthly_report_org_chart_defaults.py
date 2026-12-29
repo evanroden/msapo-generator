@@ -3,10 +3,13 @@
 Owner decision 2026-12-29: an approved org chart or contact-matrix picture
 is saved for the entire contract, all sites and reports going forward.
 Reports contain copies, not live pointers, so saved reports stay pinned.
+A new month takes the current version in place of an unchanged copy; what a
+report added or changed itself stays.
 Legacy single-site chart entries remain readable until a contract chart
 is published, which then wins for every site.
 """
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from io import BytesIO
 import hashlib
 import re
@@ -81,8 +84,10 @@ def eligible(block, key='org_chart'):
 
 def load_defaults(contract, key='org_chart'):
     path = _path(contract, key) / 'manifest.json'
-    if not path.exists():
-        return ChartDefaults()
+    return _read(path, contract, key) if path.exists() else ChartDefaults()
+
+
+def _read(path, contract, key):
     try:
         data = library._read(path)
         if data.get('schema') != 1 or data.get('contract') != _contract(contract):
@@ -104,6 +109,19 @@ def load_defaults(contract, key='org_chart'):
         return ChartDefaults(data['revision'],items)
     except (ValueError,TypeError,KeyError,AttributeError) as exc:
         raise library.LibraryError('Saved chart defaults could not be read. Originals were retained.') from exc
+
+
+def _contract_copy(contract, block, key):
+    """Whether this is still the contract's own picture or chart, in its current or an earlier version."""
+    copied = {ref for ref in (*block.references, *(ref for index in range(len(block.asset_hashes))
+                                                   for ref in asset_context(block, index)))
+              if ref.startswith(_REFERENCES[key])}
+    if not copied:
+        return False
+    versions = [item.block for path in sorted((_path(contract, key) / 'history').glob('*.json'))
+                for item in _read(path, contract, key).charts if copied & set(item.block.references)]
+    return not versions or any((version.asset_hashes, version.org_nodes) == (block.asset_hashes, block.org_nodes)
+                               for version in versions)
 
 
 def selected_default(profile, state):
@@ -174,7 +192,7 @@ def source_pages_allowed(block, sources, profile):
     return True
 
 
-def save_default(draft, block, assets, *, scope, expected_revision, expected_fingerprint, confirmed, key='org_chart', explicit=False):
+def save_default(draft, block, assets, *, scope, expected_revision, expected_fingerprint, confirmed, key='org_chart', source_period=None):
     actor = library._confirmation(draft.prepared_by,confirmed)
     if draft.synthetic:
         raise library.LibraryError('Demonstration reports cannot publish chart defaults.')
@@ -198,15 +216,8 @@ def save_default(draft, block, assets, *, scope, expected_revision, expected_fin
         current = load_defaults(draft.profile.contract, key)
         if current.revision != expected_revision:
             raise library.RevisionConflict('Saved charts changed. Review the latest version before publishing.')
-        previous = next((v for v in current.charts if v.site_key == site),None)
-        if previous is not None and not site:
-            if not explicit and previous.source_period and draft.period.key < previous.source_period:
-                return current  # An older report never rolls the contract picture back.
-            if (previous.origin_fingerprint == checked.fingerprint
-                    and previous.block.asset_hashes == pinned.asset_hashes
-                    and previous.block.org_nodes == pinned.org_nodes):
-                return current
-        item = ChartDefault(site,pinned,draft.profile.key,checked.fingerprint,library._now(),draft.period.key)
+        item = ChartDefault(site,pinned,draft.profile.key,checked.fingerprint,library._now(),
+                            draft.period.key if source_period is None else source_period)
         entries = {v.site_key:v for v in current.charts}; entries[site] = item
         state = ChartDefaults(current.revision+1,tuple(entries[k] for k in sorted(entries)))
         for ref,raw in prepared.items():
@@ -244,12 +255,22 @@ def use_default(draft, block, assets, *, expected_revision, expected_fingerprint
     return approve_all_assets(result)
 
 
-def apply_defaults(draft, assets, *, initial_profile_state=None, key='org_chart'):
-    """Only called for fresh reports; populated, omitted and excluded copies win."""
+def apply_defaults(draft, assets, *, initial_profile_state=None, key='org_chart', undecided=()):
+    """Only called for fresh reports; populated, omitted and excluded copies win.
+
+    undecided names the optional parts nobody has chosen for this site yet. A
+    new report leaves those out by itself, which is not a person's choice.
+    An uploaded report has no entry at all for a part it never mentioned.
+    """
     block=next((b for b in draft.blocks if b.key==key),None)
-    if block is None or (block.source=='Omit' and key=='org_chart'):
-        # A required chart omitted is an explicit choice; a contact picture
-        # starts omitted by default, so a fresh report takes the contract one.
+    target=draft
+    if block is None:
+        block=ResolvedBlock(key,'This month')
+        target=replace(draft,blocks=(*draft.blocks,block))
+    elif block.source=='Omit' and (key not in undecided or block.references):
+        return draft
+    if key=='contact_matrix' and (block.rows or block.extra_tables):
+        # The site's own contact table is not printed beside the contract's picture.
         return draft
     # Only _initial_draft supplies this proof: a just-copied profile library
     # chart is a fallback, not an explicit site override. Never use this path
@@ -264,34 +285,61 @@ def apply_defaults(draft, assets, *, initial_profile_state=None, key='org_chart'
     state=load_defaults(draft.profile.contract, key)
     if selected_default(draft.profile,state) is None:
         return draft
-    updated=use_default(draft,block,assets,expected_revision=state.revision,expected_fingerprint=block.fingerprint,key=key)
-    return replace(draft,blocks=tuple(updated if b.key==key else b for b in draft.blocks))
+    updated=use_default(target,block,assets,expected_revision=state.revision,expected_fingerprint=block.fingerprint,key=key)
+    return replace(target,blocks=tuple(updated if b.key==key else b for b in target.blocks))
 
 
-def publish_reviewed_picture(draft, assets, *, key):
-    """Save an approved picture contract-wide after a successful report save.
+def follow_contract(draft, assets, *, key='org_chart'):
+    """Give a new month the contract's current version of what last month copied from the contract.
 
-    Copies of the current contract default, unreviewed pictures and
-    pictures whose source pages are not approved for this report are
-    skipped. Returns True when the contract default changed.
+    A picture or chart this report added or changed itself stays, and a part it left out stays left out.
     """
-    if draft.synthetic or key not in _STORES:
-        return False
+    from app.monthly_report_reference_visuals import with_own_captions
     block = next((b for b in draft.blocks if b.key == key), None)
-    if block is None or block.source == 'Omit' or not block.asset_hashes and not block.org_nodes:
-        return False
-    if any(ref.startswith(_REFERENCES[key])
-           for index in range(len(block.asset_hashes)) for ref in asset_context(block, index)):
-        return False
-    if not any(s.included and s.key not in draft.omitted_sections
-               and s.key not in draft.profile.excluded_sections
-               and any(b.key == key for b in s.blocks) for s in draft.sections):
+    if block is None or block.source == 'Omit' or not _contract_copy(draft.profile.contract, block, key):
+        return draft
+    state = load_defaults(draft.profile.contract, key)
+    item = selected_default(draft.profile, state)
+    if item is None or (item.block.asset_hashes, item.block.org_nodes) == (block.asset_hashes, block.org_nodes):
+        return draft
+    updated = with_own_captions(use_default(draft, block, assets, expected_revision=state.revision,
+                                            expected_fingerprint=block.fingerprint, key=key), block)
+    return replace(draft, blocks=tuple(updated if b.key == key else b for b in draft.blocks))
+
+
+def _approved(draft, block, *, key):
+    """Whether saving this report shares this part: printed, reviewed, and only from approved source pages."""
+    if (block.source == 'Omit' or not block.asset_hashes and not block.org_nodes
+            or not any(s.included and s.key not in draft.omitted_sections
+                       and s.key not in draft.profile.excluded_sections
+                       and any(b.key == key for b in s.blocks) for s in draft.sections)):
         return False
     checked = refresh_asset_source_context(block, draft.sources)
-    if not eligible(checked, key) or not source_pages_allowed(checked, draft.sources, draft.profile):
+    return eligible(checked, key) and source_pages_allowed(checked, draft.sources, draft.profile)
+
+
+def publish_reviewed_picture(draft, assets, *, key, before=None):
+    """Save an approved picture contract-wide after a successful report save.
+
+    before is the report this save builds on; contract_month has the rule for
+    what replaces the current version. Unchanged copies of a contract picture,
+    unreviewed pictures and pictures whose source pages are not approved for
+    this report are skipped. Returns True when the contract default changed.
+    """
+    from app.monthly_report_reference_visuals import contract_month
+    if draft.synthetic or key not in _STORES:
+        return False
+    approved = partial(_approved, key=key)
+    block = next((b for b in draft.blocks if b.key == key), None)
+    if block is None or not approved(draft, block) or _contract_copy(draft.profile.contract, block, key):
         return False
     current = load_defaults(draft.profile.contract, key)
+    # The contract's own entry sorts first. A legacy site entry was somebody's
+    # decision too, so an old picture does not take its place unasked either.
+    month = contract_month(draft, block, before, next(iter(current.charts), None), approved)
+    if month is None:
+        return False
     state = save_default(draft, block, assets, scope='contract',
                          expected_revision=current.revision,
-                         expected_fingerprint=block.fingerprint, confirmed=True, key=key)
+                         expected_fingerprint=block.fingerprint, confirmed=True, key=key, source_period=month)
     return state.revision != current.revision

@@ -298,6 +298,56 @@ def remember_reference(draft, *, source_sha):
             library._atomic_write(path / "manifest.json", library._store_json_bytes(state))
 
 
+def _uploaded_month(draft, block):
+    """The month of the starting report that brought all of these pictures, "" when it is not known.
+
+    None when a person added one of them, or a chart, in the tool.
+    """
+    contexts = [[ref for ref in asset_context(block, index) if ref.startswith("docx:")]
+                for index in range(len(block.asset_hashes))]
+    if not contexts or not all(contexts):
+        return None
+    months = []
+    for digest in {ref.split(":")[1] for context in contexts for ref in context}:
+        try:
+            review = _mutable_review(draft.profile.contract, draft.profile.key, digest) if _DIGEST.fullmatch(digest) else None
+            months.append(ReportPeriod(*review["inferred_source"]["source_period"]).key)
+        except (library.LibraryError, OSError, KeyError, TypeError, ValueError):
+            return ""
+    return min(max(months), draft.period.key)
+
+
+def contract_month(draft, block, before, previous, approved):
+    """The report month for which a save shares this approved part with the whole contract, or None.
+
+    before is the report this save builds on: its last saved version, or that
+    of an earlier month. previous is the contract's current version, and
+    approved(report, block) says whether saving a report shares its part. What
+    before had approved already is no new decision, so it only fills an empty
+    place and never replaces what another report approved since. An older month
+    never replaces a newer one. Pictures that came with a starting report count
+    for that report's own month and replace only an older version.
+    """
+    def same(other):
+        return (other.asset_hashes, other.org_nodes) == (block.asset_hashes, block.org_nodes)
+
+    uploaded = _uploaded_month(draft, block)
+    month = draft.period.key if uploaded is None else uploaded
+    if previous is not None:
+        earlier = next((old for old in before.blocks if old.key == block.key), None) if before else None
+        if (month < previous.source_period
+                or month == previous.source_period and (uploaded is not None or same(previous.block))
+                or earlier is not None and same(earlier) and approved(before, earlier)):
+            return None
+    return month
+
+
+def with_own_captions(picture, block):
+    """Keep the captions a site wrote under its pages. Each one waits for a check against the new picture."""
+    captions = block.asset_captions[:len(picture.asset_hashes)]
+    return replace(picture, asset_captions=captions) if any(text.strip() for text in captions) else picture
+
+
 def layout_only(draft):
     """Whether a new report took no more than a layout, so nobody has chosen its pictures yet.
 
