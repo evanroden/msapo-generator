@@ -231,6 +231,8 @@ def mapped_row_origins(content, destination, table_columns=None, *, profile=None
                 source_title = " ".join(re.findall(r"[a-z0-9]+", str(header).casefold()))
                 if semantic:
                     score = _heading_score(semantic, header)
+                    if source_title == target:
+                        score = max(score, 200)  # Exact design heading wins.
                 else:
                     score = 100 if source_title == target else 0
                     if score == 0:

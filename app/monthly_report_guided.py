@@ -1372,19 +1372,23 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                 from app.monthly_report_model import CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES
                 titles = [column.title for column in capital_spec.columns]
                 detail_values = {}
+                detail_order = {}
                 for table in capital_block.extra_tables:
                     for detail in table.rows:
                         if len(detail) != 4:
                             continue
                         facility, capital_id, field, value = detail
+                        detail_order.setdefault(facility, [])
+                        if capital_id not in detail_order[facility]:
+                            detail_order[facility].append(capital_id)
                         normalized = " ".join(field.casefold().split())
                         kind = ("Date" if normalized in CAPITAL_DATE_TITLES else
                                 "Source" if normalized in CAPITAL_SOURCE_TITLES else "")
                         if kind:
                             detail_values.setdefault((facility, capital_id), {}).setdefault(kind, value)
-                queues = {}
-                for (facility, _capital_id), values in detail_values.items():
-                    queues.setdefault(facility, []).append(values)
+                queues = {facility: [detail_values.get((facility, capital_id), {})
+                                      for capital_id in capital_ids]
+                          for facility, capital_ids in detail_order.items()}
                 widened = []
                 for row in capital_block.rows:
                     if len(row) >= width:

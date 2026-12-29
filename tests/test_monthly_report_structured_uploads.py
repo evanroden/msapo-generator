@@ -196,3 +196,13 @@ def test_capital_planning_dates_are_not_inspection_dates():
                         (('Unity', '1', 'Replace the synthetic pump seal', '2028-08-15', 'Open'),))
     rows = mapped_rows(content(tables=(table,), suffix='.csv'), 'capital_renewal')
     assert rows == (("Unity", "1", "Replace the synthetic pump seal", "", ""),)
+
+
+def test_custom_capital_service_date_column_prefers_exact_heading():
+    table = SourceTable('Inspection',
+                        ('Facility', 'Priority', 'Recommendation', 'Inspection date', 'Service date'),
+                        (('Unity', '1', 'Replace the synthetic pump seal',
+                          '2026-11-14', '2026-10-02'),))
+    rows = mapped_rows(content(tables=(table,), suffix='.csv'), 'capital_renewal',
+                       ('Facility', 'Priority', 'Recommendation', 'Service date', 'Source'))
+    assert rows == (('Unity', '1', 'Replace the synthetic pump seal', '2026-10-02', ''),)

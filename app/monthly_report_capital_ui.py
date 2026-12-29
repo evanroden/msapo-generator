@@ -298,6 +298,11 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
                 if positions and not has_details:
                     insert_at = positions[0]
                     del rebuilt[positions[0]]
+                elif original is not None and original in rebuilt:
+                    # Legacy details still carry the migrated primary field;
+                    # it is represented by the main cell now, not a second copy.
+                    insert_at = rebuilt.index(original)
+                    del rebuilt[insert_at]
                 if value:
                     entry = original if original is not None and original[1] == value else (name, value)
                     rebuilt.insert(insert_at, entry)
