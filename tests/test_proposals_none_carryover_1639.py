@@ -224,3 +224,92 @@ def test_editor_shows_none_without_candidates():
     visible = [item.value for item in (*app.markdown, *app.caption, *app.info)]
     assert any(value.strip() == "None" for value in visible)
     assert not any("Carry over proposals" in item.label for item in app.button)
+
+
+def test_prior_report_specific_inclusion_offers_carry_over_despite_profile_default():
+    # Profile excludes Proposals by default, but the saved report explicitly
+    # included it: its proposals appeared, so they stay carry-over candidates.
+    prior = _empty_report()
+    prior = replace(
+        prior, period=ReportPeriod(2026, 9),
+        profile=replace(prior.profile, excluded_sections=("proposals",)),
+        blocks=tuple(
+            replace(block, asset_hashes=("synthetic-proposal.png",),
+                    asset_captions=("Synthetic proposal picture",))
+            if block.key == "demo_proposals" else block
+            for block in prior.blocks),
+        follow_ups=(
+            ReportFollowUp("kept", "proposal", "Synthetic kept proposal",
+                           "2026-09", status="pending"),
+        ))
+    current = start_report_month(prior, ReportPeriod(2026, 10))
+    item, = current.follow_ups
+    assert not item.included and item.carryover_candidate
+    block = next(block for block in current.blocks if block.key == "demo_proposals")
+    assert block.source == "Omit" and block.asset_hashes == ("synthetic-proposal.png",)
+
+
+def test_editor_keeps_current_entry_available_while_pictures_await_carry_over():
+    prior = _empty_report()
+    prior = replace(
+        prior, period=ReportPeriod(2026, 9),
+        blocks=tuple(
+            replace(block, asset_hashes=("synthetic-proposal.png",),
+                    asset_captions=("Synthetic proposal picture",))
+            if block.key == "demo_proposals" else block
+            for block in prior.blocks),
+        follow_ups=(_candidate_item(included=True, carryover_candidate=False),))
+    current = start_report_month(prior, ReportPeriod(2026, 10))
+    app = AppTest.from_string(EDITOR, default_timeout=30)
+    app.session_state["report"] = current
+    app.run()
+    assert not app.exception
+    assert any(item.label == "Carry over proposals from the previous report"
+               for item in app.button)
+    # Current-month entry stays available beside the pending choice.
+    entry = next(item for item in app.text_area
+                 if item.label == "Demo proposals")
+    entry.set_value("Synthetic current proposal").run()
+    app.run()
+    assert not app.exception
+    report = app.session_state["report"]
+    block = next(block for block in report.blocks if block.key == "demo_proposals")
+    assert block.text == "Synthetic current proposal"
+    assert block.source != "Omit"
+    # Prior pictures still wait for the explicit carry-over choice.
+    assert block.asset_hashes == ("synthetic-proposal.png",)
+    from app.monthly_report_followups import (
+        PROPOSAL_CARRYOVER_BLOCK_REFERENCE, proposal_carryover_available,
+    )
+    assert PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references
+    assert proposal_carryover_available(report)
+    paragraphs = _paragraphs(assemble_docx(
+        report, acknowledged_fingerprint=report.fingerprint))
+    assert "Synthetic current proposal" in paragraphs
+    assert "None" not in paragraphs
+    assert not any("Synthetic prior proposal" in value for value in paragraphs)
+
+
+def test_editor_shows_add_proposal_while_pictures_await_carry_over():
+    from app.monthly_report_model import ResolvedBlock, default_sections
+    builtin = next(section for section in default_sections()
+                   if section.key == "proposals")
+    current = _empty_report(follow_ups=(_candidate_item(),))
+    current = replace(
+        current,
+        sections=tuple(builtin if section.key == "proposals" else section
+                       for section in current.sections),
+        blocks=tuple(
+            ResolvedBlock(
+                "proposals", "Omit", asset_hashes=("synthetic-proposal.png",),
+                asset_captions=("Synthetic proposal picture",),
+                references=("proposal-carryover-candidate",))
+            if block.key == "demo_proposals" else block
+            for block in current.blocks))
+    app = AppTest.from_string(EDITOR, default_timeout=30)
+    app.session_state["report"] = current
+    app.run()
+    assert not app.exception
+    labels = [item.label for item in app.button]
+    assert "Carry over proposals from the previous report" in labels
+    assert "Add proposal" in labels

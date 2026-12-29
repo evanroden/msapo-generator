@@ -1511,12 +1511,42 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
             continue
         spec = specs[original_spec.key]
         block = blocks.get(spec.key, ResolvedBlock(spec.key, "This month"))
-        if section.key == "proposals" and block.source == "Omit":
+        if section.key == "proposals":
             from app.monthly_report_followups import PROPOSAL_CARRYOVER_BLOCK_REFERENCE
             if PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references:
                 # Prior pictures wait with the prior proposals; they are not
-                # current section content until carry-over is chosen.
-                blocks[spec.key] = block
+                # current section content until carry-over is chosen. The
+                # current-month entry controls stay available beside that
+                # choice: edit a copy without the pending pictures, then
+                # merge the entry back onto the pending block.
+                entry = replace(
+                    block, source="This month", asset_hashes=(),
+                    asset_captions=(), asset_instances=(), asset_provenance=(),
+                    client_asset_reviews=(), client_asset_deferrals=(),
+                    references=tuple(
+                        ref for ref in block.references
+                        if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE))
+                edited = _edit_content(spec, entry, state, prefix, assets,
+                                       field, draft, manage_saved_pictures=False)
+                has_current = bool(
+                    edited.text.strip() or edited.org_nodes
+                    or any(cell is not None and str(cell).strip()
+                           for row in edited.rows for cell in row)
+                    or any(cell is not None and str(cell).strip()
+                           for table in edited.extra_tables
+                           for row in table.rows for cell in row))
+                blocks[spec.key] = replace(
+                    edited,
+                    source=edited.source if has_current else "Omit",
+                    asset_hashes=block.asset_hashes,
+                    asset_captions=block.asset_captions,
+                    asset_instances=block.asset_instances,
+                    asset_provenance=block.asset_provenance,
+                    client_asset_reviews=block.client_asset_reviews,
+                    client_asset_deferrals=block.client_asset_deferrals,
+                    references=tuple(dict.fromkeys((
+                        *edited.references,
+                        PROPOSAL_CARRYOVER_BLOCK_REFERENCE))))
                 continue
         if spec.key == "vendor_reports" and not block.asset_hashes:
             # Keep genuine legacy content accessible; an empty compatibility

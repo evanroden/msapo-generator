@@ -689,6 +689,8 @@ def _build_docx(draft, *, asset_loader=None, source_view=None):
     from app.monthly_report_asset_site_scope import scope_asset_tables_to_report
     draft, _ = clean_draft(draft)
     draft = scope_asset_tables_to_report(draft)
+    from app.monthly_report_followups import without_pending_proposal_pictures
+    draft = without_pending_proposal_pictures(draft)
     with render_operation(draft, source_view) as operation:
         return _build_verified_docx(draft, asset_loader=asset_loader, source_view=operation.view)
 
@@ -708,7 +710,10 @@ def _proposal_has_printable_content(draft, section):
         # Assembly applies the same cleanup before rendering. Use its result
         # here too, including when the editor asks about a not-yet-cleaned draft.
         block = clean_block(block)
-        if (block.text.strip() or block.org_nodes or block.asset_hashes
+        from app.monthly_report_followups import PROPOSAL_CARRYOVER_BLOCK_REFERENCE
+        pictures = () if PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references \
+            else block.asset_hashes
+        if (block.text.strip() or block.org_nodes or pictures
                 or cells_have_text(block.rows)
                 or any(cells_have_text(table.rows) for table in block.extra_tables)):
             return True

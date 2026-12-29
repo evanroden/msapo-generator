@@ -220,6 +220,23 @@ def output_followups(draft):
 PROPOSAL_CARRYOVER_BLOCK_REFERENCE = "proposal-carryover-candidate"
 
 
+def without_pending_proposal_pictures(draft):
+    """Render/check copy with prior proposal pictures still awaiting choice.
+
+    The pictures stay on the saved block beside any current-month entry;
+    they are not current content until carry-over is explicitly chosen.
+    """
+    if not any(PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references
+               for block in draft.blocks):
+        return draft
+    return replace(draft, blocks=tuple(
+        replace(block, asset_hashes=(), asset_captions=(),
+                asset_instances=(), asset_provenance=(),
+                client_asset_reviews=(), client_asset_deferrals=())
+        if PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references else block
+        for block in draft.blocks))
+
+
 def proposal_carryover_candidates(draft):
     """Prior proposals waiting for a person's explicit carry-over choice."""
     return tuple(item for item in draft.follow_ups
@@ -233,7 +250,7 @@ def proposal_carryover_available(draft):
     proposal_blocks = {"proposals"} | {
         spec.key for section in draft.sections
         if section.key == "proposals" for spec in section.blocks}
-    return any(block.key in proposal_blocks and block.source == "Omit"
+    return any(block.key in proposal_blocks
                and PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references
                for block in draft.blocks)
 
@@ -254,8 +271,7 @@ def carry_over_proposals(draft):
         replace(block, source="This month",
                 references=tuple(ref for ref in block.references
                                  if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE))
-        if block.source == "Omit"
-        and PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references else block
+        if PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references else block
         for block in draft.blocks)
     if follow_ups == draft.follow_ups and blocks == draft.blocks:
         return draft

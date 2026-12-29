@@ -555,10 +555,11 @@ def start_report_month(draft: ReportDraft, period: ReportPeriod, *, profile=None
     # or item the previous report deliberately left out stays left out.
     from app.monthly_report_followups import PROPOSAL_CARRYOVER_BLOCK_REFERENCE
     from app.monthly_report_model import included_sections
+    # The saved report's effective section choice decides: a profile
+    # default exclusion does not veto a report that explicitly included it.
     prior_included = ("proposals" in {
         section.key for section in included_sections(draft.sections)}
-        and "proposals" not in draft.omitted_sections
-        and "proposals" not in draft.profile.excluded_sections)
+        and "proposals" not in draft.omitted_sections)
     follow_ups = tuple(
         replace(item, included=False,
                 carryover_candidate=bool(prior_included and (
