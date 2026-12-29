@@ -185,6 +185,70 @@ def test_gate_requires_all_engines_modes_cases_outputs_and_reopen():
             assert not all_cases_passed({'cases':{**cases,key:{**cases[key],flag:value}},'failures':[]})
 
 
+@pytest.fixture
+def both_browsers(monkeypatch, tmp_path):
+    """The driver with a stand-in for each browser's process: what it leaves behind and its exit code."""
+    import json
+    from types import SimpleNamespace
+    from scripts import qa_warning_routes as routes
+
+    def run(leaves, codes=(0, 0)):
+        steps = []
+
+        class Process:
+            def __init__(self, command, cwd):
+                self.name = command[-1]
+                steps.append('start ' + self.name)
+
+            def wait(self):
+                steps.append('wait for ' + self.name)
+                report = leaves(self.name)
+                if report is not None:
+                    path = tmp_path / self.name / 'results.json'
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text(json.dumps(report))
+                return dict(zip(routes.ENGINES, codes))[self.name]
+
+        monkeypatch.setattr(routes, 'subprocess', SimpleNamespace(
+            Popen=Process, check_output=lambda *args, **kwargs: 'tested commit\n'))
+        monkeypatch.setattr(routes, 'REPORT', {'cases': {}, 'failures': []})
+        routes.main()
+        return steps, json.loads((tmp_path / 'results.json').read_text())
+
+    monkeypatch.setenv('GITHUB_ACTIONS', 'true')
+    monkeypatch.setattr(routes, 'OUT', tmp_path)
+    return run
+
+
+def _browser_report(name):
+    from scripts.qa_warning_routes import required_cases
+    return {'cases': {key: {'result': 'passed', 'outputs_verified': True, 'reopen_verified': True}
+                      for key in required_cases((name,))}, 'failures': []}
+
+
+def test_both_browsers_run_at_once_and_their_results_count_together(both_browsers):
+    from scripts.qa_warning_routes import required_cases
+    steps, report = both_browsers(_browser_report)
+    assert steps == ['start chromium', 'start playwright-webkit',
+                     'wait for chromium', 'wait for playwright-webkit']
+    assert report['result'] == 'passed' and set(report['cases']) == required_cases()
+    assert report['tested_checkout'] == 'tested commit'
+
+
+def test_a_browser_that_leaves_something_out_fails_the_check(both_browsers):
+    def without_one_case(name):
+        report = _browser_report(name)
+        report['cases'].pop('playwright-webkit/narrow-keyboard/financial', None)
+        return report
+
+    both_browsers(_browser_report)  # Its results are on disk now and may not stand in for a later run.
+    for leaves, codes in ((without_one_case, (0, 0)), (_browser_report, (1, 0)), (_browser_report, (0, -9)),
+                          (lambda name: None, (0, 0)),
+                          (lambda name: _browser_report(name) | {'failures': [name + ': stopped']}, (0, 0))):
+        with pytest.raises(AssertionError, match='acceptance incomplete'):
+            both_browsers(leaves, codes)
+
+
 def test_warning_progress_uses_only_fixed_synthetic_labels(capsys):
     import json
     from scripts.qa_warning_routes import progress
