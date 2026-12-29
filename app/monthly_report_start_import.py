@@ -13,9 +13,9 @@ from dataclasses import dataclass, replace
 from app.monthly_report_content_policy import contains_price, table_has_pricing
 from app.monthly_report_import import (
     MappedImport, is_logo_artwork, is_header_artwork, report_period_from_title_candidates,
-    workflow_picture_captions,
 )
 from app.monthly_report_model import known_sections, layout_blocks
+from app.monthly_report_picture_titles import WORKFLOW_PICTURES, keep_titles, read_titles
 from app.monthly_report_sections import (
     build_section_import, _build_section_import,
     default_slot, is_formatting,
@@ -860,36 +860,31 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
 
     single_picture = {b.key: b.type == "image_page" for s in known_sections() for b in s.blocks}
     # Appendix outage diagrams often sit outside every recognized section
-    # (they land in cover/other) or under an appendix heading. An explicit
-    # caption directly before the picture in document order identifies its
-    # workflow slot. Section reviews drop heading/caption texts, so pair
-    # captions from the full inspection sequence.
-    workflow_captions = workflow_picture_captions(inspection.items)
+    # (they land in cover/other) or under an appendix heading. The words
+    # printed with a picture identify its page. Section reviews drop
+    # heading/caption texts, so read them from the full inspection sequence.
+    titles = read_titles(inspection.items)
+    named_pages = titles.roles
     automatic_workflows = {}
     if analysis.site_relation == "same":
         automatic_workflows = _authorized_workflow_pictures(source_path, inspection, profile, source_view)
         for identity, slot in automatic_workflows.items():
             # An explicit Word caption always outranks a visual suggestion.
-            workflow_captions.setdefault(identity, (slot, ""))
+            named_pages.setdefault(identity, slot)
 
     def picture_slot(section, item):
-        if item.id in workflow_captions:
-            return workflow_captions[item.id][0]
+        if item.id in named_pages:
+            return named_pages[item.id]
         return _picture_fallback_slot(section, item)
 
-    chart_label = re.compile(r"\s*(?:organizational|organization|org)\s+chart\s*", re.I)
-    chart_positions = {(item.part, item.word_section, item.position)
-                       for item in inspection.items if item.kind == "text" and chart_label.fullmatch(item.text)}
-
     def explicit_chart_label(picture):
-        return (bool(chart_label.fullmatch(picture.text))
-                or (picture.part, picture.word_section, picture.position) in chart_positions)
+        return named_pages.get(picture.id) == "org_chart"
 
     result = {}
     for section in section_reviews(inspection, source_view=source_view):
         cover_default = suggested_cover_photo(section.items, native_furniture_ids=furniture_ids) if section.key == "cover" else None
         cover_unknown = {item.id for item in unresolved_cover_artwork(section.items, native_furniture_ids=furniture_ids)} if section.key == "cover" else set()
-        cover_unknown -= set(workflow_captions)
+        cover_unknown -= set(named_pages)
         plan = {"key": section.key, "action": "Keep and review", "target": section.key,
                 "omit": False, "selected": [], "texts": {}, "tables": {}, "destinations": {},
                 "new_assets": [], "image_notes": {}, "automatic": True, "approved": True,
@@ -909,7 +904,9 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
         # last month's narrative. Keep it with the picture when the picture
         # itself is kept, so the writer updates a date rather than retyping
         # the whole caption. The period check still flags the old month.
-        older_titles = _older_picture_titles(section.items, analysis.older_items)
+        older_titles = {title: picture for title, picture
+                        in _older_picture_titles(section.items, analysis.older_items).items()
+                        if title not in titles.owners}
         if section.key == "capital":
             older_titles.update(analysis.prior_capital_captions)
         deferred_titles = {}
@@ -958,7 +955,7 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 auto_notes.append("Capital renewal notes from the earlier starting report are not carried forward. "
                                   "The notes remain in the original; enter this month's updates in the report.")
                 continue
-            if item.id in older_titles:
+            if item.id in older_titles or item.id in titles.owners:
                 deferred_titles[item.id] = item
                 continue
             if item.id in analysis.older_items and (
@@ -1000,14 +997,16 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                     "pages or provide a clear replacement before continuing."
                 )
                 continue
-            if section.key == "other" and item.id not in workflow_captions:
+            if section.key == "other" and item.id not in named_pages:
                 questions.append("Choose where the additional content belongs.")
                 continue
-            if item.id in workflow_captions:
-                slot = workflow_captions[item.id][0]
+            if item.id in named_pages:
+                slot = named_pages[item.id]
                 if not slot:
                     plan.setdefault("ambiguous_workflow_pictures", []).append(item.id)
-                    questions.append("Choose which outage procedure this picture shows, or leave it out.")
+                    questions.append("Choose which outage procedure this picture shows, or leave it out."
+                                     if set(titles.pages[item.id]) <= set(WORKFLOW_PICTURES) else
+                                     "Choose each organization picture's purpose, or leave it out.")
                     continue
             if item.kind == "image":
                 if item.id in kept_native:
@@ -1015,7 +1014,7 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 if analysis.site_relation in ("same", "subset") and item.id in cover_unknown:
                     questions.append("Other cover artwork has no confirmed photograph or logo role.")
                     continue
-                if section.key == "organization" and re.search(
+                if section.key == "organization" and item.id not in named_pages and re.search(
                         r"(?:^|[_-])contact[_-]matrix(?:[_.-]|$)",
                         item.image_part.rsplit("/", 1)[-1].casefold()):
                     # Authentic ENFRA reports can embed a picture captioned
@@ -1085,14 +1084,14 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                             + " are set behind this section's title; the first is used. You can swap it in the picture choices.")
                         if item.id != sharing[0].id:
                             continue
-                if section.key == "cover" and item.id not in workflow_captions and slot not in ("brand_logo", "client_logo"):
+                if section.key == "cover" and item.id not in named_pages and slot not in ("brand_logo", "client_logo"):
                     # Optional cover photo is one chosen image; even when
                     # several pictures exist the gallery does not need one
                     # approval radio for each unrelated logo/photo.
                     if cover_default is None or item.id != cover_default.id:
                         continue
                     slot = "cover_photo"
-                elif small_artwork(item) and item.id not in workflow_captions:
+                elif small_artwork(item) and item.id not in named_pages:
                     continue
                 if section.key != "cover" and (not slot or (slot in ("cover_photo", "brand_logo", "client_logo")
                                 and sum(i.kind == "image" and i.suggested_slot == slot for i in section.items) > 1)):
@@ -1193,6 +1192,7 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
             plan["destinations"][title_id] = ("capital_renewal" if section.key == "capital"
                 else plan["destinations"].get(picture_id) or default_slot(section.key))
             plan["texts"][title_id] = title.text
+        keep_titles(plan, titles)
         plan["questions"] = tuple(dict.fromkeys(questions))
         plan["auto_notes"] = tuple(dict.fromkeys(auto_notes))
         plan["approved"] = not questions

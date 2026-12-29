@@ -573,13 +573,19 @@ def _initial_draft(state, period, prepared, *, assets=None):
     if assets is not None:
         from app.monthly_report_org_chart_defaults import apply_defaults as apply_chart_defaults
         draft = apply_chart_defaults(draft, assets, initial_profile_state=state)
-        try:
-            from app.monthly_report_reference_visuals import apply_candidates
-            draft = apply_candidates(draft, assets, initial_profile_state=state)
-        except (library.LibraryError, OSError) as exc:
-            st.warning("Saved reference artwork could not be included. Its original is unchanged; "
-                       "review or add the pictures in this report. " + str(exc))
+        draft = _contract_pictures(draft, assets, state)
     return draft
+
+
+def _contract_pictures(draft, assets, state):
+    """Offer a new report the pictures its contract's accepted starting report brought, still to review."""
+    try:
+        from app.monthly_report_reference_visuals import apply_candidates
+        return apply_candidates(draft, assets, initial_profile_state=state)
+    except (library.LibraryError, OSError) as exc:
+        st.warning("Saved reference artwork could not be included. Its original is unchanged; "
+                   "review or add the pictures in this report. " + str(exc))
+        return draft
 
 
 def _retained_content(block):
@@ -1336,6 +1342,23 @@ def _apply_pending_activity_intake(draft, blocks, prefix, capture_baselines):
                        "Your edits are unchanged. Review the file and select Add again.")
 
 
+
+def _confirm_changed_proposal_rows(block, prefix):
+    """Decision confirmation for proposal rows a re-upload changed."""
+    from app.monthly_report_structured_uploads import (
+        changed_proposal_rows, clear_proposal_row_review,
+        prune_proposal_row_reviews,
+    )
+    block = prune_proposal_row_reviews(block)
+    for position, (identity, row) in enumerate(changed_proposal_rows(block)):
+        st.warning(
+            f"Proposal {identity} changed in a re-uploaded file. "
+            "Confirm its decision and whether it belongs in this report.")
+        if st.button(f"Confirm proposal {identity} decision",
+                     key=f"{prefix}_proposal_review_{identity}_{position}"):
+            block = clear_proposal_row_review(block, identity, row)
+    return block
+
 def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets, field,
                             *, capture_baselines=None):
     """Edit one report section without splitting standing and monthly content."""
@@ -1547,6 +1570,11 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                     references=tuple(dict.fromkeys((
                         *edited.references,
                         PROPOSAL_CARRYOVER_BLOCK_REFERENCE))))
+                # Changed current rows still need their decision confirmed
+                # while the prior pictures wait; do not strand that control
+                # behind the carry-over choice.
+                blocks[spec.key] = _confirm_changed_proposal_rows(
+                    blocks[spec.key], prefix)
                 continue
         if spec.key == "vendor_reports" and not block.asset_hashes:
             # Keep genuine legacy content accessible; an empty compatibility
@@ -1614,18 +1642,7 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         if spec.key in MONTHLY_EDIT_KEYS:
             block = _review_carried_update(block, period, prefix)
         if spec.key == "proposals":
-            from app.monthly_report_structured_uploads import (
-                changed_proposal_rows, clear_proposal_row_review,
-                prune_proposal_row_reviews,
-            )
-            block = prune_proposal_row_reviews(block)
-            for position, (identity, row) in enumerate(changed_proposal_rows(block)):
-                st.warning(
-                    f"Proposal {identity} changed in a re-uploaded file. "
-                    "Confirm its decision and whether it belongs in this report.")
-                if st.button(f"Confirm proposal {identity} decision",
-                             key=f"{prefix}_proposal_review_{identity}_{position}"):
-                    block = clear_proposal_row_review(block, identity, row)
+            block = _confirm_changed_proposal_rows(block, prefix)
         blocks[spec.key] = block
     if section.key == "capital":
         from app.monthly_report_capital_replacement_ui import render_replacement_review
@@ -2101,6 +2118,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 # normal loader so the resolved gate does not remain above the
                 # reopened editor or offer the same action a second time.
                 st.rerun()
+        from app.monthly_report_reference_visuals import layout_only
         prepared = remembered_report_preparer(browser_token, contract, selected)
         using_import = False
         preserve_saved_defaults = False
@@ -2130,7 +2148,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 st.error(f"The previous work-order grid needs review before starting this month: {exc} Your saved reports are unchanged.")
                 return
             assets.update(prior_assets)
-            preserve_saved_defaults = True
+            # A start that took only a layout holds no choices until someone saves it.
+            preserve_saved_defaults = not (prior_draft == imported and layout_only(imported))
         else:
             draft = _initial_draft(state, period, prepared, assets=assets)
         # A shared report's author is not the identity of a new visitor.
@@ -2150,6 +2169,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         from app.monthly_report_capacity import resolve_capacity
         draft = resolve_capacity(draft)
         if not preserve_saved_defaults:
+            if imported and layout_only(imported):
+                draft = _contract_pictures(draft, assets, replace(state, profile=draft.profile))
             from app.monthly_report_workflow_standards import apply_defaults as apply_workflow_defaults
             draft = apply_workflow_defaults(draft, assets)
             from app.monthly_report_capital_master import apply_capital_defaults

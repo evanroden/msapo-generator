@@ -37,6 +37,7 @@ from app.monthly_report_cover_images import image_byte_limit, image_size_error, 
 from app.monthly_report_checks import preflight
 from app.monthly_report_capital_replacement import source_read_session
 from app.monthly_report_model import ReportDraft, display_sections, fold_continuation_tables, included_sections, report_filename, used_block_keys, used_asset_references
+from app.monthly_report_picture_titles import CONTACTS_HEADING, PICTURE_LABELS, letters, title_pages
 
 
 SHELL_PATH = Path(__file__).resolve().parents[1] / "templates" / "monthly_report" / "shell.docx"
@@ -835,6 +836,7 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                 and spec.key in ("business_hours_workflow", "after_hours_workflow")
                 and bool(block.asset_hashes))
             started_section = False
+            text, own_title = block.text, []
             if workflow_landscape:
                 # The first content can share its section heading. Later
                 # workflows each begin a new physical landscape page.
@@ -860,8 +862,14 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                 # existing line into a new page without a human-readable title.
                 # This is the generic fallback only: native design geometry
                 # must be evaluated separately, never rewritten by this path.
-                heading = document.add_heading("Facility contacts", 2)
+                # The report's own title for its contact table takes the place
+                # of the standard one.
+                title, _, notes = block.text.strip().partition("\n")
+                titled = not block.asset_hashes and title_pages(title) == ("contact_matrix",)
+                heading = document.add_heading(title.strip() if titled else CONTACTS_HEADING, 2)
                 heading.paragraph_format.page_break_before = not started_section
+                if titled:
+                    text, own_title = notes, [heading._p]
             # Each outage diagram has its own page after any earlier diagram.
             # Place authored text on the new page, or attach the break to
             # the first diagram when the block has no authored text.
@@ -870,7 +878,7 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                                     and bool(block.text.strip() or block.asset_hashes)
                                     and not workflow_landscape)
             text_start = len(_body_items(document))
-            _text(document, block.text)
+            _text(document, text)
             text_items = _body_items(document)[text_start:]
             if workflow_starts_page and text_items:
                 Paragraph(text_items[0], document._body).paragraph_format.page_break_before = True
@@ -884,7 +892,7 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                     if index:
                         document.add_page_break()
                     _picture(document, org_page(block.org_nodes, index), height=7.7,
-                             alt_text="Organization chart for this report")
+                             alt_text=PICTURE_LABELS["org_chart"])
             elif spec.type == "image_grid" and block.asset_hashes:
                 if asset_loader is None:
                     raise ValueError("Photo pages require the library resolver.")
@@ -903,12 +911,10 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                     else:
                         _picture(document, photo_page(photo_run(block, indexes), asset_loader, 0), height=7.7)
             pictures = block.asset_hashes if not block.org_nodes and spec.type != "image_grid" else ()
-            diagram_alt = {
-                "org_chart": "Organization chart for this report",
-                "business_hours_workflow": "Business-hours workflow diagram for this contract",
-                "after_hours_workflow": "After-hours workflow diagram for this contract",
-            }.get(spec.key, "")
-            captions = tuple(block.asset_captions) + ("",) * len(pictures)
+            diagram_alt = PICTURE_LABELS.get(spec.key, "")
+            # The contact page is already headed with this title.
+            captions = tuple("" if spec.key == "contact_matrix" and letters(caption) == letters(CONTACTS_HEADING) else caption
+                             for caption in block.asset_captions) + ("",) * len(pictures)
             index = page = 0
             while index < len(pictures):
                 if asset_loader is None:
@@ -1032,7 +1038,7 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
                 if spec.key == "contact_matrix":
                     contact_tables.append((heading, table))
                 placed_tables.append(((getattr(imported, "anchor", ""), _body_items(document)[table_start:]), imported))
-            _follow_anchors(text_items, placed_tables)
+            _follow_anchors([*own_title, *text_items], placed_tables)
             _after_pictures(text_items, picture_items, placed_tables)
             if spec.key in ("org_chart", "business_hours_workflow", "after_hours_workflow") and (
                     block.org_nodes or block.asset_hashes):

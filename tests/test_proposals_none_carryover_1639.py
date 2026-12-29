@@ -313,3 +313,60 @@ def test_editor_shows_add_proposal_while_pictures_await_carry_over():
     labels = [item.label for item in app.button]
     assert "Carry over proposals from the previous report" in labels
     assert "Add proposal" in labels
+
+
+def test_clear_prior_months_preserves_current_proposals_beside_pending_pictures():
+    from app.monthly_report_clear_section import clear_section
+    draft = _empty_report(follow_ups=(_candidate_item(),))
+    blocks = {block.key: block for block in draft.blocks}
+    blocks["demo_proposals"] = replace(
+        blocks["demo_proposals"], source="This month",
+        text="Synthetic current proposal",
+        asset_hashes=("synthetic-proposal.png",),
+        asset_captions=("Synthetic proposal picture",),
+        references=("proposal-carryover-candidate",))
+    _draft, cleared = clear_section(draft, blocks, "proposals", "prior")
+    block = cleared["demo_proposals"]
+    # Only the pending prior pictures go; current entry stays included.
+    assert block.text == "Synthetic current proposal"
+    assert block.source != "Omit"
+    assert block.asset_hashes == ()
+    assert "proposal-carryover-candidate" not in block.references
+
+
+def test_editor_confirms_changed_proposal_rows_while_pictures_await_carry_over():
+    from app.monthly_report_model import ResolvedBlock, default_sections
+    from app.monthly_report_structured_uploads import _proposal_row_review_ref
+    builtin = next(section for section in default_sections()
+                   if section.key == "proposals")
+    row = ("P-1", "Synthetic changed proposal")
+    current = _empty_report(follow_ups=(_candidate_item(),))
+    current = replace(
+        current,
+        sections=tuple(builtin if section.key == "proposals" else section
+                       for section in current.sections),
+        blocks=tuple(
+            ResolvedBlock(
+                "proposals", "This month", rows=(row,),
+                asset_hashes=("synthetic-proposal.png",),
+                asset_captions=("Synthetic proposal picture",),
+                references=("proposal-carryover-candidate",
+                            _proposal_row_review_ref("P-1", row)))
+            if block.key == "demo_proposals" else block
+            for block in current.blocks))
+    app = AppTest.from_string(EDITOR, default_timeout=30)
+    app.session_state["report"] = current
+    app.run()
+    assert not app.exception
+    confirm = next(item for item in app.button
+                   if item.label == "Confirm proposal P-1 decision")
+    confirm.click().run()
+    app.run()
+    assert not app.exception
+    block = next(block for block in app.session_state["report"].blocks
+                 if block.key == "proposals")
+    assert not any(ref.startswith("proposal-row-review:")
+                   for ref in block.references)
+    # Pending pictures still wait for the explicit carry-over choice.
+    assert "proposal-carryover-candidate" in block.references
+    assert block.asset_hashes == ("synthetic-proposal.png",)
