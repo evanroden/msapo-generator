@@ -1453,9 +1453,22 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         blocks = {block.key: block for block in draft.blocks}
         handled.update(("equipment_issues", "equipment_issues_evidence"))
     elif section.key == "proposals":
-        from app.monthly_report_followups import render_followups
+        from app.monthly_report_docx import _proposal_has_printable_content
+        from app.monthly_report_followups import (
+            carry_over_proposals, proposal_carryover_available, render_followups,
+        )
         draft = replace(draft, blocks=tuple(blocks.values()))
+        if not _proposal_has_printable_content(draft, section):
+            st.markdown("None")
+        if proposal_carryover_available(draft) and st.button(
+                "Carry over proposals from the previous report",
+                key=prefix + "_proposals_carry_over"):
+            draft = carry_over_proposals(draft)
+            blocks = {block.key: block for block in draft.blocks}
+            _forget_block_widgets(prefix, {spec.key for spec in section.blocks})
+            st.session_state[prefix + "_period_editor_refresh"] = True
         draft = render_followups(draft, prefix, field, category="proposal", defer_commit=True)
+        blocks = {block.key: block for block in draft.blocks}
     if section.key == "training":
         from app.monthly_report_training_ui import render_training
         blocks = render_training(draft, blocks, prefix, field)
@@ -1498,6 +1511,13 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
             continue
         spec = specs[original_spec.key]
         block = blocks.get(spec.key, ResolvedBlock(spec.key, "This month"))
+        if section.key == "proposals" and block.source == "Omit":
+            from app.monthly_report_followups import PROPOSAL_CARRYOVER_BLOCK_REFERENCE
+            if PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references:
+                # Prior pictures wait with the prior proposals; they are not
+                # current section content until carry-over is chosen.
+                blocks[spec.key] = block
+                continue
         if spec.key == "vendor_reports" and not block.asset_hashes:
             # Keep genuine legacy content accessible; an empty compatibility
             # slot does not need its own explanatory monthly report caption.
@@ -1580,11 +1600,12 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
     if section.key == "capital":
         from app.monthly_report_capital_replacement_ui import render_replacement_review
         draft, blocks = render_replacement_review(draft, blocks, prefix)
-    from app.monthly_report_clear_section import CLEARABLE, render_clear_buttons
+    from app.monthly_report_clear_section import CLEARABLE, _clearable_keys, render_clear_buttons
     if section.key in CLEARABLE:
         before, original = blocks, draft
         draft, blocks = render_clear_buttons(draft, blocks, section.key, prefix, _rich_text_scope(prefix))
-        changed = {key for key in CLEARABLE[section.key] if before.get(key) != blocks.get(key)}
+        changed = {key for key in _clearable_keys(draft, section.key)
+                   if before.get(key) != blocks.get(key)}
         for key in changed:
             _advance_rich_text_receipt(prefix, before[key], blocks[key])
         if changed or draft != original:

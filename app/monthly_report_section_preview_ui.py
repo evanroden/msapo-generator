@@ -922,22 +922,9 @@ def _register_preview_request(state, section_key, fingerprint, draft, assets, ti
 
 
 def _preview_order(draft):
-    """Match the generic output plan without changing the section editor."""
-    from app.monthly_report_designs import _digest
-    from app.monthly_report_docx import _proposal_has_printable_content
-    sections = tuple(section for section in draft.sections if section.included)
-    proposal = next((section for section in sections if section.key == 'proposals'), None)
-    if proposal is not None and not _proposal_has_printable_content(draft, proposal):
-        try:
-            # The worker independently validates the design; do not hash its
-            # original bytes on every editor rerun merely to order previews.
-            generic = not _digest(draft.profile)
-        except (OSError, ValueError):
-            # The existing preview/preflight path reports an unavailable design.
-            generic = False
-        if generic:
-            sections = tuple(section for section in sections if section.key != 'proposals')
-    return ('cover',) + tuple(section.key for section in sections if section.included)
+    """Match the output plan; included empty Proposals previews as "None"."""
+    return ('cover',) + tuple(section.key for section in draft.sections
+                              if section.included)
 
 
 def render_ordered_section_preview(draft, section_key, assets, prefix):

@@ -11,7 +11,8 @@ from streamlit.testing.v1 import AppTest
 from app import monthly_report_library as library
 from app.monthly_report_checks import preflight
 from app.monthly_report_clear_section import clear_section
-from app.monthly_report_model import ReportFollowUp, ReportPeriod, ReportTable, ResolvedBlock
+from app.monthly_report_model import (BlockSpec, ReportFollowUp, ReportPeriod,
+                                      ReportTable, ResolvedBlock, SectionSpec)
 from app.monthly_report_receivable_intake import check_review_binding
 from app.monthly_report_setup import start_report_month
 from test_monthly_report_receivable_intake import prepared
@@ -33,7 +34,12 @@ def test_same_submission_retains_review_but_a_new_submission_owns_its_month(monk
     item = replace(item, reviewed_fingerprint=confirmation(item, OCT))
     capital = ResolvedBlock("capital_renewal", "Library", rows=(("Demo North", "P2", "Restore controls"),))
     proposal = ResolvedBlock("proposals", "This month", text="Current proposal table reviewed")
-    report = replace(report, blocks=(*report.blocks, capital, proposal), follow_ups=(item,))
+    report = replace(
+        report,
+        sections=(*report.sections, SectionSpec(
+            "proposals", "11", "Pending & Declined Proposals",
+            (BlockSpec("proposals", "rich_text"),))),
+        blocks=(*report.blocks, capital, proposal), follow_ups=(item,))
 
     for revision in (0, 1):
         library.save_snapshot(report, expected_revision=revision)
@@ -44,9 +50,15 @@ def test_same_submission_retains_review_but_a_new_submission_owns_its_month(monk
 
     next_month = start_report_month(report, NOV)
     carried = next(i for i in next_month.follow_ups if i.key == item.key)
-    assert carried.included and carried.carried_from == OCT.key and not carried.reviewed_fingerprint
-    assert any(i.category == "proposal" and i.text == proposal.text for i in next_month.follow_ups)
-    assert any(c.code == "follow_up" and c.blocking for c in preflight(next_month))
+    assert not carried.included and carried.carryover_candidate
+    assert carried.carried_from == OCT.key and not carried.reviewed_fingerprint
+    assert any(i.category == "proposal" and i.text == proposal.text
+               and not i.included and i.carryover_candidate
+               for i in next_month.follow_ups)
+    assert not any(c.code == "follow_up" and c.blocking for c in preflight(next_month))
+    from app.monthly_report_followups import carry_over_proposals
+    assert any(c.code == "follow_up" and c.blocking
+               for c in preflight(carry_over_proposals(next_month)))
     assert not blocks(next_month)["proposals"].text
     assert not blocks(next_month)["accounts_receivable"].rows
     assert blocks(next_month)["capital_renewal"] == capital

@@ -432,15 +432,21 @@ class ReportFollowUp:
     # Original Word item/row identity for a carried candidate. This is
     # provenance only; current review and source scope remain separate.
     source_item_ref: str = ""
+    # A prior proposal offered for explicit carry-over. It is always left
+    # out until a person chooses it; False is an ordinary included item or a
+    # deliberate leave-out, neither of which the carry-over action revives.
+    carryover_candidate: bool = False
 
 
 def followup_record(item: ReportFollowUp) -> dict:
-    """Follow-up fields; an empty month stamp leaves earlier digests unchanged."""
+    """Follow-up fields; empty optional facts leave earlier digests unchanged."""
     record = asdict(item)
     if not record["update_period"]:
         record.pop("update_period")
     if not record["source_item_ref"]:
         record.pop("source_item_ref")
+    if not record["carryover_candidate"]:
+        record.pop("carryover_candidate")
     return record
 
 
@@ -588,6 +594,8 @@ def _digest(value: object) -> str:
                 item.pop("update_period", None)
             if not item.get("source_item_ref"):
                 item.pop("source_item_ref", None)
+            if not item.get("carryover_candidate"):
+                item.pop("carryover_candidate", None)
     if isinstance(value, ReportFollowUp):
         record = followup_record(value)
     return hashlib.sha256(json.dumps(record, sort_keys=True, ensure_ascii=False).encode()).hexdigest()

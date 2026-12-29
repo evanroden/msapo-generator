@@ -78,7 +78,8 @@ def test_design_labels_are_fixed_across_monthly_omissions_and_section_preview(tm
             target = next(node for node in doc.element.iter(qn('w:bookmarkStart'))
                           if node.get(qn('w:name')) == anchor_for(key))
             assert ''.join(t.text or '' for t in target.getparent().iter(qn('w:t'))) == label
-        assert all(anchor_for(key) not in contents for key in (*omitted, 'proposals'))
+        assert all(anchor_for(key) not in contents for key in omitted)
+        assert anchor_for('proposals') in contents  # included empty Proposals prints None
         assert [p.text for p in doc.paragraphs].count(f'Section {water}') == 1
         assert (anchor_for('accounts_receivable') in contents) is bool(ar)
         labels = {key: f'{number}. {title}' for key, number, title in visible_outline(draft)}

@@ -694,7 +694,7 @@ def _build_docx(draft, *, asset_loader=None, source_view=None):
 
 
 def _proposal_has_printable_content(draft, section):
-    """Do not emit an empty proposal heading as if it were a report page."""
+    """Whether current proposal content exists beyond the printed "None"."""
     from app.monthly_report_text_cleanup import _block as clean_block
     blocks = {block.key: block for block in draft.blocks}
 
@@ -712,13 +712,14 @@ def _proposal_has_printable_content(draft, section):
                 or cells_have_text(block.rows)
                 or any(cells_have_text(table.rows) for table in block.extra_tables)):
             return True
-    return any(item.included and item.category != "issue" for item in draft.follow_ups)
+    return any(item.included and not item.carryover_candidate
+               and item.category == "proposal" for item in draft.follow_ups)
 
 
 def _builtin_semantic_sections(draft):
-    # Keep the section's design number even when its empty page is omitted.
-    sections = tuple(section for section in display_sections(draft)
-                     if section.key != "proposals" or _proposal_has_printable_content(draft, section))
+    # An included Proposals section always prints: current proposals, or
+    # "None" when there are none (owner decision 2026-12-29).
+    sections = display_sections(draft)
     # Built-in organization combines charts, contacts and outage procedures.
     # Its contents, divider and page title must describe the actual blocks,
     # rather than presenting outage diagrams as an organizational chart.
@@ -1031,13 +1032,17 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
             if spec.key in ("org_chart", "business_hours_workflow", "after_hours_workflow") and (
                     block.org_nodes or block.asset_hashes):
                 diagram_emitted = True
-        carried = [item for item in draft.follow_ups if item.included and ("issues" if item.category == "issue" else "proposals") == section.key]
+        carried = [item for item in draft.follow_ups if item.included
+                   and not item.carryover_candidate
+                   and ("issues" if item.category == "issue" else "proposals") == section.key]
         if carried:
             from app.monthly_report_followups import report_text
             if section.key != "issues":
                 document.add_heading("Carried-forward items", 2)
             for item in carried:
                 _text(document, report_text(item))
+        elif section.key == "proposals" and not _proposal_has_printable_content(draft, section):
+            _text(document, "None")
         if section.key == "issues":
             from app.monthly_report_issue_evidence_render import append_issue_evidence
             append_issue_evidence(document, draft)
