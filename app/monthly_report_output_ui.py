@@ -65,6 +65,9 @@ def render_output_status(package, draft, snapshot, prefix):
             and (status is None or (baseline is not None and snapshot.revision > baseline))):
         revision = snapshot.revision
     st.success("Word and PDF ready to download" if package.pdf else "Word ready to download")
+    if (design := getattr(package, "design", None)) is not None:
+        st.caption("Design used: " + design.name +
+                   ("." if design.files else ", not a company or uploaded Word design."))
     if notice := getattr(package, "contents_notice", ""):
         st.warning(notice)
     if revision is not None:
@@ -212,6 +215,9 @@ def render_current_session_pdf_preview(package, draft, prefix: str, *, session_s
             st.code(identity[1], language=None)
             st.caption("PDF SHA-256 · download and preview source")
             st.code(identity[2], language=None)
+            for label, digest in getattr(getattr(package, "design", None), "files", ()):
+                st.caption(label + " SHA-256")
+                st.code(digest, language=None)
         from app.reference_preview import render_reference
         render_reference(key="finished_report_pdf",
                          owner_scope=_final_pdf_scope(prefix, session_scope),

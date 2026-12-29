@@ -181,6 +181,7 @@ class ReportPackage:
     source_view_art_digest: str = ""
     contents_notice: str = ""
     generated_contents: bool = False
+    design: object = None  # designs.UsedDesign
 
 
 def canonical_docx(raw: bytes) -> bytes:
@@ -1127,10 +1128,12 @@ def _generate_verified_report(draft, *, acknowledged_fingerprint, asset_loader, 
     from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
     verify_capital_sources(draft)
     verify_incident_originals(draft)
+    from app.monthly_report_designs import used_design
     return ReportPackage(docx, pdf, report_filename(draft, "docx"), report_filename(draft, "pdf"), draft.fingerprint, error,
                          source_view.receipt_sha256 if source_view is not None else "",
                          hashlib.sha256(docx).hexdigest() if source_view is not None else "",
-                         operation.art_digest, notice, generated_contents)
+                         operation.art_digest, notice, generated_contents,
+                         used_design(draft.profile, view=source_view, artwork=operation.art_digest))
 
 
 @source_read_session()
