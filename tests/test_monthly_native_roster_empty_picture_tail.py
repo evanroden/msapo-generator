@@ -1,4 +1,4 @@
-"""Only the exact cleared source-picture tail loses its obsolete page break."""
+"""A cleared last page loses its obsolete page break and nothing else; a page that still prints keeps its own."""
 from io import BytesIO
 from dataclasses import replace
 
@@ -51,11 +51,20 @@ def test_cleared_roster_picture_tail_loses_break_but_preserves_sections(tmp_path
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize('kwargs', [dict(boundary=True), dict(following=True), dict(bookmark=True), dict(picture=False)])
-def test_unknown_or_boundary_owners_keep_their_break(tmp_path, kwargs):
+@pytest.mark.parametrize('kwargs', [dict(boundary=True), dict(bookmark=True), dict(picture=False)])
+def test_a_cleared_last_page_leaves_no_empty_page_behind(tmp_path, kwargs):
     path, draft = setup(tmp_path, **kwargs)
     doc = Document(BytesIO(build_native_docx(draft, path, section_key='subcontractors')))
+    assert not breaks(doc)
+    assert [node.tag for node in doc.element.body] == [qn('w:p'), qn('w:tbl'), qn('w:p'), qn('w:sectPr')]
+    assert not doc.paragraphs[-1].text
+
+
+def test_a_page_that_still_prints_keeps_its_break(tmp_path):
+    path, draft = setup(tmp_path, following=True)
+    doc = Document(BytesIO(build_native_docx(draft, path, section_key='subcontractors')))
     assert breaks(doc)
+    assert len(doc.tables) == 2
 
 
 def test_retained_current_picture_cannot_lose_its_break(tmp_path):

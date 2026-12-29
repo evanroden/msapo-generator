@@ -5,7 +5,7 @@ draft pins the selected file hash; installing another reference cannot change
 the appearance of an already pinned report.
 """
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import hashlib
 from pathlib import Path
 import re
@@ -159,6 +159,45 @@ def render_source_for(profile):
         if hashlib.file_digest(stream, "sha256").hexdigest() != working_hash:
             raise ValueError("The installed master working copy failed its integrity check.")
     return working
+
+
+@dataclass(frozen=True)
+class UsedDesign:
+    """The page design that finished files were made with, and the exact files behind it."""
+    name: str
+    files: tuple[tuple[str, str], ...] = ()  # (what it is, its SHA-256)
+
+
+def used_design(profile, *, view=None, artwork=""):
+    """Record the pinned design, never the one that is current today.
+
+    The render has already checked these files against their recorded hashes.
+    A damaged master list only costs the version number, as it never stops an
+    older report from printing in its own design.
+    """
+    digest = _digest(profile)
+    if not digest:
+        return UsedDesign("Built-in report design")
+    metadata = _metadata(profile, digest)
+    name = "Report-specific design"
+    if is_master(profile):
+        name = "ENFRA master"
+        try:
+            installed = master_state()
+        except (ValueError, OSError):
+            installed = {}
+        history = installed.get("history")
+        if isinstance(history, list) and len(history) == installed["revision"]:
+            versions = [number for number, entry in enumerate(history, 1)
+                        if isinstance(entry, dict) and entry.get("hash") == digest]
+            name += "".join(f", version {number}" for number in versions[-1:])
+    return UsedDesign(name, tuple((label, value) for label, value in (
+        ("Design's original Word file", metadata["source_sha256"] if "companion_sha256" in metadata else digest),
+        ("Design's prepared copy", view.rendition_inspection.sha256 if view else metadata.get("working_sha256")),
+        ("Design's matching PDF", metadata.get("companion_sha256")),
+        ("Design's review receipt", view.receipt_sha256 if view else ""),
+        ("Design's reviewed artwork", artwork),
+    ) if value))
 
 
 def installed_master_download(revision=None):

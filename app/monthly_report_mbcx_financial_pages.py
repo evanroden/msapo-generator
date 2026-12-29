@@ -123,7 +123,7 @@ def omitted_retained_target(block):
         block.asset_hashes or block.text.strip() or block.rows or block.extra_tables
         or block.org_nodes or block.ai_paragraphs))
 
-def include_reviewed_batch(profile,content,numbers,blocks,assets=None,*,replace_edited=False,**review):
+def include_reviewed_batch(profile,content,numbers,blocks,assets=None,*,replace_edited=False,period=None,**review):
     """Pure batch result: source, incremental additions, in-place renewals.
 
     Renew uniquely mapped original-page rasters without replacing them. Edited
@@ -173,7 +173,7 @@ def include_reviewed_batch(profile,content,numbers,blocks,assets=None,*,replace_
         if contains_price(caption):raise ValueError(f'Page {number} has an unapproved monetary caption. Correct that caption in its picture controls.')
         renew.append((number,index,expected))
     additions=(prepare_section_pages(profile,(revised,),'mbcx_report',blocks,assets,
-        only_pages=frozenset((content.source.id,n) for n in fresh)) if fresh else {})
+        only_pages=frozenset((content.source.id,n) for n in fresh),period=period) if fresh else {})
     replacements={}
     if renew:
         items=list(asset_instances(current));references=list(current.references);hashes=list(current.asset_hashes)
@@ -235,7 +235,7 @@ def stage_financial_batch(profile,period,content,numbers,blocks,assets=None,*,ed
     from uuid import uuid4
     from app.monthly_report_setup import merge_report_block
     section_digest=_section_digest(sections)
-    revised,additions,replacements=include_reviewed_batch(profile,content,numbers,blocks,assets,**review)
+    revised,additions,replacements=include_reviewed_batch(profile,content,numbers,blocks,assets,period=period,**review)
     final=replacements.get('mbcx_report',blocks.get('mbcx_report'))
     if 'mbcx_report' in additions:final=merge_report_block(final,additions['mbcx_report'],None,None)
     if final is None:raise ValueError('No reviewed page change was prepared.')

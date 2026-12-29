@@ -17,18 +17,19 @@ from PIL import Image
 import pymupdf
 import pytest
 
-from app import pdf_converter
+from app import monthly_report_sources as sources, pdf_converter
 from app.monthly_report_asset_review import approve_all_assets
 from app.monthly_report_import import (
     ImportMapping, _is_native_divider_background, _text, inspect_docx, map_items, read_import_image,
 )
 from app.monthly_report_model import (
-    Facility, ReportDraft, ReportPeriod, ReportProfile, ReportTable, ResolvedBlock, default_sections,
+    Facility, ReportDraft, ReportFollowUp, ReportPeriod, ReportProfile, ReportTable, ResolvedBlock, default_sections,
 )
 from app.monthly_report_native_layout import NativeLayoutError, build_native_docx
 from app.monthly_report_native_placement import PartPlaces
 from conftest import requires_libreoffice
-from test_monthly_issue_evidence_emission import _setup as issue_pages
+from test_monthly_issue_evidence_emission import _reviewed as reviewed_source, _setup as issue_pages
+from test_monthly_issue_page_gallery import synthetic_pdf
 from test_monthly_report_native_art_lifecycle import save_sample
 from test_monthly_report_native_art_review import setup as review_artwork
 from test_monthly_report_native_note_preservation import NOTE as FOOTNOTE, scene as footnoted
@@ -81,8 +82,16 @@ def add(document, line):
         document.add_section()
     elif kind == "page break":
         document.add_page_break()
+    elif kind == "break inside":
+        document.paragraphs[-1].add_run().add_break(WD_BREAK.PAGE)
     elif kind == "empty":
         document.add_paragraph()
+    elif kind == "bookmark":
+        for tag in ("w:bookmarkStart", "w:bookmarkEnd"):
+            mark = OxmlElement(tag)
+            mark.set(qn("w:id"), "7")
+            mark.set(qn("w:name"), "Synthetic")
+            document.element.body[-1].addprevious(mark)
 
 
 def saved_design(tmp_path, section, lines, *, close=False):
@@ -133,6 +142,27 @@ def written(draft, path, assets, *, names=None, loader=None, **options):
         if element.tag == qn("w:sectPr") or element.find(".//" + qn("w:sectPr")) is not None:
             marks.append("|")
     return marks
+
+
+def word_pages(draft, path, loader=None, **options):
+    """What each page prints by Word's own rules. LibreOffice hides some of the empty pages that Word shows."""
+    pages, begun = [[]], False  # ``begun``: this page has a line, if only an empty one.
+    body = Document(BytesIO(build_native_docx(draft, path, asset_loader=loader, **options))).element.body
+    for node in body[:-1]:
+        broken = False
+        for child in node.iter():
+            if (child.tag == qn("w:br") and child.get(qn("w:type")) == "page"
+                    or child.tag == qn("w:pageBreakBefore") and child.get(qn("w:val")) != "0" and begun):
+                pages.append([])
+                begun, broken = False, child.tag == qn("w:br")
+            elif child.tag == qn("a:blip") or child.tag == qn("w:t") and (child.text or "").strip():
+                pages[-1].append("picture" if child.tag == qn("a:blip") else child.text.strip())
+                begun = True
+        begun = begun or not broken
+        if node.find(".//" + qn("w:sectPr")) is not None:
+            pages.append([])
+            begun = False
+    return pages
 
 
 @pytest.mark.parametrize("layout", LAYOUTS, ids=" then ".join)
@@ -231,7 +261,13 @@ def test_issue_pages_follow_everything_else_in_their_section(monkeypatch, tmp_pa
     assets = {block.asset_hashes[0]: raw}
     words = ResolvedBlock("equipment_issues", "This month", text=NOTE)
     others = tuple(item for item in draft.blocks if item.key not in ("equipment_issues", "equipment_issues_evidence"))
-    for blocks, first in (((words,), [NOTE]), ((words, block), [NOTE, *assets]), ((), [])):
+    choices = [((words,), [NOTE]), ((words, block), [NOTE, *assets]), ((), [])]
+    original = inspect_docx(path)
+    own = [item for item in original.items if item.section == "issues" and item.text.startswith("Earlier")]
+    if own:
+        same = map_items(path, original, tuple(ImportMapping(item.id, "equipment_issues") for item in own)).blocks[0]
+        choices.append(((same,), [item.text for item in own]))
+    for blocks, first in choices:
         marks = written(replace(draft, blocks=(*others, *blocks)), path, assets)
         marks = marks[marks.index(TITLES["issues"]) + 1:marks.index(TITLES["training"])]
         marks = [mark for mark in marks if mark not in ("|", "/")]
@@ -348,6 +384,13 @@ def paged_design(tmp_path, pages):
     document.add_paragraph(SITE.title)
     document.add_paragraph("Monthly Report September 2026")
     document.add_section()
+    add_pages(document, pages)
+    path = tmp_path / "paged.docx"
+    document.save(path)
+    return path
+
+
+def add_pages(document, pages):
     for key, (start, *lines) in pages.items():
         if start == "a plain heading":
             document.add_heading(TITLES[key], 1)
@@ -363,9 +406,30 @@ def paged_design(tmp_path, pages):
             turn = opening.add_run()
             turn.add_break(WD_BREAK.PAGE)
             opening._p.insert(opening._p.index(opening.runs[0]._r), turn._r)
-    path = tmp_path / "paged.docx"
+
+
+def reviewed_design(tmp_path, monkeypatch, pages):
+    """Reviewed header artwork is only accepted in exactly the design's own Word sections."""
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "store"))
+    path = artwork_design(tmp_path, divergent=True)
+    document = Document(path)
+    document.sections[0].header.paragraphs[0].add_run().add_picture(BytesIO(raster("orange")), width=Inches(1))
+    document.add_section()
+    add_pages(document, pages)
     document.save(path)
-    return path
+    sample = review_artwork(path)
+    draft, saved = save_sample(sample)
+    return path, draft, saved, sample[1]
+
+
+def reviewed_report(draft, *blocks, **changes):
+    """This month's report in that design, with these parts."""
+    keys = {block.key for block in blocks}
+    owners = {part.key: section.key for section in draft.sections for part in section.blocks}
+    sections = tuple(replace(section, included=section.included or section.key in {owners[key] for key in keys},
+                             blocks=tuple(replace(part, required=False) for part in section.blocks))
+                     for section in draft.sections)
+    return replace(draft, sections=sections, blocks=(*(b for b in draft.blocks if b.key not in keys), *blocks), **changes)
 
 
 def kept(path, key):
@@ -447,37 +511,103 @@ def test_pictures_that_fill_their_pages_leave_no_empty_ones(tmp_path, monkeypatc
     assert pages[1:] == [page for title in DIVIDERS.values() for page in ((title, 1), ("", 1))]
 
 
+@pytest.mark.parametrize("turn", (("page break", "bookmark"), ("break",), ("break inside",)), ids=" then ".join)
+@pytest.mark.parametrize("old", ("words", "picture", "beside"))
+def test_a_shorter_month_leaves_no_empty_page(tmp_path, old, turn):
+    """What filled three pages in the earlier report is one line now."""
+    activity = ResolvedBlock("activity_summary", "This month", text="Synthetic activity.")
+    for start in ("page break", "a section break after it", *FIRST_LINE):
+        for key, words in (("activity", activity), ("water", replace(WATER, text="Synthetic water."))):
+            path = paged_design(tmp_path, {key: (start, *(old, *turn) * 3), "training": (start, "words")})
+            assert word_pages(report(words, TRAINING), path)[1:] == [
+                [DIVIDERS[key], "picture"], [words.text], [DIVIDERS["training"], "picture"], [TRAINING.text]]
+
+
+@pytest.mark.parametrize("last", (False, True), ids=("in the middle", "at the end"))
+@pytest.mark.parametrize("ending", (
+    ("page break",), ("break inside",), ("empty", "page break"), ("page break", "empty"),
+    ("break",), ("page break", "break"), ("break", "empty"), ("break", "page break"),
+), ids=" then ".join)
+@pytest.mark.parametrize("start", ("page break", "a section break after it", *FIRST_LINE))
+def test_a_left_out_section_leaves_no_empty_page(tmp_path, start, ending, last):
+    lines = (start, "beside", *ending)
+    pages = {"activity": lines, "water": lines[:2]} if last else {
+        "activity": lines, "water": lines, "training": (start, "words")}
+    path = paged_design(tmp_path, pages)
+    picture = kept(path, "improvements")
+    words = ResolvedBlock("activity_summary", "This month", text="Synthetic activity.")
+    raw = drawing("green")
+    for blocks, page in (((words,), ["Synthetic activity."]), ((kept(path, "activity_summary"),), ["Earlier picture title"]),
+                         ((kept(path, "activity_summary"), picture), ["Earlier picture title", "picture"])):
+        found = word_pages(report(*blocks, TRAINING, omitted_sections=("water",)) if not last else
+                           report(*blocks, omitted_sections=("water",)), path, lambda _: raw)
+        assert found[1:] == [[DIVIDERS["activity"], "picture"], page,
+                             *([] if last else [[DIVIDERS["training"], "picture"], ["Synthetic training."]])]
+
+
+def test_a_title_keeps_its_page_when_the_section_before_it_is_left_out(tmp_path):
+    path = paged_design(tmp_path, {"activity": ("a setting of the first line", "words"),
+                                   "water": ("page break", "words", "page break"), "training": ("page break", "words")})
+    document = Document(path)
+    next(line for line in document.paragraphs if line.text == DIVIDERS["water"]).paragraph_format.page_break_before = True
+    document.save(path)
+    for activity in (ResolvedBlock("activity_summary", "This month", text="Synthetic activity."),
+                     kept(path, "activity_summary")):
+        assert word_pages(report(activity, TRAINING, omitted_sections=("water",)), path)[1:] == [
+            [DIVIDERS["activity"], "picture"], [activity.text], [DIVIDERS["training"], "picture"], ["Synthetic training."]]
+
+
 @pytest.mark.parametrize("close", ("its own section break", "page break"))
 def test_new_pages_after_a_divider_keep_a_verified_design_as_it_was(tmp_path, monkeypatch, close):
-    """Reviewed header artwork is only accepted in exactly the design's own Word sections."""
-    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "store"))
-    path = artwork_design(tmp_path, divergent=True)
-    document = Document(path)
-    document.sections[0].header.paragraphs[0].add_run().add_picture(BytesIO(raster("orange")), width=Inches(1))
-    document.add_section()
-    divider(document, DIVIDERS["water"], close)
-    divider(document, DIVIDERS["training"], close)
-    document.add_paragraph("Earlier month's training.")
-    document.save(path)
-    sample = review_artwork(path)
-    draft, saved = save_sample(sample)
+    path, draft, saved, view = reviewed_design(tmp_path, monkeypatch, {"water": (close,), "training": (close, "words")})
     raw = drawing("blue")
     picture = pictured("water_reports", raw)
     name = picture.asset_hashes[0]
-    replaced = ("water_monthly_update", "water_reports", "training_summary")
-    draft = replace(draft, blocks=(
-        *(block for block in draft.blocks if block.key not in replaced), picture,
-        ResolvedBlock("water_monthly_update", "This month", text="Synthetic water."),
-        ResolvedBlock("training_summary", "This month", text="Synthetic training.")))
+    draft = reviewed_report(draft, picture, replace(WATER, text="Synthetic water."), TRAINING)
     turn = "/" if close == "page break" else "|"
     water = [DIVIDERS["water"], "earlier picture", "/", "Synthetic water.", name, turn]
     training = [DIVIDERS["training"], "earlier picture", turn, "Synthetic training."]
-    for omitted, expected in (((), water + training), (("training",), water)):
-        marks = written(replace(draft, omitted_sections=omitted), path, {name: raw}, source_view=sample[1],
+    for omitted, expected in (((), water + training), (("training",), [*water[:-1], "|"])):
+        marks = written(replace(draft, omitted_sections=omitted), path, {name: raw}, source_view=view,
                         loader=lambda reference: raw if reference == name else saved(reference))
         start = marks.index(DIVIDERS["water"])
         assert marks[start:start + len(expected)] == expected
         assert (DIVIDERS["training"] in marks) == (not omitted)
+
+
+@pytest.mark.parametrize("ending", (
+    ("page break",), ("break",), ("break", "empty"), ("page break", "empty"), ("break", "page break"), ("break", "empty", "empty"),
+), ids=" then ".join)
+@pytest.mark.parametrize("start", ("page break", "its own section break", "a section break after it"))
+def test_a_verified_design_gets_no_empty_page(tmp_path, monkeypatch, start, ending):
+    path, draft, saved, view = reviewed_design(tmp_path, monkeypatch, {
+        "water": (start, "words", *ending), "issues": (start, "words", "page break"), "training": (start, "words")})
+    words = {"water": replace(WATER, text="Synthetic water."), "training": TRAINING,
+             "issues": ResolvedBlock("equipment_issues", "This month", text="Synthetic issue.")}
+    draft = reviewed_report(draft, *words.values())
+    for omitted in ((), ("issues",), ("training",), ("issues", "training")):
+        pages = word_pages(replace(draft, omitted_sections=omitted), path, saved, source_view=view)
+        assert pages[pages.index([DIVIDERS["water"], "picture"]):] == [
+            page for key in ("water", "issues", "training") if key not in omitted
+            for page in ([DIVIDERS[key], "picture"], [words[key].text])]
+
+
+@pytest.mark.parametrize("close", ("page break", "a section break after it"))
+def test_issue_pages_print_in_a_verified_design(tmp_path, monkeypatch, close):
+    path, draft, saved, view = reviewed_design(tmp_path, monkeypatch, {
+        "issues": (close, "words", "page break"), "training": (close, "words")})
+    added, _ = sources.ingest(draft.profile, "survey.pdf", synthetic_pdf("A", pages=2))
+    survey = reviewed_source(added.source, (1, 2))
+    pump = ReportFollowUp("pump", "issue", "Synthetic pump incident", "2026-09", update="Synthetic survey.",
+                          references=tuple(sources.source_reference(survey, page) for page in (1, 2)))
+    draft = reviewed_report(draft, ResolvedBlock("equipment_issues", "This month", text=pump.text), TRAINING,
+                            sources=(survey,), follow_ups=(pump,))
+    for omitted in ((), ("training",)):
+        pages = word_pages(replace(draft, omitted_sections=omitted), path, saved, source_view=view)
+        pages = pages[pages.index([DIVIDERS["issues"], "picture"]) + 1:]
+        assert pages[0][0] == pump.text and pages[1][0] == "Evidence for issue: " + pump.text
+        assert ["picture" in page for page in pages[:3]] == [False, True, True]
+        assert pages[3:] == ([] if omitted else [[DIVIDERS["training"], "picture"], [TRAINING.text]])
 
 
 @pytest.mark.parametrize("kind", ("footnote", "endnote"))

@@ -181,6 +181,7 @@ class ReportPackage:
     source_view_art_digest: str = ""
     contents_notice: str = ""
     generated_contents: bool = False
+    design: object = None  # designs.UsedDesign
 
 
 def canonical_docx(raw: bytes) -> bytes:
@@ -212,6 +213,10 @@ def _save(document) -> bytes:
     for key, rel in list(rels.items()):
         if rel.reltype.endswith("/thumbnail"):
             del rels[key]
+    for zoom in document.settings.element.iter(qn("w:zoom")):
+        zoom.set(qn("w:percent"), zoom.get(qn("w:percent")) or "100")  # Word requires it beside "best fit".
+    from app.monthly_report_word_order import settle
+    settle(document)
     buffer = BytesIO()
     document.save(buffer)
     return canonical_docx(buffer.getvalue())
@@ -635,6 +640,8 @@ def _format_table(table, has_header, header_rows=1, partial_rows=()):
         for cell in cells:
             if heading:
                 shading = OxmlElement("w:shd")
+                shading.set(qn("w:val"), "clear")
+                shading.set(qn("w:color"), "auto")
                 shading.set(qn("w:fill"), OCEAN)
                 cell._tc.get_or_add_tcPr().append(shading)
             for paragraph in cell.paragraphs:
@@ -1127,10 +1134,12 @@ def _generate_verified_report(draft, *, acknowledged_fingerprint, asset_loader, 
     from app.monthly_report_capital_replacement import verify_originals as verify_capital_sources
     verify_capital_sources(draft)
     verify_incident_originals(draft)
+    from app.monthly_report_designs import used_design
     return ReportPackage(docx, pdf, report_filename(draft, "docx"), report_filename(draft, "pdf"), draft.fingerprint, error,
                          source_view.receipt_sha256 if source_view is not None else "",
                          hashlib.sha256(docx).hexdigest() if source_view is not None else "",
-                         operation.art_digest, notice, generated_contents)
+                         operation.art_digest, notice, generated_contents,
+                         used_design(draft.profile, view=source_view, artwork=operation.art_digest))
 
 
 @source_read_session()

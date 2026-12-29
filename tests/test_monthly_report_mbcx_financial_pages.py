@@ -541,6 +541,16 @@ def test_pending_batch_rejects_stale_report_and_replay_without_mutation(monkeypa
     assert before==(asdict(draft),{k:asdict(v) for k,v in blocks.items()},tuple(asdict(s) for s in current))
 
 
+def test_a_page_from_another_month_is_refused_before_anything_changes(monkeypatch,tmp_path):
+    p,c,_=setup(monkeypatch,tmp_path,'ENFRA client commissioning report.\nService date: 08/11/2026\nVerified annual savings: $125.')
+    m=api();section=SectionSpec('mbcx','4','MBCx Reports',(BlockSpec('mbcx_report','pdf_pages'),));before=asdict(c)
+    def stage(month):
+        return m.stage_financial_batch(p,ReportPeriod(2026,month),c,(1,),{},editor_scope='editor-a',sections=(section,),
+            source_confirmed=True,visual_fingerprints=((1,m.page_review_fingerprint(c.source,1)),),financial_semantics=m.SEMANTICS)
+    with pytest.raises(ValueError,match='Page 1 of synthetic-enfra.pdf contains a service date outside the reporting month'):stage(9)
+    assert asdict(c)==before and len(stage(8).final_block.asset_hashes)==1
+
+
 def test_ui_mixed_batch_production_merge_failure_then_success_is_atomic(monkeypatch,tmp_path):
     from streamlit.testing.v1 import AppTest
     from app import monthly_report_setup

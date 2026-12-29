@@ -323,11 +323,14 @@ def test_unrelated_interior_bookmark_survives_break_removal(tmp_path):
 
 
 def test_public_builder_regression_fails_with_cleanup_disabled(tmp_path, monkeypatch):
-    """#1145 negative control: with the interior cleanup turned off, the
-    public-builder regression above must fail (the obsolete break survives)."""
+    """#1145 negative control: with the interior cleanup and the last look at
+    the finished pages turned off, the public-builder regression above must
+    fail (the obsolete break survives)."""
     import pytest
     import app.monthly_report_native_interior_tail as interior_tail
+    from app.monthly_report_native_pages import NativePages
 
     monkeypatch.setattr(interior_tail, "interior_picture_tails", lambda *args, **kwargs: [])
+    monkeypatch.setattr(NativePages, "close_gaps", lambda *args, **kwargs: None)
     with pytest.raises(AssertionError):
         test_public_builder_cleans_interior_old_picture_not_section(tmp_path)
