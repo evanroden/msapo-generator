@@ -482,3 +482,64 @@ def test_new_month_pending_count_covers_all_retained_pictures():
     assert block.asset_hashes == ("september.png", "october.png")
     assert block.source == "Omit"
     assert pending_proposal_picture_count(block) == 2
+
+
+def test_removing_pending_picture_updates_pending_count():
+    from app.monthly_report_followups import (
+        pending_proposal_picture_count, without_pending_proposal_pictures,
+    )
+    from app.monthly_report_saved_pictures_ui import remove_saved_picture
+    block = _pending_block(
+        asset_hashes=("pending.png", "current.png"),
+        asset_captions=("Pending", "Current"),
+        references=("proposal-carryover-candidate",
+                    "proposal-carryover-pending:1"))
+    updated = remove_saved_picture(block, 0)
+    assert updated.asset_hashes == ("current.png",)
+    # The current picture must not inherit the pending marker.
+    assert pending_proposal_picture_count(updated) == 0
+    draft = replace(_empty_report(), blocks=tuple(
+        updated if item.key == "demo_proposals" else item
+        for item in _empty_report().blocks))
+    filtered = next(b for b in without_pending_proposal_pictures(draft).blocks
+                    if b.key == "demo_proposals")
+    assert filtered.asset_hashes == ("current.png",)
+
+
+def test_correction_target_binds_to_original_block_beside_pending():
+    from app.monthly_report_correction_targets import resolve_target
+    block = _pending_block(
+        asset_hashes=("pending.png", "current.png"),
+        asset_captions=("Pending", "Repair cost $500"),
+        references=("proposal-carryover-candidate",
+                    "proposal-carryover-pending:1"))
+    draft = replace(_empty_report(), blocks=tuple(
+        block if item.key == "demo_proposals" else item
+        for item in _empty_report().blocks))
+    targets = [target for check in preflight(draft)
+               for target in check.targets if target.block_key]
+    assert targets
+    resolved = [resolve_target(draft, target) for target in targets]
+    # Current-content warnings keep working correction links against the
+    # original (unfiltered) draft the Review UI holds.
+    assert any(item is not None and item[1] == 1 for item in resolved)
+
+
+def test_merge_pads_pending_caption_slots_before_current_captions():
+    from app.monthly_report_followups import (
+        merge_pending_proposal_pictures, without_pending_proposal_pictures,
+    )
+    pending = _pending_block(source="Omit", text="", asset_captions=())
+    edited = replace(pending, source="This month", text="",
+                     asset_hashes=("current.png",),
+                     asset_captions=("Current proposal caption",),
+                     references=())
+    merged = merge_pending_proposal_pictures(pending, edited)
+    assert merged.asset_hashes == ("pending.png", "current.png")
+    assert merged.asset_captions == ("", "Current proposal caption")
+    draft = replace(_empty_report(), blocks=tuple(
+        merged if item.key == "demo_proposals" else item
+        for item in _empty_report().blocks))
+    filtered = next(b for b in without_pending_proposal_pictures(draft).blocks
+                    if b.key == "demo_proposals")
+    assert filtered.asset_captions == ("Current proposal caption",)

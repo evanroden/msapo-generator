@@ -30,6 +30,22 @@ def remove_saved_picture(block, index):
     from app.monthly_report_asset_instances import asset_instances, has_custom_source_page_order, ordered_source_pages
     keep = tuple(n for n in range(len(block.asset_hashes)) if n != index)
     refs = block.references
+    # Pending prior proposal pictures sit ahead of current ones; removing
+    # one must shrink the pending count, or the next (current) picture
+    # inherits the pending marker and is filtered out of output.
+    from app.monthly_report_followups import (
+        PROPOSAL_CARRYOVER_BLOCK_REFERENCE, pending_proposal_picture_count,
+    )
+    pending = pending_proposal_picture_count(block)
+    if pending and index < pending:
+        pending -= 1
+        refs = tuple(ref for ref in refs
+                     if not ref.startswith("proposal-carryover-pending:"))
+        if pending:
+            refs = (*refs, f"proposal-carryover-pending:{pending}")
+        else:
+            refs = tuple(ref for ref in refs
+                         if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE)
     removed_context = {ref for ref in asset_context(block, index) if ref in block.references}
     retained_context = {ref for n in keep for ref in asset_context(block, n)}
     native_content = bool(block.text.strip() or block.rows or block.extra_tables or block.ai_paragraphs or block.org_nodes)

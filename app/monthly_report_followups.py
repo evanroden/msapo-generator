@@ -265,6 +265,11 @@ def merge_pending_proposal_pictures(block, edited):
     count = pending_proposal_picture_count(block)
     def head(values):
         return values[:count] if len(values) >= count else values
+    def padded_head(values):
+        # Missing captions are supported; pad the pending prefix so a
+        # current caption cannot shift onto a pending picture.
+        kept = head(values)
+        return kept + ("",) * (count - len(kept))
     has_current = bool(
         edited.text.strip() or edited.org_nodes or edited.asset_hashes
         or any(cell is not None and str(cell).strip()
@@ -279,9 +284,9 @@ def merge_pending_proposal_pictures(block, edited):
         edited,
         source=edited.source if has_current else "Omit",
         asset_hashes=head(block.asset_hashes) + edited.asset_hashes,
-        asset_captions=head(block.asset_captions) + edited.asset_captions,
+        asset_captions=padded_head(block.asset_captions) + edited.asset_captions,
         asset_instances=head(block.asset_instances) + edited.asset_instances,
-        asset_provenance=head(block.asset_provenance) + edited.asset_provenance,
+        asset_provenance=padded_head(block.asset_provenance) + edited.asset_provenance,
         client_asset_reviews=block.client_asset_reviews + edited.client_asset_reviews,
         client_asset_deferrals=block.client_asset_deferrals + edited.client_asset_deferrals,
         references=tuple(dict.fromkeys((
