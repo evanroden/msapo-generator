@@ -370,3 +370,73 @@ def test_editor_confirms_changed_proposal_rows_while_pictures_await_carry_over()
     # Pending pictures still wait for the explicit carry-over choice.
     assert "proposal-carryover-candidate" in block.references
     assert block.asset_hashes == ("synthetic-proposal.png",)
+
+
+def _pending_block(**changes):
+    from app.monthly_report_model import ResolvedBlock
+    values = dict(
+        source="This month", text="Synthetic current proposal",
+        asset_hashes=("pending.png",), asset_captions=("Pending",),
+        references=("proposal-carryover-candidate",))
+    values.update(changes)
+    return ResolvedBlock("demo_proposals", **values)
+
+
+def test_estimate_bytes_ignores_pending_proposal_pictures():
+    from app.monthly_report_docx import estimate_bytes
+    draft = _empty_report()
+    draft = replace(draft, blocks=tuple(
+        _pending_block() if block.key == "demo_proposals" else block
+        for block in draft.blocks))
+    def loader(ref):
+        raise AssertionError(f"pending picture loaded: {ref}")
+    assert estimate_bytes(draft, loader) > 0
+
+
+def test_current_picture_beside_pending_survives_merge_and_render_filter():
+    from app.monthly_report_followups import (
+        merge_pending_proposal_pictures, without_pending_proposal_pictures,
+    )
+    pending = _pending_block(source="Omit", text="")
+    edited = replace(pending, source="This month", text="",
+                     asset_hashes=("current.png",),
+                     asset_captions=("Current",), references=())
+    merged = merge_pending_proposal_pictures(pending, edited)
+    assert merged.source == "This month"
+    assert merged.asset_hashes == ("pending.png", "current.png")
+    draft = replace(_empty_report(), blocks=tuple(
+        merged if block.key == "demo_proposals" else block
+        for block in _empty_report().blocks))
+    filtered = without_pending_proposal_pictures(draft)
+    block = next(b for b in filtered.blocks if b.key == "demo_proposals")
+    assert block.asset_hashes == ("current.png",)
+    assert block.asset_captions == ("Current",)
+
+
+def test_correction_page_ignores_hidden_carryover_candidates(monkeypatch):
+    import streamlit as st
+    from app.monthly_report_followup_navigation import (
+        consume_after_capture, followup_target,
+    )
+    from app.monthly_report_issues import _action_scope
+    candidates = tuple(_candidate_item(key=f"candidate-{n}")
+                       for n in range(25))
+    ordinary = tuple(
+        _candidate_item(key=f"ordinary-{n}", included=False,
+                        carryover_candidate=False,
+                        reviewed_fingerprint="")
+        for n in range(30))
+    target_item = replace(ordinary[0], included=True)
+    draft = _empty_report(follow_ups=(*candidates, target_item, *ordinary[1:]))
+    # Target must have a correction problem to resolve.
+    from app.monthly_report_followups import problem_details
+    reasons = problem_details(target_item, draft)
+    assert reasons
+    target = followup_target(draft, target_item, reasons[0].reason)
+    state = {}
+    monkeypatch.setattr(st, "session_state", state)
+    state["p_followup_navigation_pending"] = {
+        "target": target, "scope": _action_scope(draft, "p"),
+        "nonce": "synthetic"}
+    consume_after_capture(draft, "p", "proposal")
+    assert state["p_carried_proposal_page"] == 1

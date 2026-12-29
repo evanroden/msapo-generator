@@ -403,6 +403,8 @@ def _text(document, text: str) -> None:
 
 
 def estimate_bytes(draft: ReportDraft, asset_loader: Callable[[str], bytes] | None = None) -> int:
+    from app.monthly_report_followups import without_pending_proposal_pictures
+    draft = without_pending_proposal_pictures(draft)
     included_keys = used_block_keys(draft)
     used_blocks = [b for b in draft.blocks if b.key in included_keys and b.source != "Omit"]
     references = used_asset_references(draft)
@@ -718,9 +720,8 @@ def _proposal_has_printable_content(draft, section):
         # Assembly applies the same cleanup before rendering. Use its result
         # here too, including when the editor asks about a not-yet-cleaned draft.
         block = clean_block(block)
-        from app.monthly_report_followups import PROPOSAL_CARRYOVER_BLOCK_REFERENCE
-        pictures = () if PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references \
-            else block.asset_hashes
+        from app.monthly_report_followups import pending_proposal_picture_count
+        pictures = block.asset_hashes[pending_proposal_picture_count(block):]
         if (block.text.strip() or block.org_nodes or pictures
                 or cells_have_text(block.rows)
                 or any(cells_have_text(table.rows) for table in block.extra_tables)):

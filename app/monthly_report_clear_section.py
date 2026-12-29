@@ -148,15 +148,19 @@ def clear_section(draft, blocks, section, mode):
             if section == "proposals":
                 from app.monthly_report_followups import (
                     PROPOSAL_CARRYOVER_BLOCK_REFERENCE,
+                    pending_proposal_picture_count,
                 )
                 if PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references:
                     # Clearing is a deliberate choice not to carry these
                     # prior pictures over. Current-month entry beside them
                     # is not prior content: keep its inclusion and let the
                     # normal clear logic below judge it.
+                    pending = pending_proposal_picture_count(block)
+                    def current_tail(values):
+                        return values[pending:] if len(values) >= pending else ()
                     has_current = bool(
                         block.text.strip() or block.org_nodes
-                        or block.ai_paragraphs
+                        or block.ai_paragraphs or current_tail(block.asset_hashes)
                         or any(cell is not None and str(cell).strip()
                                for row in block.rows for cell in row)
                         or any(cell is not None and str(cell).strip()
@@ -165,12 +169,15 @@ def clear_section(draft, blocks, section, mode):
                     block = replace(
                         block,
                         source=block.source if has_current else "Omit",
-                        asset_hashes=(), asset_captions=(),
-                        asset_instances=(), asset_provenance=(),
-                        client_asset_reviews=(), client_asset_deferrals=(),
+                        asset_hashes=current_tail(block.asset_hashes),
+                        asset_captions=current_tail(block.asset_captions),
+                        asset_instances=current_tail(block.asset_instances),
+                        asset_provenance=current_tail(block.asset_provenance),
                         references=tuple(
                             ref for ref in block.references
-                            if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE))
+                            if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
+                            and not ref.startswith(
+                                "proposal-carryover-pending:")))
             blocks[key] = _clear_block(block, draft.period, mode, draft.sources)
     if section == "proposals":
         follow_ups = tuple(

@@ -218,6 +218,68 @@ def output_followups(draft):
 
 
 PROPOSAL_CARRYOVER_BLOCK_REFERENCE = "proposal-carryover-candidate"
+_PENDING_COUNT_PREFIX = "proposal-carryover-pending:"
+
+
+def pending_proposal_picture_count(block):
+    """Prior pictures awaiting choice, stored ahead of current pictures."""
+    if PROPOSAL_CARRYOVER_BLOCK_REFERENCE not in block.references:
+        return 0
+    for ref in block.references:
+        if ref.startswith(_PENDING_COUNT_PREFIX):
+            try:
+                return max(0, min(int(ref[len(_PENDING_COUNT_PREFIX):]),
+                                  len(block.asset_hashes)))
+            except ValueError:
+                break
+    return len(block.asset_hashes)
+
+
+def _without_pending(block):
+    count = pending_proposal_picture_count(block)
+    if not count:
+        return block
+    def tail(values):
+        return values[count:] if len(values) >= count else ()
+    return replace(
+        block, asset_hashes=tail(block.asset_hashes),
+        asset_captions=tail(block.asset_captions),
+        asset_instances=tail(block.asset_instances),
+        asset_provenance=tail(block.asset_provenance))
+
+
+def merge_pending_proposal_pictures(block, edited):
+    """Merge a current-month edit back beside pending prior pictures.
+
+    The editor edits a copy holding only current pictures; pending prior
+    pictures stay ahead of them, counted in a reference, until the
+    explicit carry-over choice (or clearing) resolves them.
+    """
+    count = pending_proposal_picture_count(block)
+    def head(values):
+        return values[:count] if len(values) >= count else values
+    has_current = bool(
+        edited.text.strip() or edited.org_nodes or edited.asset_hashes
+        or any(cell is not None and str(cell).strip()
+               for row in edited.rows for cell in row)
+        or any(cell is not None and str(cell).strip()
+               for table in edited.extra_tables
+               for row in table.rows for cell in row))
+    references = tuple(ref for ref in edited.references
+                       if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
+                       and not ref.startswith(_PENDING_COUNT_PREFIX))
+    return replace(
+        edited,
+        source=edited.source if has_current else "Omit",
+        asset_hashes=head(block.asset_hashes) + edited.asset_hashes,
+        asset_captions=head(block.asset_captions) + edited.asset_captions,
+        asset_instances=head(block.asset_instances) + edited.asset_instances,
+        asset_provenance=head(block.asset_provenance) + edited.asset_provenance,
+        client_asset_reviews=block.client_asset_reviews + edited.client_asset_reviews,
+        client_asset_deferrals=block.client_asset_deferrals + edited.client_asset_deferrals,
+        references=tuple(dict.fromkeys((
+            *references, PROPOSAL_CARRYOVER_BLOCK_REFERENCE,
+            f"{_PENDING_COUNT_PREFIX}{count}"))))
 
 
 def without_pending_proposal_pictures(draft):
@@ -225,16 +287,13 @@ def without_pending_proposal_pictures(draft):
 
     The pictures stay on the saved block beside any current-month entry;
     they are not current content until carry-over is explicitly chosen.
+    Current-month pictures added beside them remain.
     """
-    if not any(PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references
+    if not any(pending_proposal_picture_count(block)
                for block in draft.blocks):
         return draft
     return replace(draft, blocks=tuple(
-        replace(block, asset_hashes=(), asset_captions=(),
-                asset_instances=(), asset_provenance=(),
-                client_asset_reviews=(), client_asset_deferrals=())
-        if PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references else block
-        for block in draft.blocks))
+        _without_pending(block) for block in draft.blocks))
 
 
 def proposal_carryover_candidates(draft):
@@ -269,8 +328,10 @@ def carry_over_proposals(draft):
         for item in draft.follow_ups)
     blocks = tuple(
         replace(block, source="This month",
-                references=tuple(ref for ref in block.references
-                                 if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE))
+                references=tuple(
+                    ref for ref in block.references
+                    if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
+                    and not ref.startswith(_PENDING_COUNT_PREFIX)))
         if PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references else block
         for block in draft.blocks)
     if follow_ups == draft.follow_ups and blocks == draft.blocks:

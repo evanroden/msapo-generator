@@ -1535,41 +1535,33 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         spec = specs[original_spec.key]
         block = blocks.get(spec.key, ResolvedBlock(spec.key, "This month"))
         if section.key == "proposals":
-            from app.monthly_report_followups import PROPOSAL_CARRYOVER_BLOCK_REFERENCE
+            from app.monthly_report_followups import (
+                PROPOSAL_CARRYOVER_BLOCK_REFERENCE,
+                merge_pending_proposal_pictures, pending_proposal_picture_count,
+            )
             if PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references:
                 # Prior pictures wait with the prior proposals; they are not
                 # current section content until carry-over is chosen. The
                 # current-month entry controls stay available beside that
                 # choice: edit a copy without the pending pictures, then
                 # merge the entry back onto the pending block.
+                pending = pending_proposal_picture_count(block)
+                def current_tail(values):
+                    return values[pending:] if len(values) >= pending else ()
                 entry = replace(
-                    block, source="This month", asset_hashes=(),
-                    asset_captions=(), asset_instances=(), asset_provenance=(),
+                    block, source="This month",
+                    asset_hashes=current_tail(block.asset_hashes),
+                    asset_captions=current_tail(block.asset_captions),
+                    asset_instances=current_tail(block.asset_instances),
+                    asset_provenance=current_tail(block.asset_provenance),
                     client_asset_reviews=(), client_asset_deferrals=(),
                     references=tuple(
                         ref for ref in block.references
-                        if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE))
+                        if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
+                        and not ref.startswith("proposal-carryover-pending:")))
                 edited = _edit_content(spec, entry, state, prefix, assets,
                                        field, draft, manage_saved_pictures=False)
-                has_current = bool(
-                    edited.text.strip() or edited.org_nodes
-                    or any(cell is not None and str(cell).strip()
-                           for row in edited.rows for cell in row)
-                    or any(cell is not None and str(cell).strip()
-                           for table in edited.extra_tables
-                           for row in table.rows for cell in row))
-                blocks[spec.key] = replace(
-                    edited,
-                    source=edited.source if has_current else "Omit",
-                    asset_hashes=block.asset_hashes,
-                    asset_captions=block.asset_captions,
-                    asset_instances=block.asset_instances,
-                    asset_provenance=block.asset_provenance,
-                    client_asset_reviews=block.client_asset_reviews,
-                    client_asset_deferrals=block.client_asset_deferrals,
-                    references=tuple(dict.fromkeys((
-                        *edited.references,
-                        PROPOSAL_CARRYOVER_BLOCK_REFERENCE))))
+                blocks[spec.key] = merge_pending_proposal_pictures(block, edited)
                 # Changed current rows still need their decision confirmed
                 # while the prior pictures wait; do not strand that control
                 # behind the carry-over choice.
