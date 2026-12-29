@@ -109,7 +109,7 @@ def exercise(browser, name):
     from scripts.qa_water_widget_delivery import WaterWidgetDelivery
     delivery=[]
     WaterWidgetDelivery(delivery.append, ports=(PORT,),
-        labels={'Facility','Priority','Recommendation','Edit capital item','Close editing'},
+        labels={'Facility','Priority','Recommendation','Date','Source','Edit capital item','Close editing'},
         widget_types={'button','text_input','text_area'}).attach(page)
     page.on("pageerror",lambda error:report["page_errors"].append(str(error)))
     try:

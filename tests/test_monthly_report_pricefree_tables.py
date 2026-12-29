@@ -11,7 +11,7 @@ from app.monthly_report_model import (
 
 def test_new_capital_and_proposal_tables_never_request_prices():
     specs = {b.key: b for section in default_sections() for b in section.blocks}
-    assert [c.title for c in specs["capital_renewal"].columns] == ["Facility", "Priority", "Recommendation"]
+    assert [c.title for c in specs["capital_renewal"].columns] == ["Facility", "Priority", "Recommendation", "Date", "Source"]
     assert [c.title for c in specs["proposals"].columns] == ["Facility", "Vendor", "Scope", "Status"]
 
 

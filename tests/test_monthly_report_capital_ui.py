@@ -79,7 +79,7 @@ def test_two_contracts_only_offer_their_own_approved_list(monkeypatch, tmp_path)
     button(app_a, "Use approved Capital Renewal in this report").click().run()
     assert not app_a.exception
     used = app_a.session_state["block"]
-    assert used.rows == (("Synthetic A North", "High", "Replace north pump"),)
+    assert used.rows == (("Synthetic A North", "High", "Replace north pump", "", ""),)
     assert used.references == (first.reference,)
     assert used.source == "Library"
     assert load_capital_master(a.contract) == first
@@ -284,3 +284,113 @@ def test_orphan_detail_identity_cannot_be_silently_discarded(monkeypatch, tmp_pa
     with pytest.raises(ValueError, match="no verified main-table row"):
         reviewed_capital_items(draft(p, changed), changed, master)
     assert load_capital_master(p.contract) == master
+
+
+def test_unchanged_alias_date_source_reapproval_keeps_contract_wide_item(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    current = profile("Synthetic Contract A", ("north", "south"))
+    item = CapitalItem(
+        "pump", "High", "Replace pump",
+        extra_fields=(("Inspection date", "2026-11-14"),
+                      ("Service date", "2026-10-02"),
+                      ("Source note", "Synthetic inspection note"),
+                      ("Source", "Synthetic work order"),
+                      ("Condition", "Worn")))
+    master = approve(current, (item,))
+    from app.monthly_report_capital_ui import reviewed_capital_items, use_approved_capital
+    report = draft(current)
+    block = use_approved_capital(report, ResolvedBlock("capital_renewal", "This month"), master)
+    assert block.rows[0][3:] == ("2026-11-14", "Synthetic inspection note")
+    proposed, removed = reviewed_capital_items(report, block, master)
+    assert removed == ()
+    assert proposed == (item,)
+    edited = replace(block, rows=tuple(
+        (row[0], row[1], row[2], "2026-11-20", "Corrected note") for row in block.rows))
+    proposed, _removed = reviewed_capital_items(report, edited, master)
+    fields = dict(next(item for item in proposed if item.override_of).extra_fields)
+    assert fields["Inspection date"] == "2026-11-20"
+    assert fields["Source note"] == "Corrected note"
+    assert fields["Source"] == "Synthetic work order"
+
+
+EDITOR = """
+from dataclasses import replace
+from types import SimpleNamespace
+import streamlit as st
+from app.monthly_report_guided import _render_ordered_section
+from app.monthly_report_ui import _field
+current = st.session_state['report']
+section = current.sections[0]
+current, blocks = _render_ordered_section(
+    current, section, {b.key: b for b in current.blocks},
+    {s.key: s for s in section.blocks},
+    SimpleNamespace(profile=current.profile), 'capital_probe', {}, _field)
+st.session_state['report'] = replace(current, blocks=tuple(blocks.values()))
+"""
+
+
+def _render_capital(report):
+    app = AppTest.from_string(EDITOR, default_timeout=30)
+    app.session_state["report"] = report
+    app.run()
+    assert not app.exception
+    return app.session_state["report"]
+
+
+def test_source_before_date_headings_reorder_existing_row_cells(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_model import ColumnSpec
+    p = profile("Synthetic Contract A")
+    report = draft(p, ResolvedBlock(
+        "capital_renewal", "This month",
+        rows=(("Synthetic A North", "High", "Replace pump",
+               "Synthetic inspection note", "2026-11-14"),)))
+    section = report.sections[0]
+    spec = next(b for b in section.blocks if b.key == "capital_renewal")
+    swapped = replace(spec, columns=tuple(
+        ColumnSpec(title.casefold(), title) for title in
+        ("Facility", "Priority", "Recommendation", "Source", "Date")))
+    report = replace(report, sections=(replace(section, blocks=tuple(
+        swapped if b.key == "capital_renewal" else b for b in section.blocks)),))
+    rendered = _render_capital(report)
+    titles = tuple(c.title for s in rendered.sections for b in s.blocks
+                   if b.key == "capital_renewal" for c in b.columns)
+    assert titles == ("Facility", "Priority", "Recommendation", "Date", "Source")
+    assert rendered.blocks[0].rows == ((
+        "Synthetic A North", "High", "Replace pump",
+        "2026-11-14", "Synthetic inspection note"),)
+
+
+def test_legacy_details_migrate_by_item_identity_when_rows_reordered(
+        monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_model import ReportTable
+    p = profile("Synthetic Contract A")
+    master = approve(p, (
+        CapitalItem("pump", "High", "Replace pump", site_keys=("north",),
+                    extra_fields=(("Date", "2026-11-14"),
+                                  ("Source", "Pump inspection"))),
+        CapitalItem("roof", "Medium", "Renew roof", site_keys=("north",),
+                    extra_fields=(("Date", "2026-10-02"),
+                                  ("Source", "Roof survey"))),
+    ))
+    details = tuple(
+        ("Synthetic A North", key, field, value)
+        for key, date, source in (("pump", "2026-11-14", "Pump inspection"),
+                                  ("roof", "2026-10-02", "Roof survey"))
+        for field, value in (("Capital ID", key), ("Date", date),
+                             ("Source", source)))
+    legacy = ResolvedBlock(
+        "capital_renewal", "Library",
+        rows=(("Synthetic A North", "Medium", "Renew roof"),
+              ("Synthetic A North", "High", "Replace pump")),
+        extra_tables=(ReportTable(
+            ("Facility", "Capital ID", "Field", "Value"), details,
+            master.reference),),
+        references=(master.reference,))
+    rendered = _render_capital(draft(p, legacy))
+    assert rendered.blocks[0].rows == (
+        ("Synthetic A North", "Medium", "Renew roof",
+         "2026-10-02", "Roof survey"),
+        ("Synthetic A North", "High", "Replace pump",
+         "2026-11-14", "Pump inspection"))

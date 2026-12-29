@@ -3234,7 +3234,11 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     def new_tables(block):
         tables = []
         if block.rows:
-            tables.append((tuple(c.title for c in specs[block.key][1].columns), block.rows, "", ()))
+            titles = tuple(c.title for c in specs[block.key][1].columns)
+            if block.key == "capital_renewal":
+                from app.monthly_report_model import capital_table_titles
+                titles = capital_table_titles(titles, max(map(len, block.rows)))
+            tables.append((titles, block.rows, "", ()))
         tables.extend((t.columns, t.rows, t.reference, getattr(t, "bold_rows", ()))
                       for t in block.extra_tables
                       if t.reference not in preserved_table_refs and (t.rows or not master)
