@@ -11,6 +11,22 @@ def disclosure_key(prefix, scope):
     return prefix + "_manager_disclosure_" + digest
 
 
+def seeded_disclosure(state, key, identity, expanded, label=None):
+    """Seed a disclosure's label/expanded default once per panel identity.
+
+    Saving (including the tool's autosave on navigation) must not change UI
+    state: a label or expanded default recomputed from saved data renames or
+    closes the panel the person is looking at. The first render for an
+    identity seeds both; later renders keep them and only the contents
+    change. A different identity (another report/source/panel) reseeds.
+    """
+    stored = state.get(key)
+    if not isinstance(stored, dict) or stored.get("identity") != identity:
+        stored = {"identity": identity, "expanded": bool(expanded), "label": label}
+        state[key] = stored
+    return stored["expanded"], stored["label"]
+
+
 def prune_defaults(state, key, scope, available):
     """Retire defaults for removed sources and across editor/scope changes."""
     if scope is None:

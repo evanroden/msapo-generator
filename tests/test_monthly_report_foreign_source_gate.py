@@ -229,7 +229,8 @@ def test_resumed_foreign_source_keeps_one_native_correction_path(monkeypatch, tm
     choose_report(app, synthetic_profiles()[0].facilities[0].title)
     assert not app.exception
     panels = [w for w in app.expander if w.label.startswith("Correct source details · synthetic-foreign-source.txt")]
-    assert len(panels) == 1 and "site does not match" in panels[0].label
+    assert len(panels) == 1
+    assert any("site does not match" in c.value for c in app.caption)
     assert len([w for w in app.date_input if w.label == "Source date"]) == 1
     next(w for w in app.button if w.label == "Correct site").click().run()
     assert next(w for w in app.selectbox if w.label == "File to review").value == foreign.id
