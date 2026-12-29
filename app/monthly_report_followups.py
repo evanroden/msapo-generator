@@ -235,6 +235,23 @@ def pending_proposal_picture_count(block):
     return len(block.asset_hashes)
 
 
+def asset_provenance_for_hashes(provenance, hashes):
+    """Hash-to-context entries for ``hashes``, merged by asset hash.
+
+    Provenance holds one entry per distinct picture bytes, not one per
+    occurrence, so it must never be sliced or padded positionally:
+    duplicate pending pictures would otherwise append a bare "" entry
+    (or drop a current picture's context) and break dict() conversion.
+    """
+    keep = set(hashes)
+    contexts = {}
+    for asset, references in provenance:
+        if asset in keep:
+            contexts[asset] = tuple(dict.fromkeys((
+                *contexts.get(asset, ()), *references)))
+    return tuple(contexts.items())
+
+
 def _without_pending(block):
     count = pending_proposal_picture_count(block)
     if not count:
@@ -248,7 +265,8 @@ def _without_pending(block):
         block, asset_hashes=tail(block.asset_hashes),
         asset_captions=tail(block.asset_captions),
         asset_instances=tail(block.asset_instances),
-        asset_provenance=tail(block.asset_provenance),
+        asset_provenance=asset_provenance_for_hashes(
+            block.asset_provenance, tail(block.asset_hashes)),
         references=tuple(
             ref for ref in block.references
             if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
@@ -286,7 +304,13 @@ def merge_pending_proposal_pictures(block, edited):
         asset_hashes=head(block.asset_hashes) + edited.asset_hashes,
         asset_captions=padded_head(block.asset_captions) + edited.asset_captions,
         asset_instances=head(block.asset_instances) + edited.asset_instances,
-        asset_provenance=padded_head(block.asset_provenance) + edited.asset_provenance,
+        # Provenance merges by asset hash (see asset_provenance_for_hashes);
+        # only captions, which are positional, get the padded pending head.
+        asset_provenance=asset_provenance_for_hashes(
+            (*asset_provenance_for_hashes(
+                block.asset_provenance, head(block.asset_hashes)),
+             *edited.asset_provenance),
+            head(block.asset_hashes) + edited.asset_hashes),
         client_asset_reviews=block.client_asset_reviews + edited.client_asset_reviews,
         client_asset_deferrals=block.client_asset_deferrals + edited.client_asset_deferrals,
         references=tuple(dict.fromkeys((

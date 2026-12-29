@@ -586,7 +586,16 @@ def start_report_month(draft: ReportDraft, period: ReportPeriod, *, profile=None
                     f"proposal-carryover-pending:{len(block.asset_hashes)}")))
                 block = replace(block, source="Omit", references=references)
             elif not prior_included and block.asset_hashes:
-                block = replace(block, source="Omit")
+                # Deliberately omitting the section retires any pending
+                # carry-over offer too: pictures stay as ordinary omitted
+                # content, never revived when the section is re-enabled.
+                block = replace(
+                    block, source="Omit",
+                    references=tuple(
+                        ref for ref in block.references
+                        if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
+                        and not ref.startswith(
+                            "proposal-carryover-pending:")))
         blocks.append(block)
     return replace(result, follow_ups=follow_ups, blocks=tuple(blocks))
 

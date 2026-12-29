@@ -1537,6 +1537,7 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         if section.key == "proposals":
             from app.monthly_report_followups import (
                 PROPOSAL_CARRYOVER_BLOCK_REFERENCE,
+                asset_provenance_for_hashes,
                 merge_pending_proposal_pictures, pending_proposal_picture_count,
             )
             if PROPOSAL_CARRYOVER_BLOCK_REFERENCE in block.references:
@@ -1553,7 +1554,9 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
                     asset_hashes=current_tail(block.asset_hashes),
                     asset_captions=current_tail(block.asset_captions),
                     asset_instances=current_tail(block.asset_instances),
-                    asset_provenance=current_tail(block.asset_provenance),
+                    asset_provenance=asset_provenance_for_hashes(
+                        block.asset_provenance,
+                        current_tail(block.asset_hashes)),
                     client_asset_reviews=(), client_asset_deferrals=(),
                     references=tuple(
                         ref for ref in block.references

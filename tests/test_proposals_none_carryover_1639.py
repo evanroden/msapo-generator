@@ -543,3 +543,64 @@ def test_merge_pads_pending_caption_slots_before_current_captions():
     filtered = next(b for b in without_pending_proposal_pictures(draft).blocks
                     if b.key == "demo_proposals")
     assert filtered.asset_captions == ("Current proposal caption",)
+
+
+def test_merge_provenance_by_hash_for_duplicate_pending_pictures():
+    from app.monthly_report_followups import merge_pending_proposal_pictures
+    pending = _pending_block(
+        source="Omit", text="",
+        asset_hashes=("same.png", "same.png"),
+        asset_captions=("One", "Two"),
+        asset_provenance=(("same.png", ("prior-source",)),),
+        references=("proposal-carryover-candidate",
+                    "proposal-carryover-pending:2"))
+    edited = replace(
+        pending, source="This month", asset_hashes=("current.png",),
+        asset_captions=("Current",),
+        asset_provenance=(("current.png", ("current-source",)),),
+        references=())
+    merged = merge_pending_proposal_pictures(pending, edited)
+    # Provenance is one hash-to-context entry, not one entry per picture:
+    # padding it positionally would append a bare "" and break dict().
+    assert merged.asset_provenance == (
+        ("same.png", ("prior-source",)),
+        ("current.png", ("current-source",)))
+    assert dict(merged.asset_provenance)["same.png"] == ("prior-source",)
+    # A current picture with the pending bytes merges contexts by hash.
+    edited_same = replace(
+        edited, asset_hashes=("same.png",),
+        asset_provenance=(("same.png", ("current-source",)),))
+    merged_same = merge_pending_proposal_pictures(pending, edited_same)
+    assert merged_same.asset_provenance == (
+        ("same.png", ("prior-source", "current-source")),)
+
+
+def test_omitted_proposals_section_rollover_clears_pending_markers():
+    from app.monthly_report_followups import (
+        carry_over_proposals, proposal_carryover_available,
+    )
+    prior = _empty_report(included=False)
+    prior = replace(
+        prior, period=ReportPeriod(2026, 9),
+        blocks=tuple(
+            replace(block, source="Omit",
+                    asset_hashes=("pending.png",),
+                    asset_captions=("Pending",),
+                    references=("proposal-carryover-candidate",
+                                "proposal-carryover-pending:1"))
+            if block.key == "demo_proposals" else block
+            for block in prior.blocks))
+    current = start_report_month(prior, ReportPeriod(2026, 10))
+    block = next(b for b in current.blocks if b.key == "demo_proposals")
+    # Pictures stay as ordinary omitted content; the deliberate section
+    # omission retires the carry-over offer instead of reviving it later.
+    assert block.asset_hashes == ("pending.png",)
+    assert block.source == "Omit"
+    assert "proposal-carryover-candidate" not in block.references
+    assert not any(ref.startswith("proposal-carryover-pending:")
+                   for ref in block.references)
+    assert not proposal_carryover_available(current)
+    carried = carry_over_proposals(current)
+    carried_block = next(
+        b for b in carried.blocks if b.key == "demo_proposals")
+    assert carried_block.source == "Omit"
