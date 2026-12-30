@@ -792,3 +792,80 @@ def test_a_date_that_never_moved_into_the_table_is_not_taken_as_cleared(monkeypa
             ("Synthetic A North", "pump", *line) for line in lines), master.reference),),
         references=(master.reference,))
     assert reviewed_capital_items(draft(p, block), block, master) == (master.items, ())
+
+
+def _capital_schema(report, titles):
+    from app.monthly_report_model import ColumnSpec
+    section = report.sections[0]
+    spec = next(b for b in section.blocks if b.key == "capital_renewal")
+    custom = replace(spec, columns=tuple(
+        ColumnSpec(title.casefold(), title) for title in titles))
+    return replace(report, sections=(replace(section, blocks=tuple(
+        custom if b.key == "capital_renewal" else b
+        for b in section.blocks)),))
+
+
+def test_legacy_details_migrate_into_aliased_metadata_columns(
+        monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_model import ReportTable
+    p = profile("Synthetic Contract A")
+    item = CapitalItem(
+        "pump", "High", "Replace pump", site_keys=("north",),
+        extra_fields=(("Inspection date", "2026-11-14"),
+                      ("Source note", "Synthetic inspection note")))
+    master = approve(p, (item,))
+    details = (("Synthetic A North", "pump", "Capital ID", "pump"),) + tuple(
+        ("Synthetic A North", "pump", field, value)
+        for field, value in item.extra_fields)
+    legacy = ResolvedBlock(
+        "capital_renewal", "Library",
+        rows=(("Synthetic A North", "High", "Replace pump"),),
+        extra_tables=(ReportTable(
+            ("Facility", "Capital ID", "Field", "Value"), details,
+            master.reference),),
+        references=(master.reference,))
+    report = _capital_schema(draft(p, legacy), (
+        "Facility", "Priority", "Recommendation",
+        "Inspection date", "Source note"))
+    rendered = _render_capital(report)
+    assert rendered.blocks[0].rows == ((
+        "Synthetic A North", "High", "Replace pump",
+        "2026-11-14", "Synthetic inspection note"),)
+    from app.monthly_report_capital_ui import reviewed_capital_items
+    proposed, removed = reviewed_capital_items(
+        report, rendered.blocks[0], master)
+    assert removed == ()
+    assert proposed == (item,)
+
+
+def test_schema_with_multiple_date_headings_is_preserved(
+        monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    p = profile("Synthetic Contract A")
+    item = CapitalItem(
+        "pump", "High", "Replace pump", site_keys=("north",),
+        extra_fields=(("Inspection date", "2026-11-14"),
+                      ("Service date", "2026-10-02"),
+                      ("Source note", "Synthetic inspection note")))
+    master = approve(p, (item,))
+    report = _capital_schema(
+        draft(p, ResolvedBlock("capital_renewal", "This month")), (
+            "Facility", "Priority", "Recommendation",
+            "Inspection date", "Service date", "Source"))
+    expected = (("Synthetic A North", "High", "Replace pump",
+                 "2026-11-14", "2026-10-02",
+                 "Synthetic inspection note"),)
+    from app.monthly_report_capital_master import apply_capital_defaults
+    filled = apply_capital_defaults(report)
+    assert filled.blocks[0].rows == expected
+    from app.monthly_report_capital_ui import (
+        reviewed_capital_items, use_approved_capital)
+    used = use_approved_capital(
+        report, ResolvedBlock("capital_renewal", "This month"), master)
+    assert used.rows == expected
+    rendered = _render_capital(replace(report, blocks=(used,)))
+    assert rendered.blocks[0].rows == expected
+    proposed, removed = reviewed_capital_items(report, used, master)
+    assert removed == ()
+    assert proposed == (item,)

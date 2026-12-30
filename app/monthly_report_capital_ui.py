@@ -59,31 +59,79 @@ _NATIVE_ROLES = {
 
 
 def _standard_order(titles):
-    """Where the standard columns stand; nothing when the table has any other column."""
-    names, standard = ([heading_name(title) for title in line] for line in (titles, MAIN))
-    if sorted(names) not in (sorted(standard), sorted(standard[:3])):
+    """Where the facility, priority and recommendation stand, and which columns
+    show a date or a source; nothing when the table has any other column.
+
+    A date or source column may use a supported alias (Inspection date,
+    Source note) and a table may show several of one kind (Inspection date
+    beside Service date), each under its own heading. Dates are listed before
+    sources, as in the standard table; columns of one kind keep their order.
+    """
+    names = [heading_name(title) for title in titles]
+    main = [name for name in names if name in ("facility", "priority", "recommendation")]
+    shown = [(place, title) for place, (title, name) in enumerate(zip(titles, names))
+             if name in (*CAPITAL_DATE_TITLES, *CAPITAL_SOURCE_TITLES)]
+    if (sorted(main) != ["facility", "priority", "recommendation"]
+            or len(main) + len(shown) != len(names)
+            or len({names[place] for place, _title in shown}) != len(shown)):
         return []
-    return [names.index(name) for name in standard[:len(names)]]
+    shown.sort(key=lambda column: heading_name(column[1]) in CAPITAL_SOURCE_TITLES)
+    return [names.index(name) for name in ("facility", "priority", "recommendation")], shown
 
 
 def _standard_row(order, row):
-    """A row without a cell for the date or the source yet stays three wide."""
-    width = 5 if any(place < len(row) for place in order[3:]) else 3
-    return tuple(row[place] if place < len(row) else "" for place in order[:width])
+    """Facility, priority, recommendation, then each shown date and source cell.
+
+    A row without a cell for any of them yet stays three wide.
+    """
+    places, shown = order
+    main = tuple(row[place] if place < len(row) else "" for place in places)
+    if not any(place < len(row) for place, _title in shown):
+        return main
+    return main + tuple(row[place] if place < len(row) else "" for place, _title in shown)
 
 
-def _reviewed_fields(old, row, details):
-    """An item's other facts after review. The table's cells speak for the date and source they show."""
+def _reviewed_fields(old, shown, details):
+    """An item's other facts after review. The table's cells speak for the dates
+    and sources they show, under the same names the approved list showed them:
+    a plain Date or Source column shows the item's first fact of that kind, a
+    longer heading only the fact of that same name, or one plainly called
+    Date or Source. Each fact is spoken for by one column only.
+    """
     earlier = dict(old.extra_fields) if old else {}
     kept = earlier if details is None else {
         name: value for name, value in details.items() if name not in KNOWN}
-    cells = {}
-    for title, words, cell in zip(MAIN[3:], (CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES), row[3:]):
-        name = next((name for name in earlier if heading_name(name) in words), title)
+    cells, spoken = {}, set()
+    for title, cell in shown:
+        heading = heading_name(title)
+        words = CAPITAL_DATE_TITLES if heading in CAPITAL_DATE_TITLES else CAPITAL_SOURCE_TITLES
+        named = [name for name in earlier
+                 if name not in spoken and heading_name(name) in words]
+        # The fact this column showed, exactly as it was put there.
+        name = next((name for name in named
+                     if heading_name(name) == heading or heading == words[0]),
+                    next((name for name in named if heading_name(name) == words[0]), None))
+        if name is None and any(heading_name(other) == heading for other in spoken):
+            # This fact already stands in an earlier column of the table, so
+            # this column was left blank for it; a different value here would
+            # say two things about the one fact.
+            if cell.strip() and cell.strip() != cells.get(
+                    next(other for other in spoken if heading_name(other) == heading), ""):
+                raise ValueError(
+                    "One capital date or source is shown with two values; "
+                    "review it in one column before approval.")
+            continue
+        spoken.add(name if name is not None else " ".join(title.split()))
+        name = name if name is not None else " ".join(title.split())
         # A date still listed below the table was never moved into it, nor cleared.
         value = cell.strip() or (details or {}).get(name, "")
-        # A cleared cell stays blank ahead of another date or source of the same item.
-        if value or any(other != name and heading_name(other) in words for other in kept):
+        # A cleared cell stays blank ahead of another date or source of the same
+        # item, shown in its own column or listed below, so that other fact is
+        # never shown in its place. A column the item had no fact for adds
+        # nothing while it stays blank.
+        if value or (name in earlier and any(
+                other != name and heading_name(other) in words
+                for other in (*earlier, *kept))):
             cells[name] = value
         kept = {other: known for other, known in kept.items() if other != name}
     kept = {**{name: value for name, value in earlier.items() if not value and name not in kept}, **kept, **cells}
@@ -240,8 +288,11 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
     if refs and refs != (master.reference,):
         raise ValueError("This report uses an earlier approved version. Use the current version explicitly before updating it.")
     titles = capital_titles(draft.sections)
-    rows = tuple(_standard_row(_standard_order(titles), row) for row in block.rows)
-    if any(len(row) > len(titles) for row in block.rows) or table_has_pricing(MAIN, rows):
+    order = _standard_order(titles)
+    shown_titles = tuple(title for _place, title in order[1])
+    rows = tuple(_standard_row(order, row) for row in block.rows)
+    if (any(len(row) > len(titles) for row in block.rows)
+            or table_has_pricing((*MAIN[:3], *shown_titles), rows)):
         raise ValueError("Review all capital columns and remove monetary content before approval.")
     block = replace(block, rows=rows)
 
@@ -286,7 +337,8 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
         # Every shown value counts, so equal recommendations of one facility
         # keep their own date and source after a reorder.
         exact = next((occ for occ in unused if occ.site_key == site.key and
-                      approved_row(MAIN[:len(row)], occ.site_title, occ.item)[0] == row), None)
+                      _standard_row(order, approved_row(
+                          titles, occ.site_title, occ.item)[0])[:len(row)] == row), None)
         if exact is not None:
             sources[position] = exact
             unused.remove(exact)
@@ -312,7 +364,8 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
         has_details = old is not None and any(
             table.rows and table.columns == DETAILS for table in block.extra_tables)
         values = detail_rows.get((row[0], old.key), {}) if old else {}
-        extra = _reviewed_fields(old, row, values if has_details else None)
+        extra = _reviewed_fields(
+            old, tuple(zip(shown_titles, row[3:])), values if has_details else None)
         if old is not None and sorted(extra) == sorted(old.extra_fields):
             extra = old.extra_fields
         candidate = CapitalItem(
