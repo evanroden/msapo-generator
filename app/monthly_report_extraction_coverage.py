@@ -162,7 +162,7 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
     enumeration is explicitly limited rather than returning a false zero.
     """
     from app.monthly_report_source_scope import source_uses, _covered_use
-    from app.monthly_report_source_readiness import _INFORMATIONAL_NOTICES
+    from app.monthly_report_source_readiness import gating_reading_notices, noted_page, page_decided
     from app.monthly_report_content_policy import page_fingerprint
     # Hash the large extracted source once, never once per ledger element.
     source_revision = source.fingerprint
@@ -370,19 +370,17 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
                     "Classified fact is not confirmed in an accepted destination."),
             destination=matching)
 
-    from app.monthly_report_content_policy import page_allowed
-    from app.monthly_report_vendor_passages import passage_notice_page
+    # The same notes ask here as in the file's own review, so a file that is
+    # finished there is not reported as limited here.
+    gating = set(gating_reading_notices(draft.profile, source)) if source.notices else set()
     for number, notice in enumerate(source.notices, 1):
-        page = passage_notice_page(notice, page_count)
-        acknowledged = (page is not None and
-                        ((page in source.selected_pages and page_allowed(source, page, profile=draft.profile))
-                         or dict(source.client_page_exclusions).get(page) == page_fingerprint(source, page)))
-        informational = notice in _INFORMATIONAL_NOTICES
+        page = noted_page(notice, page_count)
+        asking = notice in gating or (page is not None and not page_decided(source, page, profile=draft.profile))
         add(f"notice:{number}", "notice", page if page is not None else 0, notice,
-            state="excluded" if informational or acknowledged else "blocked",
-            reason=("Known reader description, not a missing element." if informational
-                    else "Current source-page decision accounts for this passage." if acknowledged
-                    else "Reader limitation: " + notice[:220]))
+            state="blocked" if asking else "excluded",
+            reason=("Reader limitation: " + notice[:220] if asking
+                    else "Known reader description, not a missing element." if page is None
+                    else "Current source-page decision accounts for this note."))
 
     if not items:
         add("source:unexamined", "parser", 0, source.sha256, state="blocked",
