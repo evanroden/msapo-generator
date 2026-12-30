@@ -67,6 +67,10 @@ The code for these is finished. What is left needs a real file, desktop Word or 
 1. In the Expense form, type a business purpose and stay in the field. Turn the device, then switch flight mode on and off again and wait until the page is back.
 2. **Expected:** The words are still there, also after Next and Back. P19 to P22 below are the longer checks on real devices.
 
+### N13 — [#1529](https://github.com/evanroden/msapo-generator/issues/1529) · Phone
+1. Open a Monthly report. Go through a few sections with Next, Back and the section picker. Press **Shared report history** once while a preview above it is still loading.
+2. **Expected:** Every press works the first time, and nothing moves away under your finger. You see one section at a time, with its preview below the fields.
+
 ## One-time fixture preparation (repository checkout, no production changes)
 
 Use Python 3.12, requirements in `requirements-dev.lock`, LibreOffice for the renderer and a newly made disposable local QA folder. The source fixtures are owned by this repository; `tests/fixtures/monthly_report/imperfect_vendor_chemical/MANIFEST.json` records their expected names, SHA-256 and intended review/exclusion.
@@ -667,6 +671,7 @@ Priority packets are indexed even when their narrower child issue is already set
 | [#1168](https://github.com/evanroden/msapo-generator/issues/1168) | P05, P06, P16 |
 | [#1169](https://github.com/evanroden/msapo-generator/issues/1169) | P12, P13, P15 |
 | [#1170](https://github.com/evanroden/msapo-generator/issues/1170) | P14 |
+| [#1529](https://github.com/evanroden/msapo-generator/issues/1529) | N13 |
 | [#1634](https://github.com/evanroden/msapo-generator/issues/1634) | N07 |
 | [#1635](https://github.com/evanroden/msapo-generator/issues/1635) | N08 |
 | [#1637](https://github.com/evanroden/msapo-generator/issues/1637) | N10 |
