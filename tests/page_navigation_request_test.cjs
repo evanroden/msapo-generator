@@ -56,7 +56,7 @@ const geometry=require('../app/workspace_geometry.js');
 // Delivery honors the options registered by production, never calls measure
 // directly, and records the adapter's own attribute/child-list writes too.
 function schedulerHarness(width=390, sourceReview=false) {
-    const observers=[],frames=new Map();let sequence=0,measurements=0,focus=0;
+    const observers=[],frames=new Map();let sequence=0,measurements=0,focus=0,clock=0,held=null;
     function deliver(record) {
         for(const observer of [...observers]) {
             if(observer.kind!=='mutation')continue;
@@ -149,13 +149,13 @@ function schedulerHarness(width=390, sourceReview=false) {
         removeEventListener(type,fn){documentHandlers.get(type)?.delete(fn)},
         dispatchEvent(event){for(const fn of documentHandlers.get(event.type)||[])fn(event)},
         querySelectorAll:()=>[],elementFromPoint:()=>null,
-        querySelector:selector=>selector.includes('epc_workspace_')?root:selector.includes('monthly_report_navigation')?nav:null};
+        querySelector:selector=>selector===':active'?held:selector.includes('epc_workspace_')?root:selector.includes('monthly_report_navigation')?nav:null};
     class Observer {
         constructor(callback,kind){this.callback=callback;this.kind=kind;this.targets=new Map();observers.push(this);}
         observe(target,options={}){this.targets.set(target,options);}unobserve(target){this.targets.delete(target);}disconnect(){this.targets.clear();}
     }
     const window={innerHeight:900,addEventListener(){},removeEventListener(){},matchMedia:element};
-    const context={document,window,navigator:{},CSS:{escape:value=>value},ENFRAWorkspaceGeometry:geometry,Promise,
+    const context={document,window,navigator:{},CSS:{escape:value=>value},ENFRAWorkspaceGeometry:geometry,Promise,performance:{now:()=>clock},
         ResizeObserver:class extends Observer{constructor(cb){super(cb,'resize');}},MutationObserver:class extends Observer{constructor(cb){super(cb,'mutation');}},
         CustomEvent:class {constructor(type,options){this.type=type;this.detail=options?.detail;}},getComputedStyle:()=>({paddingLeft:'0',paddingRight:'0',fontSize:'16px'}),
         requestAnimationFrame:callback=>{frames.set(++sequence,()=>{measurements++;callback();});return sequence;},cancelAnimationFrame:id=>frames.delete(id)};
@@ -174,6 +174,7 @@ function schedulerHarness(width=390, sourceReview=false) {
     const input=event=>document.dispatchEvent({isTrusted:true,...event});
     const command=(button=next)=>{input({type:'keydown',key:'Enter',target:button});app.dispatchEvent({type:'keydown',key:'Enter',target:button});button.onclick?.();};
     return {root,app,scrollport,nav,next,back,link,marker,field,owner,unrelated,element,input,command,cleanup:()=>cleanup(),rerender,frame,drain,returnToReview,deliver,observers,
+        hold(node){held=node;},wait(ms){clock+=ms;},
         state:root._epcWorkspace,counts:()=>({focus,measurements,pending:frames.size}),active:()=>document.activeElement};
 }
 
@@ -270,6 +271,44 @@ test('handoff cancels pending exact-field focus without replaying its consumed t
     h.link.dataset.token='pending';await h.drain();assert.equal(h.counts().focus,0);
     h.link.dataset.token='fresh';await h.drain();assert.equal(h.counts().focus,1);
     h.cleanup();
+});
+
+// A touch browser shows a control as pressed for about 150 ms after the finger
+// has left, and the click comes a few milliseconds after the finger.
+const pointer=(h,type,extra)=>h.input({type,button:0,isPrimary:true,target:h.next,...extra});
+const measured=h=>{delete h.root.dataset.epcMode;h.deliver({type:'childList',target:h.root});h.frame();return Boolean(h.root.dataset.epcMode);};
+
+test('every tap on Next is carried out while the browser still shows it pressed',async()=>{
+    const h=schedulerHarness();await h.drain();
+    for(const section of ['monthly_activity','monthly_scorecards']){
+        h.hold(h.next);pointer(h,'pointerdown');pointer(h,'pointerup');
+        h.input({type:'click',button:0,isPrimary:false,target:h.next});h.next.onclick();await h.drain();
+        assert.equal(h.state.navigationActive,section);h.wait(3000);
+    }
+    h.cleanup();
+});
+
+test('a held control stays where it is until its click, also when the form is redrawn under it',async()=>{
+    const h=schedulerHarness();await h.drain();assert.ok(measured(h));
+    h.hold(h.next);pointer(h,'pointerdown');
+    for(let i=0;i<3;i++){h.wait(500);assert.ok(!measured(h));}
+    h.rerender();assert.ok(!measured(h),'a redraw does not forget the press');
+    pointer(h,'pointerup',{isPrimary:false});h.input({type:'click',isTrusted:false,target:h.back});
+    h.wait(500);assert.ok(!measured(h),'another finger or a scripted click does not end it');
+    pointer(h,'pointerup');assert.ok(!measured(h),'the click is still on its way');
+    h.input({type:'click',button:0,isPrimary:false,target:h.next});assert.ok(measured(h));h.cleanup();
+});
+
+for(const [end,finish] of [['a scroll',h=>pointer(h,'pointercancel')],['a release without a click',h=>{pointer(h,'pointerup');h.wait(250);}],
+    ['a release nobody reported',h=>h.hold(null)],['the other mouse button',h=>pointer(h,'pointerdown',{button:2})]])
+    test(`the wait for a press ends with ${end}`,async()=>{
+        const h=schedulerHarness();await h.drain();h.hold(h.next);pointer(h,'pointerdown');assert.ok(!measured(h));
+        finish(h);assert.ok(measured(h));h.cleanup();
+    });
+
+test('a press that began before the page script was there holds back the first layout only while it lasts',()=>{
+    const h=schedulerHarness();h.hold(h.next);h.frame();h.frame();assert.equal(h.root.dataset.epcMode,undefined);
+    h.hold(null);h.frame();assert.ok(h.root.dataset.epcMode);h.cleanup();
 });
 
 test('report switch rejects old native callback ownership instead of transferring it',async()=>{

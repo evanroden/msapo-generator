@@ -361,19 +361,26 @@ export default function(component) {
             geometry.selectActiveSection(list, state.active, context.editor.y + 32, 24);
         pairs.forEach(({id,pair}) => {pair.dataset.epcActive = String(id === state.active);});
     }
-    let waitingForGesture = false;
-    function finishGesture() {
-        waitingForGesture = false;
-        removeGestureListeners();
-        schedule();
+    // A press is over once its click has come. The browser's own mark for a
+    // press, :active, stays on for a moment after a touch, and for good on a
+    // control that goes away under the pointer, so it only counts until the
+    // press was seen to end. The click of a touch follows its release by a few
+    // milliseconds. The record outlives a redraw, which replaces the listeners.
+    const CLICK_FOLLOWS = 200;
+    const press = globalThis.ENFRAWorkspacePress || (globalThis.ENFRAWorkspacePress = {released:null});
+    const notePress = event => {
+        if (!event.isTrusted || event.type.startsWith('pointer') && !event.isPrimary) return;
+        press.released = event.type === 'pointerdown' && event.button === 0 ? null :
+            event.type === 'pointerup' ? now() : -Infinity;
+    };
+    for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'click']) {
+        document.addEventListener(type, notePress, {capture:true, passive:true});
+        subscriptions.push(() => document.removeEventListener(type, notePress, {capture:true}));
     }
-    function removeGestureListeners() {
-        document.removeEventListener('pointerup', finishGesture, true);
-        document.removeEventListener('pointercancel', finishGesture, true);
-        document.removeEventListener('keyup', finishGesture, true);
-        window.removeEventListener('blur', finishGesture);
-    }
-    subscriptions.push(removeGestureListeners);
+    window.addEventListener('blur', notePress);
+    subscriptions.push(() => window.removeEventListener('blur', notePress));
+    const pressing = () => (press.released === null || now() - press.released < CLICK_FOLLOWS) &&
+        Boolean(document.querySelector(':active'));
     // history-press-layout:start
     // #1529: preview areas above the Shared report history disclosure can
     // grow between pointerdown and pointerup (streamed fragments, a late
@@ -461,20 +468,11 @@ export default function(component) {
         frame = null;
         if (disposed || !root.isConnected || document.hidden) return;
         // A measurement can resize everything below it, including controls
-        // outside the workspace. Preserve the browser's current native
-        // gesture, first enhancement or not; never cancel or synthesize
-        // its events. The deferred measurement runs on the frame after
-        // the gesture ends, behind the click it was protecting.
-        if (document.querySelector(':active')) {
-            if (!waitingForGesture) {
-                waitingForGesture = true;
-                document.addEventListener('pointerup', finishGesture, true);
-                document.addEventListener('pointercancel', finishGesture, true);
-                document.addEventListener('keyup', finishGesture, true);
-                window.addEventListener('blur', finishGesture);
-            }
-            return;
-        }
+        // outside the workspace. Keep them still under a press until it has
+        // delivered its click, first enhancement or not; never cancel or
+        // synthesize its events. Ask again on every frame: waiting for the
+        // next release would leave a tap on Next undone until another tap.
+        if (pressing()) {schedule(); return;}
         // What the reader is looking at before this measurement's own writes.
         // The selector is resolved here too: discovery binds it only below.
         const anchor = globalThis.ENFRAWorkspaceNavigation?.readingAnchor({state, scrollport, app, nav: findNav()});

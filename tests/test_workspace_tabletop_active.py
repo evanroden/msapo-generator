@@ -13,7 +13,7 @@ const vm = require('node:vm');
 const geometry = require('./app/workspace_geometry.js');
 const source = fs.readFileSync('app/workspace_layout.js', 'utf8');
 const start = source.indexOf('    function updateActive(context) {');
-const end = source.indexOf('    let waitingForGesture', start);
+const end = source.indexOf('    const CLICK_FOLLOWS', start);
 assert.ok(start >= 0 && end > start);
 assert.ok(source.includes('navigation?.update(context,sample);\n        updateActive(context);'),
     'the coordinator must resolve the current reading line before preview visibility');
