@@ -696,3 +696,287 @@ def test_water_add_control_keeps_committed_wording_and_citations():
     block = _update(app.session_state.report)
     assert proposal_a.text in block.text and "New synthetic result." in block.text
     assert set(proposal_a.references) <= set(block.references)
+
+
+def test_wrapped_water_sentences_are_drafted_complete_not_truncated():
+    """PDF line wraps must not cut drafted sentences off mid-thought."""
+    page = ("Site: Synthetic North\n"
+            "Findings: Glycol is within range but the\n"
+            "concentration in loop 2 is trending low and it is\n"
+            "recommended that the feed pump be inspected.\n"
+            "Conductivity in loop 2 is\n"
+            "above limit this month.\n"
+            "Out of range: Chloride above limit in loop 1.\n")
+    source = _water_source(
+        findings="Findings: Glycol is within range but the",
+        out_of_limit="Conductivity in loop 2 is",
+        follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert ("Glycol is within range but the concentration in loop 2 is "
+            "trending low and it is recommended that the feed pump be "
+            "inspected.") in proposal.text
+    assert "Conductivity in loop 2 is above limit this month." in proposal.text
+    for line in proposal.text.splitlines():
+        assert not line.rstrip().endswith(("but the", "it is", "loop 2 is")), line
+
+
+def test_dangling_water_fragment_without_continuation_is_not_drafted():
+    page = ("Site: Synthetic North\n"
+            "Findings: Glycol is within range but the\n"
+            "Out of range: Chloride above limit in loop 1.\n")
+    source = _water_source(
+        findings="Findings: Glycol is within range but the",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "but the" not in proposal.text
+    assert "Chloride above limit in loop 1." in proposal.text
+
+
+def test_complete_sentence_ending_in_dangling_word_is_kept():
+    page = "Site: Synthetic North\nFindings: The dosing pump was switched on.\n"
+    source = _water_source(
+        findings="The dosing pump was switched on.",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "The dosing pump was switched on." in proposal.text
+
+
+def test_field_continuation_from_unselected_page_is_not_cited_to_selected():
+    north = "Site: Synthetic North\nFindings: Glycol is within range but the\n"
+    south = "Site: Synthetic South\nobserved south loop failed.\n"
+    source = _water_source(
+        findings="Findings: Glycol is within range but the\nobserved south loop failed.",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(north, south), selected_pages=(1,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is None or "south loop" not in proposal.text
+
+
+def test_legacy_fill_with_printed_label_is_not_cleared():
+    from app.monthly_report_model import ResolvedBlock
+    from app.monthly_report_water_update import _AUTO_PAGE, _MARKER, _digest, auto_water_update
+    page = "Site: Synthetic North\nFindings: Glycol within range.\n"
+    source = _water_source(
+        findings="Findings: Glycol within range.",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    # Legacy writer printed both the labeled field copy and the page copy.
+    legacy_text = proposal.text + "\n- Findings: Glycol within range."
+    block = ResolvedBlock(
+        "water_monthly_update", "This month", text=legacy_text,
+        references=(_MARKER + _digest(legacy_text), *proposal.references,
+                    *(_AUTO_PAGE + r for r in proposal.references)))
+    filled = _draft(sources=(source,), blocks=(block,))
+    assert auto_water_update(filled) == filled
+
+
+def test_legacy_fill_with_unpunctuated_physical_lines_is_not_cleared():
+    from app.monthly_report_model import ResolvedBlock
+    from app.monthly_report_water_update import _AUTO_PAGE, _MARKER, _digest, auto_water_update
+    page = ("Site: Synthetic North\n"
+            "Findings: Glycol within range\n"
+            "conductivity above limit\n")
+    source = _water_source(
+        findings="", out_of_limit="", follow_ups="", actions="",
+        recommendations="", page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    # Legacy writer drafted each physical line as its own bullet; the new
+    # line merging must not retroactively unsupported that saved wording.
+    heading = proposal.text.splitlines()[0]
+    legacy_text = (heading + "\n- Glycol within range"
+                   "\n- conductivity above limit")
+    block = ResolvedBlock(
+        "water_monthly_update", "This month", text=legacy_text,
+        references=(_MARKER + _digest(legacy_text), *proposal.references,
+                    *(_AUTO_PAGE + r for r in proposal.references)))
+    filled = _draft(sources=(source,), blocks=(block,))
+    assert auto_water_update(filled) == filled
+
+
+def test_pricing_split_across_wrapped_lines_is_not_drafted():
+    """Fragments safe alone can join into pricing; recheck completed text."""
+    page = ("Site: Synthetic North\n"
+            "Findings: The estimated repair cost is\n"
+            "500.\n"
+            "Out of range: Chloride above limit in loop 1.\n")
+    source = _water_source(
+        findings="Findings: The estimated repair cost is\n500.",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "repair cost" not in proposal.text
+    assert "500" not in proposal.text
+    assert "Chloride above limit in loop 1." in proposal.text
+
+
+def test_completed_observation_cites_page_supplying_continuation():
+    """Same first line on two pages: cite only the page completing it."""
+    page1 = ("Site: Synthetic North\n"
+             "Findings: Glycol is within range but the\n")
+    page2 = ("Site: Synthetic North\n"
+             "Findings: Glycol is within range but the\n"
+             "feed pump failed.\n")
+    source = _water_source(
+        findings="Findings: Glycol is within range but the",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page1, page2), selected_pages=(1, 2))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "Glycol is within range but the feed pump failed." in proposal.text
+    assert any(ref.startswith("a" * 64 + ":2:") for ref in proposal.references)
+    assert not any(ref.startswith("a" * 64 + ":1:") for ref in proposal.references)
+
+
+def test_safe_observation_after_pricing_or_contact_line_is_kept():
+    """A pricing/contact line is a boundary, not a wrap predecessor."""
+    page = ("Site: Synthetic North\n"
+            "Repair cost: $500\n"
+            "conductivity above limit in loop 2.\n"
+            "Email: tech@example.com\n"
+            "chloride above limit in loop 1.\n")
+    source = _water_source(
+        findings="", out_of_limit="", follow_ups="", actions="",
+        recommendations="", page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "conductivity above limit in loop 2." in proposal.text
+    assert "chloride above limit in loop 1." in proposal.text
+    assert "$500" not in proposal.text
+    assert "tech@example.com" not in proposal.text
+
+
+def test_nonadjacent_field_actions_are_not_lost_to_unverified_merge():
+    """Lowercase next action merged in field but not adjacent on page."""
+    page = ("Site: Synthetic North\n"
+            "Inspected loop 1\n"
+            "pH: 8\n"
+            "repaired feed pump\n")
+    source = _water_source(
+        findings="", out_of_limit="", follow_ups="",
+        actions="Inspected loop 1\nrepaired feed pump", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "Inspected loop 1" in proposal.text
+    assert "repaired feed pump" in proposal.text
+
+
+def test_receiptless_legacy_fill_with_printed_label_is_not_cleared():
+    from app.monthly_report_water_update import _MARKER, _digest, auto_water_update
+    page = "Site: Synthetic North\nFindings: Glycol within range.\n"
+    source = _water_source(
+        findings="Findings: Glycol within range.",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    # Parent writer printed both copies (field copy first); no receipts.
+    heading = proposal.text.splitlines()[0]
+    legacy_text = (heading + "\n- Findings: Glycol within range."
+                   "\n- Glycol within range.")
+    block = ResolvedBlock(
+        "water_monthly_update", "This month", text=legacy_text,
+        references=(_MARKER + _digest(legacy_text),))
+    filled = _draft(sources=(source,), blocks=(block,))
+    assert auto_water_update(filled) == filled
+    # Evidence gone: receipt-less fill still withdraws.
+    withdrawn = auto_water_update(replace(filled, sources=()))
+    assert not _update(withdrawn).text
+
+
+def test_observation_ending_in_equipment_identifier_is_kept():
+    """'loop A' ends in an identifier, not the article 'a'."""
+    page = ("Site: Synthetic North\n"
+            "Findings: Conductivity above limit in loop A\n"
+            "Recommendation: Re-test loop A.\n")
+    source = _water_source(
+        findings="Findings: Conductivity above limit in loop A",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "Conductivity above limit in loop A" in proposal.text
+
+
+def test_unpunctuated_phrasal_verb_ending_is_kept():
+    """'switched on' without a period is complete, not truncated."""
+    page = "Site: Synthetic North\nFindings: The dosing pump was switched on\n"
+    source = _water_source(
+        findings="The dosing pump was switched on",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "The dosing pump was switched on" in proposal.text
+
+
+def test_genuinely_dangling_on_ending_is_not_drafted():
+    page = ("Site: Synthetic North\n"
+            "Findings: The dosing schedule is based on\n"
+            "Out of range: Chloride above limit in loop 1.\n")
+    source = _water_source(
+        findings="Findings: The dosing schedule is based on",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "based on" not in proposal.text
+    assert "Chloride above limit in loop 1." in proposal.text
+
+
+def test_blank_line_paragraph_boundary_stops_page_joining():
+    """A separate pricing paragraph must not consume a safe result."""
+    page = ("Site: Synthetic North\n"
+            "Results: All loops within range\n"
+            "\n"
+            "repair cost is\n"
+            "500.\n")
+    source = _water_source(
+        findings="", out_of_limit="", follow_ups="", actions="",
+        recommendations="", page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "All loops within range" in proposal.text
+    assert "500" not in proposal.text
+
+
+def test_blank_line_stops_field_completion_from_page():
+    """Continuation after a paragraph break does not complete a fragment."""
+    page = ("Site: Synthetic North\n"
+            "Findings: Glycol is within range but the\n"
+            "\n"
+            "feed pump failed.\n")
+    source = _water_source(
+        findings="Findings: Glycol is within range but the",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "but the feed pump" not in proposal.text
+    assert "feed pump failed." in proposal.text
+
+
+def test_complete_finding_after_unselected_dangling_fragment_is_kept():
+    """A rejected join must not swallow the next anchored finding."""
+    selected = "Site: Synthetic North\nBoth loops were sampled.\n"
+    unselected = "Site: Synthetic North\nFindings: Glycol is within range but the\n"
+    source = _water_source(
+        findings="Findings: Glycol is within range but the\nBoth loops were sampled.",
+        out_of_limit="", follow_ups="", actions="", recommendations="",
+        page_texts=(selected, unselected), selected_pages=(1,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    assert proposal is not None
+    assert "Both loops were sampled." in proposal.text
+    assert "but the" not in proposal.text
+    assert any(ref.startswith("a" * 64 + ":1:") for ref in proposal.references)
+    assert not any(ref.startswith("a" * 64 + ":2:") for ref in proposal.references)
