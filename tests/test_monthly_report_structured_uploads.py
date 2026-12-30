@@ -224,6 +224,9 @@ def capital_file(*rows, columns=('Facility', 'Priority', 'Recommendation', 'Date
     ((PUMP,), (*PUMP, '', ''), (PUMP,)),
     ((PUMP,), (*PUMP, '2026-11-14', 'Synthetic note'), ((*PUMP, '2026-11-14', 'Synthetic note'),)),
     (((*PUMP, '2026-11-14', ''),), (*PUMP, '2026-11-14', 'Synthetic note'), ((*PUMP, '2026-11-14', 'Synthetic note'),)),
+    # Of two rows with the same words, the one with this date gains the source.
+    ((PUMP, (*PUMP, '2026-11-14', '')), (*PUMP, '2026-11-14', 'Synthetic note'),
+     (PUMP, (*PUMP, '2026-11-14', 'Synthetic note'))),
     # What someone entered stays, and nothing prints twice.
     (((*PUMP, '2026-11-20', 'Corrected'),), (*PUMP, '', ''), ((*PUMP, '2026-11-20', 'Corrected'),)),
     # A source from one row and a date from another are never joined into one inspection.
@@ -256,6 +259,10 @@ def test_two_inspections_in_one_file_both_stay():
     first, second = (*PUMP, '2026-10-02', 'Visit A'), (*PUMP, '2026-11-14', 'Visit B')
     block = native_update((capital_file(first, second),), 'capital_renewal')
     assert block.rows == (first, second)
+    # Also where the report has both already, one of them without its date; in any order.
+    saved = replace(block, rows=(PUMP, (*PUMP, '2026-11-14', '')))
+    for rows in ((first, second), (second, first)):
+        assert native_update((capital_file(*rows),), 'capital_renewal', saved).rows == (first, second)
 
 
 @pytest.mark.parametrize('saved, in_file, placed', [
@@ -271,6 +278,18 @@ def test_two_inspections_in_one_file_both_stay():
     (('Unity', '1', 'Another recommendation'), PUMP, False),
 ])
 def test_the_file_list_names_a_capital_row_whose_date_or_source_is_missing(saved, in_file, placed):
+    assert _placed((saved,), (in_file,)) == [placed]
+
+
+@pytest.mark.parametrize('order', (1, -1))
+def test_the_file_list_gives_each_capital_row_its_own_place(order):
+    # The date of the first row was typed in; both rows of the file are in the report.
+    saved = ((*PUMP, '2026-11-14', 'Synthetic note'), (*PUMP, '2026-10-02', 'Typed note'))
+    assert _placed(saved, ((*PUMP, '', ''), (*PUMP, '2026-11-14', ''))[::order]) == [True, True]
+
+
+def _placed(saved, in_file):
+    """Which rows of an uploaded capital list the report shows."""
     from app.monthly_report_model import (
         Facility, ReportDraft, ReportPeriod, ReportProfile, default_sections)
     from app.monthly_report_source_manifest import source_manifest
@@ -280,11 +299,10 @@ def test_the_file_list_names_a_capital_row_whose_date_or_source_is_missing(saved
     source = correct_scope(ReportSource('b' * 64, 'synthetic-capital.csv', 'b' * 64, '.csv',
                                         classification='Vendor service', service_date='2026-11-07',
                                         page_texts=('Synthetic capital list',)), profile, facilities=('unity',))
-    titles = ('Facility', 'Priority', 'Recommendation', 'Date', 'Source')[:len(in_file)]
-    file = SourceContent(source, (SourceTable('Inspection', titles, (in_file,)),))
+    titles = ('Facility', 'Priority', 'Recommendation', 'Date', 'Source')[:len(in_file[0])]
+    file = SourceContent(source, (SourceTable('Inspection', titles, in_file),))
     section = next(section for section in default_sections() if section.key == 'capital')
-    block = ResolvedBlock('capital_renewal', 'This month', rows=(saved,), references=(source_reference(source, 1),))
+    block = ResolvedBlock('capital_renewal', 'This month', rows=saved, references=(source_reference(source, 1),))
     draft = ReportDraft(profile, ReportPeriod(2026, 11), 'Synthetic Reviewer', (section,), (block,),
                         sources=(source,), synthetic=True)
-    row = next(item for item in source_manifest(draft, source, file).items if item.kind == 'row')
-    assert (row.status == 'extracted') == placed
+    return [item.status == 'extracted' for item in source_manifest(draft, source, file).items if item.kind == 'row']

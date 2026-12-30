@@ -383,38 +383,66 @@ def show_date_and_source(draft):
     return replace(draft, blocks=tuple(moved if item is block else item for item in draft.blocks))
 
 
+def _said(row):
+    """A row without the empty cells at its end: they say nothing."""
+    return tuple(row[:max((number for number, cell in enumerate(row, 1) if cell), default=0)])
+
+
+def _shown_items(rows, approved, titles, listed):
+    """The approved item each row shows, or None where the rows leave it open.
+
+    An item is known by its content, never by its place in the list. The whole
+    row decides before a part of it. Rows that say the same can stand for each
+    other. A row that could show either of two items gets neither: their
+    details stay below the table, where each still names its own item.
+    """
+    def written(chosen, titles=()):  # Without headings: the three cells of every earlier version.
+        return _said(approved_row(titles, chosen.site_title, chosen.item)[0])
+    found, unused = [None] * len(rows), list(approved)
+    for of_row, of_item in (
+            (_said, lambda chosen: written(chosen, titles)),
+            (_said, written),
+            (lambda row: row[:3], written),  # Someone worked in the further cells,
+            (lambda row: row[:1] + row[2:3], lambda chosen: written(chosen)[::2])):  # or changed the priority.
+        places, items = {}, {}
+        for place, row in enumerate(rows):
+            if found[place] is None:
+                places.setdefault(of_row(row), []).append(place)
+        for chosen in unused:
+            items.setdefault(of_item(chosen), []).append(chosen)
+        for said, alike in places.items():
+            named = items.get(said, [])
+            if len(named) > len(alike):
+                named = [chosen for chosen in named if (chosen.site_title, chosen.item.key) in listed]
+            if len(named) <= len(alike) and len({_said(rows[place]) for place in alike}) == 1:
+                for place, chosen in zip(alike, named):
+                    found[place] = chosen
+                    unused.remove(chosen)
+    return found
+
+
 def _details_moved_up(draft, block, before, titles):
     reference = next((ref for ref in block.references if ref.startswith("capital-master:")), "")
     if not reference or all(len(row) == len(titles) for row in block.rows):
         return block
     try:
         approved = load_capital_master(draft.profile.contract, int(reference.rsplit(":r", 1)[1]))
-        unused = list(select_capital(draft.profile, approved, draft.period).occurrences)
+        approved = select_capital(draft.profile, approved, draft.period).occurrences
     except (ValueError, IndexError, OSError):
         return block
-    def main(chosen):
-        return chosen.site_title, chosen.item.priority, chosen.item.recommendation
-    # An item is known by its content, never by its place in the list. One edited
-    # row is still known as the only item left over.
-    in_order = tuple(row[:1] for row in block.rows) == tuple((chosen.site_title,) for chosen in unused)
-    found = []
-    for row in block.rows:
-        found.append(next((chosen for chosen in unused if row[:3] == main(chosen)
-                           or row == approved_row(before, chosen.site_title, chosen.item)[0]), None))
-        if found[-1] is not None:
-            unused.remove(found[-1])
-    if in_order and len(unused) == found.count(None) == 1:
-        found[found.index(None)] = unused[0]
     tables = [list(table.rows) if table.columns == DETAIL_COLUMNS else None for table in block.extra_tables]
+    listed = {line[:2] for lines in tables if lines for line in lines}
     rows = []
-    for row, chosen in zip(block.rows, found):
+    for row, chosen in zip(block.rows, _shown_items(block.rows, approved, before, listed)):
         if chosen is None or len(row) == len(titles):
             rows.append(row)
             continue
+        row = _said(row)  # What was never filled in is open, as in a shorter row.
         places = [(lines, index) for lines in tables if lines is not None for index, line in enumerate(lines)
                   if line is not None and len(line) == 4 and line[:2] == (chosen.site_title, chosen.item.key)]
         # Earlier versions wrote these three first, whatever the headings said.
-        cells = _placed(titles, row) if row == main(chosen) else []
+        cells = (_placed(titles, row) if row == (
+            chosen.site_title, chosen.item.priority, chosen.item.recommendation) else [])
         if cells.count(None) != len(titles) - len(row):
             cells = [*row, *[None] * (len(titles) - len(row))]
         cells, shown = _fill(titles, cells, [lines[index][2:] for lines, index in places])

@@ -1280,8 +1280,10 @@ def _with_capital_rows(rows, added, table_columns):
         if any(capital_row_within(titles, new, row) for row in rows):
             continue
         # Only a row that says all the saved one says may take its place. Two rows
-        # that each know something else may be two inspections, so both stay.
-        place = next((index for index, row in enumerate(rows) if capital_row_within(titles, row, new)), len(rows))
+        # that each know something else may be two inspections, so both stay. Of
+        # several saved ones it is the one that already says the most of it.
+        place = max((index for index, row in enumerate(rows) if capital_row_within(titles, row, new)),
+                    key=lambda index: sum(map(bool, rows[index])), default=len(rows))
         rows[place:place + 1] = [new]
     return rows
 

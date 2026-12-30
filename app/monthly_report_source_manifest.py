@@ -337,8 +337,10 @@ def source_manifest(draft, source, content=None):
                     continue
                 columns, block_rows = use[2]
                 remaining = Counter(tuple(row) for row in block_rows)
-                for table_number, row_number, mapped in mapped_row_origins(
-                        content, use[1], columns, profile=draft.profile, period=draft.period):
+                # The fullest first: a row that says less could be any of several.
+                for table_number, row_number, mapped in sorted(mapped_row_origins(
+                        content, use[1], columns, profile=draft.profile, period=draft.period),
+                        key=lambda origin: -sum(map(bool, origin[2]))):
                     mapped = tuple(mapped)
                     if remaining[mapped] <= 0 and use[1] == "capital_renewal":
                         # The report may add a date or source, but must not lack one the file has.

@@ -635,6 +635,78 @@ def test_rows_an_earlier_version_took_from_the_approved_list_gain_their_date_and
     assert complete_guided_sections(report) == report
 
 
+A, B = ("2026-10-01", "Inspection A"), ("2026-10-02", "Inspection B")
+SAME = ("Synthetic A North", "High", "Replace pump")
+
+
+def _listed_below(p, titles, rows, *listed):
+    """An earlier report: two approved items with the same words, and their details below the table."""
+    from app.monthly_report_guided import complete_guided_sections
+    items = tuple(CapitalItem(key, *SAME[1:], extra_fields=(("Date", facts[0]), ("Source", facts[1])))
+                  for key, facts in (("pump-a", A), ("pump-b", B)))
+    reference = approve(p, items).reference
+    lines = tuple((SAME[0], item.key, *line) for item in items if item.key in listed
+                  for line in (("Capital ID", item.key), *item.extra_fields))
+    old = ResolvedBlock("capital_renewal", "Library", rows=rows, references=(reference,),
+                        extra_tables=(ReportTable(("Facility", "Capital ID", "Field", "Value"), lines, reference),))
+    report = complete_guided_sections(titled(
+        draft(p, replace(old, reviewed_fingerprint=old.fingerprint)), "Facility", "Priority", "Recommendation", *titles))
+    assert complete_guided_sections(report) == report
+    # What was reviewed stays reviewed, because every fact is still the one of its own item.
+    assert capital(report).reviewed_fingerprint == capital(report).fingerprint
+    return capital(report), lines
+
+
+@pytest.mark.parametrize("titles, cells, shown", [
+    # The date or source someone typed tells the two apart, in any order.
+    (("Date",), (B[:1], A[:1]), (B, A)),
+    (("Date",), (A[:1], B[:1]), (A, B)),
+    (("Source",), (B[1:], A[1:]), (B[::-1], A[::-1])),
+    # Then the other row is known as well, also when it has a date of its own.
+    (("Date",), ((), A[:1]), (B, A)),
+    (("Date",), (("",), A[:1]), (B, A)),
+    (("Date",), (("2026-12-05",), A[:1]), (("2026-12-05", B[1]), A)),
+    # Rows that say the same can stand for each other.
+    ((), ((), ()), (A, B)),
+    (("Date",), (("",), ("",)), (A, B)),
+    # A row someone added with the same words takes nothing from an item.
+    (("Date",), (("2026-12-05",), B[:1], A[:1]), (("2026-12-05",), B, A)),
+])
+def test_items_with_the_same_words_keep_their_own_date_and_source(monkeypatch, tmp_path, titles, cells, shown):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    block, lines = _listed_below(profile("Synthetic Contract A"), titles,
+                                 tuple(SAME + row for row in cells), "pump-a", "pump-b")
+    assert block.rows == tuple(SAME + row for row in shown)
+    # Every fact that moved up left the details, and nothing else did.
+    left = {line[1:] for line in lines} - {line[1:] for line in block.extra_tables[0].rows}
+    assert {line[2] for line in left} == {
+        cell for row in shown for cell in row} - {cell for row in cells for cell in row}
+
+
+@pytest.mark.parametrize("titles, rows", [
+    ((), (SAME,)),  # One of the two rows was removed.
+    (("Date",), ((*SAME, ""),)),
+    (("Date",), ((*SAME, "2026-12-05"), (*SAME, "2026-12-06"))),
+    # A reworded row may as well be another recommendation in this place.
+    (("Date",), ((*SAME, A[0]), (*SAME[:2], "Renew roof"))),
+])
+def test_a_date_and_source_stay_below_when_their_row_is_not_certain(monkeypatch, tmp_path, titles, rows):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    block, lines = _listed_below(profile("Synthetic Contract A"), titles, rows, "pump-a", "pump-b")
+    certain = rows[:1] if A[0] in rows[0] else ()
+    assert block.rows == (*(row + A[1:] for row in certain), *rows[len(certain):])
+    assert block.extra_tables[0].rows == tuple(
+        line for line in lines if not certain or line[1:] != ("pump-a", "Source", A[1]))
+
+
+@pytest.mark.parametrize("row", [SAME, (SAME[0], "Medium", SAME[2])], ids=("same words", "another priority"))
+def test_the_one_item_still_listed_below_is_the_one_a_row_shows(monkeypatch, tmp_path, row):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    block, _lines = _listed_below(profile("Synthetic Contract A"), (), (row,), "pump-b")
+    assert block.rows == (row + B,)
+    assert block.extra_tables[0].rows == ((SAME[0], "pump-b", "Capital ID", "pump-b"),)
+
+
 def test_a_row_with_cells_beyond_its_headings_waits_for_the_reviewer(monkeypatch, tmp_path):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     from app.monthly_report_guided import complete_guided_sections
