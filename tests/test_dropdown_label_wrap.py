@@ -28,6 +28,14 @@ def test_multiselect_tag_labels_wrap_instead_of_truncating():
                and 'overflow-wrap:anywhere' in r for r in rules)
 
 
+def test_a_multiselect_box_holds_the_bars_clearance_and_its_typing_line():
+    """The focused line carries the clearance as its scroll margin, inside the
+    box as well. In Streamlit's own box, 4.5 single-line labels high, a jump
+    from a warning left as little as 15 % of that line in view."""
+    rules = declarations(NATIVE, 'div:has(> [data-testid="stMultiSelectTagsContainer"])')
+    assert any(r.strip().startswith('max-height:max(calc(var(--epc-nav-clearance,7.5rem)+4rem),') for r in rules)
+
+
 def test_the_section_bar_beside_back_and_next_keeps_one_line():
     for selector in ('.epc-section-progress', '.epc-navigation-attention'):
         rules = declarations(INITIAL, selector)
