@@ -142,18 +142,24 @@ def test_empty_contract_scope_and_string_zero_site_keep_precedence_and_isolation
     zero = replace(north, key="zero", facilities=(Facility("0", "Synthetic Zero Site"),))
     library.save_profile(zero, expected_revision=0, actor="Synthetic Tester", confirmed=True)
     assert charts.load_defaults(north.contract) == charts.ChartDefaults()
-    _, red, _ = publish(north)
-    _, blue, _ = publish(zero, "blue", scope="site", revision=1)
-    _, green, _ = publish(north, "green", scope="site", revision=2)
-    before = stored_files(library._root())
-    state = charts.load_defaults(north.contract)
-    assert {item.site_key for item in state.charts} == {"", "0", north.facilities[0].key}
-    for profile, expected in ((zero, blue), (north, green), (south, red), (combined, red)):
+
+    def started(profile):
         assets = {}
         result = guided._initial_draft(library.load_profile(profile.contract, profile.key),
                                        ReportPeriod(2026, 10), "Synthetic Tester", assets=assets)
-        assert chart(result).asset_hashes == expected.asset_hashes
-        assert set(assets) == set(expected.asset_hashes)
+        assert set(assets) == set(chart(result).asset_hashes)
+        return chart(result).asset_hashes
+
+    # Entries saved for one site serve that site only, and only until the contract has a chart.
+    _, blue, _ = publish(zero, "blue", scope="site")
+    _, green, _ = publish(north, "green", scope="site", revision=1)
+    assert [started(profile) for profile in (zero, north, south, combined)] == [
+        blue.asset_hashes, green.asset_hashes, (), ()]
+    _, red, _ = publish(north, revision=2)
+    before = stored_files(library._root())
+    state = charts.load_defaults(north.contract)
+    assert {item.site_key for item in state.charts} == {"", "0", north.facilities[0].key}
+    assert {started(profile) for profile in (zero, north, south, combined)} == {red.asset_hashes}
     other_draft = blank_chart(other)
     assert charts.apply_defaults(other_draft, {}) == other_draft
     assert charts.load_defaults(other.contract) == charts.ChartDefaults()

@@ -267,9 +267,9 @@ def test_blank_sections_generate_without_empty_or_standing_confirmations_but_pri
     paragraphs = [paragraph.text for paragraph in Document(BytesIO(raw)).paragraphs]
     assert len(generated_draft.sections) == len(default_sections())
     assert all(any(section.title in text for text in paragraphs)
-               for section in generated_draft.sections if section.key != "proposals")
-    proposals = next(section for section in generated_draft.sections if section.key == "proposals")
-    assert not any(proposals.title in text for text in paragraphs)
+               for section in generated_draft.sections)
+    # Included but empty Proposals prints its heading and "None" (#1639).
+    assert "None" in paragraphs
     draft_key, draft = working_state(app)
     # The section editor is always mounted; exercise the actual edit rather than
     # changing its underlying draft behind an existing widget value.

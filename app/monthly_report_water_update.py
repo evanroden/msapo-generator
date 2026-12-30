@@ -43,6 +43,121 @@ _EXCEPTION_PHRASES = (
     "out of range", "out of limit", "above limit", "below limit",
     "exceeds", "exceeded", "not within", "failed",
 )
+# A physical PDF line ending on one of these words (or a comma/hyphen) is a
+# wrapped sentence, not a complete observation: drafting it as-is cuts the
+# sentence off mid-thought ("...within range but the").
+_DANGLING_WORDS = frozenset((
+    "a", "an", "the", "and", "or", "but", "is", "are", "was", "were", "be",
+    "been", "being", "to", "of", "in", "on", "at", "for", "with", "that",
+    "it", "as", "by", "from", "into", "over", "under", "per", "than",
+    "then", "so", "if", "when", "while", "which", "who", "its", "their",
+    "this", "these", "those", "not", "no", "will", "would", "should",
+    "can", "could", "has", "have", "had", "may", "might", "must", "shall",
+    "our", "your", "every", "very", "due", "during", "between", "within",
+    "because", "although", "unless", "until", "whether", "where", "via",
+))
+# Vendors often leave out the final period, and these words also end complete
+# results. Taking those for cut off would drop the result or run the next
+# sentence into it. The patterns end at the last word of the line.
+_COMPLETE_ENDING = re.compile("(?:" + "|".join((
+    # An answer or a setting: "Leaks detected: no", "Heat trace: on".
+    r"[:=?] ?(?:no|not|on|in|over|under)", r"[,/\u2013\u2014-] ?no",
+    # "Leave the setpoint as is", "the level is where it should be".
+    r"\bas is", r"\b(?:leave|left|keep|kept|remains?|stays?)\b.*\bas (?:it|they) (?:is|are|was|were)",
+    r"\b(?:where|what|how|than) (?:it|they|this|that) (?:should |has |have |had )?(?:is|are|was|were|be|been)",
+    r"\b(?:do|does|did|done|doing|or|if|even|it|them) so", r"\b(?:or|if|why) not",
+    r"\b(?:since|by|until|before) then", r"\b(?:of|like|after|before|do|does|did|done|doing) (?:this|that|these|those)",
+    # A pronoun that already has its verb or preposition: "in and around it".
+    r"\b(?:in|on|around|of|with|from|to|for|by|above|below|near|under|over|behind|inside|outside|through"
+    r"|into|onto|after|before|against|do|did|done|leave|keep|need|needs|clean|replace|repair|flush|drain"
+    r"|refill|inspect|check|test|monitor|isolate|remove|reset|restart|adjust|correct|verify) it",
+    # "The pump was switched on", "keep the heater on", "both pumps are in".
+    r"\b(?:is|are|was|were|be|been|back|remains?|remained|stays?|stayed|switch(?:ed)?|turn(?:ed)?|power(?:ed)?"
+    r"|shut|leave|left|keep|kept|hold|held|comes?|came|goe?s?|went|put|cuts?|kick(?:ed|s)|sent|brought|called"
+    r"|locked|plugged|valved|changed|took|taken|carried|boiled|spilled|flowed) (?:on|in|over)",
+    r"\b(?:switch(?:ed)?|turn(?:ed)?|power(?:ed)?|leave|left|keep|kept)"
+    r" (?:(?!(?:at|by|for|in|of|to|based|depending|located) )\S+ ){1,3}on",
+    r"\b(?:stand|standing|stood) by",
+)) + ")$", re.IGNORECASE)
+_TERMINAL = re.compile(r'[.!?]["\')\]]*$')
+_FIELD_LINE = re.compile(r"^[A-Za-z][^:\r\n=]{0,60}\s*[:=]")
+_LIST_LINE = re.compile(r"^(?:[-*•‣▪]\s|\d+[.)]\s)")
+
+
+def _dangling(text: str) -> bool:
+    stripped = text.rstrip()
+    if _TERMINAL.search(stripped):
+        return False
+    if stripped.endswith((",", "-")):
+        return True
+    words = stripped.rstrip('"\')]').split()
+    if not words:
+        return False
+    last = words[-1].strip(".,;:")
+    # An equipment identifier ("loop A", "Unit A") is a complete ending,
+    # not the article "a" dangling mid-sentence.
+    if last == "A" and len(words) > 1:
+        previous = words[-2].strip(".,;:").casefold()
+        if previous.isalpha() and previous not in _DANGLING_WORDS:
+            return False
+    return last.casefold() in _DANGLING_WORDS and not _COMPLETE_ENDING.search(" ".join(words))
+
+
+def _is_continuation(previous: str, line: str) -> bool:
+    """True when `line` continues the wrapped sentence in `previous`."""
+    if (not line or _TERMINAL.search(previous.rstrip())
+            or contains_price(previous) or contains_private_contact(previous)
+            or contains_price(line) or contains_private_contact(line)
+            or _LIST_LINE.match(line) or _FIELD_LINE.match(line)
+            or any(line.casefold().startswith(label) for label, _p in _PAGE_LABELS)):
+        return False
+    # "pH 9.6 above limit" starts a result of its own despite its small letter.
+    return _dangling(previous) or line[0].islower() and not line.startswith("pH")
+
+
+def _join(previous: str, line: str) -> str:
+    if previous.endswith("-") and len(previous) > 1 and previous[-2].isalpha() \
+            and line[:1].islower():
+        return previous[:-1] + line
+    return previous + " " + line
+
+
+def _join_all(lines: list[str]) -> str:
+    text = lines[0]
+    for line in lines[1:]:
+        text = _join(text, line)
+    return text
+
+
+def _independent_subgroups(constituents: list[str]) -> list[list[str]]:
+    """Split a merged field group where no dangling predecessor forced
+    the join — those boundaries separate independent observations."""
+    subgroups = [[constituents[0]]]
+    for line in constituents[1:]:
+        if _dangling(_join_all(subgroups[-1])):
+            subgroups[-1].append(line)
+        else:
+            subgroups.append([line])
+    return subgroups
+
+
+def _logical_lines(text: str) -> list[str]:
+    """Physical lines with wrapped-sentence continuations rejoined."""
+    lines: list[str] = []
+    boundary = True
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            # A blank line ends the paragraph: the next line starts a new
+            # observation, never a wrap continuation of the previous one.
+            boundary = True
+            continue
+        if lines and not boundary and _is_continuation(lines[-1], line):
+            lines[-1] = _join(lines[-1], line)
+        else:
+            lines.append(line)
+        boundary = False
+    return lines
 
 
 def _digest(text: str) -> str:
@@ -107,32 +222,144 @@ def _anchored_pages(pages, needle):
     return (number for number, (_page, anchors) in pages.items() if needle in anchors)
 
 
-def _field_observations(source, pages, *, field_only_legacy=False):
+def _extend_from_page(line: str, pages, want: str | None = None):
+    """Complete a wrapped field fragment from its page's following lines.
+
+    Returns (text, supporting page numbers) where support names only the
+    pages whose own lines produce that exact completed wording — a page
+    repeating the first line without its continuation does not support
+    the completed sentence. A fragment that cannot be completed stays
+    dangling and is dropped by the caller rather than drafted cut off.
+    """
+    candidates: list[tuple[str, int]] = []
+    for number, (page, _anchors) in pages.items():
+        # Blank entries stay: a paragraph break ends any wrap, so a
+        # continuation in the next paragraph cannot complete a fragment.
+        physical = [raw.strip() for raw in page.splitlines()]
+        for index, candidate in enumerate(physical):
+            if not candidate or _words(candidate) != _words(line):
+                continue
+            text = candidate
+            for following in physical[index + 1:]:
+                if not following or not _is_continuation(text, following):
+                    break
+                text = _join(text, following)
+            if not _dangling(text):
+                candidates.append((text, number))
+    if want is not None:
+        matching = [number for text, number in candidates
+                    if _words(text) == _words(want)]
+        if matching:
+            return want, sorted(set(matching))
+    if not candidates:
+        return line, []
+    completed = candidates[-1][0]
+    support = sorted({number for text, number in candidates
+                      if _words(text) == _words(completed)})
+    return completed, support
+
+
+def _field_observations(source, pages, *, field_only_legacy=False, normalize_labels=True,
+                        legacy=False):
     fields = ((source.findings, ""), (source.out_of_limit, "Out of range: "),
               (source.follow_ups, "Follow-up: "), (source.actions, ""))
     if not field_only_legacy:
         fields += ((source.recommendations, "Recommendation: "),)
     for field, prefix in fields:
+        if legacy:
+            # Historical writer drafted each physical line as-is: no wrap
+            # merging, completion, dangling drop, or label stripping.
+            # Legacy validation must reproduce exactly that wording.
+            for line in _safe_lines(field):
+                yield line, prefix, _anchored_pages(pages, _words(line))
+            continue
+        # Rejoin wraps recorded inside the field itself; the first physical
+        # line is the page anchor proving where the observation came from.
+        merged: list[list[str]] = []
         for line in _safe_lines(field):
+            if merged and _is_continuation(_join_all(merged[-1]), line):
+                merged[-1].append(line)
+            else:
+                merged.append([line])
+        # A merged group whose join the page cannot verify may really be
+        # independently anchored observations collected nonadjacently
+        # (joined only because the next starts lowercase); those split
+        # back apart instead of silently discarding all but the anchor.
+        # Joins a dangling predecessor forced stay joined: their parts
+        # are fragments, not observations.
+        groups = list(merged)
+        while groups:
+            constituents = groups.pop(0)
+            line, anchor = _join_all(constituents), constituents[0]
             # Whole-file metadata alone cannot establish a page reference.
-            yield line, prefix, _anchored_pages(pages, _words(line))
+            support = list(_anchored_pages(pages, _words(anchor)))
+            if len(constituents) > 1:
+                # Every merged continuation must be proven on the same
+                # eligible page as its anchor; field text alone could
+                # splice in a line from an unselected or foreign page.
+                # Support binds to pages producing the completed wording,
+                # not every page repeating the anchor line.
+                verified, support = _extend_from_page(anchor, pages, want=line)
+                if _words(verified) != _words(line):
+                    subgroups = _independent_subgroups(constituents)
+                    if len(subgroups) > 1:
+                        groups = subgroups + groups
+                        continue
+                    # The join was dangling-forced but the page disproves
+                    # it (e.g. the fragment came from an unselected page):
+                    # later constituents that stand on their own eligible
+                    # page are independent findings, not part of the
+                    # rejected sentence, so recover them individually.
+                    # Bare amounts carry no finding and stay dropped.
+                    recovered = [[part] for part in constituents[1:]
+                                 if any(ch.isalpha() for ch in part)
+                                 and list(_anchored_pages(pages, _words(part)))]
+                    groups = recovered + groups
+                    line = verified
+                    if not support and not _dangling(line):
+                        # Unverified splice dropped; the complete anchor
+                        # sentence itself is still page-supported.
+                        support = list(_anchored_pages(pages, _words(anchor)))
+            elif _dangling(line):
+                line, support = _extend_from_page(anchor, pages)
+            if _dangling(line):
+                continue  # never draft a sentence cut off mid-thought
+            # A field copy may keep its printed label ("Findings: ...")
+            # while the page copy strips it; they are one observation, so
+            # drop a label that adds no prefix of its own (or repeats the
+            # field's) instead of drafting the sentence twice.
+            lowered = line.casefold()
+            for label, label_prefix in _PAGE_LABELS if normalize_labels else ():
+                if lowered.startswith(label) and label_prefix in ("", prefix):
+                    line = line[len(label):].strip()
+                    break
+            # Fragments safe alone can join into pricing or a private
+            # contact (\"cost is\" + \"500.\"); recheck the completed text,
+            # as the page-observation path does, before yielding it.
+            if line and not contains_price(line) \
+                    and not contains_private_contact(line):
+                yield line, prefix, iter(support)
 
 
-def _observations(source, pages):
+def _observations(source, pages, *, legacy=False):
     """Yield exact printable observations and all pages supporting each."""
-    yield from _field_observations(source, pages)
+    yield from _field_observations(source, pages, normalize_labels=not legacy,
+                                   legacy=legacy)
     # Supplement extracted fields with complete labeled or explicit exception lines.
     for number, (page, _anchors) in pages.items():
-        for raw in page.splitlines():
-            line = raw.strip()
-            if not line or contains_price(line) or contains_private_contact(line):
+        # Legacy fills were drafted from physical lines; only new proposals
+        # rejoin wrapped sentences into logical lines.
+        page_lines = ([raw.strip() for raw in page.splitlines() if raw.strip()]
+                      if legacy else _logical_lines(page))
+        for line in page_lines:
+            if contains_price(line) or contains_private_contact(line):
                 continue
             lowered = line.casefold()
             label = next((label for label, _p in _PAGE_LABELS if lowered.startswith(label)), None)
             if label is None and not any(phrase in lowered for phrase in _EXCEPTION_PHRASES):
                 continue
             text = line[len(label):].strip() if label else line
-            if text:
+            if text and (legacy or not _dangling(text)):
                 prefix = next((p for lab, p in _PAGE_LABELS if lab == label), "") if label else ""
                 yield text, prefix, iter((number,))
 
@@ -143,14 +370,15 @@ def _group_heading(source, period):
     return f"{label}, {source.service_date or period.label}:"
 
 
-def _evidence(sources: tuple[ReportSource, ...], period: ReportPeriod, profile: ReportProfile):
+def _evidence(sources: tuple[ReportSource, ...], period: ReportPeriod, profile: ReportProfile,
+              *, legacy: bool = False):
     from app.monthly_report_sources import source_reference
 
     groups, references = [], []
     for source in sources:
         pages = _eligible_water_pages(source, period, profile)
         lines, cited, seen = [], set(), set()
-        for line, prefix, support in _observations(source, pages):
+        for line, prefix, support in _observations(source, pages, legacy=legacy):
             key = _words(line)
             if key in seen:
                 continue
@@ -431,7 +659,7 @@ def _field_only_legacy_supports(source, eligible, bullets, numbers):
     wanted = Counter(bullets)
     available = Counter()
     cited = set()
-    for line, prefix, support in _field_observations(source, eligible, field_only_legacy=True):
+    for line, prefix, support in _field_observations(source, eligible, field_only_legacy=True, normalize_labels=False, legacy=True):
         bullet = "- " + prefix + line
         if bullet in wanted and (supporting := tuple(support)):
             available[bullet] += 1
@@ -483,7 +711,7 @@ def _existing_cited_wording(draft: ReportDraft, text: str, references: tuple[str
         wanted = set(bullets)
         keys: dict[str, set[str]] = {}
         cited = set()
-        for line, prefix, support in _observations(source, eligible):
+        for line, prefix, support in _observations(source, eligible, legacy=True):
             bullet = "- " + prefix + line
             if bullet in wanted:
                 supporting = tuple(support)
@@ -522,9 +750,14 @@ def auto_water_update(draft: ReportDraft) -> ReportDraft:
         if _existing_cited_wording(draft, block.text, old_generated):
             return draft  # New evidence can create a proposal, not printable prose.
     else:
+        # An older marker can lack page receipts; require exact text.
+        # That text was written by the historical extraction, so compare
+        # against it (printed labels, physical lines) as well as today's.
         text, _ = _evidence(draft.sources, draft.period, draft.profile)
-        if block.text == text:
-            return draft  # An older marker can lack page receipts; require exact text.
+        historical, _ = _evidence(draft.sources, draft.period, draft.profile,
+                                   legacy=True)
+        if block.text in (text, historical):
+            return draft
     preserved = tuple(r for r in block.references if r not in old_generated
                       and not r.startswith((_MARKER, _AUTO_PAGE)))
     updated = replace(block, text="", references=preserved,

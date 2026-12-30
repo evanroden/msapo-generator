@@ -938,7 +938,12 @@ def render_issue_cards(draft, prefix, field, *, defer_actions=False, evidence_pa
     if evidence_controls or evidence_pages:
         needs_evidence = any(items[n].included and items[n].status in ("updated", "resolved")
                              for n in evidence_controls)
-        with st.expander("Evidence", expanded=needs_evidence):
+        # Saving a status change must not open or close this panel.
+        from app.monthly_report_source_expander import seeded_disclosure
+        evidence_expanded, _ = seeded_disclosure(
+            st.session_state, prefix + "_evidence_disclosure_seed", prefix, needs_evidence)
+        with st.expander("Evidence", expanded=evidence_expanded,
+                         key=prefix + "_evidence_disclosure"):
             for n, (p, warnings) in evidence_controls.items():
                 item = items[n]
                 with st.container(border=True, key=p + "_evidence"):

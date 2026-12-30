@@ -180,6 +180,8 @@ def _queue(key, expected, tokens, active, fields, action="edit", target=None, *,
         values = _values(fields)
         if active in identities:
             index = identities.index(active)
+            if values[:len(rows[index])] == rows[index] and not any(values[len(rows[index]):]):
+                values = rows[index]  # The table has more columns than this saved row; none was filled in.
             changed_fields = values != rows[index]
             if any(value is not None and str(value).strip() for value in values):
                 rows[index] = values

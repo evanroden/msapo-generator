@@ -9,20 +9,22 @@ from app.monthly_report_content_policy import (
     contains_private_contact, page_allowed, page_status, price_column,
     table_price_columns, proposal_price_columns, source_has_payment_instructions, technical_source_text,
 )
-from app.monthly_report_model import ResolvedBlock
+from app.monthly_report_model import ResolvedBlock, capital_row_within
 from app.monthly_report_pre_model_routing import (
     choose_reader_pages, classify_page, hidden_worksheet_pages, payment_source_page as _payment_source_page,
 )
 from app.monthly_report_reconciliation import preserve_noop_block
 
 COLUMNS = {
-    "capital_renewal": ("Facility", "Priority", "Recommendation"),
+    "capital_renewal": ("Facility", "Priority", "Recommendation", "Date", "Source"),
     "proposals": ("Facility", "Vendor", "Scope", "Status"),
 }
 ALIASES = {
     "Facility": ("facility", "site", "building", "location"),
     "Priority": ("priority", "rank"),
     "Recommendation": ("recommendation", "description", "renewal", "project", "scope"),
+    "Date": ("date", "inspection date", "service date", "reading date", "report date"),
+    "Source": ("source", "provenance", "inspection source", "source document", "source note"),
     "Vendor": ("vendor", "contractor", "company", "supplier"),
     "Scope": ("scope", "description", "proposal", "work"),
     "Status": ("status", "decision"),
@@ -34,6 +36,8 @@ PREFERRED_HEADINGS = {
     "Priority": ("priority", "rank"),
     "Recommendation": ("recommendation", "work description", "scope of work",
                        "project description", "summary of deficiency", "description"),
+    "Date": ("inspection date", "service date", "reading date", "report date", "date"),
+    "Source": ("source", "provenance", "inspection source", "source document", "source note"),
     "Vendor": ("vendor", "contractor", "supplier", "company"),
     "Scope": ("scope of work", "work description", "proposal scope", "scope",
               "description of work", "description"),
@@ -60,6 +64,10 @@ def _heading_score(destination_column, heading):
     preferred = PREFERRED_HEADINGS[destination_column]
     if normalized in preferred:
         return 100 - preferred.index(normalized)
+    if destination_column in ("Date", "Source"):
+        # Planning/completion dates and source-status columns are different
+        # facts; only an explicit inspection date/source heading qualifies.
+        return 0
     # Subheaded source tables may contain additional words after a genuine
     # descriptive column label. This is weaker than a complete label match.
     if any(re.search(r"\b" + re.escape(label) + r"\b", normalized) for label in preferred):
@@ -223,6 +231,8 @@ def mapped_row_origins(content, destination, table_columns=None, *, profile=None
                 source_title = " ".join(re.findall(r"[a-z0-9]+", str(header).casefold()))
                 if semantic:
                     score = _heading_score(semantic, header)
+                    if source_title == target:
+                        score = max(score, 200)  # Exact design heading wins.
                 else:
                     score = 100 if source_title == target else 0
                     if score == 0:
@@ -1263,6 +1273,19 @@ def _merge_proposal_rows(existing_rows, extracted, table_columns, markers):
     return rows
 
 
+def _with_capital_rows(rows, added, table_columns):
+    """Add capital rows. One that is already there only gains the date or source it lacks."""
+    titles, rows = table_columns or COLUMNS["capital_renewal"], [tuple(row) for row in rows]
+    for new in map(tuple, added):
+        if any(capital_row_within(titles, new, row) for row in rows):
+            continue
+        # Only a row that says all the saved one says may take its place. Two rows
+        # that each know something else may be two inspections, so both stay.
+        place = next((index for index, row in enumerate(rows) if capital_row_within(titles, row, new)), len(rows))
+        rows[place:place + 1] = [new]
+    return rows
+
+
 def native_update(contents, destination, existing=None, *, table_columns=None, profile=None, period=None):
     existing = existing or ResolvedBlock(destination, "This month")
     references = list(existing.references)
@@ -1403,7 +1426,8 @@ def native_update(contents, destination, existing=None, *, table_columns=None, p
             continue
         extracted = mapped_rows(content, destination, table_columns, profile=profile, period=period)
         merged = (_merge_proposal_rows(rows, extracted, table_columns, markers)
-                  if destination == "proposals" else None)
+                  if destination == "proposals" else
+                  _with_capital_rows(rows, extracted, table_columns) if destination == "capital_renewal" else None)
         rows = merged if merged is not None else [*rows, *extracted]
         if extracted:
             references.extend(sources.source_reference(content.source, n) for n in range(1, len(content.source.page_texts) + 1))
@@ -1646,8 +1670,10 @@ def reader_update(contents, destination, value, existing=None, *, table_columns=
         # Keep the precise sole-source scope block for callers of this validator.
         # The UI never offers paid reading when every selected file is unrouted.
         raise ValueError(blocked_notices[0])
+    rows = (_with_capital_rows(block.rows, rows, table_columns) if destination == "capital_renewal"
+            else (*block.rows, *rows))
     result = preserve_noop_block(block, text="\n\n".join(dict.fromkeys(filter(None, (*block.text.split("\n\n"), *texts)))),
-                                 rows=tuple(dict.fromkeys((*block.rows, *rows))),
+                                 rows=tuple(dict.fromkeys(rows)),
                                  references=tuple(dict.fromkeys((*block.references, *refs))))
     return result, pages
 

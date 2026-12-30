@@ -71,6 +71,15 @@
 .st-key-epc_workspace_monthly [class*="st-key-monthly_page_navigation_"] > [class*="_editor_page_select_"] {
   width:min(360px,calc(var(--epc-editor-width,100vw) - 172px),calc(100vw - 172px)) !important; min-width:0; flex:0 1 auto;
 }
+/* Owner decision 2026-12-29: on phones the page picker takes its own
+   full row under Back/Next so its long section label is not truncated
+   by the buttons sharing the row. */
+@media (max-width: 560px) {
+  .st-key-epc_workspace_monthly [class*="st-key-monthly_page_navigation_"] {flex-wrap:wrap;}
+  .st-key-epc_workspace_monthly [class*="st-key-monthly_page_navigation_"] > [class*="_editor_page_select_"] {
+    flex-basis:100%; order:3; width:100% !important;
+  }
+}
 /* Expense receipt and packet previews must fit before the adapter measures
    and in the resize frame that still carries the old wide mode. Otherwise
    the 320px wide editor track leaves the preview just a few pixels. Below

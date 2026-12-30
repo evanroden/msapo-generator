@@ -1,8 +1,8 @@
 """One reference report's organization artwork serves its contract from then on (#1637).
 
 Distinct synthetic pictures are uploaded once at one hospital, reviewed and
-saved. The organization chart and both outage procedures belong to the whole
-contract; the contact page belongs to its own report.
+saved. From then on every site's next report starts with them (owner, 29
+December 2026). Saved reports keep the versions they were made with.
 """
 from dataclasses import asdict, replace
 from datetime import date
@@ -38,7 +38,7 @@ from app.monthly_report_start_import import (
 from tests.conftest import requires_libreoffice
 from tests.test_monthly_organization_picture_pages import LATER_SECTIONS, organization_pages
 from tests.test_monthly_organization_picture_titles import (
-    CHART, CONTACTS, DAY, NIGHT, PAGES, TITLES, picture, shown, titled,
+    CHART, COLOURS, CONTACTS, DAY, NIGHT, PAGES, TITLES, picture, shown, titled,
 )
 from tests.test_monthly_report_ui import ROOT
 
@@ -110,6 +110,13 @@ def artwork(draft):
     return {page: blocks[page].asset_hashes if page in blocks else () for page in (COVER, *PAGES)}
 
 
+def shared(contract=CONTRACT):
+    """{page: picture references} that every report of the contract starts with."""
+    pages = {item.key: item.block.asset_hashes for item in standards.load_standards(contract).workflows}
+    return pages | {page: item.block.asset_hashes for page in (CHART, CONTACTS)
+                    for item in charts.load_defaults(contract, page).charts}
+
+
 def waiting(draft):
     return {block.key for block in draft.blocks if block.key in (COVER, *PAGES) and pending_asset_indexes(block)}
 
@@ -119,7 +126,7 @@ def opened(monkeypatch):
     """opened(site, month): the draft its page shows, starting the site's report first when it has none.
 
     design is one of the page's starting choices, or a Word report to upload.
-    opened.asks holds what that page still asks the person to do.
+    opened.app is that page, and opened.asks what it still asks the person to do.
     """
     monkeypatch.setattr(contracts, "contract_names", lambda: [CONTRACT, OTHER_CONTRACT])
     monkeypatch.setattr(section_preview, "render_section_preview", lambda *args, **kwargs: None)
@@ -146,9 +153,10 @@ def opened(monkeypatch):
                 (box.check() if ticked else box.uncheck()).run()
 
         def draft():
-            return next((value for key, value in app.session_state.filtered_state.items()
-                         if key.startswith("report_guided_") and key.endswith("_draft")
-                         and isinstance(value, ReportDraft)), None)
+            try:
+                return session_entry(app, "_draft", ReportDraft)[1]
+            except StopIteration:
+                return None
 
         app.segmented_control[0].set_value("Monthly report").run()
         press(profile.contract)
@@ -167,7 +175,7 @@ def opened(monkeypatch):
             press("Continue to this month\N{RIGHT SINGLE QUOTATION MARK}s updates" if uploads else "Start this report")
             uploads.clear()
         assert not app.exception
-        opened.asks = [error.value for error in app.error]
+        opened.app, opened.asks = app, [error.value for error in app.error]
         found = draft()
         assert found.period == period
         assert (found.profile.contract, [facility.title for facility in found.profile.facilities]) == (
@@ -176,28 +184,35 @@ def opened(monkeypatch):
     return opened
 
 
-def saved_reference(tmp_path, monkeypatch, pages, cover=False):
-    """North's September report: uploaded, reviewed and saved."""
-    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "data"))
-    path = reference_report(tmp_path / "north.docx", NORTH, "September 2026", pages, cover)
-    before = path.read_bytes()
-    got = upload(path, NORTH, SEPTEMBER)
-    review = {"sha256": got.inspection.sha256, "period": SEPTEMBER.key, "actor": ACTOR,
+def saved_upload(path, profile, period):
+    """An upload whose review is kept with the site, as the page does it."""
+    got = upload(path, profile, period)
+    review = {"sha256": got.inspection.sha256, "period": period.key, "actor": ACTOR,
               "inferred_source": asdict(got.analysis), "items": [asdict(item) for item in got.inspection.items],
               "section_plans": [dict(plan, tables={key: asdict(table) for key, table in plan["tables"].items()})
                                 for plan in got.plans.values()]}
     library.save_report_setup(got.profile, got.draft, path, review, assets=tuple(got.assets.items()),
                               expected_revision=0, actor=ACTOR, confirmed=True, source_draft=got.draft)
     remember_reference(got.draft, source_sha=got.inspection.sha256)
+    return got
+
+
+def saved_reference(tmp_path, monkeypatch, pages, cover=False):
+    """North's September report: uploaded, reviewed and saved."""
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "data"))
+    path = reference_report(tmp_path / "north.docx", NORTH, "September 2026", pages, cover)
+    before = path.read_bytes()
+    got = saved_upload(path, NORTH, SEPTEMBER)
     draft = complete_guided_sections(got.draft)
     draft = replace(draft, profile=designs.pin(draft.profile, latest_master=True))
     unreviewed = waiting(draft)
     draft = approved(draft, (COVER, *PAGES))
     library.save_snapshot(draft, expected_revision=0, assets=tuple(got.assets.items()))
-    on_save = standards.publish_reviewed_workflows(draft, got.assets)
+    on_upload = shared()
+    guided._retain_approved_pictures(draft, got.assets, None)
     assert path.read_bytes() == before
     return SimpleNamespace(path=path, draft=draft, assets=got.assets, profile=got.profile, unreviewed=unreviewed,
-                           on_upload=got.published, on_save=on_save)
+                           on_upload=on_upload)
 
 
 @pytest.fixture
@@ -213,7 +228,7 @@ def full(tmp_path, monkeypatch):
     return saved
 
 
-def test_one_review_places_each_picture_and_shares_only_the_procedures(north):
+def test_one_review_places_each_picture_and_shares_it_with_the_contract(north):
     pictures = artwork(north.draft)
     assert {page: [shown(north.assets[ref]) for ref in refs] for page, refs in pictures.items() if refs} == {
         DAY: [DAY], NIGHT: [NIGHT], CONTACTS: [CONTACTS]}
@@ -221,37 +236,48 @@ def test_one_review_places_each_picture_and_shares_only_the_procedures(north):
     assert not waiting(north.draft)
     # Nothing is shared by the upload alone, and automatic updates stay off.
     assert not auto_policy.load(CONTRACT).enabled
-    assert north.on_upload == () and north.on_save == (DAY, NIGHT)
-    assert {item.block.key: item.block.asset_hashes for item in standards.load_standards(CONTRACT).workflows} == {
-        DAY: pictures[DAY], NIGHT: pictures[NIGHT]}
+    assert north.on_upload == {}
+    assert shared() == {page: pictures[page] for page in (DAY, NIGHT, CONTACTS)}
 
 
-def test_another_site_and_month_start_with_the_reviewed_procedures(north, opened):
-    pictures = artwork(north.draft)
+def test_another_site_and_month_start_with_the_reviewed_pages(north, opened):
     south = opened(SOUTH, OCTOBER)
-    assert artwork(south) == {**NOTHING, DAY: pictures[DAY], NIGHT: pictures[NIGHT]}
+    assert artwork(south) == artwork(north.draft)
     assert not waiting(south)  # The same reviewed version needs no second upload or review.
 
 
 @pytest.mark.parametrize("design", [TEMPLATE, CONTRACT_DESIGN, "north.docx"])
-def test_another_site_starts_with_the_contracts_chart_to_review(full, opened, design):
+def test_another_site_starts_with_every_page_and_reviews_only_the_cover(full, opened, design):
     south = opened(SOUTH, OCTOBER, full.path if design == full.path.name else design)
-    assert artwork(south) == {**artwork(full.draft), CONTACTS: ()}
-    assert waiting(south) == {COVER, CHART}  # Offered without another upload, never taken as checked.
-    assert [text for text in opened.asks if "Review the new or changed pictures in Organizational chart" in text]
+    assert artwork(south) == artwork(full.draft)
+    assert waiting(south) == {COVER}  # Offered without another upload, never taken as checked.
+    assert [text for text in opened.asks if "Review the new or changed pictures in Cover photo" in text]
 
 
 def test_a_report_started_but_never_saved_has_them_in_the_month_it_is_first_used(full, opened):
     started, later = opened(SOUTH, SEPTEMBER), opened(SOUTH, OCTOBER)
     assert started.profile.key == later.profile.key
-    assert artwork(later) == artwork(started) == {**artwork(full.draft), CONTACTS: ()}
-    assert waiting(later) == {COVER, CHART}
+    assert artwork(later) == artwork(started) == artwork(full.draft)
+    assert waiting(later) == {COVER}
 
 
-def test_a_sites_own_report_brings_only_its_own_pictures(full, opened, tmp_path):
-    own = opened(SOUTH, OCTOBER, reference_report(tmp_path / "south.docx", SOUTH, "October 2026", (DAY, NIGHT)))
+def own_report(tmp_path, monkeypatch, month, pages, colour="navy"):
+    """South's own Word report, with pictures of its own on these pages."""
+    for page in pages:
+        monkeypatch.setitem(COLOURS, page, colour)
+    return reference_report(tmp_path / "south.docx", SOUTH, month, pages)
+
+
+def test_a_sites_own_report_keeps_its_pictures_and_takes_the_contracts_for_the_rest(
+        full, opened, tmp_path, monkeypatch):
+    shared_before = shared()
+    own = opened(SOUTH, OCTOBER, own_report(tmp_path, monkeypatch, "October 2026", (DAY,)))
     assert own.profile.imported_from
-    assert {page for page, refs in artwork(own).items() if refs} == {DAY, NIGHT}
+    pictures = artwork(own)
+    assert pictures == {**artwork(full.draft), COVER: (), DAY: pictures[DAY]}
+    assert pictures[DAY] and pictures[DAY] != shared_before[DAY]
+    assert waiting(own) == {DAY}  # Its own picture still needs a person's decision.
+    assert shared() == shared_before  # An upload alone changes nothing for the others.
 
 
 def test_pages_left_blank_in_a_saved_report_stay_blank_next_month(full, opened):
@@ -265,16 +291,16 @@ def test_pages_left_blank_in_a_saved_report_stay_blank_next_month(full, opened):
 def test_a_chart_saved_for_the_contract_comes_before_the_uploaded_one(full, opened):
     changed, ref, raw = replaced(full.draft, CHART)
     block = next(block for block in changed.blocks if block.key == CHART)
-    charts.save_default(changed, block, {ref: raw}, scope="contract", expected_revision=0,
+    charts.save_default(changed, block, {ref: raw}, scope="contract", expected_revision=1,
                         expected_fingerprint=block.fingerprint, confirmed=True)
     south = opened(SOUTH, OCTOBER)
-    assert artwork(south) == {**artwork(full.draft), CHART: (ref,), CONTACTS: ()}
+    assert artwork(south) == {**artwork(full.draft), CHART: (ref,)}
     assert waiting(south) == {COVER}
     assert library.load_snapshot(CONTRACT, "north", SEPTEMBER).draft == full.draft
 
 
 def test_another_contract_gets_nothing_even_for_a_site_of_the_same_name(full, opened):
-    assert not standards.load_standards(OTHER_CONTRACT).workflows
+    assert shared(OTHER_CONTRACT) == {}
     assert artwork(opened(SAME_NAME, OCTOBER)) == NOTHING
 
 
@@ -284,9 +310,9 @@ def test_the_same_site_keeps_its_own_pages_next_month(north):
     assert not waiting(following)
 
 
-def replaced(draft, page):
+def replaced(draft, page, colour="purple"):
     """(draft, reference, picture) after a new picture is chosen and reviewed in one report."""
-    raw = plain("purple")
+    raw = plain(colour)
     ref = sha256(raw).hexdigest() + ".png"
     draft = replace(draft, blocks=tuple(
         ResolvedBlock(page, "This month", asset_hashes=(ref,)) if block.key == page else block for block in draft.blocks))
@@ -304,21 +330,80 @@ def test_a_saved_replacement_serves_future_reports_only(north, opened):
                                     expected_fingerprint=block.fingerprint, confirmed=True)
     assert after.revision == before.revision + 1
     pictures = artwork(north.draft)
-    assert artwork(opened(ANNEX, NOVEMBER)) == {**NOTHING, DAY: (ref,), NIGHT: pictures[NIGHT]}
-    # Saved reports, and drafts already started, keep the version they were made with.
+    assert artwork(opened(ANNEX, NOVEMBER)) == {**pictures, DAY: (ref,)}
+    # Saved reports keep the version they were made with. A site's next month takes the current one.
     assert library.load_snapshot(CONTRACT, "north", SEPTEMBER).draft == september
     assert artwork(library.load_snapshot(CONTRACT, south.profile.key, OCTOBER).draft)[DAY] == pictures[DAY]
-    assert artwork(opened(SOUTH, NOVEMBER))[DAY] == pictures[DAY]
-    assert not standards.load_standards(OTHER_CONTRACT).workflows
+    november = opened(SOUTH, NOVEMBER)
+    assert artwork(november) == {**pictures, DAY: (ref,)} and not waiting(november)
+    assert shared(OTHER_CONTRACT) == {}
 
 
-def test_an_older_source_never_takes_over_the_contracts_procedures(north, tmp_path):
-    before = standards.load_standards(CONTRACT)
-    older = reference_report(tmp_path / "south.docx", SOUTH, "August 2026", (NIGHT, DAY))
-    got = upload(older, SOUTH, SEPTEMBER)
-    draft = approved(got.draft, (DAY, NIGHT))
-    assert got.published == () and standards.publish_reviewed_workflows(draft, got.assets) == ()
-    assert standards.load_standards(CONTRACT) == before
+@pytest.mark.parametrize("month,replaces", [("August", False), ("September", False), ("October", True)])
+def test_an_uploaded_report_counts_for_its_own_month(full, tmp_path, monkeypatch, month, replaces):
+    """South brings an older or a newer Word report into October. The contract has September's pages."""
+    before = shared()
+    got = saved_upload(own_report(tmp_path, monkeypatch, month + " 2026", PAGES), SOUTH, OCTOBER)
+    assert waiting(got.draft) == set(PAGES)
+    guided._retain_approved_pictures(got.draft, got.assets, None)
+    assert shared() == before  # Pictures that wait for a review are never shared.
+    south = approved(got.draft, PAGES)
+    guided._retain_approved_pictures(south, got.assets, None)
+    own = {page: refs for page, refs in artwork(south).items() if page != COVER}
+    assert set(own) == set(before) and not set(own.values()) & set(before.values())
+    assert shared() == (own if replaces else before)
+    assert artwork(south) == {COVER: (), **own}  # South's report keeps its own pages in any case.
+
+
+def session_entry(app, suffix, kind):
+    """(key, value) the open report keeps for this browser."""
+    return next((key, value) for key, value in app.session_state.filtered_state.items()
+                if key.startswith("report_guided_") and key.endswith(suffix) and isinstance(value, kind))
+
+
+def press(app, label):
+    next(button for button in app.button if button.label == label).click().run()
+    assert not app.exception
+
+
+def test_the_save_button_shares_only_what_that_save_approved(full, opened):
+    south, app = opened(SOUTH, OCTOBER), opened.app
+    contract = shared()
+
+    def save(draft):
+        app.session_state[session_entry(app, "_draft", ReportDraft)[0]] = draft
+        app.run()
+        press(app, "Save shared version")
+        saves.append(library.load_snapshot(CONTRACT, south.profile.key, OCTOBER))
+        assert [saved.revision for saved in saves] == list(range(1, len(saves) + 1))
+        return saves[-1].draft
+    saves = []
+
+    south = save(approved(south, (COVER,)))
+    assert shared() == contract  # Copies of the contract's pages are no new decision.
+    changed, ref, raw = replaced(south, DAY)
+    session_entry(app, "_assets", dict)[1][ref] = raw
+    south = save(changed)
+    assert artwork(south)[DAY] == (ref,) and shared() == {**contract, DAY: (ref,)}
+    # North approves another one for the same month. South then saves a change somewhere else.
+    october = start_report_month(full.draft, OCTOBER, profile=full.profile)
+    newer, newer_ref, newer_raw = replaced(october, DAY, "maroon")
+    guided._retain_approved_pictures(newer, {**full.assets, newer_ref: newer_raw}, october)
+    assert shared() == {**contract, DAY: (newer_ref,)}
+    south = save(replace(south, address_line="Synthetic Street 1"))
+    assert artwork(south)[DAY] == (ref,)
+    assert shared() == {**contract, DAY: (newer_ref,)}
+
+
+def test_one_press_takes_the_contracts_contact_page(full, opened, tmp_path, monkeypatch):
+    south, app = opened(SOUTH, OCTOBER, own_report(tmp_path, monkeypatch, "October 2026", (DAY, CONTACTS))), opened.app
+    own, contract = artwork(south), shared()
+    assert own[CONTACTS] not in ((), contract[CONTACTS])
+    press(app, "Edit contacts")
+    press(app, "Use saved contact page in this report")
+    after = session_entry(app, "_draft", ReportDraft)[1]
+    assert artwork(after) == {**own, CONTACTS: contract[CONTACTS]}
+    assert waiting(after) == {DAY}  # The contract's page was reviewed already.
 
 
 def pixels(raw):

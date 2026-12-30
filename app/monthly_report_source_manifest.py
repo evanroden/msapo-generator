@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 
 from app import monthly_report_sources as sources
 from app.monthly_report_content_policy import numeric_only_page, page_fingerprint, source_page_status, page_allowed
-from app.monthly_report_model import used_block_keys
+from app.monthly_report_model import capital_row_within, used_block_keys
 from app.monthly_report_source_readiness import (
     _INFORMATIONAL_NOTICES, _retained_item_notice, gating_reading_notices,
 )
@@ -316,7 +316,11 @@ def source_manifest(draft, source, content=None):
                 continue
             for index in range(1, len(content.tables) + 1):
                 if any(ref.startswith(f"{source.id}:{index}:") for ref in use[3]):
+                    width = len(content.tables[index - 1].columns)
                     for row in use[2][1]:
+                        # The report's table has a Date and a Source column, the file perhaps not.
+                        if use[1] == "capital_renewal" and capital_row_within(use[2][0], row[:width], row):
+                            row = row[:width]
                         identity = (index, tuple(row))
                         accepted_rows[identity] += 1
                         row_sections.setdefault(identity, use[1])
@@ -335,9 +339,14 @@ def source_manifest(draft, source, content=None):
                 remaining = Counter(tuple(row) for row in block_rows)
                 for table_number, row_number, mapped in mapped_row_origins(
                         content, use[1], columns, profile=draft.profile, period=draft.period):
-                    if remaining[tuple(mapped)] <= 0:
+                    mapped = tuple(mapped)
+                    if remaining[mapped] <= 0 and use[1] == "capital_renewal":
+                        # The report may add a date or source, but must not lack one the file has.
+                        mapped = next((row for row, count in remaining.items()
+                                       if count > 0 and capital_row_within(columns, mapped, row)), mapped)
+                    if remaining[mapped] <= 0:
                         continue
-                    remaining[tuple(mapped)] -= 1
+                    remaining[mapped] -= 1
                     if table_number > len(content.tables):
                         continue
                     source_row = content.tables[table_number - 1].rows[row_number - 1]

@@ -165,7 +165,7 @@ def _hash_generation_part(value):
             # Rebuild the dataclass repr field by field so only the field
             # itself is omitted, never matching text inside a value.
             from dataclasses import fields
-            optional = ("update_period", "source_item_ref")
+            optional = ("update_period", "source_item_ref", "carryover_candidate")
             parts = [f"{f.name}={getattr(item, f.name)!r}" for f in fields(item)
                      if f.repr and not (f.name in optional and not getattr(item, f.name))]
             return f"{type(item).__name__}({', '.join(parts)})"

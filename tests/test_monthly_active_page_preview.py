@@ -15,13 +15,14 @@ def preview_test_draft():
                        'Synthetic reviewer', (), (), synthetic=True)
 
 
-def test_active_editor_prioritizes_its_current_preview_then_one_successor():
+def test_active_editor_prioritizes_its_current_preview_then_its_neighbours():
     state = {'visible': {'activity': False}, 'paged_active': 'activity',
-             'preparation_order': ('activity', 'water', 'training'),
-             'wanted': {'activity': 'a', 'water': 'w', 'training': 't'},
+             'preparation_order': ('activity', 'water', 'training', 'rfi'),
+             'wanted': {'activity': 'a', 'water': 'w', 'training': 't', 'rfi': 'r'},
              'requests': {'activity': ('a', None, {}, 'Activity'),
                           'water': ('w', None, {}, 'Water'),
-                          'training': ('t', None, {}, 'Training')},
+                          'training': ('t', None, {}, 'Training'),
+                          'rfi': ('r', None, {}, 'RFI')},
              'queue': {}, 'cache': {}, 'running': None}
     refresh_preparation(state)
     assert eligible(state, 'activity') and state['preparing'] == ('water',)
@@ -31,7 +32,15 @@ def test_active_editor_prioritizes_its_current_preview_then_one_successor():
     assert tuple(state['queue']) == ('water',)
     state['paged_active'] = 'training'
     refresh_preparation(state)
-    assert not eligible(state, 'water') and not state['queue']
+    assert state['preparing'] == ('rfi', 'water')
+    assert not state['queue'], 'Both neighbours wait until the new page is ready.'
+    state['cache']['training'] = {'fingerprint': 't'}
+    refresh_preparation(state)
+    assert tuple(state['queue']) == ('rfi', 'water')
+    state['paged_active'] = 'rfi'
+    refresh_preparation(state)
+    assert not eligible(state, 'water')
+    assert tuple(state['queue']) == ('rfi',), 'Only the page that was opened keeps its place.'
 
 
 def test_sources_page_can_prepare_cover_and_retires_it_on_navigation():
@@ -329,7 +338,7 @@ def test_busy_cover_retry_uses_the_new_request_after_an_aba_edit():
     assert state['queue']['cover'][1] is new
 
 
-def test_offscreen_active_page_builds_current_and_next_without_viewport_event(monkeypatch, tmp_path):
+def test_offscreen_active_page_builds_current_then_neighbours_without_viewport_event(monkeypatch, tmp_path):
     immediate_worker(monkeypatch)
     calls = fake_converter(monkeypatch, tmp_path)
     app = AppTest.from_string('''
@@ -345,14 +354,14 @@ set_paged_preview_page('offscreen', 'activity', enabled=True)
 render_section_preview(draft, 'activity', {}, 'offscreen')
 prepare_next(draft, {}, 'offscreen', 'activity')
 ''', default_timeout=20).run()
-    for _ in range(4):
+    for _ in range(6):
         app.run()  # Equivalent to bounded preview-fragment heartbeat deliveries.
     assert not app.exception
     state = app.session_state['offscreen_ordered_previews']
     assert not state['visible'].get('activity')
     assert state['paged_active'] == 'activity'
-    assert set(state['cache']) == {'activity', 'water'}
-    assert len(calls) == 2
+    assert tuple(state['cache']) == ('activity', 'water', 'cover')
+    assert len(calls) == 3
     assert payload(app)['activeForPreparation'] is True
 
 

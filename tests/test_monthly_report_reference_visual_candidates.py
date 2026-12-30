@@ -317,7 +317,8 @@ def test_published_contract_chart_and_workflow_take_precedence(monkeypatch, tmp_
     single_site, _ = _fresh(_other_profile())
     combined_profile = replace(profile(), key="cedar-both-monthly-report", imported_from="")
     combined, _ = _fresh(combined_profile)
-    assert next(block for block in single_site.blocks if block.key == "org_chart").asset_hashes == (site_ref,)
+    # The contract's chart serves every site, also one with an entry of its own.
+    assert next(block for block in single_site.blocks if block.key == "org_chart").asset_hashes == (reference,)
     assert next(block for block in combined.blocks if block.key == "org_chart").asset_hashes == (reference,)
 
 

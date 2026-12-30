@@ -13,6 +13,7 @@ import json
 import re
 from dataclasses import asdict, dataclass, replace
 from datetime import date
+from itertools import zip_longest
 from typing import Literal
 from app.monthly_report_financial_policy import SourceFinancialReview, ReviewedFinancialPage
 
@@ -432,15 +433,21 @@ class ReportFollowUp:
     # Original Word item/row identity for a carried candidate. This is
     # provenance only; current review and source scope remain separate.
     source_item_ref: str = ""
+    # A prior proposal offered for explicit carry-over. It is always left
+    # out until a person chooses it; False is an ordinary included item or a
+    # deliberate leave-out, neither of which the carry-over action revives.
+    carryover_candidate: bool = False
 
 
 def followup_record(item: ReportFollowUp) -> dict:
-    """Follow-up fields; an empty month stamp leaves earlier digests unchanged."""
+    """Follow-up fields; empty optional facts leave earlier digests unchanged."""
     record = asdict(item)
     if not record["update_period"]:
         record.pop("update_period")
     if not record["source_item_ref"]:
         record.pop("source_item_ref")
+    if not record["carryover_candidate"]:
+        record.pop("carryover_candidate")
     return record
 
 
@@ -588,6 +595,8 @@ def _digest(value: object) -> str:
                 item.pop("update_period", None)
             if not item.get("source_item_ref"):
                 item.pop("source_item_ref", None)
+            if not item.get("carryover_candidate"):
+                item.pop("carryover_candidate", None)
     if isinstance(value, ReportFollowUp):
         record = followup_record(value)
     return hashlib.sha256(json.dumps(record, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -605,6 +614,67 @@ PLACEHOLDER_PHRASES = (
     "should include", "Example:", "Author: Name", "Insert image", "Month Year",
     "X Hours", "CM/PM Pics", "Lunch/Learn", "Team Pics",
 )
+
+
+CAPITAL_DATE_TITLES = ("date", "inspection date", "service date", "reading date", "report date")
+CAPITAL_SOURCE_TITLES = ("source", "provenance", "inspection source", "source document", "source note")
+CAPITAL_KINDS = (
+    ("facility", ("facility", "site", "location", "building")), ("priority", ("priority", "rank")),
+    ("recommendation", ("recommendation", "description", "project")),
+    ("date", CAPITAL_DATE_TITLES), ("source", CAPITAL_SOURCE_TITLES),
+    ("asset", ("asset", "asset id", "equipment", "equipment id")))
+
+
+def heading_name(title):
+    return " ".join(str(title).casefold().split())
+
+
+def capital_places(titles):
+    """Which column holds the facility, priority, recommendation, date, source and asset.
+
+    A design may name the first three in its own way. Such a column is known by
+    its usual place, unless its heading says that it holds something else.
+    """
+    names, places = [heading_name(title) for title in titles], {}
+    for kind, words in CAPITAL_KINDS:
+        place = next((names.index(word) for word in words if word in names), None)
+        if place is not None:
+            places[kind] = place
+    for index, kind in enumerate(("facility", "priority", "recommendation")):
+        if kind not in places and index < len(names) and not any(
+                names[index] in words for _kind, words in CAPITAL_KINDS):
+            places[kind] = index
+    return places
+
+
+def with_capital_date_source(sections):
+    """Every capital table shows the inspection Date and Source.
+
+    A design without them gets them at the end. Its own columns stay where they
+    are, so every row saved earlier is still right under its headings.
+    """
+    def shown(spec):
+        names = {heading_name(column.title) for column in spec.columns}
+        return replace(spec, columns=(*spec.columns, *(
+            ColumnSpec(title.casefold(), title)
+            for title, words in (("Date", CAPITAL_DATE_TITLES), ("Source", CAPITAL_SOURCE_TITLES))
+            if not names.intersection(words))))
+    return tuple(replace(section, blocks=tuple(
+        shown(spec) if spec.key == "capital_renewal" and spec.columns else spec for spec in section.blocks))
+        for section in sections)
+
+
+def capital_row_within(titles, part, whole):
+    """Whether a row says all that another one says, and adds at most a date or a source."""
+    addable = {index for index, title in enumerate(titles)
+               if heading_name(title) in (*CAPITAL_DATE_TITLES, *CAPITAL_SOURCE_TITLES)}
+    return all(cell == other or not cell and index in addable
+               for index, (cell, other) in enumerate(zip_longest(part, whole, fillvalue="")))
+
+
+def capital_titles(sections):
+    return next((tuple(column.title for column in spec.columns) for section in sections
+                 for spec in section.blocks if spec.key == "capital_renewal"), ())
 
 
 def default_sections() -> tuple[SectionSpec, ...]:
@@ -648,6 +718,7 @@ def default_sections() -> tuple[SectionSpec, ...]:
         SectionSpec("capital", "9", "Priority Capital Renewal List", (
             BlockSpec("capital_renewal", "table", columns=(
                 ColumnSpec("facility", "Facility"), ColumnSpec("priority", "Priority"), ColumnSpec("recommendation", "Recommendation"),
+                ColumnSpec("date", "Date"), ColumnSpec("source", "Source"),
             )),
             BlockSpec("end_of_life", "table", columns=(ColumnSpec("facility", "Facility"), ColumnSpec("asset", "Asset"), ColumnSpec("end_date", "Expected replacement timing"))),
         )),
@@ -709,7 +780,8 @@ def profile_sections(profile: ReportProfile) -> tuple[SectionSpec, ...]:
         sections[section.key] = replace(section, title=titles.get(section.key, section.title),
                                         included=section.key not in profile.excluded_sections,
                                         blocks=tuple(blocks[k] for k in order))
-    return tuple(sections[k] for k in profile.section_order or tuple(sections))
+    return with_capital_date_source(
+        tuple(sections[k] for k in profile.section_order or tuple(sections)))
 
 
 def display_sections(draft: ReportDraft) -> tuple[SectionSpec, ...]:

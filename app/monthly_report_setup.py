@@ -546,9 +546,12 @@ def start_report_month(draft: ReportDraft, period: ReportPeriod, *, profile=None
         draft = replace(draft, blocks=tuple(
             ResolvedBlock(block.key, "Omit" if block.source == "Omit" else "This month")
             if block.key == "utility_analysis" else block for block in draft.blocks))
-    # Pending/declined proposals are an explicitly allowed carryover register.
-    # Their existing decision confirmation gate remains period-bound.
-    return new_month_draft(draft, period, profile=profile)
+    result = new_month_draft(draft, period, profile=profile)
+    if not isinstance(period, ReportPeriod) or draft.period == period:
+        return result
+    # Owner decision 2026-12-29: a new month's Proposals start as "None".
+    from app.monthly_report_followups import start_proposals_empty
+    return start_proposals_empty(result, draft)
 
 
 def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, fresh_proposals: bool = False) -> ReportDraft:
@@ -589,14 +592,17 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
         for block in draft.blocks))
     from app.monthly_report_issues import canonical_issues
     draft = canonical_issues(draft)
-    from app.monthly_report_followups import seed_followups
+    from app.monthly_report_followups import previous_pictures_key, proposal_block_keys, seed_followups
     follow_ups = seed_followups(draft)
     if fresh_proposals:
         follow_ups = tuple(item for item in follow_ups if item.category != "proposal" or not item.included)
+        waiting = {previous_pictures_key(key) for key in proposal_block_keys(draft)}
+        draft = replace(draft, blocks=tuple(block for block in draft.blocks if block.key not in waiting))
     # Reviewed Accounts Receivable statement pages carry across months until
     # the operator clears them (owner decision, #458): the statement on file
     # stays attached to the new month's report.
-    carried_keys = {"equipment_issues", "proposals", "accounts_receivable_pdf"}
+    proposal_blocks = set(proposal_block_keys(draft))
+    carried_keys = {"equipment_issues", "accounts_receivable_pdf"} | proposal_blocks
     from app.monthly_report_training import new_month_training
     from app.monthly_report_subcontractor_standing import rollover_subcontractor_block
     from app.monthly_report_capacity import rollover_capacity_block
@@ -618,12 +624,12 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
         _carry_period_content(preserve_asset_reviews(b, ResolvedBlock(
                       b.key, "Omit" if b.key in carried_keys and b.source == "Omit" else "This month",
                       photos_per_page=b.photos_per_page,
-                      asset_hashes=b.asset_hashes if b.key in carried_keys and not (fresh_proposals and b.key == "proposals") else (),
-                      asset_captions=b.asset_captions if b.key in carried_keys and not (fresh_proposals and b.key == "proposals") else (),
+                      asset_hashes=b.asset_hashes if b.key in carried_keys and not (fresh_proposals and b.key in proposal_blocks) else (),
+                      asset_captions=b.asset_captions if b.key in carried_keys and not (fresh_proposals and b.key in proposal_blocks) else (),
                       references=(tuple(ref for ref in b.references
                                         if not ref.startswith("issue-statement-removed:"))
                                   if b.key == "equipment_issues" else
-                                  b.references if b.key in carried_keys and b.asset_hashes and not (fresh_proposals and b.key == "proposals") else ()),
+                                  b.references if b.key in carried_keys and b.asset_hashes and not (fresh_proposals and b.key in proposal_blocks) else ()),
                       extra_tables=tuple(cleared(t) for t in b.extra_tables))), draft.period)
         if b.key in MONTHLY_BLOCKS or b.key in carried_keys else _carry_period_content(b, draft.period) for b in draft.blocks)
     # A reviewed covered-asset appendix bound into Equipment Performance

@@ -297,9 +297,10 @@ def test_october_inventory_and_reviewed_november_proposal_round_trip(
     empty = generate_report(excluded, acknowledged_fingerprint=excluded.fingerprint)
     assert empty.pdf, empty.pdf_error
     document = Document(BytesIO(empty.docx))
-    assert not any('Pending & Declined Proposals' in p.text for p in document.paragraphs)
-    assert not any(link.get('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}anchor') == anchor_for('proposals')
-                   for p in document.paragraphs for link in p._p.iter('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}hyperlink'))
+    assert any('Pending & Declined Proposals' in p.text for p in document.paragraphs)
+    assert 'None' in [p.text for p in document.paragraphs]
+    assert any(link.get('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}anchor') == anchor_for('proposals')
+               for p in document.paragraphs for link in p._p.iter('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}hyperlink'))
     with pymupdf.open(stream=empty.pdf, filetype='pdf') as pdf:
-        assert not any('Pending & Declined Proposals' in item[1] for item in pdf.get_toc())
-        assert all('Pending & Declined Proposals' not in page.get_text() for page in pdf)
+        assert any('Pending & Declined Proposals' in item[1] for item in pdf.get_toc())
+        assert any('Pending & Declined Proposals' in page.get_text() for page in pdf)
