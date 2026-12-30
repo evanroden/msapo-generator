@@ -13,7 +13,9 @@ from hashlib import sha256
 import re
 
 from app import monthly_report_library as library
-from app.monthly_report_model import ReportPeriod, ReportProfile, ReportTable, ResolvedBlock
+from app.monthly_report_model import (
+    CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES, ReportPeriod, ReportProfile,
+    ReportTable, ResolvedBlock, capital_table_titles, profile_sections)
 from app.monthly_report_content_policy import contains_price, price_column, table_has_pricing
 
 MAX_ROWS = 250
@@ -304,14 +306,19 @@ def apply_capital_defaults(draft):
         if not selection.occurrences:
             blocks.append(block)
             continue
-        blocks.append(capital_report_block(draft.profile, selection, existing=block))
+        titles = next((tuple(c.title for c in spec.columns)
+                       for section in draft.sections for spec in section.blocks
+                       if spec.key == "capital_renewal" and spec.columns), None)
+        blocks.append(capital_report_block(
+            draft.profile, selection, existing=block, titles=titles))
         changed = True
     return replace(draft, blocks=tuple(blocks)) if changed else draft
 
 
 def capital_report_block(profile: ReportProfile, selection: CapitalSelection,
                          *, existing: ResolvedBlock | None = None,
-                         include_details: bool = True) -> ResolvedBlock:
+                         include_details: bool = True,
+                         titles=None) -> ResolvedBlock:
     """Copy a pinned report-only Section 9 block; never advance shared defaults."""
     if not selection.occurrences:
         raise ValueError("There are no approved capital recommendations for this report.")
@@ -325,21 +332,107 @@ def capital_report_block(profile: ReportProfile, selection: CapitalSelection,
     approved = load_capital_master(profile.contract, int(label.group(2)))
     if select_capital(profile, approved, period, omitted=selection.omitted) != selection:
         raise ValueError("Capital review differs from the approved site-specific source.")
-    rows = tuple((item.site_title, item.item.priority, item.item.recommendation)
-                 for item in selection.occurrences)
-    headers = ("Facility", "Priority", "Recommendation")
-    if table_has_pricing(headers, rows):
+    def extra_value(item, names):
+        return next((value for name, value in item.extra_fields
+                     if " ".join(name.casefold().split()) in names), "")
+    headers = ("Facility", "Priority", "Recommendation", "Date", "Source")
+    canonical = tuple((item.site_title, item.item.priority,
+                       item.item.recommendation,
+                       extra_value(item.item, CAPITAL_DATE_TITLES),
+                       extra_value(item.item, CAPITAL_SOURCE_TITLES))
+                      for item in selection.occurrences)
+    if table_has_pricing(headers, canonical):
         raise ValueError("Capital recommendations contain unreviewed financial content.")
+    # Align approved values with the selected design's headings. A saved
+    # design may place Asset (or another column) ahead of Inspection
+    # date/Source; canonical five-cell rows would then label the date as
+    # the asset and the source as the inspection date. A schema made only
+    # of the canonical columns keeps the canonical order the editor's
+    # heading normalization produces, whatever order it was saved in.
+    if titles is None:
+        titles = next((tuple(c.title for c in spec.columns)
+                       for section in profile_sections(profile)
+                       for spec in section.blocks
+                       if spec.key == "capital_renewal" and spec.columns),
+                      headers)
+    titles = tuple(str(title) for title in titles) or headers
+    kinds = ({"facility", "site", "location"}, {"priority", "rank"},
+             {"recommendation", "description", "project"},
+             CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES)
+    normalized_titles = [" ".join(title.casefold().split()) for title in titles]
+    if all(any(title in known for known in kinds)
+           for title in normalized_titles):
+        titles = headers
+        normalized_titles = [title.casefold() for title in titles]
+    else:
+        titles = capital_table_titles(titles)
+        normalized_titles = [" ".join(title.casefold().split())
+                             for title in titles]
+
+    def cell(chosen, title):
+        item = chosen.item
+        if title in kinds[0]:
+            return chosen.site_title
+        if title in kinds[1]:
+            return item.priority
+        if title in kinds[2]:
+            return item.recommendation
+        if title in CAPITAL_DATE_TITLES:
+            return extra_value(item, CAPITAL_DATE_TITLES)
+        if title in CAPITAL_SOURCE_TITLES:
+            return extra_value(item, CAPITAL_SOURCE_TITLES)
+        if title in {"asset", "asset id", "equipment", "equipment id"}:
+            return item.asset
+        if title == "capital id":
+            return item.key
+        if title in {"recorded status", "status"}:
+            return item.status
+        if title in {"status recorded month", "status month"}:
+            return item.status_period
+        if title == "target date":
+            return item.target_date
+        return extra_value(item, {title})
+
+    rows = tuple(tuple(cell(chosen, title) for title in normalized_titles)
+                 for chosen in selection.occurrences)
+    if table_has_pricing(titles, rows):
+        raise ValueError("Capital recommendations contain unreviewed financial content.")
+    main_titles = set(normalized_titles)
     details = []
     if include_details:
         for chosen in selection.occurrences:
             item = chosen.item
+            shown = set()
+            kept_extra = []
+            for name, value in item.extra_fields:
+                normalized = " ".join(name.casefold().split())
+                kind = ("date" if normalized in CAPITAL_DATE_TITLES else
+                        "source" if normalized in CAPITAL_SOURCE_TITLES else "")
+                if kind and kind not in shown:
+                    shown.add(kind)
+                    continue  # Already in the main table's Date/Source column.
+                if (normalized in main_titles and not kind):
+                    continue  # Already shown under its own main heading.
+                    # Secondary Date/Source aliases keep their detail copy
+                    # even when their name matches a canonical heading.
+                kept_extra.append((name, value))
+            # Fields the selected schema shows in the main table stay out
+            # of the details, so editing the main cell is never reverted
+            # by a stale detail copy on re-approval.
             fields = (
-                ("Capital ID", item.key), ("Asset", item.asset),
-                ("Recorded status", item.status),
-                ("Status recorded month", item.status_period),
-                ("Target date", item.target_date),
-                *item.extra_fields,
+                ("Capital ID", item.key),
+                ("Asset", "" if main_titles & {"asset", "asset id",
+                                               "equipment", "equipment id"}
+                 else item.asset),
+                ("Recorded status", "" if main_titles & {"recorded status",
+                                                         "status"}
+                 else item.status),
+                ("Status recorded month",
+                 "" if main_titles & {"status recorded month", "status month"}
+                 else item.status_period),
+                ("Target date", "" if "target date" in main_titles
+                 else item.target_date),
+                *kept_extra,
             )
             details.extend((chosen.site_title, item.key, name, value)
                            for name, value in fields if value != "")

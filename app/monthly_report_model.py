@@ -607,6 +607,74 @@ PLACEHOLDER_PHRASES = (
 )
 
 
+CAPITAL_DATE_TITLES = {"date", "inspection date", "service date", "reading date", "report date"}
+CAPITAL_SOURCE_TITLES = {"source", "provenance", "inspection source", "source document", "source note"}
+
+
+def capital_table_titles(titles, width=0):
+    """Capital headings widened so inspection Date/Source are always shown.
+
+    Missing Date/Source insert directly after Recommendation, ahead of any
+    extra design columns (Amount, Remarks, ...): appending them at the end
+    would leave the extra values in the Date/Source positions that approval
+    reads positionally, corrupting saved rows on load/save.
+    """
+    result = list(titles)
+    normalized = {" ".join(str(title).casefold().split()) for title in result}
+    recommendation = next(
+        (index for index, title in enumerate(result)
+         if " ".join(str(title).casefold().split())
+         in {"recommendation", "description", "project"}), None)
+    insert_at = recommendation + 1 if recommendation is not None else len(result)
+    for title, known in (("Date", CAPITAL_DATE_TITLES), ("Source", CAPITAL_SOURCE_TITLES)):
+        if not normalized & known and (not width or len(result) < width):
+            result.insert(insert_at, title)
+            insert_at += 1
+            normalized.add(title.casefold())
+    return tuple(result)
+
+
+def with_capital_date_source(sections):
+    """Append Date/Source columns to a capital spec that lacks them.
+
+    A canonical-only spec is also ordered Facility/Priority/Recommendation/
+    Date/Source, matching approved-master rows positionally; a design with
+    Source before Date would otherwise label each value as the other.
+    """
+    kinds = (("facility", {"facility", "site", "location"}),
+             ("priority", {"priority", "rank"}),
+             ("recommendation", {"recommendation", "description", "project"}),
+             ("date", CAPITAL_DATE_TITLES), ("source", CAPITAL_SOURCE_TITLES))
+    result = []
+    for section in sections:
+        blocks = []
+        for block in section.blocks:
+            if block.key == "capital_renewal" and block.columns:
+                titles = capital_table_titles(tuple(c.title for c in block.columns))
+                if titles != tuple(c.title for c in block.columns):
+                    existing = list(block.columns)
+                    columns = []
+                    for title in titles:
+                        match = next((c for c in existing if c.title == title), None)
+                        if match is not None:
+                            existing.remove(match)
+                            columns.append(match)
+                        else:
+                            columns.append(ColumnSpec(title.casefold(), title))
+                    block = replace(block, columns=tuple(columns))
+                by_kind = {}
+                for column in block.columns:
+                    normalized = " ".join(column.title.casefold().split())
+                    kind = next((name for name, known in kinds if normalized in known), "")
+                    if kind and kind not in by_kind:
+                        by_kind[kind] = column
+                if len(by_kind) == len(block.columns) == 5:
+                    block = replace(block, columns=tuple(by_kind[name] for name, _ in kinds))
+            blocks.append(block)
+        result.append(replace(section, blocks=tuple(blocks)))
+    return tuple(result)
+
+
 def default_sections() -> tuple[SectionSpec, ...]:
     """The complete skeleton; library profiles only override these definitions."""
     return (
@@ -648,6 +716,7 @@ def default_sections() -> tuple[SectionSpec, ...]:
         SectionSpec("capital", "9", "Priority Capital Renewal List", (
             BlockSpec("capital_renewal", "table", columns=(
                 ColumnSpec("facility", "Facility"), ColumnSpec("priority", "Priority"), ColumnSpec("recommendation", "Recommendation"),
+                ColumnSpec("date", "Date"), ColumnSpec("source", "Source"),
             )),
             BlockSpec("end_of_life", "table", columns=(ColumnSpec("facility", "Facility"), ColumnSpec("asset", "Asset"), ColumnSpec("end_date", "Expected replacement timing"))),
         )),
@@ -709,7 +778,8 @@ def profile_sections(profile: ReportProfile) -> tuple[SectionSpec, ...]:
         sections[section.key] = replace(section, title=titles.get(section.key, section.title),
                                         included=section.key not in profile.excluded_sections,
                                         blocks=tuple(blocks[k] for k in order))
-    return tuple(sections[k] for k in profile.section_order or tuple(sections))
+    return with_capital_date_source(
+        tuple(sections[k] for k in profile.section_order or tuple(sections)))
 
 
 def display_sections(draft: ReportDraft) -> tuple[SectionSpec, ...]:

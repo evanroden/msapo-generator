@@ -26,7 +26,7 @@ def test_exact_recommendation_beats_earlier_ambiguous_project_alias():
     source = _content(("Facility", "Priority", "Project Budget", "Recommendation"),
                       (("Synthetic North", "1", "250,000", "Inspect a pump at 45 gpm"),))
     assert mapped_rows(source, "capital_renewal") == (
-        ("Synthetic North", "1", "Inspect a pump at 45 gpm"),)
+        ("Synthetic North", "1", "Inspect a pump at 45 gpm", "", ""),)
 
 
 def test_proposal_amount_and_total_do_not_reach_scope_or_status():

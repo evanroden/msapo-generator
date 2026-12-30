@@ -16,13 +16,15 @@ from app.monthly_report_pre_model_routing import (
 from app.monthly_report_reconciliation import preserve_noop_block
 
 COLUMNS = {
-    "capital_renewal": ("Facility", "Priority", "Recommendation"),
+    "capital_renewal": ("Facility", "Priority", "Recommendation", "Date", "Source"),
     "proposals": ("Facility", "Vendor", "Scope", "Status"),
 }
 ALIASES = {
     "Facility": ("facility", "site", "building", "location"),
     "Priority": ("priority", "rank"),
     "Recommendation": ("recommendation", "description", "renewal", "project", "scope"),
+    "Date": ("date", "inspection date", "service date", "reading date", "report date"),
+    "Source": ("source", "provenance", "inspection source", "source document", "source note"),
     "Vendor": ("vendor", "contractor", "company", "supplier"),
     "Scope": ("scope", "description", "proposal", "work"),
     "Status": ("status", "decision"),
@@ -34,6 +36,8 @@ PREFERRED_HEADINGS = {
     "Priority": ("priority", "rank"),
     "Recommendation": ("recommendation", "work description", "scope of work",
                        "project description", "summary of deficiency", "description"),
+    "Date": ("inspection date", "service date", "reading date", "report date", "date"),
+    "Source": ("source", "provenance", "inspection source", "source document", "source note"),
     "Vendor": ("vendor", "contractor", "supplier", "company"),
     "Scope": ("scope of work", "work description", "proposal scope", "scope",
               "description of work", "description"),
@@ -60,6 +64,10 @@ def _heading_score(destination_column, heading):
     preferred = PREFERRED_HEADINGS[destination_column]
     if normalized in preferred:
         return 100 - preferred.index(normalized)
+    if destination_column in ("Date", "Source"):
+        # Planning/completion dates and source-status columns are different
+        # facts; only an explicit inspection date/source heading qualifies.
+        return 0
     # Subheaded source tables may contain additional words after a genuine
     # descriptive column label. This is weaker than a complete label match.
     if any(re.search(r"\b" + re.escape(label) + r"\b", normalized) for label in preferred):
@@ -223,6 +231,8 @@ def mapped_row_origins(content, destination, table_columns=None, *, profile=None
                 source_title = " ".join(re.findall(r"[a-z0-9]+", str(header).casefold()))
                 if semantic:
                     score = _heading_score(semantic, header)
+                    if source_title == target:
+                        score = max(score, 200)  # Exact design heading wins.
                 else:
                     score = 100 if source_title == target else 0
                     if score == 0:

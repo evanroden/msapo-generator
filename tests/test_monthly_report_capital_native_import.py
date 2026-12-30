@@ -173,7 +173,7 @@ def test_approved_items_survive_save_reload_and_local_monthly_edit(native):
     assert rolled.blocks[0].references == (master.reference,)
     assert load_capital_master(both.contract) == master
     assert capital_report_block(south, select_capital(south, master, NEXT)).rows == (
-        ("Synthetic South", "Medium", "Plan roof renewal"),)
+        ("Synthetic South", "Medium", "Plan roof renewal", "", "Unconfirmed timing"),)
     assert path.read_bytes() == original
 
 
