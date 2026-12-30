@@ -22,3 +22,28 @@
     box-sizing: border-box;
   }
 }
+
+/* Owner decision 2026-12-29 (#1529): long dropdown labels wrap to
+   multiple lines instead of truncating. The closed selectbox value is a
+   native single-line input (Streamlit 1.61) and cannot wrap; the open
+   multiselect tags can, at every width. (Open option rows are
+   virtualized fixed-height in Streamlit 1.61; wrapping them would
+   overlap neighbouring rows, so they stay single-line.) */
+.stApp [data-testid="stMultiSelect"] [data-testid="stMultiSelectTagsContainer"] > span > span {
+  white-space: normal;
+  height: auto;
+  max-width: 100%;
+}
+.stApp [data-testid="stMultiSelect"] [data-testid="stMultiSelectTagsContainer"] > span > span > span:first-child {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+/* Streamlit lets this box grow to 4.5 single-line labels before it scrolls
+   inside; wrapped labels need more. The focused typing line also carries the
+   section bar's clearance as its scroll margin, inside this box too: in a box
+   shorter than both together, a jump or Tab leaves that line cut off. */
+.stApp [data-testid="stMultiSelect"] div:has(> [data-testid="stMultiSelectTagsContainer"]) {
+  max-height: max(calc(var(--epc-nav-clearance, 7.5rem) + 4rem), min(16rem, 40vh));
+}

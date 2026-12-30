@@ -6,12 +6,13 @@ from uuid import uuid4
 
 from app.monthly_report_content_policy import table_price_columns
 from app.monthly_report_followups import (
-    ISSUE_STATUSES, _digest, _followup_text_items, _no_equipment_issues,
+    ISSUE_STATUSES, _digest, _followup_text_items,
     _status_label, problems, unique_followup_keys, followup_limit_message,
     _visible_followup_keys, MAX_INCLUDED_FOLLOWUPS, FOLLOWUP_PAGE_SIZE, output_followups,
-    needs_issue_period_confirmation,
+    needs_issue_period_confirmation, says_nothing_to_report,
 )
 from app.monthly_report_model import ReportFollowUp, ReportPeriod
+from app.monthly_report_nothing_to_report import nothing_row, nothing_to_report
 from app.monthly_report_sources import source_reference
 
 _REMOVED_STATEMENT = "issue-statement-removed:"
@@ -101,7 +102,7 @@ def canonical_issues(draft):
     # Accepted table rows have a source-row identity separate from their
     # editable text. Reimporting that source must not recreate a changed card.
     candidates = [(text, issue_references, None, "ongoing", "", "", "", ()) for text in texts]
-    row_occurrences = {}
+    row_occurrences, unfilled = {}, False
     source_offsets, seen_source_tables = {}, set()
     for columns, rows, reference in tables:
         # Equal text and an unverified/shared reference do not prove the same
@@ -116,10 +117,13 @@ def canonical_issues(draft):
         if reference:
             source_offsets[source_key] = row_offset + len(rows)
         from app.monthly_report_issue_register import mapped_issue_register
-        mapped = mapped_issue_register(columns, rows, reference,
-                                       row_offset=row_offset, source_key=source_key)
+        mapped = mapped_issue_register(columns, rows, reference, row_offset=row_offset,
+                                       source_key=source_key, profile=draft.profile)
         if mapped is not None:
             for record in mapped:
+                if not record.text:
+                    unfilled = True
+                    continue
                 # A table with its own source/page never inherits citations
                 # from unrelated issue pages already on the containing block.
                 row_refs = (reference,) if reference else issue_references
@@ -133,7 +137,9 @@ def canonical_issues(draft):
         for index, row in enumerate(rows):
             text = "; ".join(f"{columns[n]}: {value}" for n, value in enumerate(row)
                              if n not in prices and value.strip())
-            if text:
+            said = nothing_row(row, profile=draft.profile, aside=prices)
+            unfilled |= said == ""
+            if text and said != "":
                 # Keep physical rows even when their visible wording matches.
                 # Count equal source-row identities, rather than table position,
                 # so unrelated tables can move without recreating edited cards.
@@ -142,16 +148,21 @@ def canonical_issues(draft):
                 row_occurrences[identity] = occurrence + 1
                 row_key = "follow-" + _digest((identity, occurrence))[:20]
                 row_refs = (reference,) if reference else issue_references
-                candidates.append((text, row_refs,
+                candidates.append((said or text, row_refs,
                                    row_key, "ongoing", "", text, reference, ()))
+    if unfilled and not candidates:  # Only a template row, "None | N/A".
+        candidates.append(("None", (), None, "ongoing", "", "", "", ()))
+    # Where every line says that there is nothing to report, the lines are the
+    # section's text. Beside an issue each keeps its place in the list, as an
+    # item that prints as written: "Chillers: none", then the boiler's leak.
+    quiet = all(nothing_to_report(text, profile=draft.profile) for text, *_ in candidates)
     items = list(draft.follow_ups)
     keys = {item.key for item in items if item.category == "issue"}
     seen = {item.text.strip() for item in items if item.category == "issue"}
     statements = []
     for text, references, row_key, status, update, legacy_text, table_reference, legacy_keys in candidates:
-        if _no_equipment_issues(text):
-            if _REMOVED_STATEMENT + _digest(text) not in block.references:
-                statements.append(text)
+        nothing = nothing_to_report(text, profile=draft.profile)
+        if nothing and _REMOVED_STATEMENT + _digest(text) in block.references:
             continue
         key = row_key or issue_key(text)
         # Two separate, identical source rows remain distinct. A repeated
@@ -167,11 +178,15 @@ def canonical_issues(draft):
             # Preserve all operator edits/decisions, even when provenance is
             # unavailable. Never guess-merge two explicitly different sources.
             continue
+        if quiet:
+            statements.append(text)
+            continue
         keys.add(key)
         seen.add(text.strip())
         # Report-period tags describe the old document, not supporting pages.
         # A source-linked draft remains in its evidence editor until reviewed.
-        references = tuple(dict.fromkeys(ref for ref in references
+        # "Nothing to report" needs no evidence, and a page has one issue only.
+        references = () if nothing else tuple(dict.fromkeys(ref for ref in references
                             if not ref.startswith(("report-period:", "report-origin:", "docx:", _REMOVED_STATEMENT))))
         items.append(ReportFollowUp(key, "issue", text, draft.period.key,
                                     status=status, update=update,
@@ -224,10 +239,11 @@ def remove_issue_statement(draft):
     for block in draft.blocks:
         if block.key == "equipment_issues":
             block = normalize_asset_reviews(block)
-            excluded = tuple(_REMOVED_STATEMENT + _digest(text)
-                             for text in _followup_text_items(block.text) if _no_equipment_issues(text))
+            excluded = tuple(_REMOVED_STATEMENT + _digest(text) for text in _followup_text_items(block.text)
+                             if nothing_to_report(text, profile=draft.profile))
             # Reviewed wording kept beside the statement has its own review.
-            kept = "\n\n".join(text for text in block.text.split("\n\n") if not _no_equipment_issues(text))
+            kept = "\n\n".join(text for text in block.text.split("\n\n")
+                               if not nothing_to_report(text, profile=draft.profile))
             block = preserve_asset_reviews(block, replace(block, text=kept,
                 references=tuple(dict.fromkeys((*block.references, *excluded)))))
         blocks.append(block)
@@ -887,7 +903,7 @@ def render_issue_cards(draft, prefix, field, *, defer_actions=False, evidence_pa
         wording = [text for text in block.text.split("\n\n") if text not in passages]
         if wording:
             st.text("\n\n".join(wording))
-        if any(map(_no_equipment_issues, wording)) and st.button(
+        if any(nothing_to_report(text, profile=draft.profile) for text in wording) and st.button(
                 "Remove no-issues statement", key=prefix + "_issue_statement_remove"):
             draft = remove_issue_statement(draft)
     for passage in passages:
@@ -938,7 +954,12 @@ def render_issue_cards(draft, prefix, field, *, defer_actions=False, evidence_pa
     if evidence_controls or evidence_pages:
         needs_evidence = any(items[n].included and items[n].status in ("updated", "resolved")
                              for n in evidence_controls)
-        with st.expander("Evidence", expanded=needs_evidence):
+        # Saving a status change must not open or close this panel.
+        from app.monthly_report_source_expander import seeded_disclosure
+        evidence_expanded, _ = seeded_disclosure(
+            st.session_state, prefix + "_evidence_disclosure_seed", prefix, needs_evidence)
+        with st.expander("Evidence", expanded=evidence_expanded,
+                         key=prefix + "_evidence_disclosure"):
             for n, (p, warnings) in evidence_controls.items():
                 item = items[n]
                 with st.container(border=True, key=p + "_evidence"):
@@ -950,6 +971,8 @@ def render_issue_cards(draft, prefix, field, *, defer_actions=False, evidence_pa
                     item = _render_issue_evidence(item, draft, options, p, field, prefix, cycle)
                 if item.included:
                     with warnings.container():
+                        if says_nothing_to_report(item, draft.profile):
+                            st.caption("Prints as written, without a status. Next month's report starts without it.")
                         for message in problems(item, draft):
                             st.warning(message)
                 items[n] = item

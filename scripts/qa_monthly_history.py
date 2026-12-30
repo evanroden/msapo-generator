@@ -129,13 +129,15 @@ def set_history(page, opened, identity, activations):
         clicked = activation["click"]
         assert clicked and clicked["trusted"], activation
         # Native History can be used before the optional preview components
-        # mount on a cold reload. No viewer can send a competing fragment yet.
+        # start on a cold reload. Their frames may be in the page by then, but
+        # no viewer whose script has not run can send a competing fragment, and
+        # each waits after its start and looks for a running page first.
         # An existing gate still owes protection, even if its DOM just unmounted.
         # Preserve the exact protection assertion, but let the original
         # post-click receipt complete first so an initialization-gap failure
         # records whether the native action actually reached its full render.
         await_state(page, identity, after=before)
-        if clicked["viewers"] or clicked["installed"]:
+        if clicked["activeViewers"] or clicked["installed"]:
             assert clicked["installed"] and clicked["pending"] and clicked["blockAll"], (
                 "The history disclosure must protect its actual native full rerun before preview fragments.", activation)
     control = panel.get_by_role("combobox", name="Inspect a saved version", exact=True)
@@ -147,7 +149,7 @@ def set_history(page, opened, identity, activations):
 
 def assert_history_coverage(activations):
     for opened in (True, False):
-        assert any(item["opening"] == opened and item["click"]["viewers"] > 0
+        assert any(item["opening"] == opened and item["click"]["activeViewers"] > 0
                    for item in activations), (
             "History must exercise both opening and closing with mounted previews.", activations)
 

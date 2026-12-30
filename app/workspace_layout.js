@@ -361,35 +361,118 @@ export default function(component) {
             geometry.selectActiveSection(list, state.active, context.editor.y + 32, 24);
         pairs.forEach(({id,pair}) => {pair.dataset.epcActive = String(id === state.active);});
     }
-    let waitingForGesture = false;
-    function finishGesture() {
-        waitingForGesture = false;
-        removeGestureListeners();
-        schedule();
+    // A press is over once its click has come. The browser's own mark for a
+    // press, :active, stays on for a moment after a touch, and for good on a
+    // control that goes away under the pointer, so it only counts until the
+    // press was seen to end. The click of a touch follows its release by a few
+    // milliseconds. The record outlives a redraw, which replaces the listeners.
+    const CLICK_FOLLOWS = 200;
+    const press = globalThis.ENFRAWorkspacePress || (globalThis.ENFRAWorkspacePress = {released:null});
+    const notePress = event => {
+        if (!event.isTrusted || event.type.startsWith('pointer') && !event.isPrimary) return;
+        press.released = event.type === 'pointerdown' && event.button === 0 ? null :
+            event.type === 'pointerup' ? now() : -Infinity;
+    };
+    for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'click']) {
+        document.addEventListener(type, notePress, {capture:true, passive:true});
+        subscriptions.push(() => document.removeEventListener(type, notePress, {capture:true}));
     }
-    function removeGestureListeners() {
-        document.removeEventListener('pointerup', finishGesture, true);
-        document.removeEventListener('pointercancel', finishGesture, true);
-        document.removeEventListener('keyup', finishGesture, true);
-        window.removeEventListener('blur', finishGesture);
+    window.addEventListener('blur', notePress);
+    subscriptions.push(() => window.removeEventListener('blur', notePress));
+    const pressing = () => (press.released === null || now() - press.released < CLICK_FOLLOWS) &&
+        Boolean(document.querySelector(':active'));
+    // history-press-layout:start
+    // #1529: preview areas above the Shared report history disclosure can
+    // grow between pointerdown and pointerup (streamed fragments, a late
+    // measurement), shifting the summary so the native click lands
+    // elsewhere and the panel needs a second press. Keep the pressed
+    // summary under the pointer by compensating the scroll owner for the
+    // shift, for this press only. No event is consumed or synthesized, so
+    // the click still opens the panel on the press and the preview gate
+    // that click opens is untouched.
+    let historyPress = null;
+    function stopHistoryPress() {
+        if (!historyPress) return;
+        cancelAnimationFrame(historyPress.frame);
+        historyPress = null;
     }
-    subscriptions.push(removeGestureListeners);
+    function adjustHistoryPress() {
+        const press = historyPress;
+        if (!press) return;
+        const owner = press.owner;
+        if (disposed || document.hidden || !press.summary.isConnected ||
+                !owner.isConnected ||
+                press.summary.closest('[inert], [data-stale="true"]') ||
+                Math.abs(owner.scrollTop - press.scrollTop) > 1) {
+            stopHistoryPress(); return;
+        }
+        const rect = press.summary.getBoundingClientRect();
+        if (!rect.width || !rect.height || Math.abs(rect.x - press.x) > 1) {
+            stopHistoryPress(); return;
+        }
+        const delta = rect.y - press.y;
+        if (Math.abs(delta) > 0.5) {
+            owner.scrollTop += delta;
+            press.scrollTop = owner.scrollTop;
+            if (Math.abs(press.summary.getBoundingClientRect().y - press.y) > 1)
+                stopHistoryPress();
+        }
+    }
+    function historyPressFrame() {
+        adjustHistoryPress();
+        if (historyPress) historyPress.frame = requestAnimationFrame(historyPressFrame);
+    }
+    const startHistoryPress = event => {
+        stopHistoryPress();
+        if (!event.isTrusted || !event.isPrimary || event.button !== 0) return;
+        const summary = event.target?.closest?.('summary');
+        const holder = summary?.closest('[class*="_history_open"]');
+        const key = [...holder?.classList || []].find(name =>
+            name.startsWith('st-key-') && name.endsWith('_history_open'));
+        // The Shared report history expander is rendered after (outside)
+        // the workspace block, so root.contains(summary) is false for the
+        // real placement. Accept it there only when its st-key identifies
+        // exactly one holder in the document and that holder is this one.
+        const uniqueOutside = !root.contains(summary) && key &&
+            document.querySelectorAll('.' + key).length === 1 &&
+            document.querySelector('.' + key) === holder;
+        if (!summary || !key || (!root.contains(summary) && !uniqueOutside)) return;
+        const owner = root.contains(summary) && state.ownsScroll ? root : scrollport;
+        const rect = summary.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        historyPress = {summary, owner, x: rect.x, y: rect.y,
+            pointerId: event.pointerId, pointerX: event.clientX,
+            pointerY: event.clientY, scrollTop: owner.scrollTop, frame: 0};
+        historyPress.frame = requestAnimationFrame(historyPressFrame);
+    };
+    const moveHistoryPress = event => {
+        if (historyPress && (event.pointerId !== historyPress.pointerId ||
+                Math.hypot(event.clientX - historyPress.pointerX,
+                    event.clientY - historyPress.pointerY) > 4)) stopHistoryPress();
+    };
+    document.addEventListener('pointerdown', startHistoryPress, {capture:true, passive:true});
+    document.addEventListener('pointermove', moveHistoryPress, {capture:true, passive:true});
+    for (const type of ['pointerup', 'pointercancel', 'wheel', 'keydown', 'visibilitychange'])
+        document.addEventListener(type, stopHistoryPress, {capture:true, passive:true});
+    for (const type of ['blur', 'pagehide']) window.addEventListener(type, stopHistoryPress);
+    subscriptions.push(() => {
+        stopHistoryPress();
+        document.removeEventListener('pointerdown', startHistoryPress, {capture:true});
+        document.removeEventListener('pointermove', moveHistoryPress, {capture:true});
+        for (const type of ['pointerup', 'pointercancel', 'wheel', 'keydown', 'visibilitychange'])
+            document.removeEventListener(type, stopHistoryPress, {capture:true});
+        for (const type of ['blur', 'pagehide']) window.removeEventListener(type, stopHistoryPress);
+    });
+    // history-press-layout:end
     function measure() {
         frame = null;
         if (disposed || !root.isConnected || document.hidden) return;
-        // A late adapter can resize everything below it, including controls
-        // outside the workspace. Preserve the browser's current native gesture
-        // before this first enhancement; never cancel or synthesize its events.
-        if (!state.mode && document.querySelector(':active')) {
-            if (!waitingForGesture) {
-                waitingForGesture = true;
-                document.addEventListener('pointerup', finishGesture, true);
-                document.addEventListener('pointercancel', finishGesture, true);
-                document.addEventListener('keyup', finishGesture, true);
-                window.addEventListener('blur', finishGesture);
-            }
-            return;
-        }
+        // A measurement can resize everything below it, including controls
+        // outside the workspace. Keep them still under a press until it has
+        // delivered its click, first enhancement or not; never cancel or
+        // synthesize its events. Ask again on every frame: waiting for the
+        // next release would leave a tap on Next undone until another tap.
+        if (pressing()) {schedule(); return;}
         // What the reader is looking at before this measurement's own writes.
         // The selector is resolved here too: discovery binds it only below.
         const anchor = globalThis.ENFRAWorkspaceNavigation?.readingAnchor({state, scrollport, app, nav: findNav()});

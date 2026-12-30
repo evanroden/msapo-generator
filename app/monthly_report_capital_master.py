@@ -13,13 +13,17 @@ from hashlib import sha256
 import re
 
 from app import monthly_report_library as library
-from app.monthly_report_model import ReportPeriod, ReportProfile, ReportTable, ResolvedBlock
+from app.monthly_report_model import (
+    CAPITAL_KINDS, ReportPeriod, ReportProfile, ReportTable, ResolvedBlock,
+    capital_places, capital_titles, heading_name, with_capital_date_source)
 from app.monthly_report_content_policy import contains_price, price_column, table_has_pricing
 
 MAX_ROWS = 250
 MAX_EXTRA_FIELDS = 12
 MAX_SITES = 60
 ROW_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}\Z")
+MAIN_COLUMNS = ("Facility", "Priority", "Recommendation", "Date", "Source")
+DETAIL_COLUMNS = ("Facility", "Capital ID", "Field", "Value")
 MONTH = re.compile(r"(?:19|20|21)\d{2}-(?:0[1-9]|1[0-2])\Z")
 DATE = re.compile(r"(?:19|20|21)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])\Z")
 
@@ -304,14 +308,157 @@ def apply_capital_defaults(draft):
         if not selection.occurrences:
             blocks.append(block)
             continue
-        blocks.append(capital_report_block(draft.profile, selection, existing=block))
+        blocks.append(capital_report_block(draft.profile, selection, existing=block,
+                                           columns=capital_titles(draft.sections)))
         changed = True
     return replace(draft, blocks=tuple(blocks)) if changed else draft
 
 
+def approved_row(titles, site_title, item):
+    """One approved item under this table's headings, and the facts it has no column for."""
+    main = (site_title, item.priority, item.recommendation)
+    fields = (("Capital ID", item.key), ("Asset", item.asset), ("Recorded status", item.status),
+              ("Status recorded month", item.status_period), ("Target date", item.target_date),
+              *item.extra_fields)
+    if not titles:
+        return main, fields
+    # The details name the facility of every line, so only these two could go missing.
+    places = capital_places(titles)
+    fields = (*((name, value) for name, value in zip(("Priority", "Recommendation"), main[1:])
+                if name.casefold() not in places), *fields)
+    row, shown = _fill(titles, _placed(titles, main), fields)
+    return row, tuple(field for index, field in enumerate(fields) if index not in shown)
+
+
+def _placed(titles, main):
+    """The facility, priority and recommendation in their columns; every other cell still open."""
+    places, cells = capital_places(titles), [None] * len(titles)
+    for kind, value in zip(("facility", "priority", "recommendation"), main):
+        if kind in places:
+            cells[places[kind]] = value
+    return cells
+
+
+def _fill(titles, cells, fields):
+    """Put each fact into the open cell of its column; tell which facts found one.
+
+    A column named Date shows the first date an item has, and Source its first
+    source. A column with a longer name takes only the fact of that same name,
+    or one plainly called Date, Source or Asset.
+    """
+    row, shown = list(cells), set()
+    for column, title in enumerate(titles):
+        if row[column] is not None:
+            continue
+        name = heading_name(title)
+        words = next((words for _kind, words in CAPITAL_KINDS if name in words), (name,))
+        named = [(index, heading_name(field[0])) for index, field in enumerate(fields)
+                 if index not in shown and heading_name(field[0]) in words]
+        index = next((index for index, field in named if field == name or name == words[0]),
+                     next((index for index, field in named if field == words[0]), None))
+        row[column] = "" if index is None else fields[index][1]
+        shown.add(index)
+    return tuple(row), shown - {None}
+
+
+def show_date_and_source(draft):
+    """Give the capital table its Date and Source columns; its rows stay as they are.
+
+    Only a table an earlier version took from the approved list has its date and
+    source in the details below it. They move up into the new columns.
+    """
+    titles = capital_titles(draft.sections)
+    block = next((block for block in draft.blocks if block.key == "capital_renewal"), None)
+    if not titles or block is not None and any(len(row) > len(titles) for row in block.rows):
+        return draft  # Cells without a heading need the reviewer's own names first.
+    sections = with_capital_date_source(draft.sections)
+    if sections != draft.sections:
+        draft = replace(draft, sections=sections)
+    moved = _details_moved_up(draft, block, titles, capital_titles(sections)) if block is not None else block
+    if moved == block:
+        return draft
+    # The same reviewed facts in another place: what was reviewed stays reviewed.
+    moved = replace(moved, **{stamp: moved.fingerprint for stamp in ("reviewed_fingerprint", "client_reviewed_fingerprint")
+                              if getattr(block, stamp) == block.fingerprint})
+    return replace(draft, blocks=tuple(moved if item is block else item for item in draft.blocks))
+
+
+def _said(row):
+    """A row without the empty cells at its end: they say nothing."""
+    return tuple(row[:max((number for number, cell in enumerate(row, 1) if cell), default=0)])
+
+
+def _shown_items(rows, approved, titles, listed):
+    """The approved item each row shows, or None where the rows leave it open.
+
+    An item is known by its content, never by its place in the list. The whole
+    row decides before a part of it. Rows that say the same can stand for each
+    other. A row that could show either of two items gets neither: their
+    details stay below the table, where each still names its own item.
+    """
+    def written(chosen, titles=()):  # Without headings: the three cells of every earlier version.
+        return _said(approved_row(titles, chosen.site_title, chosen.item)[0])
+    found, unused = [None] * len(rows), list(approved)
+    for of_row, of_item in (
+            (_said, lambda chosen: written(chosen, titles)),
+            (_said, written),
+            (lambda row: row[:3], written),  # Someone worked in the further cells,
+            (lambda row: row[:1] + row[2:3], lambda chosen: written(chosen)[::2])):  # or changed the priority.
+        places, items = {}, {}
+        for place, row in enumerate(rows):
+            if found[place] is None:
+                places.setdefault(of_row(row), []).append(place)
+        for chosen in unused:
+            items.setdefault(of_item(chosen), []).append(chosen)
+        for said, alike in places.items():
+            named = items.get(said, [])
+            if len(named) > len(alike):
+                named = [chosen for chosen in named if (chosen.site_title, chosen.item.key) in listed]
+            if len(named) <= len(alike) and len({_said(rows[place]) for place in alike}) == 1:
+                for place, chosen in zip(alike, named):
+                    found[place] = chosen
+                    unused.remove(chosen)
+    return found
+
+
+def _details_moved_up(draft, block, before, titles):
+    reference = next((ref for ref in block.references if ref.startswith("capital-master:")), "")
+    if not reference or all(len(row) == len(titles) for row in block.rows):
+        return block
+    try:
+        approved = load_capital_master(draft.profile.contract, int(reference.rsplit(":r", 1)[1]))
+        approved = select_capital(draft.profile, approved, draft.period).occurrences
+    except (ValueError, IndexError, OSError):
+        return block
+    tables = [list(table.rows) if table.columns == DETAIL_COLUMNS else None for table in block.extra_tables]
+    listed = {line[:2] for lines in tables if lines for line in lines}
+    rows = []
+    for row, chosen in zip(block.rows, _shown_items(block.rows, approved, before, listed)):
+        if chosen is None or len(row) == len(titles):
+            rows.append(row)
+            continue
+        row = _said(row)  # What was never filled in is open, as in a shorter row.
+        places = [(lines, index) for lines in tables if lines is not None for index, line in enumerate(lines)
+                  if line is not None and len(line) == 4 and line[:2] == (chosen.site_title, chosen.item.key)]
+        # Earlier versions wrote these three first, whatever the headings said.
+        cells = (_placed(titles, row) if row == (
+            chosen.site_title, chosen.item.priority, chosen.item.recommendation) else [])
+        if cells.count(None) != len(titles) - len(row):
+            cells = [*row, *[None] * (len(titles) - len(row))]
+        cells, shown = _fill(titles, cells, [lines[index][2:] for lines, index in places])
+        for number in shown:
+            lines, index = places[number]
+            lines[index] = None
+        rows.append(cells)
+    return replace(block, rows=tuple(rows), extra_tables=tuple(
+        table if lines is None else replace(table, rows=tuple(line for line in lines if line is not None))
+        for table, lines in zip(block.extra_tables, tables)))
+
+
 def capital_report_block(profile: ReportProfile, selection: CapitalSelection,
                          *, existing: ResolvedBlock | None = None,
-                         include_details: bool = True) -> ResolvedBlock:
+                         include_details: bool = True,
+                         columns: tuple[str, ...] = MAIN_COLUMNS) -> ResolvedBlock:
     """Copy a pinned report-only Section 9 block; never advance shared defaults."""
     if not selection.occurrences:
         raise ValueError("There are no approved capital recommendations for this report.")
@@ -325,31 +472,22 @@ def capital_report_block(profile: ReportProfile, selection: CapitalSelection,
     approved = load_capital_master(profile.contract, int(label.group(2)))
     if select_capital(profile, approved, period, omitted=selection.omitted) != selection:
         raise ValueError("Capital review differs from the approved site-specific source.")
-    rows = tuple((item.site_title, item.item.priority, item.item.recommendation)
-                 for item in selection.occurrences)
-    headers = ("Facility", "Priority", "Recommendation")
-    if table_has_pricing(headers, rows):
-        raise ValueError("Capital recommendations contain unreviewed financial content.")
-    details = []
-    if include_details:
-        for chosen in selection.occurrences:
-            item = chosen.item
-            fields = (
-                ("Capital ID", item.key), ("Asset", item.asset),
-                ("Recorded status", item.status),
-                ("Status recorded month", item.status_period),
-                ("Target date", item.target_date),
-                *item.extra_fields,
-            )
-            details.extend((chosen.site_title, item.key, name, value)
-                           for name, value in fields if value != "")
-    detail_columns = ("Facility", "Capital ID", "Field", "Value")
-    if details and table_has_pricing(detail_columns, tuple(details)):
-        raise ValueError("Capital detail fields contain unreviewed financial content.")
-    extra = ((ReportTable(detail_columns, tuple(details),
-                          selection.master_reference),) if details else ())
+    rows, details = [], []
+    for chosen in selection.occurrences:
+        row, rest = approved_row(columns, chosen.site_title, chosen.item)
+        rows.append(row)
+        details.extend((chosen.site_title, chosen.item.key, *field) for field in rest if field[1] != "")
+        # Every fact is checked by its own name, in the table and in the details.
+        main, fields = approved_row((), chosen.site_title, chosen.item)
+        if table_has_pricing(MAIN_COLUMNS[:3], (main,)):
+            raise ValueError("Capital recommendations contain unreviewed financial content.")
+        if table_has_pricing(DETAIL_COLUMNS, tuple(
+                (chosen.site_title, chosen.item.key, *field) for field in fields if field[1] != "")):
+            raise ValueError("Capital detail fields contain unreviewed financial content.")
+    extra = ((ReportTable(DETAIL_COLUMNS, tuple(details), selection.master_reference),)
+             if details and include_details else ())
     block = ResolvedBlock(
-        "capital_renewal", "Library", rows=rows, extra_tables=extra,
+        "capital_renewal", "Library", rows=tuple(rows), extra_tables=extra,
         references=(selection.master_reference,))
     if existing is None:
         return block

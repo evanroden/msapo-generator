@@ -14,6 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 
 def _rss_mib():
+    """Memory in use, after the clean-up that the app runs before a preview.
+
+    The C library may keep freed memory for later. How much depends on the
+    largest block freed before, so on the tests that ran earlier.
+    """
+    gc.collect()
+    jobs._reclaim_preview_heap()
     with open("/proc/self/statm", encoding="ascii") as handle:
         pages = int(handle.read().split()[1])
     return pages * os.sysconf("SC_PAGE_SIZE") / (1024 * 1024)
@@ -36,12 +43,12 @@ def test_repeated_large_pdf_ingest_does_not_retain_native_store(monkeypatch, tmp
     from app import monthly_report_sources as sources
 
     large = _large_source_pdf("heap-reclaim-large")
-    gc.collect()
+    block = bytearray(31 * 1024 * 1024)
+    del block  # From now on the C library keeps up to 62 MiB.
     baseline = _rss_mib()
     for index in range(3):
         sources.ingest(_profile(f"heap-reclaim-{index}"),
                        "synthetic-preview-large.pdf", large)
-        gc.collect()
     growth = _rss_mib() - baseline
     assert growth < 40, f"three ingests retained {growth:.1f} MiB of native store"
 

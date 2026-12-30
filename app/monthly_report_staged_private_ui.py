@@ -584,13 +584,28 @@ def render(st, scope, seed, *, container_key, chart_review=None, design_options=
                     discard_reference_scope(prefix)
                     st.rerun()
         draft, routes = _active_draft(state['draft'], evidence, state['selections'], notes)
-        if any(item.category == 'proposal' for item in draft.follow_ups):
-            from app.monthly_report_followups import render_followups
+        from app.monthly_report_followups import proposal_carryover_available
+        if (any(item.category == 'proposal' for item in draft.follow_ups)
+                or proposal_carryover_available(draft)):
+            from app.monthly_report_docx import _proposal_has_printable_content
+            from app.monthly_report_followups import carry_over_proposals, render_followups
+            # Fixed places, as in the report editor: the cards below keep their text.
+            proposals_note = st.container(key=prefix + '_proposals_note')
+            with st.container(key=prefix + '_proposals_start'):
+                if proposal_carryover_available(draft) and st.button(
+                        'Carry over proposals from the previous report',
+                        key=prefix + '_proposals_carry_over'):
+                    state['draft'] = carry_over_proposals(state['draft'])
+                    draft, routes = _active_draft(state['draft'], evidence, state['selections'], notes)
             def field(key, value):
                 st.session_state.setdefault(key, value)
                 return key
             draft = render_followups(draft, prefix, field, category='proposal')
             state['draft'] = replace(state['draft'], follow_ups=draft.follow_ups)
+            proposal_section = next((section for section in draft.sections
+                                     if section.key == 'proposals' and section.included), None)
+            if proposal_section and not _proposal_has_printable_content(draft, proposal_section):
+                proposals_note.markdown('None')
         draft = _apply_approved_pictures(draft, state.get('approved_pictures', ()))
         _review_carried_pictures(st, state, draft)
         from app import monthly_report_contact_layout as contact_layout

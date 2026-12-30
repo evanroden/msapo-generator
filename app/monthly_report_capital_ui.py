@@ -9,16 +9,15 @@ import streamlit as st
 
 from app.monthly_report_asset_review import preserve_asset_reviews
 from app.monthly_report_capital_master import (
-    CapitalItem, capital_report_block, load_capital_master,
-    save_capital_master, select_capital,
+    DETAIL_COLUMNS as DETAILS, MAIN_COLUMNS as MAIN, CapitalItem, approved_row,
+    capital_report_block, load_capital_master, save_capital_master, select_capital,
 )
 from app.monthly_report_content_policy import price_column, table_has_pricing
-from app.monthly_report_model import ColumnSpec
+from app.monthly_report_model import (
+    CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES, ColumnSpec, capital_titles, heading_name)
 from app.monthly_report_ui_text import literal
 
 
-MAIN = ("Facility", "Priority", "Recommendation")
-DETAILS = ("Facility", "Capital ID", "Field", "Value")
 KNOWN = {"Capital ID", "Asset", "Recorded status", "Status recorded month", "Target date"}
 
 
@@ -59,6 +58,38 @@ _NATIVE_ROLES = {
 }
 
 
+def _standard_order(titles):
+    """Where the standard columns stand; nothing when the table has any other column."""
+    names, standard = ([heading_name(title) for title in line] for line in (titles, MAIN))
+    if sorted(names) not in (sorted(standard), sorted(standard[:3])):
+        return []
+    return [names.index(name) for name in standard[:len(names)]]
+
+
+def _standard_row(order, row):
+    """A row without a cell for the date or the source yet stays three wide."""
+    width = 5 if any(place < len(row) for place in order[3:]) else 3
+    return tuple(row[place] if place < len(row) else "" for place in order[:width])
+
+
+def _reviewed_fields(old, row, details):
+    """An item's other facts after review. The table's cells speak for the date and source they show."""
+    earlier = dict(old.extra_fields) if old else {}
+    kept = earlier if details is None else {
+        name: value for name, value in details.items() if name not in KNOWN}
+    cells = {}
+    for title, words, cell in zip(MAIN[3:], (CAPITAL_DATE_TITLES, CAPITAL_SOURCE_TITLES), row[3:]):
+        name = next((name for name in earlier if heading_name(name) in words), title)
+        # A date still listed below the table was never moved into it, nor cleared.
+        value = cell.strip() or (details or {}).get(name, "")
+        # A cleared cell stays blank ahead of another date or source of the same item.
+        if value or any(other != name and heading_name(other) in words for other in kept):
+            cells[name] = value
+        kept = {other: known for other, known in kept.items() if other != name}
+    kept = {**{name: value for name, value in earlier.items() if not value and name not in kept}, **kept, **cells}
+    return tuple((name, kept[name]) for name in dict.fromkeys((*earlier, *kept)) if name in kept)
+
+
 def _native_capital_items(draft, block, master, *, confirm_priority_changes=False):
     """Copy reviewed DOCX table occurrences to contract defaults, without editing the table.
 
@@ -71,8 +102,7 @@ def _native_capital_items(draft, block, master, *, confirm_priority_changes=Fals
     if len(specs) != 1:
         raise ValueError("The imported capital column schema cannot be verified.")
     headings = tuple(column.title for column in specs[0].columns)
-    canonical = headings == MAIN and all(len(row) == len(MAIN) for row in block.rows)
-    if canonical and not any(ref.startswith("docx:") for ref in block.references):
+    if _standard_order(headings) and not any(ref.startswith("docx:") for ref in block.references):
         return None  # Existing manual and approved-table paths remain unchanged.
     if (len(block.references) != 1 or
             not re.fullmatch(r"docx:[0-9a-f]{64}:[a-zA-Z0-9][\w.:-]{0,159}",
@@ -80,7 +110,11 @@ def _native_capital_items(draft, block, master, *, confirm_priority_changes=Fals
         raise ValueError("Imported capital rows need one verified DOCX source identity.")
     if block.extra_tables:
         raise ValueError("Review other capital source tables separately; nothing was discarded.")
-    if not headings or any(len(row) != len(headings) for row in block.rows):
+    # Every capital table has a Date and a Source column. A row whose file had
+    # neither holds no cells there until someone fills them in.
+    rows = tuple((*row, *("" for _ in headings[len(row):]))
+                 if set(headings[len(row):]) <= {"Date", "Source"} else row for row in block.rows)
+    if not headings or any(len(row) != len(headings) for row in rows):
         raise ValueError("Imported capital rows do not match their original column schema.")
 
     def position(role, *, required=True):
@@ -96,7 +130,7 @@ def _native_capital_items(draft, block, master, *, confirm_priority_changes=Fals
     priority = position("priority")
     recommendation = position("recommendation")
     asset = position("asset", required=False)
-    if any(price_column(heading) for heading in headings) or table_has_pricing(headings, block.rows):
+    if any(price_column(heading) for heading in headings) or table_has_pricing(headings, rows):
         raise ValueError("Financial source columns cannot be approved; review them in the native report.")
     # Do not accidentally release contact metadata in public technical reports.
     if any(re.search(r"\b(?:contact|phone|email|address)\b", heading.casefold())
@@ -110,7 +144,7 @@ def _native_capital_items(draft, block, master, *, confirm_priority_changes=Fals
     selected = {site.key for site in draft.profile.facilities}
     proposed = {}
     occurrences = {}
-    for row in block.rows:
+    for row in rows:
         site = _site(draft.profile, row[facility])
         level, action = row[priority].strip(), row[recommendation].strip()
         if not level or not action:
@@ -119,7 +153,8 @@ def _native_capital_items(draft, block, master, *, confirm_priority_changes=Fals
         extra = tuple((("Source status (historical, not current completion)"
                         if title.strip().casefold() == "status" else title), value)
                       for i, (title, value) in enumerate(zip(headings, row))
-                      if i not in (facility, priority, recommendation, asset))
+                      if i not in (facility, priority, recommendation, asset)
+                      and not (title in ("Date", "Source") and not value.strip()))
         # A duplicate recommendation on a different asset is a separate item.
         # Exact duplicates remain separate numbered source occurrences.
         signature = (site.key, action.casefold(), equipment.casefold())
@@ -204,8 +239,11 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
     refs = tuple(r for r in block.references if r.startswith("capital-master:"))
     if refs and refs != (master.reference,):
         raise ValueError("This report uses an earlier approved version. Use the current version explicitly before updating it.")
-    if any(len(row) != 3 for row in block.rows) or table_has_pricing(MAIN, block.rows):
-        raise ValueError("Review all three capital columns and remove monetary content before approval.")
+    titles = capital_titles(draft.sections)
+    rows = tuple(_standard_row(_standard_order(titles), row) for row in block.rows)
+    if any(len(row) > len(titles) for row in block.rows) or table_has_pricing(MAIN, rows):
+        raise ValueError("Review all capital columns and remove monetary content before approval.")
+    block = replace(block, rows=rows)
 
     detail_rows = {}
     for table in block.extra_tables:
@@ -245,8 +283,10 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
     # occurrence even after rows of one facility were reordered.
     sources = [None] * len(block.rows)
     for position, (row, site) in enumerate(zip(block.rows, sites)):
+        # Every shown value counts, so equal recommendations of one facility
+        # keep their own date and source after a reorder.
         exact = next((occ for occ in unused if occ.site_key == site.key and
-                      (occ.site_title, occ.item.priority, occ.item.recommendation) == tuple(row)), None)
+                      approved_row(MAIN[:len(row)], occ.site_title, occ.item)[0] == row), None)
         if exact is not None:
             sources[position] = exact
             unused.remove(exact)
@@ -272,8 +312,9 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
         has_details = old is not None and any(
             table.rows and table.columns == DETAILS for table in block.extra_tables)
         values = detail_rows.get((row[0], old.key), {}) if old else {}
-        extra = (tuple((name, value) for name, value in values.items() if name not in KNOWN)
-                 if has_details else old.extra_fields if old else ())
+        extra = _reviewed_fields(old, row, values if has_details else None)
+        if old is not None and sorted(extra) == sorted(old.extra_fields):
+            extra = old.extra_fields
         candidate = CapitalItem(
             key=old.key if old else _new_key(site.key, tuple(row), position),
             priority=priority, recommendation=recommendation,
@@ -455,7 +496,7 @@ def use_approved_capital(draft, block, master, *, replace_existing=False):
     if (block.rows or any(t.rows for t in block.extra_tables)) and not replace_existing:
         raise ValueError("Confirm replacement of this report's existing capital tables.")
     selection = select_capital(draft.profile, master, draft.period)
-    approved = capital_report_block(draft.profile, selection)
+    approved = capital_report_block(draft.profile, selection, columns=capital_titles(draft.sections))
     # Keep notes, approved images and their references, but not provenance
     # belonging solely to obsolete report-table cells.
     old_refs = (tuple(r for r in block.references if not r.startswith("capital-master:"))

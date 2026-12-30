@@ -257,7 +257,8 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                               and section_key in draft.omitted_sections
                               and any(s.key == section_key and not s.included
                                       for s in draft.sections))
-        if explicitly_omitted or (item.category == "proposal" and not item.included):
+        if explicitly_omitted or (item.category == "proposal"
+                                  and (not item.included or item.carryover_candidate)):
             # Keep excluded proposal identities for reimport matching, but do
             # not demand review of content that the user left out of output.
             # Re-inclusion still requires the normal decision confirmation.
@@ -270,7 +271,7 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                 message = ("Include the Proposals section or explicitly leave this proposal out." if item.category == "proposal"
                            else "Include the section containing carried work, or explicitly resolve and remove the item.")
                 checks.append(ReportCheck("follow_up_section", message, True, item.key))
-            texts.append((section_key, report_text(item)))
+            texts.append((section_key, report_text(item, draft.profile)))
     from app.monthly_report_structured_uploads import changed_proposal_rows
     for block in draft.blocks:
         if block.key != "proposals" or block.source == "Omit":
@@ -449,7 +450,7 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
             has_content |= present
             # Native ENFRA pages remain included when this month has no data.
             # Empty or explicit pending content must not force fabricated facts.
-            if spec.required and not present and not native_master:
+            if spec.required and not present and not native_master and section.key != "proposals":
                 from app.monthly_report_contact_layout import satisfies as contact_layout_satisfies
                 if not contact_layout_satisfies(draft, section, spec):
                     checks.append(ReportCheck("required", f"Resolve required block: {spec.key}.", True, spec.key))
@@ -484,7 +485,9 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                             for i in schema_price_columns(tuple(c.title for c in spec.columns), block.rows,
                                                           kinds=tuple(c.type for c in spec.columns))):
                         checks.append(ReportCheck("pricing", "Remove pricing columns from the client report.", True, spec.key))
-        if not has_content:
+        if not has_content and section.key != "proposals":
+            # Included Proposals with nothing current intentionally prints
+            # "None" (owner decision 2026-12-29), so it is not empty output.
             checks.append(ReportCheck("empty", f"{section.title} is included but empty.", False, section.key))
     for item in texts:
         key, text = item[:2]

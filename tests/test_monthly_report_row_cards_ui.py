@@ -74,6 +74,25 @@ def test_proposal_summary_exposes_identifiers_status_and_decision_without_a_grid
     assert field(app, 'Work Description', 'text_area').value == PROPOSAL_ROWS[0][3]
 
 
+def test_closing_a_row_saved_before_its_table_had_more_columns_changes_nothing():
+    """A saved capital row has three cells; its table now shows Date and Source too."""
+    rows = (('North', '1', 'Renew the synthetic pump'), ('South', '2', 'Renew the synthetic valve'))
+    app = workspace('capital_renewal', rows)
+    before = app.session_state['block'] = replace(app.session_state['block'], reviewed_fingerprint='reviewed')
+    app.run()
+    button(app, 'Edit capital item').click().run()
+    assert field(app, 'Date').value == field(app, 'Source').value == ''
+    button(app, 'Close editing').click().run()
+    assert not app.exception and not app.text_input
+    assert app.session_state['block'] == before  # Also its review.
+    button(app, 'Edit capital item').click().run()
+    field(app, 'Source').set_value('Synthetic inspection note')
+    button(app, 'Close editing').click().run()
+    changed = app.session_state['block']
+    assert changed.rows == ((*rows[0], '', 'Synthetic inspection note'), rows[1])
+    assert not changed.reviewed_fingerprint
+
+
 def test_same_event_edit_then_close_reopen_keeps_committed_value_and_exact_other_row():
     app = workspace()
     before = app.session_state['block']
@@ -404,13 +423,13 @@ def test_capital_and_replacement_cards_keep_rows_through_edit_remove_undo(key, n
     button(app, 'Remove ' + noun, 0).click().run()
     labels = [x.label for x in app.text_input]
     assert labels
-    target = app.text_area[-1] if key == 'capital_renewal' else app.text_input[-1]
+    target = next(item for item in app.text_area if item.label == 'Recommendation') if key == 'capital_renewal' else app.text_input[-1]
     target.set_value('Later correction').run()
     button(app, 'Undo last removal').click().run()
     assert not app.exception
     result = app.session_state['result']
     assert result.rows[0] == rows[0]
-    assert result.rows[1][-1] == 'Later correction'
+    assert result.rows[1][2] == 'Later correction'
 
 
 def test_row_removal_undo_refuses_changed_external_identity():
@@ -666,10 +685,10 @@ def test_capital_mixed_render_blurs_keep_exact_pending_lineage(monkeypatch, exte
         state[fields[0][0]] = ''
         cards._queue(key, original, tokens, active, fields, group=(key,))
         first = state[key]['pending']['result']
-        assert first == (('', 'High', 'Inspect pump'),)
+        assert first == (('', 'High', 'Inspect pump', '', ''),)
         state[fields[1][0]] = ''
         cards._queue(key, first, tokens, active, fields, group=(key,))
-        assert state[key]['pending']['result'] == (('', '', 'Inspect pump'),)
+        assert state[key]['pending']['result'] == (('', '', 'Inspect pump', '', ''),)
         # Third blur can arrive with its original callback args even though
         # the second blur was rendered against the first acknowledged edit.
         state[fields[2][0]] = ''

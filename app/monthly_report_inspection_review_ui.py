@@ -304,7 +304,11 @@ def render(draft, blocks, prefix, contents, selected):
     names = {content.source.id: content.source.filename for content in contents}
     sites = {facility.key: facility.title for facility in draft.profile.facilities}
     key = prefix + "_inspection_review"
-    with st.expander("Inspection measurements", expanded=bool(bundle), key=key + "_panel"):
+    # Saving an inclusion/removal must not open or close this panel.
+    from app.monthly_report_source_expander import seeded_disclosure
+    panel_expanded, _ = seeded_disclosure(
+        st.session_state, key + "_panel_seed", key, bool(bundle))
+    with st.expander("Inspection measurements", expanded=panel_expanded, key=key + "_panel"):
         st.caption("Compare readings from the original files. Nothing is added until you review and include it.")
         if any(content.source.suffix == ".pdf" for content in contents):
             st.caption("Inspection-table pages remain in the original; review any separate page narrative there.")

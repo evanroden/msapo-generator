@@ -83,7 +83,7 @@ def consume_after_capture(draft, prefix, category):
             or not isinstance(request.get('nonce'), str) or not request['nonce']):
         st.session_state[prefix + '_followup_navigation_notice'] = NOTICE
         return
-    visible = [i for i in draft.follow_ups if i.category == category and (i.included or category == 'proposal')]
+    visible = [i for i in draft.follow_ups if i.category == category and not i.carryover_candidate and (i.included or category == 'proposal')]
     index = next(n for n, i in enumerate(visible) if i.key == item.key)
     page_key = prefix + ('_issues_page' if category == 'issue' else '_carried_proposal_page')
     st.session_state[page_key] = index // FOLLOWUP_PAGE_SIZE + 1

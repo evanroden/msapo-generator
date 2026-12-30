@@ -1,4 +1,4 @@
-"""Previous-report proposals remain sourced, scoped, and unconfirmed."""
+"""Previous-report proposals remain sourced, scoped, and explicit carry-over only."""
 from dataclasses import replace
 from io import BytesIO
 
@@ -7,7 +7,7 @@ import pytest
 
 from app import monthly_report_library as library, monthly_report_sources as sources
 from app.monthly_report_checks import preflight
-from app.monthly_report_followups import confirmation, problems
+from app.monthly_report_followups import carry_over_proposals, confirmation, problems
 from app.monthly_report_import import inspect_docx
 from app.monthly_report_model import ReportPeriod, synthetic_draft, synthetic_profiles
 from app.monthly_report_start_import import analyze_starting_report, automatic_section_plans
@@ -60,19 +60,25 @@ def test_actual_starting_report_saves_source_and_requires_current_review(tmp_pat
     assert sources.source_bytes(draft.profile, source) == original
     assert all(item.source_item_ref.startswith(f'docx:{source.sha256}:') for item in proposals)
     assert all(item.references[0].startswith(source.id + ':') for item in proposals)
-    assert all(any('Confirm this proposal' in problem for problem in problems(item, draft)) for item in proposals)
-    assert sum(check.code == 'follow_up' and check.blocking for check in preflight(draft)) >= 2
+    assert all(not item.included and item.carryover_candidate for item in proposals)
+    assert not [check for check in preflight(draft)
+                if check.code == 'follow_up' and check.blocking]
+    carried = carry_over_proposals(draft)
+    assert all(any('Confirm this proposal' in problem for problem in problems(item, carried))
+               for item in carried.follow_ups)
+    assert sum(check.code == 'follow_up' and check.blocking for check in preflight(carried)) >= 2
     assert path.read_bytes() == original
 
-    # The same retained candidates become output only after a decision for
-    # this month; their source's price column never becomes client content.
+    # The same retained candidates become output only after explicit
+    # carry-over and a decision for this month; prices never become content.
     from app.monthly_report_designs import BUILTIN_PREFIX
     from app.monthly_report_docx import assemble_docx
     confirmed = replace(draft,
         profile=replace(draft.profile, template=BUILTIN_PREFIX + 'standard', imported_from=''),
         sections=tuple(section for section in draft.sections if section.key == 'proposals'),
-        blocks=(), follow_ups=tuple(replace(item, reviewed_fingerprint=confirmation(item, draft.period))
-                                   for item in proposals))
+        blocks=(), follow_ups=tuple(
+            replace(item, reviewed_fingerprint=confirmation(item, draft.period))
+            for item in carry_over_proposals(draft).follow_ups))
     result = Document(BytesIO(assemble_docx(confirmed, acknowledged_fingerprint=confirmed.fingerprint)))
     text = '\n'.join(paragraph.text for paragraph in result.paragraphs)
     assert 'Replace synthetic valve' in text and 'Inspect synthetic fan' in text
@@ -86,7 +92,7 @@ def test_same_source_replay_preserves_edits_confirmations_and_exclusions(tmp_pat
     first_item, second_item = first.follow_ups
     first_item = replace(first_item, text=first_item.text + '; reviewer note', status='on_hold')
     first_item = replace(first_item, reviewed_fingerprint=confirmation(first_item, first.period))
-    second_item = replace(second_item, included=False)
+    second_item = replace(second_item, included=False, carryover_candidate=False)
     edited = replace(first, follow_ups=(first_item, second_item))
     repeated = carry_starting_proposals(edited, inspection, analysis, plans.values(), filename=path.name)
     assert repeated == edited
@@ -97,7 +103,8 @@ def test_same_source_replay_preserves_edits_confirmations_and_exclusions(tmp_pat
 def test_changed_source_details_invalidate_a_carried_proposal_reference(tmp_path):
     path = _source(tmp_path, synthetic_profiles()[0])
     draft, inspection, analysis, plans = _candidate(path)
-    carried = carry_starting_proposals(draft, inspection, analysis, plans.values(), filename=path.name)
+    carried = carry_over_proposals(carry_starting_proposals(
+        draft, inspection, analysis, plans.values(), filename=path.name))
     item = replace(carried.follow_ups[0], reviewed_fingerprint=confirmation(carried.follow_ups[0], carried.period))
     changed = replace(carried, sources=(replace(carried.sources[0], findings='Changed source details'),))
     assert any('source changed or is missing' in message for message in problems(item, changed))
@@ -111,7 +118,7 @@ def test_identical_rows_remain_distinct_and_omitted_occurrence_stays_omitted(tmp
     first = carry_starting_proposals(draft, inspection, analysis, plans.values(), filename=path.name)
     assert len(first.follow_ups) == 2 and first.follow_ups[0].key != first.follow_ups[1].key
     assert [item.source_item_ref.rsplit(':', 1)[1] for item in first.follow_ups] == ['2', '3']
-    omitted = replace(first, follow_ups=(first.follow_ups[0], replace(first.follow_ups[1], included=False)))
+    omitted = replace(first, follow_ups=(first.follow_ups[0], replace(first.follow_ups[1], included=False, carryover_candidate=False)))
     assert carry_starting_proposals(omitted, inspection, analysis, plans.values(), filename=path.name) == omitted
 
 
@@ -148,6 +155,7 @@ def test_legacy_followup_identity_keeps_its_original_fingerprint():
     from app.monthly_report_model import ReportFollowUp, _digest, followup_record
     item = ReportFollowUp('old', 'proposal', 'Synthetic work', '2026-08', status='pending')
     assert 'source_item_ref' not in followup_record(item)
+    assert 'carryover_candidate' not in followup_record(item)
     assert _digest(item) == _digest(replace(item, source_item_ref=''))
 
 
@@ -163,8 +171,9 @@ def test_reviewed_prior_rows_reach_pdf_without_prices(tmp_path, monkeypatch):
     confirmed = replace(draft,
         profile=replace(draft.profile, template=BUILTIN_PREFIX + 'standard', imported_from=''),
         sections=tuple(section for section in draft.sections if section.key == 'proposals'),
-        blocks=(), follow_ups=tuple(replace(item, reviewed_fingerprint=confirmation(item, draft.period))
-                                   for item in draft.follow_ups))
+        blocks=(), follow_ups=tuple(
+            replace(item, reviewed_fingerprint=confirmation(item, draft.period))
+            for item in carry_over_proposals(draft).follow_ups))
     package = generate_report(confirmed, acknowledged_fingerprint=confirmed.fingerprint)
     assert package.pdf and not package.pdf_error
     with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
@@ -198,14 +207,17 @@ def test_inventory_guard_is_per_row(tmp_path, headings, rows, expected):
     assert len(result.follow_ups) == len(expected)
     for item, text in zip(result.follow_ups, expected):
         assert text in item.text and item.status in {'pending', 'not_confirmed'}
+        assert not item.included and item.carryover_candidate
         assert not item.reviewed_fingerprint
     if expected and 'Unknown' in str(rows):
         assert result.follow_ups[0].status == 'not_confirmed'
     assert path.read_bytes() == path.read_bytes()
 
 
-def _confirmed(draft):
+def _confirmed(draft, *, carry=True):
     from app.monthly_report_designs import BUILTIN_PREFIX
+    if carry:
+        draft = carry_over_proposals(draft)
     return replace(draft,
         profile=replace(draft.profile, template=BUILTIN_PREFIX + 'standard', imported_from=''),
         sections=tuple(section for section in draft.sections if section.key == 'proposals'),
@@ -240,7 +252,7 @@ def test_mixed_table_replay_and_generated_word_pdf(tmp_path, monkeypatch):
 
 
 @requires_libreoffice
-def test_inventory_only_start_prints_no_proposals_page(tmp_path, monkeypatch):
+def test_inventory_only_start_prints_none_proposals_page(tmp_path, monkeypatch):
     import pymupdf
     from app.monthly_report_docx import generate_report
 
@@ -252,7 +264,8 @@ def test_inventory_only_start_prints_no_proposals_page(tmp_path, monkeypatch):
     package = generate_report(_confirmed(result), acknowledged_fingerprint=_confirmed(result).fingerprint)
     with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
         text = '\n'.join(page.get_text() for page in pdf)
-    assert 'Synthetic Pump' not in text and 'Pending & Declined' not in text
+    assert 'Synthetic Pump' not in text
+    assert 'Pending & Declined' in text and 'None' in text
 
 
 _REVIEW_CASES = [
@@ -300,7 +313,7 @@ def test_corrected_mixed_candidate_survives_reopen_exclusion_and_prints_once(tmp
     assert [i.status for i in first.follow_ups] == ['pending', 'not_confirmed']
     draft, inspection, analysis, plans = _candidate(path)
     kept = replace(first.follow_ups[0], text=first.follow_ups[0].text + '; reviewer note')
-    gone = replace(first.follow_ups[1], included=False)
+    gone = replace(first.follow_ups[1], included=False, carryover_candidate=False)
     edited = replace(first, follow_ups=(kept, gone))
     assert carry_starting_proposals(edited, inspection, analysis, plans.values(), filename=path.name) == edited
     confirmed = _confirmed(edited)
@@ -335,14 +348,15 @@ def test_v3_negatives_review_only_and_controls(tmp_path, label, headings, rows, 
     path = _source(tmp_path, profile, headings=headings, rows=[(title, *row) for row in rows])
     draft, inspection, analysis, plans = _candidate(path)
     result = carry_starting_proposals(draft, inspection, analysis, plans.values(), filename=path.name)
-    live = [item for item in result.follow_ups if item.included]
-    held = [item for item in result.follow_ups if not item.included]
-    assert [t in i.text for i, t in zip(live, admitted)] == [True] * len(admitted) and len(live) == len(admitted)
-    assert [t in i.text for i, t in zip(held, review)] == [True] * len(review) and len(held) == len(review)
+    # Admitted and review rows alike wait as explicit carry-over candidates.
+    assert all(not i.included and i.carryover_candidate for i in result.follow_ups)
+    assert len(result.follow_ups) == len(admitted) + len(review)
+    for text in admitted + review:
+        assert any(text in i.text for i in result.follow_ups)
+    held = [i for i in result.follow_ups if any(t in i.text for t in review)]
     assert all(i.status == 'not_confirmed' and not i.reviewed_fingerprint for i in held)
     # Review-only items never block the report.
-    blocking = [c for c in preflight(result) if c.code == 'follow_up' and c.blocking]
-    assert len(blocking) <= len(live)
+    assert not [c for c in preflight(result) if c.code == 'follow_up' and c.blocking]
 
 
 @requires_libreoffice
@@ -359,12 +373,14 @@ def test_saved_and_reloaded_mixed_candidate_keeps_edit_and_exclusion_and_prints_
         (title, 'A-3', 'Synthetic Damper', 'M3', 'Q-5', 'Repair damper', 'Unknown')])
     first = save_start(start_app(monkeypatch, tmp_path, path))
     kept = replace(first.follow_ups[0], text=first.follow_ups[0].text + '; reviewer note')
-    gone = replace(first.follow_ups[1], included=False)
+    gone = replace(first.follow_ups[1], included=False, carryover_candidate=False)
     saved = library.save_snapshot(replace(first, follow_ups=(kept, gone)), expected_revision=0)
     reloaded = library.load_snapshot(first.profile.contract, first.profile.key, first.period)
     assert reloaded is not None and reloaded.revision == saved.revision
     items = reloaded.draft.follow_ups
-    assert [i.text for i in items] == [kept.text, gone.text] and [i.included for i in items] == [True, False]
+    assert [i.text for i in items] == [kept.text, gone.text]
+    assert [i.included for i in items] == [False, False]
+    assert [i.carryover_candidate for i in items] == [True, False]
     draft, inspection, analysis, plans = _candidate(path)
     assert carry_starting_proposals(reloaded.draft, inspection, analysis, plans.values(), filename=path.name) == reloaded.draft
     confirmed = _confirmed(reloaded.draft)
@@ -417,12 +433,14 @@ def test_v4_strict_allow_path(tmp_path, label, headings, rows, admitted, review)
     path = _source(tmp_path, profile, headings=headings, rows=[(title, *row) for row in rows])
     draft, inspection, analysis, plans = _candidate(path)
     result = carry_starting_proposals(draft, inspection, analysis, plans.values(), filename=path.name)
-    live = [item for item in result.follow_ups if item.included]
-    held = [item for item in result.follow_ups if not item.included]
-    assert [t in i.text for i, t in zip(live, admitted)] == [True] * len(admitted) and len(live) == len(admitted)
-    assert [t in i.text for i, t in zip(held, review)] == [True] * len(review) and len(held) == len(review)
+    # Admitted and review rows alike wait as explicit carry-over candidates.
+    assert all(not i.included and i.carryover_candidate for i in result.follow_ups)
+    assert len(result.follow_ups) == len(admitted) + len(review)
+    for text in admitted + review:
+        assert any(text in i.text for i in result.follow_ups)
+    held = [i for i in result.follow_ups if any(t in i.text for t in review)]
     assert all(i.status == 'not_confirmed' and not i.reviewed_fingerprint for i in held)
-    assert not [c for c in preflight(result) if c.code == 'follow_up' and c.blocking and len(live) == 0]
+    assert not [c for c in preflight(result) if c.code == 'follow_up' and c.blocking]
 
 
 _QD = ('Facility', 'Quote ID', 'Scope', 'Quote Date', 'Status')
@@ -471,10 +489,12 @@ def test_v5_allowlisted_identity_positive_signal_and_real_dates(tmp_path, label,
     path = _source(tmp_path, profile, headings=headings, rows=[(title, *row) for row in rows])
     draft, inspection, analysis, plans = _candidate(path)
     result = carry_starting_proposals(draft, inspection, analysis, plans.values(), filename=path.name)
-    live = [item for item in result.follow_ups if item.included]
-    held = [item for item in result.follow_ups if not item.included]
-    assert [t in i.text for i, t in zip(live, admitted)] == [True] * len(admitted) and len(live) == len(admitted)
-    assert [t in i.text for i, t in zip(held, review)] == [True] * len(review) and len(held) == len(review)
+    # Admitted and review rows alike wait as explicit carry-over candidates.
+    assert all(not i.included and i.carryover_candidate for i in result.follow_ups)
+    assert len(result.follow_ups) == len(admitted) + len(review)
+    for text in admitted + review:
+        assert any(text in i.text for i in result.follow_ups)
+    held = [i for i in result.follow_ups if any(t in i.text for t in review)]
     assert all(i.status == 'not_confirmed' and not i.reviewed_fingerprint for i in held)
 
 
@@ -507,13 +527,15 @@ def test_v6_only_an_allowlisted_id_admits_and_unparseable_dates_hold(tmp_path, l
     path = _source(tmp_path, profile, headings=headings, rows=[(title, *row) for row in rows])
     draft, inspection, analysis, plans = _candidate(path)
     result = carry_starting_proposals(draft, inspection, analysis, plans.values(), filename=path.name)
-    live = [item for item in result.follow_ups if item.included]
-    held = [item for item in result.follow_ups if not item.included]
-    assert [t in i.text for i, t in zip(live, admitted)] == [True] * len(admitted) and len(live) == len(admitted)
-    assert [t in i.text for i, t in zip(held, review)] == [True] * len(review) and len(held) == len(review)
+    # Admitted and review rows alike wait as explicit carry-over candidates.
+    assert all(not i.included and i.carryover_candidate for i in result.follow_ups)
+    assert len(result.follow_ups) == len(admitted) + len(review)
+    for text in admitted + review:
+        assert any(text in i.text for i in result.follow_ups)
+    held = [i for i in result.follow_ups if any(t in i.text for t in review)]
     assert all(i.status == 'not_confirmed' and not i.reviewed_fingerprint for i in held)
     # Nothing held is typed or blocks the report on its own.
-    assert not [c for c in preflight(result) if c.code == 'follow_up' and c.blocking and not live]
+    assert not [c for c in preflight(result) if c.code == 'follow_up' and c.blocking]
 
 
 _V7_CASES = [
@@ -542,7 +564,8 @@ def test_v7_scope_title_variants_are_offered_for_review(tmp_path, label, heading
     held = [item for item in result.follow_ups if not item.included]
     assert [t in i.text for i, t in zip(held, review)] == [True] * len(review) and len(held) == len(review)
     assert len(result.follow_ups) == len(review)
-    assert all(i.status == 'not_confirmed' and not i.reviewed_fingerprint for i in held)
+    assert all(i.status == 'not_confirmed' and not i.reviewed_fingerprint
+               and i.carryover_candidate for i in held)
 
 
 @requires_libreoffice
@@ -555,12 +578,14 @@ def test_held_suggestion_prints_only_after_a_person_promotes_and_confirms_it(tmp
     path = _source(tmp_path, profile, headings=_Q4, rows=[(title, '', 'Replace seal', 'Pending')])
     draft = save_start(start_app(monkeypatch, tmp_path, path))
     item, = draft.follow_ups
-    assert not item.included and item.status == 'not_confirmed'
-    held = _confirmed(draft)
+    assert not item.included and item.carryover_candidate
+    assert item.status == 'not_confirmed'
+    held = _confirmed(draft, carry=False)
     package = generate_report(held, acknowledged_fingerprint=held.fingerprint)
     with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
         assert 'Replace seal' not in '\n'.join(page.get_text() for page in pdf)
-    promoted = replace(draft, follow_ups=(replace(item, included=True, status='pending'),))
+    promoted = replace(draft, follow_ups=(replace(
+        item, included=True, carryover_candidate=False, status='pending'),))
     assert any('Confirm this proposal' in message for message in problems(promoted.follow_ups[0], promoted))
     confirmed = _confirmed(promoted)
     package = generate_report(confirmed, acknowledged_fingerprint=confirmed.fingerprint)

@@ -38,7 +38,10 @@ def test_saved_source_date_site_correction_on_resumed_report(monkeypatch, tmp_pa
     panel = next(w for w in app.expander
                  if w.label.startswith("Correct source details · service-note.txt"))
     assert panel.proto.expanded is False
-    assert "date unknown" in panel.label and "site unknown" in panel.label
+    # Problems live inside the panel; the label is seeded once so saving
+    # cannot rename (and thereby close) the disclosure.
+    assert any("date unknown" in c.value and "site unknown" in c.value
+               for c in app.caption)
     assert len([w for w in app.date_input if w.label == "Source date"]) == 1
     site = next(w for w in app.selectbox if w.label == "Source facility")
     app.date_input[0].set_value(date(2026, 9, 20))
@@ -56,8 +59,9 @@ def test_saved_source_date_site_correction_on_resumed_report(monkeypatch, tmp_pa
     # A duplicate route or a rerun must never create a second correction form.
     app.run()
     assert not app.exception
-    assert not any(w.label.startswith("Correct source details · service-note.txt")
-                   for w in app.expander)
+    # Saving must not change UI state: the same panel keeps its label.
+    assert len([w for w in app.expander
+                if w.label.startswith("Correct source details · service-note.txt")]) == 1
     assert app.session_state[prefix + "_draft"].sources == (revised,)
 
     # Once valid, metadata becomes quiet but remains editable through the

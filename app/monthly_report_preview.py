@@ -331,7 +331,8 @@ def _cached_section_fingerprint(profile, period_key, section_key, section, block
         "section": asdict(section) if section else "cover",
         "blocks": serialized_blocks,
         "address": address,
-        "follow_ups": [report_text(item) for item in follow_ups if item.included],
+        "follow_ups": [report_text(item, profile) for item in follow_ups
+                       if item.included and not item.carryover_candidate],
     }
     from app.monthly_report_designs import fingerprint
     value["native_layout"] = fingerprint(profile)

@@ -50,8 +50,11 @@ SETTLE = """async wanted => {
     const mode = document.querySelector('.epc-workspace:not([data-epc-retired-monthly])')?.dataset.epcMode;
     const box = field.getBoundingClientRect();
     const now = JSON.stringify([mode, box.top, box.left, box.width, box.height]);
-    // While a run is in progress the layout is measured only now and then.
-    const running = document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state') === 'running';
+    // While a run is in progress the layout is measured only now and then. A
+    // run cut off together with the connection never reports its end.
+    const app = document.querySelector('[data-testid="stApp"]');
+    const running = app?.getAttribute('data-test-script-state') === 'running' &&
+      app.getAttribute('data-test-connection-state') === 'CONNECTED';
     still = now === last && mode && !running && (!wanted || mode === wanted) ? still + 1 : 0;
     if (still >= 5) return mode;
     last = now;

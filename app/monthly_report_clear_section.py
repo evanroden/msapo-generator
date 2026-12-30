@@ -129,25 +129,42 @@ def _clear_block(block, period, mode, sources):
                    reviewed_fingerprint="", client_reviewed_fingerprint="")
 
 
+def _clearable_keys(draft, section):
+    if section != "proposals":
+        return CLEARABLE[section]
+    from app.monthly_report_followups import previous_pictures_key, proposal_block_keys
+    keys = proposal_block_keys(draft)
+    return (*keys, *map(previous_pictures_key, keys))
+
+
 def clear_section(draft, blocks, section, mode):
     if mode not in {"all", "prior"}:
         raise ValueError("Choose a supported clear action.")
     blocks = dict(blocks)
-    for key in CLEARABLE[section]:
+    if section == "proposals":
+        from app.monthly_report_followups import previous_pictures_key, proposal_block_keys, without_pictures
+        for key in map(previous_pictures_key, proposal_block_keys(draft)):
+            if key in blocks:
+                blocks[key] = without_pictures(blocks[key])  # Clearing decides against carrying them over.
+    for key in _clearable_keys(draft, section):
         if key in blocks:
             blocks[key] = _clear_block(blocks[key], draft.period, mode, draft.sources)
     if section == "proposals":
         follow_ups = tuple(
-            replace(item, included=False, reviewed_fingerprint="")
-            if item.category == "proposal" and item.included and (
-                mode == "all" or _prior(item.text + "\n" + item.update, draft.period, carried_from=item.carried_from))
+            replace(item, included=False, carryover_candidate=False,
+                    reviewed_fingerprint="")
+            if item.category == "proposal" and (
+                item.carryover_candidate
+                or item.included and (
+                    mode == "all" or _prior(item.text + "\n" + item.update, draft.period, carried_from=item.carried_from)))
             else item for item in draft.follow_ups)
         draft = replace(draft, follow_ups=follow_ups)
     return draft, blocks
 
 
 def _section_state(draft, blocks, section):
-    owned = {key: blocks[key] for key in CLEARABLE[section] if key in blocks}
+    owned = {key: blocks[key] for key in _clearable_keys(draft, section)
+             if key in blocks}
     proposals = tuple(i for i in draft.follow_ups if i.category == "proposal") if section == "proposals" else ()
     return owned, proposals
 

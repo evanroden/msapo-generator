@@ -27,8 +27,9 @@ The code for these is finished. What is left needs a real file, desktop Word or 
 2. **Expected:** The table's last page has at least two rows, under repeated column headings.
 
 ### N03 — [#1639](https://github.com/evanroden/msapo-generator/issues/1639) · Real prior report
-1. Start next month from a real report that has a proposal schedule.
-2. **Expected:** Each proposal offered shows the decision printed in the old report, or asks when that is unclear. No amounts appear.
+1. Start next month from a real report that has a proposal schedule. The Proposals section says None.
+2. Press **Carry over proposals from the previous report**.
+3. **Expected:** Each proposal shows the decision printed in the old report, or asks when that is unclear. No amounts appear.
 
 ### N04 — [#1709](https://github.com/evanroden/msapo-generator/issues/1709) · Real Capital schedule
 1. Import a real Capital schedule, add a real replacement record for one asset, and apply the year it offers.
@@ -55,8 +56,8 @@ The code for these is finished. What is left needs a real file, desktop Word or 
 2. **Expected:** The chosen reading does not change.
 
 ### N10 — [#1637](https://github.com/evanroden/msapo-generator/issues/1637) · Real report from a contract with several sites
-1. Upload last month's report for one site. Then start another site of the same contract, check the pictures it starts with, and open its Word file.
-2. **Expected:** The organization chart, both workflow diagrams and the contact page each print once, in that order. The second site starts with the chart and the diagrams already there.
+1. Upload last month's report for one site, check its pictures and save the report. Then start another site of the same contract and open its Word file.
+2. **Expected:** The organization chart, both workflow diagrams and the contact page each print once, in that order. The second site starts with the chart and the diagrams already there, and with the contact page when it is a picture. None of them needs a second check.
 
 ### N11 — [#1642](https://github.com/evanroden/msapo-generator/issues/1642) · Clean-up of unfinished copies, from 28 January 2027
 1. Under Administration → Storage maintenance, press "Check available storage".
@@ -65,6 +66,10 @@ The code for these is finished. What is left needs a real file, desktop Word or 
 ### N12 — [#305](https://github.com/evanroden/msapo-generator/issues/305) · Phone or tablet
 1. In the Expense form, type a business purpose and stay in the field. Turn the device, then switch flight mode on and off again and wait until the page is back.
 2. **Expected:** The words are still there, also after Next and Back. P19 to P22 below are the longer checks on real devices.
+
+### N13 — [#1529](https://github.com/evanroden/msapo-generator/issues/1529) · Phone
+1. Open a Monthly report. Go through a few sections with Next, Back and the section picker. Press **Shared report history** once while a preview above it is still loading.
+2. **Expected:** Every press works the first time, and nothing moves away under your finger. You see one section at a time, with its preview below the fields.
 
 ## One-time fixture preparation (repository checkout, no production changes)
 
@@ -666,6 +671,7 @@ Priority packets are indexed even when their narrower child issue is already set
 | [#1168](https://github.com/evanroden/msapo-generator/issues/1168) | P05, P06, P16 |
 | [#1169](https://github.com/evanroden/msapo-generator/issues/1169) | P12, P13, P15 |
 | [#1170](https://github.com/evanroden/msapo-generator/issues/1170) | P14 |
+| [#1529](https://github.com/evanroden/msapo-generator/issues/1529) | N13 |
 | [#1634](https://github.com/evanroden/msapo-generator/issues/1634) | N07 |
 | [#1635](https://github.com/evanroden/msapo-generator/issues/1635) | N08 |
 | [#1637](https://github.com/evanroden/msapo-generator/issues/1637) | N10 |

@@ -416,6 +416,19 @@ def _shared_draft_from_dict(value: dict) -> ReportDraft:
     return draft_from_dict(clean)
 
 
+def _follow_up_from_dict(value: dict) -> ReportFollowUp:
+    if not isinstance(value, dict):
+        raise ValueError("Invalid follow-up item.")
+    candidate = value.get("carryover_candidate", False)
+    if type(candidate) is not bool:
+        raise ValueError("Invalid proposal carry-over marker.")
+    return ReportFollowUp(**{
+        **value,
+        "references": tuple(value.get("references", ())),
+        "carryover_candidate": candidate,
+    })
+
+
 def draft_from_dict(value: dict) -> ReportDraft:
     if not isinstance(value, dict):
         raise LibraryError("Invalid report snapshot.")
@@ -460,7 +473,7 @@ def draft_from_dict(value: dict) -> ReportDraft:
             blocks=tuple(block_from_dict(b) for b in value["blocks"]),
             address_line=value.get("address_line", ""), synthetic=value.get("synthetic", False),
             sources=tuple(source_from_dict(s) for s in value.get("sources", ())),
-            follow_ups=tuple(ReportFollowUp(**{**item, "references":tuple(item.get("references",()))}) for item in value.get("follow_ups",())),
+            follow_ups=tuple(_follow_up_from_dict(item) for item in value.get("follow_ups", ())),
             source_row_reviews=tuple(reviews),
             source_coverage_receipts=tuple(coverage_receipts),
             omitted_sections=tuple(omitted),

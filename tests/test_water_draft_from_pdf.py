@@ -980,3 +980,44 @@ def test_complete_finding_after_unselected_dangling_fragment_is_kept():
     assert "but the" not in proposal.text
     assert any(ref.startswith("a" * 64 + ":1:") for ref in proposal.references)
     assert not any(ref.startswith("a" * 64 + ":2:") for ref in proposal.references)
+
+
+def _drafted(page, *, findings=""):
+    source = _water_source(findings=findings, out_of_limit="", follow_ups="", actions="",
+                           recommendations="", page_texts=("Site: Synthetic North\n" + page,))
+    proposal = propose_water_update(_draft(sources=(source,)))
+    return [] if proposal is None else [line[2:] for line in proposal.text.splitlines()[1:]]
+
+
+@pytest.mark.parametrize("from_field", [False, True], ids=["page", "field"])
+@pytest.mark.parametrize("result", [
+    "Leaks detected: no", "Biological growth observed? No", "Heat trace: on", "Scale or corrosion, yes/no",
+    "The blowdown setpoint was left as is", "The glycol level is where it should be", "The heater was kept on",
+    "The low alarm came on", "Both feed pumps are in", "The lead pump was switched over", "Keep the heat trace on",
+    "No growth was found in or around it", "The spare pump is on stand by", "Conductivity was above limit before then",
+])
+def test_a_complete_result_without_a_period_is_kept_and_stays_apart_from_the_next_line(result, from_field):
+    page = f"Findings: {result}\nThe tower basin was cleaned.\n"
+    assert _drafted(page, findings=result if from_field else "") == [result]
+    assert _drafted(f"Findings: {result}\n", findings=result if from_field else "") == [result]
+
+
+@pytest.mark.parametrize("fragment,rest", [
+    ("Glycol is trending low and it is", "Recommended to top it off."),
+    ("The level was low because it", "Drained overnight."), ("Samples were taken during", "The October visit."),
+    ("The dosing schedule is based on", "ORP control."), ("The coupon rack was put in place on", "Loop 2."),
+    ("The feed was left at a setting based on", "The last test."), ("Hardness was not", "Tested."),
+    ("Follow up with", "The Synthetic Water lab."), ("The bypass must", "Stay shut."),
+])
+def test_an_unfinished_line_is_completed_from_the_next_one_or_left_out(fragment, rest):
+    assert _drafted(f"Findings: {fragment}\n{rest}\n") == [f"{fragment} {rest}"]
+    assert _drafted(f"Findings: {fragment}\n") == []
+
+
+def test_a_result_that_starts_with_ph_is_not_run_into_the_one_before_it():
+    page = ("Findings: Conductivity 2,400 uS above limit\n"
+            "pH 9.6 above limit\n"
+            "The inhibitor is within range but the\n"
+            "pH is above limit.\n")
+    assert _drafted(page) == ["Conductivity 2,400 uS above limit", "pH 9.6 above limit",
+                              "The inhibitor is within range but the pH is above limit."]

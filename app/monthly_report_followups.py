@@ -10,6 +10,7 @@ from uuid import uuid4
 from app.monthly_report_model import ReportFollowUp, STOCK_TEXTS, followup_record
 from app.monthly_report_sources import source_reference
 from app.monthly_report_content_policy import table_price_columns, proposal_price_columns
+from app.monthly_report_nothing_to_report import nothing_row, nothing_to_report
 
 PROPOSAL_STATUSES = ("pending", "approved", "declined", "on_hold", "not_confirmed")
 ISSUE_STATUSES = ("ongoing", "updated", "resolved")
@@ -21,13 +22,6 @@ _DECISIONS = {"pending": "pending", "approved": "approved", "declined": "decline
               "pending approval": "pending"}
 _STATUS_FIELD = re.compile(r"^\s*(?:(?:proposal|approval)\s+)?(?:status|decision)\s*:\s*(.*?)\s*$", re.I)
 _LIST_ITEM = re.compile(r"^(\s*)(?:[-*•]|\d+[.)])\s+(.*)$")
-_NO_EQUIPMENT_ISSUES = frozenset({
-    "no equipment issues", "no current equipment issues", "no equipment issues this month",
-    "no equipment performance issues", "no current equipment performance issues",
-    "no equipment performance issues this month",
-    "zero equipment issues", "0 equipment issues", "zero equipment performance issues",
-    "0 equipment performance issues",
-})
 
 
 def _followup_text_items(text):
@@ -57,9 +51,10 @@ def _followup_text_items(text):
     return result
 
 
-def _no_equipment_issues(text):
-    # Match only a complete declaration, never a prefix or an embedded phrase.
-    return " ".join(text.casefold().split()).removesuffix(".") in _NO_EQUIPMENT_ISSUES
+def says_nothing_to_report(item, profile=None):
+    """An item that only says there is nothing to report: it prints as written, without a status, and ends with its month."""
+    return (not item.update.strip() and item.status in ("ongoing", "pending", "not_confirmed")
+            and nothing_to_report(item.text, item.category, profile))
 
 
 def _proposal_details(text):
@@ -213,7 +208,134 @@ def output_followups(draft):
     from app.monthly_report_model import included_sections
     sections = {section.key for section in included_sections(draft.sections)}
     return tuple(item for item in draft.follow_ups if item.included
+                 and not item.carryover_candidate
                  and ("issues" if item.category == "issue" else "proposals") in sections)
+
+
+def proposal_block_keys(draft):
+    return tuple(dict.fromkeys(("proposals", *(
+        spec.key for section in draft.sections if section.key == "proposals" for spec in section.blocks))))
+
+
+def previous_pictures_key(key):
+    """The block that holds a proposal block's older pictures until someone carries them over.
+
+    It belongs to no section. So nothing prints, checks, counts or asks about
+    these pictures, and this month's own entry stays an ordinary block. Once
+    they are carried over or cleared it stays, empty: two people's changes
+    combine block by block only while both reports have the same blocks.
+    """
+    return "previous_" + key
+
+
+def without_pictures(block):
+    return replace(block, asset_hashes=(), asset_captions=(), asset_instances=(), asset_provenance=(),
+                   client_asset_reviews=(), client_asset_deferrals=(), references=())
+
+
+def _pictures_as(block, key):
+    """A block's pictures under another block key; an approved picture stays approved."""
+    from app.monthly_report_asset_review import asset_fingerprint, asset_reviewed, normalize_asset_reviews
+    from app.monthly_report_model import ResolvedBlock
+    block = normalize_asset_reviews(block)
+    moved = ResolvedBlock(key, "Omit", photos_per_page=block.photos_per_page, references=block.references,
+                          asset_hashes=block.asset_hashes, asset_captions=block.asset_captions,
+                          asset_instances=block.asset_instances, asset_provenance=block.asset_provenance)
+    return replace(moved, client_asset_reviews=tuple(dict.fromkeys(
+        asset_fingerprint(moved, n) for n in range(len(moved.asset_hashes)) if asset_reviewed(block, n))))
+
+
+def _with_older_pictures(block, older):
+    """Put older pictures before a block's own; each keeps its source, caption and approval.
+
+    A picture the block already has is not added again.
+    """
+    from app.monthly_report_asset_instances import asset_instances, source_page_identity, with_asset_instances
+    from app.monthly_report_asset_review import normalize_asset_reviews
+
+    def identities(item):  # The record itself, its source page, or the same plain upload.
+        return {item.key, source_page_identity(item) or item.key, item.key if item.references else item.asset}
+
+    def pictures(block):
+        captions = block.asset_captions + ("",) * (len(block.asset_hashes) - len(block.asset_captions))
+        return list(zip(asset_instances(block), captions))
+
+    block, older = normalize_asset_reviews(block), _pictures_as(older, block.key)
+    own = pictures(block)
+    known = set().union(*(identities(item) for item, _ in own))
+    joined = [(item, caption) for item, caption in pictures(older) if not identities(item) & known] + own
+    if len(joined) == len(own):
+        return block
+    joined_block = replace(
+        block, asset_hashes=tuple(item.asset for item, _ in joined),
+        asset_captions=tuple(caption for _, caption in joined),
+        references=tuple(dict.fromkeys((*older.references, *block.references))),
+        photos_per_page=block.photos_per_page if own else older.photos_per_page,
+        client_asset_reviews=(*older.client_asset_reviews, *block.client_asset_reviews),
+        reviewed_fingerprint="", client_reviewed_fingerprint="")
+    return normalize_asset_reviews(with_asset_instances(joined_block, (item for item, _ in joined)))
+
+
+def start_proposals_empty(current, previous):
+    """A new month's Proposals start as "None"; what the last report showed can be carried over.
+
+    A section or item that the last report deliberately left out stays left out.
+    That report's own section choice decides, not the design's usual one.
+    """
+    from app.monthly_report_model import included_sections
+    shown = ("proposals" in {section.key for section in included_sections(previous.sections)}
+             and "proposals" not in previous.omitted_sections)
+    follow_ups = tuple(
+        replace(item, included=False, reviewed_fingerprint="",
+                carryover_candidate=shown and (item.included or item.carryover_candidate))
+        if item.category == "proposal" else item for item in current.follow_ups)
+    blocks = {block.key: block for block in current.blocks}
+    for key in proposal_block_keys(current):
+        if key not in blocks:
+            continue
+        block, waiting = blocks[key], blocks.pop(previous_pictures_key(key), None)
+        if waiting and not waiting.asset_hashes:
+            waiting = None
+        if not shown:
+            # The pictures stay as ordinary left-out content, without an offer.
+            block = _with_older_pictures(block, waiting) if waiting else block
+            blocks[key] = replace(block, source="Omit") if block.asset_hashes else block
+            continue
+        if block.source != "Omit" and block.asset_hashes:
+            last_month = _pictures_as(block, previous_pictures_key(key))
+            waiting = _with_older_pictures(last_month, waiting) if waiting else last_month
+            blocks[key] = without_pictures(block)
+        if waiting:
+            blocks[waiting.key] = waiting
+    return replace(current, follow_ups=follow_ups, blocks=tuple(blocks.values()))
+
+
+def proposal_carryover_available(draft):
+    waiting = {previous_pictures_key(key) for key in proposal_block_keys(draft)}
+    return (any(item.category == "proposal" and item.carryover_candidate and not item.included
+                for item in draft.follow_ups)
+            or any(block.key in waiting and block.asset_hashes for block in draft.blocks))
+
+
+def carry_over_proposals(draft):
+    """Apply the editor's explicit previous-report carry-over choice.
+
+    Deliberate leave-outs have no candidate marker and stay left out. Carried
+    proposals still need this month's decision confirmation.
+    """
+    from app.monthly_report_model import ResolvedBlock
+    follow_ups = tuple(
+        replace(item, included=True, carryover_candidate=False, reviewed_fingerprint="")
+        if item.category == "proposal" and item.carryover_candidate and not item.included else item
+        for item in draft.follow_ups)
+    blocks = {block.key: block for block in draft.blocks}
+    for key in proposal_block_keys(draft):
+        waiting = blocks.get(previous_pictures_key(key))
+        if waiting and waiting.asset_hashes:
+            block = blocks.get(key) or ResolvedBlock(key, "This month")
+            blocks[key] = replace(_with_older_pictures(block, waiting), source="This month")
+            blocks[waiting.key] = without_pictures(waiting)
+    return replace(draft, follow_ups=follow_ups, blocks=tuple(blocks.values()))
 
 
 def _followup_choice_identity(draft, prefix, item):
@@ -552,6 +674,10 @@ def _capture_followup_controls(draft, prefix, category, options):
                     unlinked = missing
                 receipts[key + "_choice"] = receipt
         revised = replace(item, **changes)
+        if revised.included != item.included:
+            # A manual include/leave-out choice is final for this item; it
+            # is no longer merely waiting for the carry-over button.
+            revised = replace(revised, carryover_candidate=False)
         if revised != item:
             revised = replace(revised, reviewed_fingerprint="")
         if receipts:
@@ -602,19 +728,22 @@ def seed_followups(draft):
             # Rollover never re-includes a deliberate omission. An unsupported
             # resolution must remain visible, with its evidence gate intact.
             included=(item.included if item.category != "issue" or item.status != "resolved" else True),
+            carryover_candidate=(item.carryover_candidate
+                                 and item.category == "proposal" and not item.included),
             reviewed_fingerprint="", update_period=_carried_update_period(item, draft.period)
         )
         for item in draft.follow_ups
-        if (item.category == "issue" and item.text.strip()
-            and (item.status != "resolved" or problems(item, draft)))
-        or (item.category != "issue" and (item.included or item.category == "proposal"))
+        if not says_nothing_to_report(item, draft.profile)
+        and ((item.category == "issue" and item.text.strip()
+              and (item.status != "resolved" or problems(item, draft)))
+             or (item.category != "issue" and (item.included or item.category == "proposal")))
     ]
     keys = {item.key for item in result}
     represented = Counter((item.category, item.text.strip(), item.status) for item in result)
     occurrences, candidates = {}, []
     specs = {b.key: b for s in draft.sections for b in s.blocks}
     for block in draft.blocks:
-        if block.key not in ("equipment_issues", "proposals") or block.source == "Omit":
+        if block.key not in ("equipment_issues", *proposal_block_keys(draft)) or block.source == "Omit":
             continue
         if block.key == "equipment_issues" and (block.ai_written or block.ai_paragraphs):
             # Unreviewed source-linked issues must retain their existing gate;
@@ -634,7 +763,7 @@ def seed_followups(draft):
                 bound_tables, bound_notes = set(), ()  # Binding check reports it.
         texts = [text for text in _followup_text_items(block.text)
                  if text not in STOCK_TEXTS.values() and text not in bound_notes
-                 and not (category == "issue" and _no_equipment_issues(text))]
+                 and not nothing_to_report(text, category, draft.profile)]
         entries = [(text, *_proposal_details(text), references) if category == "proposal"
                    else (text, text, "ongoing", ()) for text in texts]
         tables = (
@@ -651,6 +780,8 @@ def seed_followups(draft):
             prices = (proposal_price_columns(columns, rows) if category == "proposal"
                       else table_price_columns(columns, rows))
             for row in rows:
+                if nothing_row(row, category, draft.profile, prices) is not None:
+                    continue
                 if category == "proposal":
                     entries.append((*_proposal_table_details(columns, row, prices), table_references))
                 else:
@@ -815,7 +946,8 @@ def problem_details(item, draft):
         messages.append(FollowupProblem("sources",
             "A follow-up source changed or is missing. Review its current page again."
         ))
-    if item.category == "proposal" and item.reviewed_fingerprint != confirmation(item, draft.period):
+    if (item.category == "proposal" and not says_nothing_to_report(item, draft.profile)
+            and item.reviewed_fingerprint != confirmation(item, draft.period)):
         messages.append(FollowupProblem("decision",
             "Confirm this proposal's decision and whether it belongs in this report."
         ))
@@ -831,8 +963,10 @@ def problems(item, draft):
     return tuple(problem.message for problem in problem_details(item, draft))
 
 
-def report_text(item):
+def report_text(item, profile=None):
     item = normalize_proposal(item)
+    if says_nothing_to_report(item, profile):
+        return item.text
     return f"{_status_label(item.status)} — {item.text}" + (
         "\n" + item.update if item.update.strip() else ""
     )
@@ -868,23 +1002,31 @@ def _render_section_followups(draft, prefix, field, category, *, initially_editi
         # Migration is report-wide, not conditional on which page is visible.
         draft = replace(draft, follow_ups=tuple(normalize_proposal(item)
                         for item in draft.follow_ups))
-    st.markdown("**Carried proposals**" if proposal else "**Open and recently resolved issues**")
-    st.caption("Confirm the current decision, or open the proposal to update it." if proposal
-               else "Open an item when its details or status changed.")
+    # Carry-over candidates are not current proposals yet. Their cards stay
+    # hidden until the section's explicit carry-over choice promotes them.
+    display = [item for item in draft.follow_ups
+               if item.category == category and not item.carryover_candidate]
     options = {
         source_reference(s, n): f"{s.filename} · {'item' if s.suffix == '.docx' else 'page'} {n}"
         for s in draft.sources
         for n in range(1, len(s.page_texts) + 1)
     }
     draft = _capture_followup_controls(draft, prefix, category, options)
+    if not display:
+        return draft
+    st.markdown("**Carried proposals**" if proposal else "**Open and recently resolved issues**")
+    st.caption("Confirm the current decision, or open the proposal to update it." if proposal
+               else "Open an item when its details or status changed.")
     from app.monthly_report_followup_navigation import consume_after_capture, field_markup
     consume_after_capture(draft, prefix, category)
     cycle = uuid4().hex
     message = followup_limit_message(draft)
     if message:
         st.error(message)
-    visible = _visible_followup_keys([item for item in draft.follow_ups if item.category == category],
-                                    prefix + "_carried_" + category, "Proposal page")
+    visible = _visible_followup_keys(
+        [item for item in draft.follow_ups
+         if item.category == category and not item.carryover_candidate],
+        prefix + "_carried_" + category, "Proposal page")
     items = []
     for original in draft.follow_ups:
         if original.category != category or original.key not in visible:
@@ -974,6 +1116,8 @@ def _render_section_followups(draft, prefix, field, category, *, initially_editi
                 revised = replace(
                     item, text=text, status=status, update=update, evidence_note=evidence,
                     references=(*selected, *missing), included=not excluded,
+                    carryover_candidate=(item.carryover_candidate
+                                         if excluded == (not item.included) else False),
                 )
                 signature = confirmation(revised, draft.period)
                 revised = replace(revised, reviewed_fingerprint=signature if item.reviewed_fingerprint == signature else "")

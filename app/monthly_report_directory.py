@@ -107,6 +107,26 @@ def _batch_reads(raw):
         _BATCH_READS.reset(token)
 
 
+@contextmanager
+def preloaded_directory_reads():
+    """Reuse directory reads within one synchronous render (owner, #1529).
+
+    A navigation rerun asks for the same directory many times; reading and
+    validating it once per render keeps page changes fast without a spinner.
+    Reuse is keyed by each file's stat fingerprint, so a write during the
+    render is seen on the next read. Saves still compare with a fresh read.
+    Nothing survives the render.
+    """
+    if _BATCH_READS.get() is not None:
+        yield
+        return
+    token = _BATCH_READS.set(_BatchReads(raw=b""))
+    try:
+        yield
+    finally:
+        _BATCH_READS.reset(token)
+
+
 def _inspect_import(raw):
     batch = _BATCH_READS.get()
     # Only immutable bytes from this exact invocation share validation.
@@ -942,7 +962,7 @@ def _path(contract, *, creating=False):
     identity = _contract_identity(contract)
     direct = library._root() / "directory" / library._contract_directory(contract)
     if (direct / "manifest.json").exists():
-        if _state(library._read(direct / "manifest.json")).contract != contract:
+        if _discovery_state(direct / "manifest.json").contract != contract:
             raise library.LibraryError("Directory contract identity mismatch.")
         return direct
     unavailable = []
@@ -999,13 +1019,14 @@ def _state(value):
         raise library.LibraryError("Saved site directory could not be read; existing data was preserved.") from exc
 
 
-def load_directory(contract, revision=None, *, include_archived=False):
+def load_directory(contract, revision=None, *, include_archived=False, fresh=False):
+    """fresh: read the stored file itself, never an earlier read of this run."""
     if revision is not None and (type(revision) is not int or revision < 1):
         raise ValueError("Invalid directory revision.")
     path = _path(contract) / (f"history/{revision:08d}.json" if revision else "manifest.json")
     if not path.exists() and revision is None:
         return None
-    state = _state(library._read(path))
+    state = _state(library._read(path)) if fresh else _discovery_state(path)
     if _contract_identity(state.contract) != _contract_identity(contract):
         raise library.LibraryError("Directory contract identity mismatch.")
     if revision is None and state.archived and not include_archived:
@@ -1174,7 +1195,7 @@ def save_directory(contract, sites, *, expected_revision, actor, confirmed, raw=
     lock = library._root() / "directory_locks" / library._contract_directory(identity)
     with library._locked(lock):
         path = _path(contract, creating=True)
-        current = load_directory(contract, include_archived=True)
+        current = load_directory(contract, include_archived=True, fresh=True)
         if expected_revision != (current.revision if current else 0):
             raise library.RevisionConflict("Someone changed this directory. Reload and review the new version before saving.")
         contacts = contract_contacts if contract_contacts is not None else (current.contract_contacts if current else ())

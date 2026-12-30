@@ -235,7 +235,11 @@ Remove duplicate global follow-up plus generic section text editors. Keep stable
 issue identities. Preserve unparsed imported text/tables until manager-confirmed
 conversion; splitting every line can turn headings into issues. Ask whether an
 ambiguous item is an equipment problem or planned replacement beside its source.
-An explicit No issues statement cannot coexist with unresolved carried items.
+A sentence that only says there is nothing to report ("No equipment issues this
+month", "Chillers: none") is not an issue: it prints as written, without a status,
+and is not carried into the next month. Alone it is the section's text; beside
+issues each such line keeps its place in the list. Wording that is not clearly of
+this kind stays an issue (`app/monthly_report_nothing_to_report.py`).
 
 Acceptance: (1) imported candidates preserve equipment/site meaning;
 (2) returning open/update/resolved actions produce one coherent client list;

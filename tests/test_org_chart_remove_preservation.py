@@ -82,7 +82,7 @@ def deliver(app, node, field, value, epoch=0):
 def empty_default_catalog(monkeypatch):
     # The only seam: optional shared-chart reads. Actual fields, buttons,
     # callbacks, draft updates and registered-field mirror all run unchanged.
-    monkeypatch.setattr(charts, 'load_defaults', lambda contract: charts.ChartDefaults())
+    monkeypatch.setattr(charts, 'load_defaults', lambda contract, key='org_chart': charts.ChartDefaults())
 
 
 @pytest.mark.parametrize('removed', ['manager', 'first', 'last'])

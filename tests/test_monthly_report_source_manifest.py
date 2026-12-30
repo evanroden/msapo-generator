@@ -133,6 +133,27 @@ def test_accepted_one_duplicate_row_does_not_claim_second_occurrence():
     assert report_manifest_counts((manifest,))["extracted"] == 1
 
 
+@pytest.mark.parametrize("columns, added, found", [
+    (("Date", "Source"), ("", ""), True), (("Date", "Source"), ("2026-09-07", ""), True),
+    (("Asset", "Date"), ("PUMP-1", ""), False)])
+def test_an_accepted_capital_row_matches_a_file_without_date_and_source_columns(columns, added, found):
+    item = ("Synthetic site", "1", "Replace the synthetic pump seal")
+    original = source(suffix=".csv", texts=("Synthetic capital list",))
+    table = sources.SourceTable("synthetic CSV", ("Site", "Rank", "Work"), (item,))
+    ref = sources.source_reference(original, 1)
+    titles = ("Facility", "Priority", "Recommendation", *columns)
+    rows = ((*item, *added),)
+    receipt = contribution_receipt(ref, PROFILE, PERIOD, "capital_renewal",
+        columns=titles, rows=rows, source=original)
+    block = ResolvedBlock("capital_renewal", "Human", rows=rows, references=(ref, receipt))
+    section = SectionSpec("capital", "9", "Priority Capital Renewal List",
+        (BlockSpec("capital_renewal", "table",
+            columns=tuple(ColumnSpec(title.lower(), title) for title in titles)),))
+    draft = draft_for(original, block, section=section)
+    states = indexed(source_manifest(draft, original, sources.SourceContent(original, (table,))))
+    assert (states["table:1:row:1"].status == "extracted") == found
+
+
 def test_missing_unsupported_and_duplicate_cache_do_not_report_zero_work():
     original = source(suffix=".xlsx", texts=("Synthetic stored cells",))
     draft = draft_for(original)
