@@ -114,10 +114,9 @@ def render_receivable_intake(draft, blocks, prefix):
     key = prefix + "_receivables"
     section_label = receivable_section_heading(draft)
     st.caption(
-        section_label + " · Open invoices and AR Aging · internal review. Amounts, payments, credits "
-        "and balances are visible here only. The client report contains an "
-        "invoice-status view without monetary figures; it is not a complete "
-        "AR Aging statement."
+        section_label + " · Open invoices and AR Aging. An imported invoice list prints each "
+        "invoice's status and age, without amounts. To show what ENFRA bills the client, "
+        "upload the statement PDF above or type the amounts in this section."
     )
     current = blocks.get("accounts_receivable")
     if current is not None and current.rows:
@@ -268,7 +267,7 @@ def render_receivable_intake(draft, blocks, prefix):
                 overwrite = True
             confirmed = st.checkbox(
                 "I checked every invoice row and the as-of date against the original source; "
-                "amounts are internal only and no client monetary output is approved"
+                "this list prints without amounts"
             )
             submitted = st.form_submit_button("Apply reviewed invoice statuses")
         if not submitted:
@@ -303,5 +302,5 @@ def render_receivable_intake(draft, blocks, prefix):
         blocks["accounts_receivable"] = new_block
         st.session_state[prefix + "_period_editor_refresh"] = True
         st.success(f"Reviewed invoice statuses applied to {section_label}. "
-                   "Monetary amounts remain internal and are not authorized for client export.")
+                   "The list prints without amounts.")
         return revised, blocks

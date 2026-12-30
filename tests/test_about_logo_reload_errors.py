@@ -14,20 +14,22 @@ class ReloadingPage:
             self.recorder.observe(RuntimeError(message))
 
 
-def test_webkit_cancel_is_recorded_and_bounded_by_actual_reload():
+@pytest.mark.parametrize('message', ['EncodingError: Loading was canceled.', 'EncodingError: Loading error.'])
+def test_webkit_cancel_is_recorded_and_bounded_by_actual_reload(message):
     recorder = BrowserErrors('playwright-webkit')
-    recorder.reload(ReloadingPage(recorder, 'EncodingError: Loading was canceled.'), 'recovery')
+    recorder.reload(ReloadingPage(recorder, message), 'recovery')
     recorder.assert_clean()
     assert recorder.reload_count == 1
     assert recorder.navigation_cancellations[0]['stage'] == 'recovery: browser reload'
 
-    recorder.observe(RuntimeError('EncodingError: Loading was canceled.'))
+    recorder.observe(RuntimeError(message))
     with pytest.raises(AssertionError):
         recorder.assert_clean()  # Identical error after the reload is an app error.
 
 
 @pytest.mark.parametrize('engine,message', [
     ('chromium', 'EncodingError: Loading was canceled.'),
+    ('chromium', 'EncodingError: Loading error.'),
     ('playwright-webkit', 'EncodingError: Failed to decode image.'),
     ('playwright-webkit', 'TypeError: Failed to fetch'),
 ])

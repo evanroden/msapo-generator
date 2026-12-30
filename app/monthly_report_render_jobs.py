@@ -157,14 +157,29 @@ PREVIEW_HEADROOM_BYTES = 160 * 1024 * 1024
 PREVIEW_RUNNING_FLOOR_BYTES = 64 * 1024 * 1024
 
 
+def _file_cache(folder, names):
+    """File cache charged to the container: the kernel frees it once a program needs the memory.
+
+    Counted as used, it stopped every preview on a server that had read or saved
+    enough files, until the next restart. A container that does not report it
+    keeps the stricter measure.
+    """
+    try:
+        stat = dict(line.split() for line in (folder / 'memory.stat').read_text().splitlines())
+        return max(0, sum(int(stat[name]) for name in names))
+    except (OSError, ValueError, KeyError):
+        return 0
+
+
 def _memory_status():
     """Distinguish absent/unlimited cgroups from a broken finite counter."""
     from pathlib import Path
     unavailable = False
     unlimited = False
-    for folder, limit_name, used_name in (
-        (Path('/sys/fs/cgroup'), 'memory.max', 'memory.current'),
-        (Path('/sys/fs/cgroup/memory'), 'memory.limit_in_bytes', 'memory.usage_in_bytes'),
+    for folder, limit_name, used_name, cache_names in (
+        (Path('/sys/fs/cgroup'), 'memory.max', 'memory.current', ('inactive_file', 'active_file')),
+        (Path('/sys/fs/cgroup/memory'), 'memory.limit_in_bytes', 'memory.usage_in_bytes',
+         ('total_inactive_file', 'total_active_file')),
     ):
         try:
             raw_limit = (folder / limit_name).read_text().strip()
@@ -186,7 +201,7 @@ def _memory_status():
             unavailable = True
             continue
         if 0 < limit < 1 << 60 and used >= 0:
-            return 'finite', max(0, limit - used)
+            return 'finite', max(0, limit - max(0, used - _file_cache(folder, cache_names)))
         unavailable = True
     return ('unavailable' if unavailable else 'unlimited' if unlimited else 'unsupported'), None
 

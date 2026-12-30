@@ -332,7 +332,7 @@ def test_heading_before_embedded_footer_is_preserved():
     assert importer._heading('30\n1 Galleria Blvd., Suite 825 | enfrasolutions.comPROPOSALS') is None
 
 
-def test_accounts_receivable_import_redacts_aging_balances_not_invoice_dates(tmp_path):
+def test_accounts_receivable_import_keeps_the_aging_balances_enfra_bills(tmp_path):
     from app.monthly_report_content_policy import price_free_table
     doc = Document()
     doc.add_heading('Accounts Receivable', 1)
@@ -349,9 +349,9 @@ def test_accounts_receivable_import_redacts_aging_balances_not_invoice_dates(tmp
     item = next(i for i in inspection.items if i.kind == 'table')
     mapped = importer.map_items(path, inspection, (importer.ImportMapping(item.id, item.suggested_slot),))
     spec, block, removed = price_free_table(mapped.overrides[0], mapped.blocks[0])
-    assert tuple(c.title for c in spec.columns) == ('Invoice', 'Invoice Date', 'Description')
-    assert block.rows == (('INV-001', '2026-09-01', 'Maintenance services'),)
-    assert set(removed) == {'Amount Due', 'Current', '31-60', '61-G0', 'G1-120', '121-Over'}
+    assert tuple(c.title for c in spec.columns) == columns
+    assert block.rows == (values,)
+    assert not removed
 
 
 @pytest.mark.parametrize('title', ['ACCOUNT RECEIVABLES', 'ACCOUNTS RECEIVABLES', 'ACCOUNT RECEIVABLE', 'ACCOUNTS RECEIVABLE'])

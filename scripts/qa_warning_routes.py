@@ -32,7 +32,7 @@ _CHECKPOINTS = frozenset({
      for suffix in ('', '-source')})
 
 
-def required_cases():return {e+'/'+m+'/'+s for e in ENGINES for m in MODES for s in SCENARIOS}
+def required_cases(engines=ENGINES):return {e+'/'+m+'/'+s for e in engines for m in MODES for s in SCENARIOS}
 
 
 def progress(case, checkpoint, state):
@@ -55,8 +55,8 @@ def checkpoint_capture(case, page, record, output):
     return capture
 
 
-def all_cases_passed(report):
-    return (set(report.get('cases',{}))==required_cases() and not report.get('failures')
+def all_cases_passed(report,engines=ENGINES):
+    return (set(report.get('cases',{}))==required_cases(engines) and not report.get('failures')
         and all(v.get('result')=='passed' and v.get('outputs_verified') and v.get('reopen_verified')
                 for v in report['cases'].values()))
 
@@ -640,11 +640,37 @@ def exercise(engine,name,mode,scenario,base):
         (output/'result.json').write_text(json.dumps(record,indent=2))
 
 
-def main():
+def main(name=None):
     if os.environ.get('GITHUB_ACTIONS')!='true':raise RuntimeError('This native acceptance driver is authorized for hosted CI only; no local browser launch.')
-    from playwright.sync_api import sync_playwright
-    OUT.mkdir(parents=True,exist_ok=True)
     REPORT['tested_checkout']=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+    if name:run_browser(name)
+    else:run_both()
+
+
+def run_both():
+    """Run both browsers at once, each in its own process with its own server.
+
+    One after the other they took 19 to 33 minutes, depending on the runner,
+    and the job allows 33. Every case of both browsers is still required.
+    """
+    results={name:OUT/name/'results.json' for name in ENGINES}
+    for path in results.values():path.unlink(missing_ok=True)
+    running={name:subprocess.Popen([sys.executable,str(Path(__file__).resolve()),name],cwd=ROOT) for name in ENGINES}
+    for name,process in running.items():
+        code=process.wait()
+        part=json.loads(results[name].read_text()) if results[name].is_file() else {}
+        REPORT['cases'].update(part.get('cases',{}));REPORT['failures']+=part.get('failures',[])
+        if code:REPORT['failures'].append(f'{name}: exit code {code}')
+    REPORT['result']='passed' if all_cases_passed(REPORT) else 'failed'
+    OUT.mkdir(parents=True,exist_ok=True);(OUT/'results.json').write_text(json.dumps(REPORT,indent=2))
+    if not all_cases_passed(REPORT):raise AssertionError('Warning-native acceptance incomplete: '+str(REPORT['failures']))
+
+
+def run_browser(name):
+    global PORT,URL
+    PORT+=ENGINES.index(name);URL=f'http://127.0.0.1:{PORT}'
+    from playwright.sync_api import sync_playwright
+    out=OUT/name;out.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='warning-native-') as temp,ExitStack() as controller:
         base=Path(temp);(base/'monthly-dom-synthetic-only.marker').write_text('synthetic-monthly-dom-v1')
         controller.enter_context(controller_environment(base))
@@ -652,7 +678,7 @@ def main():
             ANTHROPIC_API_KEY='',SMARTSHEET_API_MODE='disabled',PYTHONDONTWRITEBYTECODE='1')
         for key in tuple(env):
             if key.startswith('EPC_MONTHLY_') and (key.endswith('_TASK') or key=='EPC_MONTHLY_DOM_APPTEST') and key!='EPC_MONTHLY_WARNING_ROUTES_TASK':env.pop(key)
-        with (OUT/'streamlit.log').open('w') as log:
+        with (out/'streamlit.log').open('w') as log:
             process=subprocess.Popen([sys.executable,'-m','streamlit','run','tests/fixtures/workspaces/monthly_app.py',
                 '--server.address','127.0.0.1','--server.port',str(PORT),'--server.headless','true','--browser.gatherUsageStats','false'],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT)
             try:
@@ -665,17 +691,17 @@ def main():
                     except OSError:time.sleep(.1)
                 else:raise RuntimeError('Synthetic warning server not ready')
                 with sync_playwright() as p:
-                    for engine,name in ((p.chromium,ENGINES[0]),(p.webkit,ENGINES[1])):
-                        for mode in MODES:
-                            for scenario in SCENARIOS:
-                                case=name+'/'+mode+'/'+scenario
-                                progress(case,'case','start')
-                                try:exercise(engine,name,mode,scenario,base)
-                                except Exception as exc:
-                                    REPORT['failures'].append(case+': '+str(exc)[:500])
-                                    progress(case,'case','failed')
-                                else:
-                                    progress(case,'case','done' if REPORT['cases'].get(case,{}).get('result')=='passed' else 'failed')
+                    engine={ENGINES[0]:p.chromium,ENGINES[1]:p.webkit}[name]
+                    for mode in MODES:
+                        for scenario in SCENARIOS:
+                            case=name+'/'+mode+'/'+scenario
+                            progress(case,'case','start')
+                            try:exercise(engine,name,mode,scenario,base)
+                            except Exception as exc:
+                                REPORT['failures'].append(case+': '+str(exc)[:500])
+                                progress(case,'case','failed')
+                            else:
+                                progress(case,'case','done' if REPORT['cases'].get(case,{}).get('result')=='passed' else 'failed')
             finally:
                 process.terminate()
                 try:process.wait(timeout=20)
@@ -684,14 +710,15 @@ def main():
                 # disposable root is deleted, including failed native cases.
                 observations=base/'synthetic-final-action-receipts.jsonl'
                 if observations.is_file():
-                    shutil.copy2(observations,OUT/'synthetic-final-action-receipts.jsonl')
-                REPORT['result']='passed' if all_cases_passed(REPORT) else 'failed'
-                (OUT/'results.json').write_text(json.dumps(REPORT,indent=2))
-    if not all_cases_passed(REPORT):raise AssertionError('Warning-native acceptance incomplete: '+str(REPORT['failures']))
+                    shutil.copy2(observations,out/'synthetic-final-action-receipts.jsonl')
+                REPORT['result']='passed' if all_cases_passed(REPORT,(name,)) else 'failed'
+                (out/'results.json').write_text(json.dumps(REPORT,indent=2))
+    if not all_cases_passed(REPORT,(name,)):raise AssertionError('Warning-native acceptance incomplete: '+str(REPORT['failures']))
 
 
 if __name__=='__main__':
-    try:main()
+    try:main(*sys.argv[1:])
     except Exception as exc:
         REPORT['result']='failed';REPORT['failures'].append(type(exc).__name__+': '+str(exc))
-        OUT.mkdir(parents=True,exist_ok=True);(OUT/'results.json').write_text(json.dumps(REPORT,indent=2));raise
+        out=OUT.joinpath(*sys.argv[1:]);out.mkdir(parents=True,exist_ok=True)
+        (out/'results.json').write_text(json.dumps(REPORT,indent=2));raise

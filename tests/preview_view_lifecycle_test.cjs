@@ -388,6 +388,89 @@ test('hidden remount and cache reload preserve a page anchor until real paginati
     panel._previewCleanup();
 });
 
+// One preview of three 600px pages in a 400x500 pane, with its real scroll
+// listener, resize observer and debounce, for scrolls that meet a size change.
+function readingBench() {
+    const app=new Element(),timers=new Map(),resizes=[];let sequence=0;
+    class Observer {observe(){}disconnect(){}}
+    class Resize extends Observer {constructor(callback){super();resizes.push(callback);}}
+    const document=new Element();document.createElement=tag=>new Element(tag);
+    const context={window:{devicePixelRatio:1},document,Map,JSON,Array,Number,Math,String,Boolean,
+        IntersectionObserver:Observer,ResizeObserver:Resize,MutationObserver:Observer,
+        setTimeout:callback=>{timers.set(++sequence,callback);return sequence;},clearTimeout:id=>timers.delete(id)};
+    const source=fs.readFileSync('app/monthly_report_preview_view.py','utf8').split('JS = r"""\n')[1].split('\n"""')[0];
+    const render=vm.runInNewContext('('+source.replace('export default function','function')+')',context);
+    const mount=()=>{
+        const {root,panel}=dom(),scroll=panel.querySelector('.report-preview-scroll');
+        root.closest=selector=>selector==='[data-testid="stApp"]'?app:null;
+        Object.defineProperty(scroll,'scrollHeight',{get:()=>1800+parseFloat(scroll.style.paddingBottom||0)});
+        // Every page element that a render creates is 600px high.
+        const append=scroll.append.bind(scroll);
+        scroll.append=figure=>{append(figure);
+            Object.defineProperty(figure,'offsetTop',{get:()=>Number(figure.dataset.index)*600});
+            figure.getBoundingClientRect=()=>({top:figure.offsetTop-scroll.scrollTop,bottom:figure.offsetTop+600-scroll.scrollTop});
+        };
+        const cleanup=render({parentElement:root,data:{generation:'same-content',viewScope:'one|packet',pages:[],
+            sizes:[[612,792],[612,792],[612,792]],ready:true},setStateValue:()=>{}});
+        return {panel,scroll,cleanup,resized:resizes.at(-1),label:()=>panel.querySelector('.report-preview-position').textContent,
+            scrollTo:top=>{scroll.scrollTop=top;for(const listener of scroll.listeners.get('scroll'))listener();}};
+    };
+    return {app,mount,settle:()=>{for(const callback of [...timers.values()])callback();timers.clear();}};
+}
+
+test('a scroll counts at once: a pane that changes its size while the page runs keeps the reader in place',()=>{
+    const bench=readingBench(),{panel,scroll,scrollTo,resized,label}=bench.mount();
+    bench.settle();
+    bench.app.setAttribute('data-test-script-state','running');
+    scrollTo(1212);
+    assert.equal(label(),'3 / 3','the page counter follows the scroll, not the end of the run');
+    bench.settle(); // a running page sends no request, however long it takes
+    scroll.clientHeight=497;
+    resized();
+    assert.equal(scroll.scrollTop,1212,'the preview must not jump back to the page before the scroll');
+    bench.app.setAttribute('data-test-script-state','notRunning');
+    bench.settle();
+    assert.equal(panel._previewState.page,2);
+    assert.equal(label(),'3 / 3');
+});
+
+test('a scroll that a size change causes does not replace the place of the reader',()=>{
+    const bench=readingBench(),{scroll,scrollTo,resized,label}=bench.mount();
+    scrollTo(1212);
+    // A taller pane cannot scroll that far: the browser moves the pages itself.
+    scroll.clientHeight=1500;
+    scrollTo(scroll.scrollHeight-scroll.clientHeight);
+    assert.equal(label(),'3 / 3');
+    resized();
+    assert.equal(scroll.scrollTop,1212);
+});
+
+test('a scroll that comes before a size change is handled is still the reader\'s',()=>{
+    for (const height of [497,503]) {
+        const bench=readingBench(),{scroll,scrollTo,resized,label}=bench.mount();
+        scrollTo(1212);
+        scroll.clientHeight=height;
+        scrollTo(612);
+        assert.equal(label(),'2 / 3');
+        resized();
+        assert.equal(scroll.scrollTop,612,'the preview must not go back to the page before the scroll');
+        bench.settle();
+        assert.equal(label(),'2 / 3');
+    }
+});
+
+test('a preview that is replaced right after a scroll opens again at that place',()=>{
+    const bench=readingBench(),first=bench.mount();
+    bench.settle();
+    first.scrollTo(612);
+    // The framework removes the element first and cleans up afterwards.
+    first.scroll.clientWidth=0;first.scroll.clientHeight=0;first.scroll.scrollTop=0;
+    first.cleanup();
+    const second=bench.mount();
+    assert.equal(second.scroll.scrollTop,612);
+    assert.equal(second.label(),'2 / 3');
+});
+
 test('tabletop active reference uses its measured upper bounds when observer clips lower ancestor',()=>{
     const {root,panel}=dom(),timers=new Map(),observers=[],sent=[];let sequence=0;
     const workspace=new Element(),pair=new Element();

@@ -10,7 +10,7 @@ Evidence boundary: only CO15 pass 5 was visible on #270 at preparation ([batch](
 - **D2** — [#470](https://github.com/evanroden/msapo-generator/issues/470), [#487](https://github.com/evanroden/msapo-generator/issues/487): Ownership/capacity: apply the approved 29 Nov matrix or defer a newly identified exception? Existing decision stands; no blanket new approval. Record only a specific exception, if any.
 - **D3** — [#439](https://github.com/evanroden/msapo-generator/issues/439): Viewer: current project only or historical access? **Already answered: current project only.** Do not reopen the historical-access requirement.
 - **D4** — [#291](https://github.com/evanroden/msapo-generator/issues/291): Directory originals: indefinite or 30 days after most recent import? **Already answered: 30 days**, preserving history/access. Check disclosure below.
-- **D5** — [#458](https://github.com/evanroden/msapo-generator/issues/458), [#276](https://github.com/evanroden/msapo-generator/issues/276): Accounts Receivable content. **Already answered 9 and 11 December:** the section takes reviewed, client-facing PDFs and may show ENFRA's own billing amounts. The price check stays the same everywhere else.
+- **D5** — [#458](https://github.com/evanroden/msapo-generator/issues/458), [#276](https://github.com/evanroden/msapo-generator/issues/276): Accounts Receivable content. **Already answered 9 and 11 December:** the section takes reviewed, client-facing PDFs and may show ENFRA's own billing amounts, also in its typed notes and rows. The price check stays the same everywhere else.
 - **D6** — [#456](https://github.com/evanroden/msapo-generator/issues/456): Water highlights. **Already answered 11 December:** the tool drafts the Water update and a person reviews it.
 - **D7** — [#450](https://github.com/evanroden/msapo-generator/issues/450), [#498](https://github.com/evanroden/msapo-generator/issues/498): Design and assembly. **Already answered 11 December:** both MBCx improvements were approved. AI may propose readings, a person approves them, and a saved report is never read again on its own.
 
@@ -61,6 +61,10 @@ The code for these is finished. What is left needs a real file, desktop Word or 
 ### N11 — [#1642](https://github.com/evanroden/msapo-generator/issues/1642) · Clean-up of unfinished copies, from 28 January 2027
 1. Under Administration → Storage maintenance, press "Check available storage".
 2. **Expected:** It says how many unfinished report copies nobody has used for 30 days, how many stay, and why. It deletes nothing. Whether to switch the clean-up on is your decision; the steps are in [the clean-up notes](UNFINISHED_COPY_RETENTION_1642.md).
+
+### N12 — [#305](https://github.com/evanroden/msapo-generator/issues/305) · Phone or tablet
+1. In the Expense form, type a business purpose and stay in the field. Turn the device, then switch flight mode on and off again and wait until the page is back.
+2. **Expected:** The words are still there, also after Next and Back. P19 to P22 below are the longer checks on real devices.
 
 ## One-time fixture preparation (repository checkout, no production changes)
 
@@ -438,7 +442,7 @@ Use starting.docx, synthetic pack, work-order CSV or directory workbook as named
 2. Record observed result, exact build and output if applicable. **Expected:** the stated preservation/refusal/geometry or accessibility conditions all hold; otherwise FAIL or BLOCKED.
 
 ### S09 — [#458](https://github.com/evanroden/msapo-generator/issues/458)
-1. After integrated code gate, inspect actual synthetic 12-section Word/PDF/preview with mixed monetary text/image canaries; status-only AR, zero leakage in every part/pixel. No additional permission.
+1. In the synthetic 12-section report, type an invoice amount in the Accounts Receivable notes and rows. Then try the same amount in Activity, and a bank account number and a vendor-invoice total in Accounts Receivable. **Expected:** the preview, Word and PDF show the invoice amount in Accounts Receivable; the other three are refused.
 2. Record observed result, exact build and output if applicable. **Expected:** the stated preservation/refusal/geometry or accessibility conditions all hold; otherwise FAIL or BLOCKED.
 
 ### S10 — [#291](https://github.com/evanroden/msapo-generator/issues/291)
@@ -522,7 +526,7 @@ Use starting.docx, synthetic pack, work-order CSV or directory workbook as named
 2. Record observed result, exact build and output if applicable. **Expected:** the stated preservation/refusal/geometry or accessibility conditions all hold; otherwise FAIL or BLOCKED.
 
 ### S30 — [#458](https://github.com/evanroden/msapo-generator/issues/458) ([review](https://github.com/evanroden/msapo-generator/issues/458#issuecomment-7048056709))
-1. Gap: financial permission foundation not integrated into all outputs; graphical/text negative controls missing. Ordinary client AR status-only decision stands. Then owner: After repair mixed text/image monetary canaries in disposable twelve-section report, reopen/roll, inspect native Word and every PDF page; new restricted deliverable needs explicit approval.
+1. Covered by S09 since the December decisions (see D5); nothing separate to do.
 2. Record observed result, exact build and output if applicable. **Expected:** the stated preservation/refusal/geometry or accessibility conditions all hold; otherwise FAIL or BLOCKED.
 
 ### S31 — [#791](https://github.com/evanroden/msapo-generator/issues/791) ([review](https://github.com/evanroden/msapo-generator/issues/791#issuecomment-6994679671))
@@ -608,7 +612,7 @@ Priority packets are indexed even when their narrower child issue is already set
 | [#302](https://github.com/evanroden/msapo-generator/issues/302) | P10, P17, P21, S24 |
 | [#303](https://github.com/evanroden/msapo-generator/issues/303) | P10, S37 |
 | [#304](https://github.com/evanroden/msapo-generator/issues/304) | N01, P02, P03, P04, P05, P06, P18, F04 |
-| [#305](https://github.com/evanroden/msapo-generator/issues/305) | P09, P19, P20, P21, P22, S40 |
+| [#305](https://github.com/evanroden/msapo-generator/issues/305) | N12, P09, P19, P20, P21, P22, S40 |
 | [#428](https://github.com/evanroden/msapo-generator/issues/428) | S03 |
 | [#434](https://github.com/evanroden/msapo-generator/issues/434) | T02 |
 | [#435](https://github.com/evanroden/msapo-generator/issues/435) | T01 |
@@ -664,10 +668,12 @@ Priority packets are indexed even when their narrower child issue is already set
 | [#1170](https://github.com/evanroden/msapo-generator/issues/1170) | P14 |
 | [#1634](https://github.com/evanroden/msapo-generator/issues/1634) | N07 |
 | [#1635](https://github.com/evanroden/msapo-generator/issues/1635) | N08 |
+| [#1637](https://github.com/evanroden/msapo-generator/issues/1637) | N10 |
 | [#1638](https://github.com/evanroden/msapo-generator/issues/1638) | N05 |
 | [#1639](https://github.com/evanroden/msapo-generator/issues/1639) | N03 |
 | [#1640](https://github.com/evanroden/msapo-generator/issues/1640) | N06 |
 | [#1641](https://github.com/evanroden/msapo-generator/issues/1641) | N02 |
+| [#1642](https://github.com/evanroden/msapo-generator/issues/1642) | N11 |
 | [#1699](https://github.com/evanroden/msapo-generator/issues/1699) | N09 |
 | [#1709](https://github.com/evanroden/msapo-generator/issues/1709) | N04 |
 

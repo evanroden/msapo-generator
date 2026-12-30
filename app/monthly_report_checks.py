@@ -23,8 +23,8 @@ from app.monthly_report_model import (
 )
 from app.monthly_report_page_reference import page_identity
 from app.monthly_report_financial_policy import (
-    financial_output_gate, is_ar_upload_destination, OUTPUT_PAYMENT_BLOCK,
-    OUTPUT_PRICE_BLOCK, OUTPUT_UNREADABLE_BLOCK,
+    financial_output_gate, is_ar_upload_destination, may_show_billed_amounts, OUTPUT_PAYMENT_BLOCK,
+    OUTPUT_PRICE_BLOCK, OUTPUT_UNREADABLE_BLOCK, OUTPUT_VENDOR_BLOCK,
 )
 
 
@@ -155,6 +155,18 @@ def _annual_work_order_month_cells(key, table):
         if months != tuple(range(first, first + 6)):
             return frozenset()
     return frozenset((index, column) for index, _, _ in bands for column in range(1, 7))
+
+
+def _table_money(key, columns, rows, *, work_orders=False):
+    """Findings for bank details and amounts that this table may not carry."""
+    if not is_ar_upload_destination(key) and table_has_payment_instructions(columns, rows):
+        yield ReportCheck("pricing", OUTPUT_PAYMENT_BLOCK, True, key)
+    decision = financial_output_gate(
+        table_pricing=table_has_pricing(columns, rows, work_orders=work_orders, destination=key),
+        table=(columns, rows), destination=key)
+    if not decision.allowed:
+        yield ReportCheck("pricing", "Remove pricing or clarify ambiguous total rows in the client table."
+                          if decision.reason == OUTPUT_PRICE_BLOCK else decision.reason, True, key)
 
 
 def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck, ...]:
@@ -377,7 +389,8 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                             # Section preview intentionally tolerates incomplete
                             # ordinary page selection, never detected prices or
                             # an unreadable source raster without page review.
-                            if decision.reason in (OUTPUT_PAYMENT_BLOCK, OUTPUT_PRICE_BLOCK, OUTPUT_UNREADABLE_BLOCK):
+                            if decision.reason in (OUTPUT_PAYMENT_BLOCK, OUTPUT_PRICE_BLOCK,
+                                                   OUTPUT_UNREADABLE_BLOCK, OUTPUT_VENDOR_BLOCK):
                                 checks.append(ReportCheck("pricing", decision.reason,
                                                           True, block.key, targets))
                         # A blank page can only reach here through a deliberate include
@@ -389,20 +402,16 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                 texts.extend((block.key, cell, None, (r, c) in month_labels)
                              for r, row in enumerate((table.columns, *table.rows))
                              for c, cell in enumerate(row))
-                if any(any(i < len(r) and r[i].strip() for r in table.rows)
-                       for i in schema_price_columns(table.columns, table.rows)):
+                if not may_show_billed_amounts(block.key) and any(
+                        any(i < len(r) and r[i].strip() for r in table.rows)
+                        for i in schema_price_columns(table.columns, table.rows)):
                     checks.append(ReportCheck("pricing", "Remove pricing columns from the client report.", True, block.key))
             # Pricing values are judged on the rendered (folded) schema: a
             # headerless continuation row inherits its header table's headings
             # when rendered, so a bare numeric cell under a pricing heading is
             # a price even though the fragment alone carries no schema (#1270).
             for table in fold_continuation_tables(block.extra_tables):
-                if (not is_ar_upload_destination(block.key)
-                        and table_has_payment_instructions(table.columns, table.rows)):
-                    checks.append(ReportCheck("pricing", OUTPUT_PAYMENT_BLOCK, True, block.key))
-                if not financial_output_gate(table_pricing=table_has_pricing(
-                        table.columns, table.rows, destination=block.key)).allowed:
-                    checks.append(ReportCheck("pricing", "Remove pricing or clarify ambiguous total rows in the client table.", True, block.key))
+                checks.extend(_table_money(block.key, table.columns, table.rows))
     layout_keys = {spec.key for spec in layout_blocks()} & used_block_keys(draft)
     for block in draft.blocks:
         if block.key in layout_keys and block.source != "Omit":
@@ -467,18 +476,13 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                              if index < len(block.asset_hashes))
                 texts.extend((spec.key, cell) for row in block.rows for cell in row)
                 if block.rows:
-                    if (not is_ar_upload_destination(spec.key)
-                            and table_has_payment_instructions(tuple(c.title for c in spec.columns), block.rows)):
-                        checks.append(ReportCheck("pricing", OUTPUT_PAYMENT_BLOCK, True, spec.key))
-                    if not financial_output_gate(table_pricing=table_has_pricing(
-                            tuple(c.title for c in spec.columns), block.rows,
-                            work_orders=spec.type == "work_order_grid",
-                            destination=spec.key)).allowed:
-                        checks.append(ReportCheck("pricing", "Remove pricing or clarify ambiguous total rows in the client table.", True, spec.key))
+                    checks.extend(_table_money(spec.key, tuple(c.title for c in spec.columns), block.rows,
+                                               work_orders=spec.type == "work_order_grid"))
                     texts.extend((spec.key, col.title) for col in spec.columns)
-                    if any(any(i < len(r) and r[i].strip() for r in block.rows)
-                           for i in schema_price_columns(tuple(c.title for c in spec.columns), block.rows,
-                                                         kinds=tuple(c.type for c in spec.columns))):
+                    if not may_show_billed_amounts(spec.key) and any(
+                            any(i < len(r) and r[i].strip() for r in block.rows)
+                            for i in schema_price_columns(tuple(c.title for c in spec.columns), block.rows,
+                                                          kinds=tuple(c.type for c in spec.columns))):
                         checks.append(ReportCheck("pricing", "Remove pricing columns from the client report.", True, spec.key))
         if not has_content:
             checks.append(ReportCheck("empty", f"{section.title} is included but empty.", False, section.key))
@@ -496,11 +500,11 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                 "text_character",
                 f"Remove unsupported text characters ({codes}) from {key.replace('_', ' ')} before creating the report.",
                 True, key, correction_targets))
-        # The destination lets the gate read bare AR amounts as money (#458).
+        # Only Accounts Receivable may name amounts: what ENFRA bills the client (#458).
         financial = financial_output_gate(text=text, destination=key)
         if not financial.allowed:
-            message = (financial.reason if financial.reason == OUTPUT_PAYMENT_BLOCK else
-                       f"Remove pricing from {key.replace('_', ' ')}. Client reports cannot contain prices.")
+            message = (f"Remove pricing from {key.replace('_', ' ')}. Client reports cannot contain prices."
+                       if financial.reason == OUTPUT_PRICE_BLOCK else financial.reason)
             checks.append(ReportCheck("pricing", message, True, key, correction_targets))
         # Phone numbers and emails in report text are allowed everywhere: the
         # report is shared between the contractor and the client and needs them.

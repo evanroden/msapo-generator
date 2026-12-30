@@ -12,6 +12,7 @@ from conftest import requires_libreoffice
 
 MIB = 1024 * 1024
 HIGH = jobs.PREVIEW_HEADROOM_BYTES + 64 * MIB
+MEASURED = jobs.memory_headroom
 
 
 @pytest.fixture(autouse=True)
@@ -117,12 +118,61 @@ def test_initial_counter_error_is_not_unsupported_platform(monkeypatch):
     ({'memory.max': PermissionError()}, ('unavailable', None)),
 ])
 def test_counter_state_distinguishes_unlimited_missing_and_broken(monkeypatch, files, expected):
+    counters(monkeypatch, files)
+    assert jobs._memory_status() == expected
+
+
+def counters(monkeypatch, files):
+    """The container's own counters, by file name; one that is not named does not exist."""
     def read(path, *a, **kw):
         value = files.get(path.name, FileNotFoundError())
         if isinstance(value, Exception): raise value
         return value
     monkeypatch.setattr(Path, 'read_text', read)
-    assert jobs._memory_status() == expected
+
+
+def container(used, *, limit=512 * MIB, **stat):
+    return {'memory.max': str(limit), 'memory.current': str(used),
+            'memory.stat': ''.join(f'{name} {value}\n' for name, value in stat.items())}
+
+
+# Measured on 29 December 2026 with a cold file cache, after one preview.
+FULL_OF_FILES = container(429 * MIB, anon=173 * MIB, file=256 * MIB, shmem=0,
+                          inactive_file=170 * MIB, active_file=86 * MIB)
+
+
+@pytest.mark.parametrize('files,free', [
+    (FULL_OF_FILES, 339 * MIB),
+    ({'memory.limit_in_bytes': str(512 * MIB), 'memory.usage_in_bytes': str(429 * MIB),
+      'memory.stat': f'inactive_file 1\nactive_file 1\ntotal_inactive_file {170 * MIB}\n'
+                     f'total_active_file {86 * MIB}\n'}, 339 * MIB),
+    # Files held in memory only (tmpfs) are no cache: nothing can free them.
+    (container(429 * MIB, anon=173 * MIB, file=256 * MIB, shmem=256 * MIB, inactive_file=0, active_file=0), 83 * MIB),
+    # The counters are read one after the other, so the cache can be the larger one.
+    (container(100 * MIB, inactive_file=80 * MIB, active_file=40 * MIB), 512 * MIB),
+], ids=['current', 'older kernel', 'files in memory', 'read apart'])
+def test_file_cache_is_not_used_memory(monkeypatch, files, free):
+    counters(monkeypatch, files)
+    assert jobs._memory_status() == ('finite', free)
+
+
+@pytest.mark.parametrize('stat', [FileNotFoundError(), PermissionError(), '', 'inactive_file 1024\n',
+                                  'inactive_file many\nactive_file 0\n', 'not a counter at all\n'])
+def test_unknown_file_cache_keeps_the_stricter_measure(monkeypatch, stat):
+    counters(monkeypatch, FULL_OF_FILES | {'memory.stat': stat})
+    assert jobs._memory_status() == ('finite', 83 * MIB)
+
+
+def test_a_server_that_read_many_files_still_makes_previews(monkeypatch):
+    monkeypatch.setattr(jobs, 'memory_headroom', MEASURED)
+    counters(monkeypatch, FULL_OF_FILES)
+    with jobs.work_slot(preview=True):
+        jobs.preview_memory_guard()()
+    # The same amount held by programs is still refused.
+    counters(monkeypatch, container(429 * MIB, anon=429 * MIB, inactive_file=0, active_file=0))
+    with pytest.raises(jobs.RenderBusy, match='queued'):
+        with jobs.work_slot(preview=True):
+            pytest.fail('A preview started without room')
 
 
 def test_guarded_wait_uses_one_deadline_and_exact_timeout(monkeypatch):

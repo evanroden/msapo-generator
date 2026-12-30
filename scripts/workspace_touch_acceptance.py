@@ -24,7 +24,8 @@ def exercise_touch_targets(page, *, output: Path, name: str):
     try:
         for width in (320,390,669):
             page.set_viewport_size({'width':width,'height':885})
-            page.wait_for_function('''()=>document.querySelector('.epc-workspace')?.dataset.epcMode==='compact'||innerWidth===669''')
+            # Streamlit can keep the previous report page parked and hidden; only the page in use follows the window.
+            page.wait_for_function('''()=>document.querySelector('.epc-workspace:not([data-epc-retired-monthly])')?.dataset.epcMode==='compact'||innerWidth===669''')
             # Native CSS media rules apply synchronously after layout flush.
             result = page.evaluate(TARGETS)
             assert result['rows'], result

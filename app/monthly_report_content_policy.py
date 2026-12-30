@@ -81,6 +81,11 @@ _TECHNICAL_HEADING_DETAIL = re.compile(
 # Rates, energy units and extra financial words do not match this proof.
 _ENGINEERING_LOAD_ESTIMATE = re.compile(
     r"(?:est\.?|estimates?)\s+peak\s*coincident\s*load\s*\(\s*(?:tons?|MBH|W|kW|MW)\s*\)", re.I)
+# Dates, times, years and identifiers such as V-1250.00 are not amounts.
+_PLAIN_AMOUNT = re.compile(
+    r"(?:(?<![\w.,/])(?<!\w-)(?<!\d:)(?:\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d+\.\d{2})|"
+    r"\b(?:total(?:s|ed)?|payments?|paid|credit(?:s|ed)?|owed)\b[\s:=]*(?:(?:is|was|of)\s+)?"
+    r"(?!(?:19|20|21)\d{2}\b)\d{3,})(?![\w/]|[.,-]?\d)", re.I)
 _LEGAL_TERMS = ("terms and conditions", "limitation of liability", "indemnif", "governing law", "entire agreement", "waiver", "arbitration", "force majeure", "consequential damages", "jurisdiction", "severability", "warranty disclaimer")
 
 
@@ -259,6 +264,17 @@ def contains_price(text):
     return False
 
 
+def contains_plain_amount(text):
+    """A number written like money, without a currency or a price label.
+
+    1,250 / 1250.00, or a longer whole number right after total, paid and the
+    like. Too broad for ordinary text: readings and versions look the same. Use
+    it only where the text already names something that has an amount.
+    """
+    return any(not _TECHNICAL_VALUE_SUFFIX.match(text[match.end():])
+               for match in _PLAIN_AMOUNT.finditer(text))
+
+
 def _price_heading(title):
     # This complete, unit-qualified engineering heading is not a quotation.
     # Word can wrap or join its words. Extra financial/mixed labels must still
@@ -402,13 +418,13 @@ def table_has_pricing(columns, rows, *, work_orders=False, destination=None):
     Default behavior remains unchanged for existing non-AR callers.
     """
     if destination:
-        from app.monthly_report_financial_policy import _is_receivable_locator
-        if _is_receivable_locator(destination):
+        from app.monthly_report_financial_policy import may_show_billed_amounts
+        if may_show_billed_amounts(destination):
             headings = tuple(" ".join(str(c).casefold().split())
                              for c in logical_table_columns(columns))
-            # AR is a status-only view. These exact headers describe money in
-            # this destination even without an invoice or currency heading.
-            # Do not reinterpret explicitly technical headings or status counts.
+            # These exact headers describe money in Accounts Receivable even
+            # without an invoice or currency heading. Do not reinterpret
+            # explicitly technical headings or status counts.
             monetary = {
                 "balance", "balance due", "outstanding balance", "open balance",
                 "unpaid balance", "remaining balance", "aged balance",
@@ -444,9 +460,13 @@ def price_free_table(spec: "BlockSpec", block: "ResolvedBlock") -> tuple["BlockS
     for correction and is still rejected by the normal preflight gate. Extra
     cells with no supplied header get neutral headers instead of being lost.
     Callers must explain the removed columns before saving this revised draft.
+    Accounts Receivable keeps its columns: it may show what ENFRA bills (#458).
     """
+    from app.monthly_report_financial_policy import may_show_billed_amounts
     from app.monthly_report_model import ColumnSpec, folded_continuation_indices
 
+    if may_show_billed_amounts(spec.key):
+        return spec, block, ()
     removed = []
 
     def filter_rows(columns, rows, currency=()):

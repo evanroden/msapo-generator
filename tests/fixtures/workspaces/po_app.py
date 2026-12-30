@@ -105,6 +105,9 @@ if not st.session_state.get("synthetic_browser_fixture_loaded"):
     st.session_state["po_upload_available"] = True
     st.session_state["synthetic_browser_fixture_loaded"] = True
 web_ui.main()
+# What the server holds, not what a page may still show: a fingerprint only.
+scope = next((str(value) for key, value in st.session_state.items() if str(key).startswith("scope_")), "")
+st.html(f'<span hidden data-qa-purchase-scope="{hashlib.sha256(scope.encode()).hexdigest()}"></span>')
 st.caption("Synthetic generation count: " + str(st.session_state.get("synthetic_generation_count", 0)))
 
 st.caption("Synthetic full-app run count: " + str(st.session_state["synthetic_full_app_runs"]))

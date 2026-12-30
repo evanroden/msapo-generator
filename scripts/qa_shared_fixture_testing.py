@@ -169,12 +169,13 @@ def _navigation_decode_cancel(engine, role, stage, reloading, message):
     """Only an image decode aborted by OUR deliberate primary-page reload.
 
     WebKit can reject an image that the previous page was decoding while that
-    document unloads. Record it as a navigation cancellation, never as a
-    successful/current preview. Any other stage, browser or error still fails.
+    document unloads, and words it as canceled or as a loading error, depending
+    on how far the load had come. Record it as a navigation cancellation, never
+    as a successful/current preview. Any other stage, browser or error fails.
     """
     return (engine == "playwright-webkit" and role == "primary"
             and reloading and stage.endswith(": browser reload")
-            and message == "EncodingError: Loading was canceled.")
+            and message in ("EncodingError: Loading was canceled.", "EncodingError: Loading error."))
 
 
 REPORT = {"synthetic_only": True, "actual_entrypoint": "run_web.py",

@@ -223,6 +223,43 @@ def preview_position(pair):
     })""")
 
 
+def pane_changes_around_scroll(packet, index, back, name):
+    """The space above the preview changes in the same moment as the reader scrolls."""
+    moments = packet.locator('[class*="st-key-epc_preview_slot_"]').evaluate("""async (slot,[panel,index,back])=>{
+        const scroll=panel.querySelector('.report-preview-scroll');
+        const seen=()=>({height:scroll.clientHeight,scrollTop:scroll.scrollTop,
+            label:panel.querySelector('.report-preview-position').textContent});
+        const read=index=>{
+            const figure=scroll.querySelector('figure[data-index="'+index+'"]');
+            scroll.scrollTop=figure.offsetTop-scroll.offsetTop+12;
+            scroll.dispatchEvent(new Event('scroll',{bubbles:true}));
+            return seen();
+        };
+        const settled=()=>new Promise(resolve=>setTimeout(()=>resolve(seen()),900));
+        const scrolled=read(index);
+        slot.style.marginTop='3px';
+        const afterChange=await settled();
+        // This observer hears of the size after the preview's own, and scrolls
+        // before the preview handles the size in the next frame.
+        const scrolledBack=new Promise((resolve,reject)=>{
+            const observer=new ResizeObserver(()=>{
+                if (scroll.clientHeight===scrolled.height) {observer.disconnect();resolve(read(back));}
+            });
+            observer.observe(scroll);
+            setTimeout(()=>reject(Error('The preview pane did not take its former size again')),10000);
+        });
+        slot.style.marginTop='';
+        return [scrolled,afterChange,await scrolledBack,await settled()];
+    }""",[packet.locator('.report-preview').element_handle(),index,back])
+    heights=[moment['height'] for moment in moments]
+    for when, page, (before, after) in (('right after',index,moments[:2]),('just before',back,moments[2:])):
+        check(f'{name} pane that changes its size {when} a scroll keeps the page of the reader',
+              heights[0]==heights[2]==heights[3]!=heights[1]
+              and abs(before['scrollTop']-after['scrollTop'])<=3
+              and before['label']==after['label'] and after['label'].startswith(f'{page+1} /'),
+              {'before':before,'after':after,'heights':heights})
+
+
 def active_section(page, pair):
     pair.evaluate("""pair=>{const root=pair.closest('.epc-workspace');
         root.scrollTop+=pair.getBoundingClientRect().top-root.getBoundingClientRect().top+80;}
@@ -290,6 +327,8 @@ def packet_journey(page, first, name):
     scroll_preview_to_page(packet,1)
     expect(packet.locator('.report-preview-position')).to_have_text('2 / 5')
     expect(packet.locator('[data-qa-preview-ack]')).to_have_attribute('data-request-pages',re.compile(r'(^|,)1(,|$)'))
+    loaded_page(packet,1)
+    pane_changes_around_scroll(packet,2,1,name+' packet')
     loaded_page(packet,1)
     before=preview_position(packet)
     app_runs=page.get_by_text(re.compile(r'^Synthetic full app runs:')).text_content()

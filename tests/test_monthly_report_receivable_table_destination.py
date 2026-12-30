@@ -1,4 +1,8 @@
-"""Destination-specific AR table detection; shared output callers must pass the block key."""
+"""Destination-specific AR table detection; shared output callers must pass the block key.
+
+The section may show what ENFRA bills the client (#458), so an amount alone is
+no reason to refuse a table there. Beside a vendor invoice it is.
+"""
 import pytest
 
 from app.monthly_report_content_policy import table_has_pricing
@@ -12,13 +16,15 @@ from app.monthly_report_financial_policy import financial_output_gate
     "Aged total", "Aging total", "31-60 days", "90+",
 ])
 @pytest.mark.parametrize("destination", ["accounts_receivable", "accounts_receivable_notes"])
-def test_ar_destination_blocks_numeric_financial_columns_without_invoice_heading(heading, destination):
+def test_ar_destination_reads_numeric_financial_columns_without_invoice_heading(heading, destination):
     columns = ("Item", heading)
-    rows = (("SYN-901", "98765.43"),)
-    assert table_has_pricing(columns, rows, destination=destination)
-    assert not financial_output_gate(
-        table_pricing=table_has_pricing(columns, rows, destination=destination),
-        destination=destination).allowed
+    for item, allowed in (("SYN-901", True), ("SYN-901, subcontractor labor", True),
+                          ("Vendor invoice V-901", False), ("Vendor Acme V-901", False)):
+        rows = ((item, "98765"),)
+        assert table_has_pricing(columns, rows, destination=destination)
+        assert financial_output_gate(
+            table_pricing=table_has_pricing(columns, rows, destination=destination),
+            table=(columns, rows), destination=destination).allowed is allowed
 
 
 @pytest.mark.parametrize("destination", ["accounts_receivable", "accounts_receivable_notes"])

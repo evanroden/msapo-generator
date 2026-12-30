@@ -60,6 +60,8 @@ export default function(component) {
     }
     if (globalThis.ENFRADateCommit)
         subscriptions.push(globalThis.ENFRADateCommit.install(document));
+    if (globalThis.ENFRAPendingText)
+        subscriptions.push(globalThis.ENFRAPendingText.install(document));
     const controlsOwner = {};
     if (data.workflow === 'monthly' && globalThis.ENFRASourceReviewNavigation)
         subscriptions.push(globalThis.ENFRASourceReviewNavigation.install(app, state));
