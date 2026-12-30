@@ -129,9 +129,10 @@ _refresh_period_editors_after_commit('scoped')
 def test_mounted_ar_grid_clear_undo_repeated_saves_and_price_gate(monkeypatch, tmp_path):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     report = prepared(monkeypatch)[0]
+    # ENFRA's own billing amounts may stay; a vendor's invoice total may not.
     rows = (("Demo North", "September 2026", "Old"),
             ("Demo North", "Invoice 2", "Balance 98765.43"),
-            ("Demo North", "Invoice 3", "$8765.43"))
+            ("Demo North", "Vendor invoice 3", "$8765.43"))
     ar = ResolvedBlock("accounts_receivable", "This month", rows=rows)
     note = ResolvedBlock("accounts_receivable_notes", "This month", text="Status unchanged.")
     report = replace(report, blocks=(ar, note), sources=(), source_row_reviews=())

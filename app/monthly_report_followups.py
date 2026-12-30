@@ -252,6 +252,27 @@ def asset_provenance_for_hashes(provenance, hashes):
     return tuple(contexts.items())
 
 
+def retained_asset_provenance(block, hashes, instances):
+    """Provenance for retained pictures, rebuilt from their occurrences.
+
+    Equal bytes can occur as both a pending prior picture and a current
+    one with different source references; filtering the hash-level union
+    would leave the current picture inheriting the pending one's source
+    requirements (and break occurrence validity). When occurrence records
+    align with the retained hashes, rebuild from them; legacy blocks
+    without records keep the hash-filtered map.
+    """
+    if (len(instances) == len(hashes)
+            and all(item.asset == asset
+                    for item, asset in zip(instances, hashes))):
+        contexts = {}
+        for item in instances:
+            contexts[item.asset] = tuple(sorted(set((
+                *contexts.get(item.asset, ()), *item.references))))
+        return tuple(contexts.items())
+    return asset_provenance_for_hashes(block.asset_provenance, hashes)
+
+
 def _without_pending(block):
     count = pending_proposal_picture_count(block)
     if not count:
@@ -265,8 +286,8 @@ def _without_pending(block):
         block, asset_hashes=tail(block.asset_hashes),
         asset_captions=tail(block.asset_captions),
         asset_instances=tail(block.asset_instances),
-        asset_provenance=asset_provenance_for_hashes(
-            block.asset_provenance, tail(block.asset_hashes)),
+        asset_provenance=retained_asset_provenance(
+            block, tail(block.asset_hashes), tail(block.asset_instances)),
         references=tuple(
             ref for ref in block.references
             if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
@@ -298,19 +319,24 @@ def merge_pending_proposal_pictures(block, edited):
     references = tuple(ref for ref in edited.references
                        if ref != PROPOSAL_CARRYOVER_BLOCK_REFERENCE
                        and not ref.startswith(_PENDING_COUNT_PREFIX))
+    merged_hashes = head(block.asset_hashes) + edited.asset_hashes
+    merged_instances = head(block.asset_instances) + edited.asset_instances
     return replace(
         edited,
         source=edited.source if has_current else "Omit",
-        asset_hashes=head(block.asset_hashes) + edited.asset_hashes,
+        asset_hashes=merged_hashes,
         asset_captions=padded_head(block.asset_captions) + edited.asset_captions,
-        asset_instances=head(block.asset_instances) + edited.asset_instances,
+        asset_instances=merged_instances,
         # Provenance merges by asset hash (see asset_provenance_for_hashes);
         # only captions, which are positional, get the padded pending head.
-        asset_provenance=asset_provenance_for_hashes(
-            (*asset_provenance_for_hashes(
-                block.asset_provenance, head(block.asset_hashes)),
-             *edited.asset_provenance),
-            head(block.asset_hashes) + edited.asset_hashes),
+        # With occurrence records, rebuild from them so equal bytes keep
+        # each occurrence's own source references.
+        asset_provenance=retained_asset_provenance(
+            replace(block, asset_provenance=asset_provenance_for_hashes(
+                (*asset_provenance_for_hashes(
+                    block.asset_provenance, head(block.asset_hashes)),
+                 *edited.asset_provenance), merged_hashes)),
+            merged_hashes, merged_instances),
         client_asset_reviews=block.client_asset_reviews + edited.client_asset_reviews,
         client_asset_deferrals=block.client_asset_deferrals + edited.client_asset_deferrals,
         references=tuple(dict.fromkeys((

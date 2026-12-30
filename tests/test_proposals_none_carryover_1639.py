@@ -604,3 +604,52 @@ def test_omitted_proposals_section_rollover_clears_pending_markers():
     carried_block = next(
         b for b in carried.blocks if b.key == "demo_proposals")
     assert carried_block.source == "Omit"
+
+
+def test_filtered_provenance_rebuilt_from_retained_occurrences():
+    from app.monthly_report_asset_instances import valid_instances
+    from app.monthly_report_asset_review import asset_context
+    from app.monthly_report_followups import without_pending_proposal_pictures
+    from app.monthly_report_model import AssetInstance
+    block = _pending_block(
+        asset_hashes=("same.png", "same.png"),
+        asset_captions=("Pending", "Current"),
+        asset_instances=(
+            AssetInstance("pending-occ", "same.png", ("prior-page",)),
+            AssetInstance("current-occ", "same.png", ("current-page",))),
+        asset_provenance=(("same.png", ("current-page", "prior-page")),),
+        references=("proposal-carryover-candidate",
+                    "proposal-carryover-pending:1",
+                    "prior-page", "current-page"))
+    draft = replace(_empty_report(), blocks=tuple(
+        block if item.key == "demo_proposals" else item
+        for item in _empty_report().blocks))
+    filtered = next(b for b in without_pending_proposal_pictures(draft).blocks
+                    if b.key == "demo_proposals")
+    # Equal bytes, different origins: the retained current picture must not
+    # inherit the pending picture's source requirements.
+    assert filtered.asset_provenance == (("same.png", ("current-page",)),)
+    assert valid_instances(filtered)
+    assert asset_context(filtered, 0) == ("current-page",)
+
+
+def test_preflight_paragraph_targets_beside_pending_pictures():
+    from app.monthly_report_ai_correction_targets import ParagraphTarget
+    from app.monthly_report_model import DraftParagraph
+    block = _pending_block(
+        asset_hashes=("pending.png", "current.png"),
+        asset_captions=("Pending", "Current"),
+        ai_written=True,
+        ai_paragraphs=(DraftParagraph(
+            "Synthetic AI proposal paragraph.", (), (), ()),),
+        references=("proposal-carryover-candidate",
+                    "proposal-carryover-pending:1"))
+    draft = replace(_empty_report(), blocks=tuple(
+        block if item.key == "demo_proposals" else item
+        for item in _empty_report().blocks))
+    # Paragraph targets have no picture occurrence; the rebinder must pass
+    # them through instead of raising AttributeError.
+    checks = preflight(draft)
+    targets = [target for check in checks for target in check.targets
+               if isinstance(target, ParagraphTarget)]
+    assert targets
