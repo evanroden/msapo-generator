@@ -19,11 +19,12 @@ def functions(namespace):
     return SimpleNamespace(**namespace)
 
 
-def activation(*, viewers=0, installed=False, pending=None, block_all=None, trusted=True):
+def activation(*, viewers=0, started=None, installed=False, pending=None, block_all=None, trusted=True):
     # Deliberately disagree with click: only the actual event decides whether
     # viewers/gate were present, not an earlier diagnostic installation sample.
     return {"before": {"viewers": 1 if viewers == 0 else 0, "installed": not installed},
-            "click": {"viewers": viewers, "installed": installed, "pending": pending,
+            "click": {"viewers": viewers, "activeViewers": viewers if started is None else started,
+                      "installed": installed, "pending": pending,
                       "blockAll": block_all, "trusted": trusted}}
 
 
@@ -76,9 +77,10 @@ def exercise(observation, *, opened=True, blocked=None):
     return calls, error
 
 
+@pytest.mark.parametrize("frames", [0, 13], ids=["no frame", "frames whose script has not run"])
 @pytest.mark.parametrize("opened", [True, False])
-def test_cold_native_click_without_viewer_or_gate_reaches_existing_outcome_assertions(opened):
-    calls, error = exercise(activation(), opened=opened)
+def test_cold_native_click_without_viewer_or_gate_reaches_existing_outcome_assertions(opened, frames):
+    calls, error = exercise(activation(viewers=frames, started=0), opened=opened)
     assert error is None
     assert calls == ["read receipt", "observe", "click", "fresh durable receipt", "Inspect count"] + (
         ["Inspect visible"] if opened else [])
@@ -92,6 +94,8 @@ def test_existing_gate_must_protect_even_when_preview_dom_has_unmounted(viewers)
 
 @pytest.mark.parametrize("values", [
     {"viewers": 2},
+    {"viewers": 13, "started": 1},
+    {"viewers": 13, "started": 0, "installed": True, "pending": False, "block_all": True},
     {"viewers": 2, "installed": True, "pending": False, "block_all": True},
     {"viewers": 2, "installed": True, "pending": True, "block_all": False},
     {"viewers": 0, "installed": True, "pending": False, "block_all": True},
@@ -117,14 +121,15 @@ def test_cold_exemption_does_not_hide_failed_native_outcome_or_retry(blocked):
 
 @pytest.mark.parametrize("viewer_open,viewer_close", [(False, False), (True, False), (False, True)])
 def test_full_journey_cannot_pass_without_viewer_present_opening_and_closing(viewer_open, viewer_close):
-    records = [{"opening": opened, "click": {"viewers": int(present)}}
+    # Frames alone are not enough: a preview must have started.
+    records = [{"opening": opened, "click": {"viewers": 13, "activeViewers": int(present)}}
                for opened, present in [(True, viewer_open), (False, viewer_close)]]
     with pytest.raises(AssertionError, match="both opening and closing with mounted previews"):
         functions({}).assert_history_coverage(records)
 
 
 def test_full_journey_accepts_both_viewer_directions_plus_cold_reload():
-    records = [{"opening": opened, "click": {"viewers": count}}
+    records = [{"opening": opened, "click": {"viewers": 13, "activeViewers": count}}
                for opened, count in [(True, 13), (False, 13), (True, 0)]]
     functions({}).assert_history_coverage(records)
 
@@ -136,9 +141,10 @@ def test_observation_counts_viewers_again_at_actual_native_click_without_writing
     script = r'''
 const assert=require('node:assert/strict'),vm=require('node:vm');
 const source=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
-let viewers=0,click;
+let viewers=0,started=0,click;
 // Real v2 viewer markup is in an open shadow root, not the app light DOM.
-const surface={querySelectorAll:selector=>selector==='.report-preview'?Array(viewers).fill({}):[]};
+const surface={querySelectorAll:selector=>selector==='.report-preview'?
+ Array.from({length:viewers},(_,n)=>n<started?{_previewCleanup(){}}:{}):[]};
 const innerHost={shadowRoot:surface};
 const outerShadow={querySelectorAll:selector=>selector==='*'?[innerHost]:[]};
 const host={shadowRoot:outerShadow};
@@ -152,12 +158,12 @@ const observe=vm.runInNewContext('('+source+')',{window});
 observe(node);
 assert.equal(window.__enfraHistoryDisclosureObservation.before.viewers,0);
 assert.equal(window.__enfraHistoryDisclosureObservation.before.installed,false);
-viewers=2;
+viewers=2;started=1;
 const gate={pending:true,blockAll:true,before:'one',workspace:{dataset:{epcFullRender:'one'}}};
 window.__enfraPreviewNativeEditGates.set(app,gate);
 click({isTrusted:true});
 const observed=window.__enfraHistoryDisclosureObservation.click;
-assert.equal(observed.viewers,2);assert.equal(observed.installed,true);
+assert.equal(observed.viewers,2);assert.equal(observed.activeViewers,1);assert.equal(observed.installed,true);
 assert.equal(observed.trusted,true);assert.equal(observed.pending,true);assert.equal(observed.blockAll,true);
 assert.deepEqual(gate,{pending:true,blockAll:true,before:'one',workspace:{dataset:{epcFullRender:'one'}}});
 // Missing DOM does not hide an existing gate in the actual-click snapshot.
