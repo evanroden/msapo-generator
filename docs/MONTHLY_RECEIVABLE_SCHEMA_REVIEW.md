@@ -11,14 +11,18 @@ one section may show them:
 - Checked pages of an uploaded client statement print as they are.
 - The section's typed notes, captions and rows may carry amounts.
 - Bank and remittance details and vendor-invoice amounts stay out of typed
-  content. A note, caption or table that names a vendor invoice may not carry
-  any amount, with or without a currency sign; its status may appear.
+  content. A note, caption or table that names what a vendor bills may not carry
+  any amount, with or without a currency sign; its status may appear. This holds
+  for "Vendor Acme invoice V-12", "invoice V-12 from the supplier" and "Vendor:
+  Acme" as well. Work a vendor did may be named beside an amount when ENFRA bills
+  it: "subcontractor labor", "ENFRA invoice E-7 for parts from the supplier".
 - Any other source page with amounts needs the statement upload.
 - An imported invoice list still prints each invoice's status and age only.
 
 Every other section keeps the price check unchanged. The rule lives in
 `app/monthly_report_financial_policy.py` (`financial_output_gate`,
-`may_show_billed_amounts` and `is_ar_upload_destination`). The history below
+`may_show_billed_amounts` and `is_ar_upload_destination`) and, for the wording,
+in `app/monthly_report_vendor_billing.py`. The history below
 explains how the invoice import came about; where it calls the whole section
 status-only, the decisions above replace it.
 

@@ -132,6 +132,9 @@ def test_a_source_page_cannot_bring_amounts_into_ar_beside_the_upload_field(cana
     ("Vendor invoice V-901: $98,765.43", False),
     ("Vendor invoice V-901 balance: 98765.43", False),
     ("Vendor invoice V-901, issued 2026-09-15, 3 of 4 lines approved", True),
+    ("Vendor Acme invoice V-12 is under review", True),
+    ("Vendor Acme invoice V-12 total: $1,250.00", False),
+    ("ENFRA invoice INV-7 for vendor Acme's work: $1,250.00", True),
     ("Remit to bank account number 000123456789", False),
 ])
 @pytest.mark.parametrize("wording", ["text", "output_captions"])

@@ -18,7 +18,8 @@ from app.monthly_report_financial_policy import financial_output_gate
 @pytest.mark.parametrize("destination", ["accounts_receivable", "accounts_receivable_notes"])
 def test_ar_destination_reads_numeric_financial_columns_without_invoice_heading(heading, destination):
     columns = ("Item", heading)
-    for item, allowed in (("SYN-901", True), ("Vendor invoice V-901", False)):
+    for item, allowed in (("SYN-901", True), ("SYN-901, subcontractor labor", True),
+                          ("Vendor invoice V-901", False), ("Vendor Acme V-901", False)):
         rows = ((item, "98765"),)
         assert table_has_pricing(columns, rows, destination=destination)
         assert financial_output_gate(

@@ -146,13 +146,9 @@ OUTPUT_PRICE_BLOCK = "Remove pricing before including this content in a client r
 OUTPUT_UNREADABLE_BLOCK = "Review the unreadable source page as non-financial before including it."
 OUTPUT_PAYMENT_BLOCK = "Remove bank or remittance details before including this content in a client report."
 OUTPUT_VENDOR_BLOCK = ("Take out the vendor invoice or the amounts beside it. Accounts Receivable "
-                       "shows only what ENFRA bills the client.")
+                       "shows only what ENFRA bills the client. If the invoice is ENFRA's own, "
+                       "write \"ENFRA invoice\".")
 
-_VENDOR = r"(?:vendor|supplier|subcontractor)"
-_VENDOR_INVOICE = re.compile(
-    rf"\b{_VENDOR}(?:['\u2019]s|s['\u2019]?)?[\s-]+(?:invoices?|bills?)\b|"
-    rf"\b(?:invoices?|bills?)\s+(?:from|by)\s+(?:(?:the|a|an|our)\s+)?{_VENDOR}s?\b", re.I)
-_VENDOR_HEADING = re.compile(rf"\s*{_VENDOR}s?(?:\s+names?)?\s*", re.I)
 # Bare balance labels are ambiguous outside a receivable section (e.g. air
 # balance). Within AR, use the existing bounded price-value recognizer with
 # an explicit monetary label. Dates, identifiers and technical units retain
@@ -171,16 +167,17 @@ def _contains_output_amount(text, destination):
 
 
 def _shows_vendor_amount(texts, columns, rows, table_pricing, destination):
-    """A vendor invoice is named and an amount stands in the same text or table.
+    """What a vendor bills is named and an amount stands in the same text or table.
 
     Which of several invoices an amount belongs to is not certain, so none may
-    stand beside a vendor's. Once a vendor invoice is named, a plain number that
-    is written like money counts as an amount too.
+    stand beside a vendor's. Once a vendor is named, a plain number that is
+    written like money counts as an amount too.
     """
     from app.monthly_report_content_policy import contains_plain_amount
+    from app.monthly_report_vendor_billing import is_vendor_heading, names_vendor_billing
 
-    named = (any(_VENDOR_INVOICE.search(text) for text in (*texts, *columns, *(c for r in rows for c in r)))
-             or any(_VENDOR_HEADING.fullmatch(column) for column in columns))
+    cells = (*columns, *(cell for row in rows for cell in row))
+    named = any(map(names_vendor_billing, (*texts, *cells))) or any(map(is_vendor_heading, cells))
     return named and (table_pricing or any(
         _contains_output_amount(text, destination) or contains_plain_amount(text)
         for text in (*texts, *("\t".join(row) for row in rows))))

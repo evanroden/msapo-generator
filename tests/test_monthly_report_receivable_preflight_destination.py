@@ -191,11 +191,11 @@ def _picture():
     return sha256(raw).hexdigest() + ".png", raw
 
 
-def _balances(currency="", vendor=None):
+def _balances(currency="", vendor=None, wording=("Invoice INV-7", "Vendor invoice V-12")):
     """One balance in every typed place of the section; `vendor` names the place that shows a vendor's."""
     from app.monthly_report_asset_review import approve_all_assets
 
-    invoice = {place: "Vendor invoice V-12" if place == vendor else "Invoice INV-7" for place in PLACES}
+    invoice = {place: wording[place == vendor] for place in PLACES}
     amount = {place: f"{currency}{number}250.00" for number, place in enumerate(PLACES, 1)}
     picture = _picture()[0]
     return _draft(
@@ -208,8 +208,11 @@ def _balances(currency="", vendor=None):
 
 
 @requires_libreoffice
-@pytest.mark.parametrize("currency", ("", "$"), ids=("plain_number", "with_currency"))
-def test_a_reopened_report_prints_every_client_balance_and_no_vendors(monkeypatch, tmp_path, currency):
+@pytest.mark.parametrize("currency,wording", (
+    ("", ("Invoice INV-7", "Vendor invoice V-12")),
+    ("$", ("ENFRA invoice INV-7 for subcontractor labor", "Vendor Synthetic Mechanical invoice V-12")),
+), ids=("plain_number", "with_currency_and_named_vendor"))
+def test_a_reopened_report_prints_every_client_balance_and_no_vendors(monkeypatch, tmp_path, currency, wording):
     from app import monthly_report_library as library
 
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / "data"))
@@ -224,7 +227,7 @@ def test_a_reopened_report_prints_every_client_balance_and_no_vendors(monkeypatc
         assert saved == draft
         return saved
 
-    client, amounts = _balances(currency)
+    client, amounts = _balances(currency, wording=wording)
     client = reopened(client)
     assert not _pricing(client)
     package = generate_report(client, acknowledged_fingerprint=client.fingerprint, asset_loader=pictures.get)
@@ -234,7 +237,7 @@ def test_a_reopened_report_prints_every_client_balance_and_no_vendors(monkeypatc
                  _word_text(section_preview_docx(client, AR.key, asset_loader=pictures.get))):
         assert [text.count(amount) for amount in amounts] == [1] * len(PLACES)
     for place in PLACES:
-        vendor = reopened(_balances(currency, vendor=place)[0])
+        vendor = reopened(_balances(currency, vendor=place, wording=wording)[0])
         assert {c.block_key for c in _pricing(vendor)} == {
             "accounts_receivable" if place in ("row", "table") else "accounts_receivable_notes"}
         _assert_all_routes_blocked(vendor, "vendor invoice")
@@ -249,14 +252,23 @@ VENDOR_AMOUNTS = {
     "plural": _ar_notes("Subcontractors' invoices, balance due: $90"),
     "from_the_vendor": _ar_notes("The invoice from the vendor has a balance of 90"),
     "next_line": _ar_notes("Vendor invoices\nV-12: 1,250.00"),
+    "named_vendor": _ar_notes("Vendor Synthetic Mechanical invoice V-12 total: $1,250.00"),
+    "from_a_named_vendor": _ar_notes("Invoice V-12 from vendor Synthetic Mechanical: 1,250.00"),
+    "labeled_lines": _ar_notes("Vendor: Synthetic Mechanical\nInvoice: V-12\nTotal: 1,250.00"),
     "row": ResolvedBlock("accounts_receivable", "This month",
                          rows=(("Synthetic North", "Supplier invoice V-12", "1250.00"),)),
+    "named_row": ResolvedBlock("accounts_receivable", "This month",
+                               rows=(("Synthetic North", "Vendor Synthetic Mechanical V-12", "1250.00"),)),
     **{name: ResolvedBlock("accounts_receivable", "This month", extra_tables=(ReportTable(columns, rows),))
        for name, columns, rows in (
            ("invoice_heading", ("Vendor invoice", "Amount"), (("V-12", "1250"),)),
            ("vendor_heading", ("Invoice", "Vendor", "Balance"), (("V-12", "Synthetic Mechanical", "1250"),)),
            ("aging_heading", ("Item", "31-60 days"), (("Vendor invoice V-12", "1250"),)),
            ("group_row", ("Item", "Amount"), (("Vendor invoices", ""), ("V-12", "1250.00"))),
+           ("joined_heading", ("Invoice", "Vendor / Supplier", "Balance"), (("V-12", "Synthetic Mechanical", "1250"),)),
+           ("heading_in_a_row", (), (("Invoice", "Vendor", "Balance"), ("V-12", "Synthetic Mechanical", "1,250.00"))),
+           ("label_in_a_row", ("Item", "Detail"), (("Vendor", "Synthetic Mechanical"), ("Invoice", "V-12"),
+                                                   ("Balance", "1,250.00"))),
        )},
 }
 
