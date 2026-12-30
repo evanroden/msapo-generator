@@ -129,12 +129,11 @@
     scroll-margin-top:calc(var(--epc-nav-top,3rem) + 3.5rem);
 }
 
-/* While Streamlit retires the prior page, do not let its native body become
-   visible or focusable behind Sources/Review. The current pager stays mounted. */
-.st-key-epc_workspace_monthly:has([data-epc-monthly-surface="sources"], [data-epc-monthly-surface="report_review"])
-    [class*="st-key-epc_pair_monthly_"],
-.st-key-epc_workspace_monthly:has([data-epc-monthly-surface]):not(:has([data-epc-monthly-surface="sources"]))
-    [class*="_source_manager_panel"] {display:none !important;}
+/* Every page of the paged editor has its own place, which is cleared as soon as
+   another page opens (page_places). Only Review follows the workspace and is
+   replaced last, so take it out of sight as soon as another page opens. */
+[data-testid="stMainBlockContainer"]:has([data-epc-monthly-surface]):not(:has([data-epc-monthly-surface="report_review"]))
+    [class*="_review_section"] {display:none !important;}
 
 /* An interrupted native full run can retain a second whole Monthly root at
    its previous path, including widgets Streamlit still calls fresh. */

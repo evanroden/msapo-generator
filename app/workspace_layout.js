@@ -295,19 +295,7 @@ export default function(component) {
         }
         if (nav && !navigation)
             navigation = globalThis.ENFRAWorkspaceNavigation?.create({root,app,scrollport,nav,state,geometry,schedule});
-        const markers = Array.from(root.querySelectorAll('[data-epc-pair]'));
-        const ids = markers.map(marker=>marker.dataset.epcPair);
-        // Ambiguous section owners cannot receive a deferred native command
-        // or repeatedly move one pair's controls during discovery.
-        pairs = markers.filter(marker=>ids.filter(id=>id===marker.dataset.epcPair).length===1).map(marker => {
-            const id = marker.dataset.epcPair;
-            const pair = marker.closest('.st-key-epc_pair_' + CSS.escape(id));
-            const editor = pair?.querySelector('.st-key-epc_edit_' + CSS.escape(id));
-            const reference = pair?.querySelector('.st-key-epc_reference_' + CSS.escape(id));
-            const editColumn = editor?.closest('[data-testid="stColumn"]');
-            const refColumn = reference?.closest('[data-testid="stColumn"]');
-            const row = editColumn?.parentElement;
-            if (!pair || !reference || !editor || !row || row !== refColumn?.parentElement || row.dataset.testid !== 'stHorizontalBlock') return null;
+        pairs = completePairs().map(({marker,id,pair,editor,reference,editColumn,refColumn,row}) => {
             pair.classList.add('epc-workspace-pair');
             editor.classList.add('epc-workspace-editor');
             reference.classList.add('epc-workspace-reference');
@@ -323,6 +311,23 @@ export default function(component) {
             }
             addControls(pair, reference, marker.dataset.epcTitle || 'Section preview', row, editor);
             return {id, pair, reference, title:marker.dataset.epcTitle || 'Section'};
+        });
+    }
+    function completePairs() {
+        const markers = Array.from(root.querySelectorAll('[data-epc-pair]'));
+        const ids = markers.map(marker=>marker.dataset.epcPair);
+        // Ambiguous section owners cannot receive a deferred native command
+        // or repeatedly move one pair's controls during discovery.
+        return markers.filter(marker=>ids.filter(id=>id===marker.dataset.epcPair).length===1).map(marker => {
+            const id = marker.dataset.epcPair;
+            const pair = marker.closest('.st-key-epc_pair_' + CSS.escape(id));
+            const editor = pair?.querySelector('.st-key-epc_edit_' + CSS.escape(id));
+            const reference = pair?.querySelector('.st-key-epc_reference_' + CSS.escape(id));
+            const editColumn = editor?.closest('[data-testid="stColumn"]');
+            const refColumn = reference?.closest('[data-testid="stColumn"]');
+            const row = editColumn?.parentElement;
+            if (!pair || !reference || !editor || !row || row !== refColumn?.parentElement || row.dataset.testid !== 'stHorizontalBlock') return null;
+            return {marker,id,pair,editor,reference,editColumn,refColumn,row};
         }).filter(Boolean);
     }
     function snapshot() {
@@ -638,12 +643,23 @@ export default function(component) {
         measure();
     }
     function schedule() {if (!disposed && frame === null) frame = requestAnimationFrame(tick);}
+    // Each page of the Monthly report arrives in a place of its own, without the
+    // layout classes. Waiting for the interval above would show narrower columns,
+    // and on a phone the preview, for a moment. Lay it out before its first paint.
+    function layOutNewPage() {
+        if (!data.pagedSerial || !state.mode || completePairs().every(({pair}) =>
+                pair.classList.contains('epc-workspace-pair'))) return;
+        if (frame !== null) cancelAnimationFrame(frame);
+        lastMeasure = now();
+        measure();
+    }
     const resize = new ResizeObserver(schedule);
     resize.observe(app); resize.observe(scrollport);
     if (nav) resize.observe(nav);
     if (chrome) resize.observe(chrome);
     const mutation = new MutationObserver(records => {
         if (disposed) return;
+        layOutNewPage();
         // Root delivery is unchanged. Outside it, structural discovery only
         // wakes for changed Review ownership or that owner's content/chain.
         // Unrelated app churn and all unowned attributes are ignored.
@@ -670,6 +686,7 @@ export default function(component) {
     try {listen(navigator.devicePosture,'change');} catch (_) {}
     ['(horizontal-viewport-segments: 2)','(vertical-viewport-segments: 2)','(prefers-reduced-motion: reduce)','(any-pointer: coarse)'].forEach(query => listen(window.matchMedia(query),'change'));
     listen(document,'visibilitychange'); listen(root,'scroll'); listen(scrollport,'scroll');
+    layOutNewPage();
     schedule();
     const cleanup = next => {
         if (disposed) return;

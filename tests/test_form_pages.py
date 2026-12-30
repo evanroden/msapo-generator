@@ -1,6 +1,7 @@
 """Purchase order and Expense forms, one section per page (Evan, Dec 11)."""
 from pathlib import Path
 
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import app.web_ui as web_ui
@@ -101,6 +102,28 @@ def test_expense_details_survive_moving_between_pages(monkeypatch):
     _button(app, "Back").click().run()
     assert app.session_state["form_page_expense"] == "details"
     assert next(f for f in app.text_input if f.label == "Employee name *").value == "Paged Employee"
+
+
+def test_the_chosen_name_stays_while_the_page_it_leaves_is_saved(monkeypatch):
+    """The saving run used to put the old name back into the picker (#1529)."""
+    monkeypatch.setenv(form_pages.ENV, "1")
+    _configure_smartsheet(monkeypatch)
+    app = AppTest.from_file(ROOT / "run_web.py", default_timeout=20).run()
+    app.segmented_control[0].set_value("Expense reimbursement").run()
+    shown, finish = [], form_pages.finish
+
+    def watched(workflow):
+        shown.append([st.session_state[key] for key in (
+            "form_page_expense", "form_page_select_expense_top", "form_page_select_expense_bottom")])
+        finish(workflow)
+
+    monkeypatch.setattr(form_pages, "finish", watched)
+    app.selectbox(key="form_page_select_expense_top").set_value("review").run()
+    assert not app.exception
+    assert shown == [["receipts", "review", "receipts"], ["review"] * 3]
+    shown.clear()
+    _button(app, "Back").click().run()
+    assert shown == [["review"] * 3, ["details"] * 3]
 
 
 def test_paging_is_off_unless_chosen_on_github_runners(monkeypatch):

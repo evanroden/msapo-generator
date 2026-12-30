@@ -86,10 +86,13 @@ def workspace(workflow: str, identity: str, *, navigation_key: str = "", landing
 
 
 @contextmanager
-def workspace_section(key: str, title: str = ""):
-    """Bound one editor/reference pair, including its heading and errors."""
+def workspace_section(key: str, title: str = "", place=None):
+    """Bound one editor/reference pair, including its heading and errors.
+
+    ``place`` is this pair's container when the page created it earlier.
+    """
     key = _key(key)
-    with st.container(key="epc_pair_" + key) as section:
+    with st.container(key="epc_pair_" + key) if place is None else place as section:
         st.markdown('<span class="epc-pair-marker" data-epc-pair="' + key +
                     '" data-epc-title="' + escape(title, quote=True) +
                     '" aria-hidden="true"></span>', unsafe_allow_html=True)
