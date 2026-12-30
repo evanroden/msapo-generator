@@ -3170,7 +3170,7 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     from app.monthly_report_followups import report_text
     from app.monthly_report_model import ResolvedBlock
     for sec in ("issues", "proposals"):
-        texts = [report_text(item) for item in draft.follow_ups
+        texts = [report_text(item, draft.profile) for item in draft.follow_ups
                  if item.included and not item.carryover_candidate
                  and ("issues" if item.category == "issue" else "proposals") == sec]
         if texts:

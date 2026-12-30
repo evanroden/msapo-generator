@@ -13,6 +13,7 @@ import json
 import re
 
 from app.monthly_report_content_policy import table_price_columns
+from app.monthly_report_nothing_to_report import nothing_row, nothing_to_report
 
 
 @dataclass(frozen=True)
@@ -52,13 +53,16 @@ def _label(text):
 
 
 def mapped_issue_register(columns, rows, reference="", *, row_offset=0,
-                          source_key=None) -> tuple[RegisterIssue, ...] | None:
+                          source_key=None, profile=None) -> tuple[RegisterIssue, ...] | None:
     """Read only unambiguous register schemas; keep all technical source cells.
 
     The workflow's status is **not** taken as resolved from a source's "Closed"
     or "Done" cell. The operator must confirm resolution and its evidence.
     All original non-price fields, including source status and unknown columns,
     are visible in the card description and therefore also in Word/PDF output.
+    Only a row described as "None" is short, "North Valley Hospital: None": its
+    status, owner, priority and date belong to no issue. A row that not even
+    names a place, "None | N/A", has no text.
     """
     if not rows or not columns:
         return None
@@ -87,6 +91,7 @@ def mapped_issue_register(columns, rows, reference="", *, row_offset=0,
     if desc[0] in prices or status[0] in prices:
         return None
 
+    of_no_issue = prices.union(status, (i for i, label in enumerate(roles) if label in _OWNER | _DATE | _PRIORITY))
     result = []
     for index, row in enumerate(rows):
         original = tuple("" if value is None else str(value) for value in row)
@@ -96,12 +101,15 @@ def mapped_issue_register(columns, rows, reference="", *, row_offset=0,
         if tuple(_label(value) for value in values) == normalized:
             continue  # Repeated register header is not a source issue.
         issue = values[desc[0]].strip()
+        said = nothing_row(values, profile=profile, aside=of_no_issue) if nothing_to_report(issue, profile=profile) else None
         fields = [(display_headings[i], value.strip()) for i, value in enumerate(values)
                   if i not in prices and i != desc[0] and value.strip()]
         # A blank/missing description becomes an explicitly unresolved row,
         # not a fabricated equipment finding or a silently dropped record.
         text = issue or "Unresolved issue-register row (description missing)"
-        if fields:
+        if said is not None:
+            text = said
+        elif fields:
             text += "\n" + "; ".join(f"{title}: {value}" for title, value in fields)
         # Preserve the old generic importer identity, including its whitespace.
         # Guidance is not operator-entered resolution evidence.

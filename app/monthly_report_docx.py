@@ -1053,7 +1053,7 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
             if section.key != "issues":
                 document.add_heading("Carried-forward items", 2)
             for item in carried:
-                _text(document, report_text(item))
+                _text(document, report_text(item, draft.profile))
         elif section.key == "proposals" and not _proposal_has_printable_content(draft, section):
             _text(document, "None")
         if section.key == "issues":

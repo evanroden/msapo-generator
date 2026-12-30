@@ -271,7 +271,7 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                 message = ("Include the Proposals section or explicitly leave this proposal out." if item.category == "proposal"
                            else "Include the section containing carried work, or explicitly resolve and remove the item.")
                 checks.append(ReportCheck("follow_up_section", message, True, item.key))
-            texts.append((section_key, report_text(item)))
+            texts.append((section_key, report_text(item, draft.profile)))
     from app.monthly_report_structured_uploads import changed_proposal_rows
     for block in draft.blocks:
         if block.key != "proposals" or block.source == "Omit":

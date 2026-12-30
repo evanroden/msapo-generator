@@ -286,11 +286,11 @@ def test_recognized_register_rows_keep_existing_distinct_keys_and_literal_closed
     assert canonical_issues(merge_drafts(result, source)).follow_ups == result.follow_ups
 
 
-def test_prose_deduplication_and_no_issue_statement_are_unchanged():
+def test_repeated_prose_becomes_one_card_and_a_no_issue_line_keeps_its_place():
     source = report(text="Pump vibration.\n\nPump vibration.\n\nNo current equipment issues.")
     result = canonical_issues(source)
-    assert len(items(result)) == 1 and items(result)[0].text == "Pump vibration."
-    assert result.blocks[0].text == "No current equipment issues."
+    assert [item.text for item in items(result)] == ["Pump vibration.", "No current equipment issues."]
+    assert not result.blocks[0].text
 
 
 @pytest.mark.parametrize("count", [MAX_INCLUDED_FOLLOWUPS, MAX_INCLUDED_FOLLOWUPS + 1])

@@ -10,6 +10,7 @@ from uuid import uuid4
 from app.monthly_report_model import ReportFollowUp, STOCK_TEXTS, followup_record
 from app.monthly_report_sources import source_reference
 from app.monthly_report_content_policy import table_price_columns, proposal_price_columns
+from app.monthly_report_nothing_to_report import nothing_row, nothing_to_report
 
 PROPOSAL_STATUSES = ("pending", "approved", "declined", "on_hold", "not_confirmed")
 ISSUE_STATUSES = ("ongoing", "updated", "resolved")
@@ -21,13 +22,6 @@ _DECISIONS = {"pending": "pending", "approved": "approved", "declined": "decline
               "pending approval": "pending"}
 _STATUS_FIELD = re.compile(r"^\s*(?:(?:proposal|approval)\s+)?(?:status|decision)\s*:\s*(.*?)\s*$", re.I)
 _LIST_ITEM = re.compile(r"^(\s*)(?:[-*•]|\d+[.)])\s+(.*)$")
-_NO_EQUIPMENT_ISSUES = frozenset({
-    "no equipment issues", "no current equipment issues", "no equipment issues this month",
-    "no equipment performance issues", "no current equipment performance issues",
-    "no equipment performance issues this month",
-    "zero equipment issues", "0 equipment issues", "zero equipment performance issues",
-    "0 equipment performance issues",
-})
 
 
 def _followup_text_items(text):
@@ -57,9 +51,10 @@ def _followup_text_items(text):
     return result
 
 
-def _no_equipment_issues(text):
-    # Match only a complete declaration, never a prefix or an embedded phrase.
-    return " ".join(text.casefold().split()).removesuffix(".") in _NO_EQUIPMENT_ISSUES
+def says_nothing_to_report(item, profile=None):
+    """An item that only says there is nothing to report: it prints as written, without a status, and ends with its month."""
+    return (not item.update.strip() and item.status in ("ongoing", "pending", "not_confirmed")
+            and nothing_to_report(item.text, item.category, profile))
 
 
 def _proposal_details(text):
@@ -738,9 +733,10 @@ def seed_followups(draft):
             reviewed_fingerprint="", update_period=_carried_update_period(item, draft.period)
         )
         for item in draft.follow_ups
-        if (item.category == "issue" and item.text.strip()
-            and (item.status != "resolved" or problems(item, draft)))
-        or (item.category != "issue" and (item.included or item.category == "proposal"))
+        if not says_nothing_to_report(item, draft.profile)
+        and ((item.category == "issue" and item.text.strip()
+              and (item.status != "resolved" or problems(item, draft)))
+             or (item.category != "issue" and (item.included or item.category == "proposal")))
     ]
     keys = {item.key for item in result}
     represented = Counter((item.category, item.text.strip(), item.status) for item in result)
@@ -767,7 +763,7 @@ def seed_followups(draft):
                 bound_tables, bound_notes = set(), ()  # Binding check reports it.
         texts = [text for text in _followup_text_items(block.text)
                  if text not in STOCK_TEXTS.values() and text not in bound_notes
-                 and not (category == "issue" and _no_equipment_issues(text))]
+                 and not nothing_to_report(text, category, draft.profile)]
         entries = [(text, *_proposal_details(text), references) if category == "proposal"
                    else (text, text, "ongoing", ()) for text in texts]
         tables = (
@@ -784,6 +780,8 @@ def seed_followups(draft):
             prices = (proposal_price_columns(columns, rows) if category == "proposal"
                       else table_price_columns(columns, rows))
             for row in rows:
+                if nothing_row(row, category, draft.profile, prices) is not None:
+                    continue
                 if category == "proposal":
                     entries.append((*_proposal_table_details(columns, row, prices), table_references))
                 else:
@@ -948,7 +946,8 @@ def problem_details(item, draft):
         messages.append(FollowupProblem("sources",
             "A follow-up source changed or is missing. Review its current page again."
         ))
-    if item.category == "proposal" and item.reviewed_fingerprint != confirmation(item, draft.period):
+    if (item.category == "proposal" and not says_nothing_to_report(item, draft.profile)
+            and item.reviewed_fingerprint != confirmation(item, draft.period)):
         messages.append(FollowupProblem("decision",
             "Confirm this proposal's decision and whether it belongs in this report."
         ))
@@ -964,8 +963,10 @@ def problems(item, draft):
     return tuple(problem.message for problem in problem_details(item, draft))
 
 
-def report_text(item):
+def report_text(item, profile=None):
     item = normalize_proposal(item)
+    if says_nothing_to_report(item, profile):
+        return item.text
     return f"{_status_label(item.status)} — {item.text}" + (
         "\n" + item.update if item.update.strip() else ""
     )
