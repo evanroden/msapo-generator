@@ -142,9 +142,10 @@ def clear_section(draft, blocks, section, mode):
         raise ValueError("Choose a supported clear action.")
     blocks = dict(blocks)
     if section == "proposals":
-        from app.monthly_report_followups import previous_pictures_key, proposal_block_keys
-        for key in proposal_block_keys(draft):
-            blocks.pop(previous_pictures_key(key), None)  # Clearing decides against carrying them over.
+        from app.monthly_report_followups import previous_pictures_key, proposal_block_keys, without_pictures
+        for key in map(previous_pictures_key, proposal_block_keys(draft)):
+            if key in blocks:
+                blocks[key] = without_pictures(blocks[key])  # Clearing decides against carrying them over.
     for key in _clearable_keys(draft, section):
         if key in blocks:
             blocks[key] = _clear_block(blocks[key], draft.period, mode, draft.sources)

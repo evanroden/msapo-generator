@@ -16,6 +16,7 @@ from app.monthly_report_ai_correction_targets import resolve_paragraph
 from app.monthly_report_asset_review import approve_asset, asset_context, pending_asset_indexes
 from app.monthly_report_checks import preflight
 from app.monthly_report_clear_section import clear_section
+from app.monthly_report_conflict_merge import merge_drafts
 from app.monthly_report_correction_targets import resolve_target
 from app.monthly_report_docx import _builtin_semantic_sections, assemble_docx, estimate_bytes
 from app.monthly_report_followups import (
@@ -179,7 +180,7 @@ def test_previous_month_proposals_wait_for_explicit_carry_over():
     block = _block(carried)
     assert block.source != "Omit" and block.asset_hashes == ("synthetic-proposal.png",)
     assert block.asset_captions == ("Synthetic proposal picture",)
-    assert _block(carried, WAITING) is None and not proposal_carryover_available(carried)
+    assert not _block(carried, WAITING).asset_hashes and not proposal_carryover_available(carried)
     assert any(check.code == "follow_up" and check.blocking
                for check in preflight(carried))
 
@@ -327,7 +328,7 @@ def test_editor_keeps_current_entry_available_while_pictures_await_carry_over():
     assert not app.exception
     report = app.session_state["report"]
     assert _block(report).text == "Synthetic current proposal" and _block(report).asset_hashes == (OLDER,)
-    assert _block(report, WAITING) is None
+    assert not _block(report, WAITING).asset_hashes
     assert not any(item.label == "Carry over proposals from the previous report" for item in app.button)
 
 
@@ -380,20 +381,38 @@ def test_clearing_decides_against_older_pictures_and_can_be_undone():
     draft = _with_block(draft, WAITING, asset_hashes=(OLDER,), asset_captions=("Older",))
     cleared, blocks = clear_section(draft, {block.key: block for block in draft.blocks}, "proposals", "prior")
     # Only what waited goes; this month's entry stays as it is.
-    assert WAITING not in blocks and not any(item.carryover_candidate for item in cleared.follow_ups)
+    assert not blocks[WAITING].asset_hashes and not any(item.carryover_candidate for item in cleared.follow_ups)
     assert blocks["demo_proposals"] == _block(draft)
 
     app = AppTest.from_string(EDITOR, default_timeout=30)
     app.session_state["report"] = draft
     app.run()
-    for label, waiting in (("Clear prior months", None), ("Undo clear", _block(draft, WAITING))):
+    for label, waiting in (("Clear prior months", ResolvedBlock(WAITING, "Omit")), ("Undo clear", _block(draft, WAITING))):
         next(item for item in app.button if item.label == label).click().run()
         app.run()
         assert not app.exception
         report = app.session_state["report"]
         assert _block(report, WAITING) == waiting
-        assert proposal_carryover_available(report) is (waiting is not None)
+        assert proposal_carryover_available(report) is bool(waiting.asset_hashes)
         assert _block(report).asset_hashes == (CURRENT,) and _block(report).text == "Synthetic current proposal"
+
+
+def _cleared(draft):
+    report, blocks = clear_section(draft, {block.key: block for block in draft.blocks}, "proposals", "all")
+    return replace(report, blocks=tuple(blocks.values()))
+
+
+@pytest.mark.parametrize("decide", (carry_over_proposals, _cleared), ids=("carried over", "cleared"))
+def test_what_someone_else_wrote_meanwhile_combines_without_a_question(decide):
+    saved = _with_block(_empty_report(follow_ups=(_candidate_item(),)), source="This month")
+    saved = _with_block(saved, WAITING, asset_hashes=(OLDER,), asset_captions=("Older",))
+    decided = decide(saved)
+    assert decided != saved and not proposal_carryover_available(decided)
+    for this_page, newer in ((decided, "newer"), ("this page", decided)):
+        written = _with_block(saved, "demo_activity", text="Synthetic work of someone else")
+        combined, conflicts = merge_drafts(saved, *(written if isinstance(side, str) else side for side in (this_page, newer)))
+        assert not conflicts
+        assert combined == _with_block(decided, "demo_activity", text="Synthetic work of someone else")
 
 
 SOURCE = ReportSource("synthetic-source", "synthetic.pdf", "hash", ".pdf", page_texts=("one", "two"))
@@ -447,6 +466,9 @@ def test_every_later_month_offers_what_was_not_carried_over():
         assert _block(november, WAITING).asset_captions == ("September", "October")
     december = start_report_month(november, ReportPeriod(2026, 12))
     assert _block(december, WAITING) == _block(november, WAITING)
+    # What was cleared is not offered again.
+    december = start_report_month(_cleared(november), ReportPeriod(2026, 12))
+    assert _block(december, WAITING) is None and not proposal_carryover_available(december)
 
 
 def test_a_section_left_out_last_month_makes_no_offer():

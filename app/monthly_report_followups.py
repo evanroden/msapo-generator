@@ -226,9 +226,16 @@ def previous_pictures_key(key):
     """The block that holds a proposal block's older pictures until someone carries them over.
 
     It belongs to no section. So nothing prints, checks, counts or asks about
-    these pictures, and this month's own entry stays an ordinary block.
+    these pictures, and this month's own entry stays an ordinary block. Once
+    they are carried over or cleared it stays, empty: two people's changes
+    combine block by block only while both reports have the same blocks.
     """
     return "previous_" + key
+
+
+def without_pictures(block):
+    return replace(block, asset_hashes=(), asset_captions=(), asset_instances=(), asset_provenance=(),
+                   client_asset_reviews=(), client_asset_deferrals=(), references=())
 
 
 def _pictures_as(block, key):
@@ -292,6 +299,8 @@ def start_proposals_empty(current, previous):
         if key not in blocks:
             continue
         block, waiting = blocks[key], blocks.pop(previous_pictures_key(key), None)
+        if waiting and not waiting.asset_hashes:
+            waiting = None
         if not shown:
             # The pictures stay as ordinary left-out content, without an offer.
             block = _with_older_pictures(block, waiting) if waiting else block
@@ -300,9 +309,7 @@ def start_proposals_empty(current, previous):
         if block.source != "Omit" and block.asset_hashes:
             last_month = _pictures_as(block, previous_pictures_key(key))
             waiting = _with_older_pictures(last_month, waiting) if waiting else last_month
-            blocks[key] = replace(
-                block, asset_hashes=(), asset_captions=(), asset_instances=(), asset_provenance=(),
-                client_asset_reviews=(), client_asset_deferrals=(), references=())
+            blocks[key] = without_pictures(block)
         if waiting:
             blocks[waiting.key] = waiting
     return replace(current, follow_ups=follow_ups, blocks=tuple(blocks.values()))
@@ -328,9 +335,11 @@ def carry_over_proposals(draft):
         for item in draft.follow_ups)
     blocks = {block.key: block for block in draft.blocks}
     for key in proposal_block_keys(draft):
-        if waiting := blocks.pop(previous_pictures_key(key), None):
+        waiting = blocks.get(previous_pictures_key(key))
+        if waiting and waiting.asset_hashes:
             block = blocks.get(key) or ResolvedBlock(key, "This month")
             blocks[key] = replace(_with_older_pictures(block, waiting), source="This month")
+            blocks[waiting.key] = without_pictures(waiting)
     return replace(draft, follow_ups=follow_ups, blocks=tuple(blocks.values()))
 
 
