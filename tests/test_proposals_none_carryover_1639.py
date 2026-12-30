@@ -23,7 +23,7 @@ from app.monthly_report_followups import (
     carry_over_proposals, followup_record, previous_pictures_key, proposal_carryover_available,
 )
 from app.monthly_report_model import (
-    DraftParagraph, ReportFollowUp, ReportPeriod, ReportSource, ResolvedBlock, default_sections,
+    DraftParagraph, ReportFollowUp, ReportPeriod, ReportSource, ReportTable, ResolvedBlock, default_sections,
     synthetic_draft, synthetic_profiles,
 )
 from app.monthly_report_native_layout import build_native_docx
@@ -228,7 +228,7 @@ EDITOR = """
 from dataclasses import replace
 from types import SimpleNamespace
 import streamlit as st
-from app.monthly_report_guided import _render_ordered_section
+from app.monthly_report_guided import _refresh_period_editors_after_commit, _render_ordered_section
 from app.monthly_report_ui import _field
 current = st.session_state['report']
 section = next(section for section in current.sections if section.key == 'proposals')
@@ -237,6 +237,7 @@ current, blocks = _render_ordered_section(
     {spec.key: spec for spec in section.blocks},
     SimpleNamespace(profile=current.profile), 'scoped', {}, _field)
 st.session_state['report'] = replace(current, blocks=tuple(blocks.values()))
+_refresh_period_editors_after_commit('scoped')
 """
 
 
@@ -353,6 +354,42 @@ def test_editor_shows_add_proposal_while_pictures_await_carry_over():
     labels = [item.label for item in app.button]
     assert "Carry over proposals from the previous report" in labels
     assert "Add proposal" in labels
+
+
+ROW = ("Synthetic site", "Synthetic vendor", "Synthetic scope", "Pending")
+
+
+@pytest.mark.parametrize("before, open_row, typed, expected", (
+    ({"rows": (ROW,)}, "Edit proposal", ("Scope", "Changed scope"),
+     {"rows": ((*ROW[:2], "Changed scope", "Pending"),)}),
+    ({}, "Add proposal", ("Vendor", "New vendor"), {"rows": (("", "New vendor", "", ""),)}),
+    ({"extra_tables": (ReportTable(("Vendor", "Scope"), (ROW[1:3],), "docx:1"),)}, "Edit proposal",
+     ("Scope", "Changed scope"),
+     {"extra_tables": (ReportTable(("Vendor", "Scope"), (("Synthetic vendor", "Changed scope"),), "docx:1"),)}),
+    ({"text": "Synthetic note"}, None, ("Notes included in this section", "Changed note"), {"text": "Changed note"}),
+), ids=("a row", "a new row", "an imported row", "the notes"))
+@pytest.mark.parametrize("source", ((), ("docx:" + "a" * 64 + ":p7",)), ids=("plain picture", "picture of a report"))
+def test_carrying_over_keeps_what_was_typed_when_the_button_was_pressed(before, open_row, typed, expected, source):
+    app = AppTest.from_string(EDITOR, default_timeout=30)
+    app.session_state["report"] = _with_block(
+        _register_report(**before), previous_pictures_key("proposals"), references=source)
+    app.run()
+    if open_row:
+        next(item for item in app.button if item.label == open_row).click().run()
+    # Pressed straight from the field: the browser delivers both at once.
+    next(item for item in (*app.text_input, *app.text_area) if item.label == typed[0]).set_value(typed[1])
+    next(item for item in app.button
+         if item.label == "Carry over proposals from the previous report").click().run()
+    assert not app.exception
+    report = app.session_state["report"]
+    block = _block(report, "proposals")
+    assert {name: getattr(block, name) for name in expected} == expected
+    assert block.asset_hashes == (OLDER,) and not proposal_carryover_available(report)
+    assert report.follow_ups[0].included
+    # The page shows the same afterwards, also without another press.
+    app.run()
+    assert not app.exception
+    assert app.session_state["report"] == report
 
 
 def test_editor_confirms_changed_proposal_rows_while_pictures_await_carry_over():

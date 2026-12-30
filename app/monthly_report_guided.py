@@ -1497,20 +1497,14 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         blocks = {block.key: block for block in draft.blocks}
         handled.update(("equipment_issues", "equipment_issues_evidence"))
     elif section.key == "proposals":
-        from app.monthly_report_followups import (
-            carry_over_proposals, proposal_carryover_available, render_followups,
-        )
+        from app.monthly_report_followups import proposal_carryover_available, render_followups
         draft = replace(draft, blocks=tuple(blocks.values()))
         # Fixed places: "None" and the button come and go without rebuilding
         # the fields below them, which may hold text that is not saved yet.
         proposals_note = st.container(key=prefix + "_proposals_note")
         with st.container(key=prefix + "_proposals_start"):
-            if proposal_carryover_available(draft) and st.button(
-                    "Carry over proposals from the previous report",
-                    key=prefix + "_proposals_carry_over"):
-                draft = carry_over_proposals(draft)
-                _forget_block_widgets(prefix, {spec.key for spec in section.blocks})
-                st.session_state[prefix + "_period_editor_refresh"] = True
+            carry_over = proposal_carryover_available(draft) and st.button(
+                "Carry over proposals from the previous report", key=prefix + "_proposals_carry_over")
         draft = render_followups(draft, prefix, field, category="proposal", defer_commit=True)
         blocks = {block.key: block for block in draft.blocks}
     if section.key == "training":
@@ -1649,6 +1643,14 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
             _forget_block_widgets(prefix, changed)
             st.session_state[prefix + "_period_editor_refresh"] = True
     if section.key == "proposals":
+        if carry_over:
+            # Only now: the older pictures give the fields of this section new
+            # places, and what was typed when the button was pressed is read first.
+            from app.monthly_report_followups import carry_over_proposals
+            draft = carry_over_proposals(replace(draft, blocks=tuple(blocks.values())))
+            blocks = {block.key: block for block in draft.blocks}
+            _forget_block_widgets(prefix, {spec.key for spec in section.blocks})
+            st.session_state[prefix + "_period_editor_refresh"] = True
         # Known only now, after this run's entries were read.
         from app.monthly_report_docx import _proposal_has_printable_content
         if not _proposal_has_printable_content(replace(draft, blocks=tuple(blocks.values())), section):
