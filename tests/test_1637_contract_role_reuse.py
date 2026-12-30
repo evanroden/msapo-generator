@@ -442,6 +442,7 @@ def test_an_unreadable_contract_picture_leaves_last_months_pages_as_they_were(sc
         new[key] = block
         share(with_block(fresh(a1, 11), block), assets)
     path = charts._path(a1.contract, 'contact_matrix') / 'assets' / new['contact_matrix'].asset_hashes[0]
+    path.unlink()  # The app keeps its pictures write-protected.
     path.write_bytes(b'not the saved picture')
     said = []
     monkeypatch.setattr(guided.st, 'warning', said.append)
