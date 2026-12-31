@@ -220,9 +220,71 @@ def drop_prior_month_photos(block, period: ReportPeriod, facility_keys=()):
     return block
 
 
+def _rolled_none_cell(text, source: ReportPeriod, target: ReportPeriod):
+    """Move a "No <month year> ... included" placeholder to the new month.
+
+    Only a whole-cell sentence that starts with "No" and names exactly the
+    source month is rolled (for example "No October 2026 Priority Zero
+    recommendations are included in this report."). Facts with a day, other
+    months or several months stay as written.
+    """
+    from app.monthly_report_start_import import mentioned_periods
+    if (not isinstance(text, str) or not re.match(r"\s*no\b", text, re.IGNORECASE)
+            or len(text) > 240 or mentioned_periods(text) != {(source.year, source.month)}):
+        return None
+    changed, count = _NONE_MONTH.subn(
+        lambda m: m[0] if (_NAMES[m["name"].casefold()], int(m["year"])) != (source.month, source.year)
+        else calendar.month_name[target.month] + m["space"] + str(target.year), text)
+    return changed if count and changed != text else None
+
+
+_NONE_MONTH = re.compile(
+    r"\b(?P<name>" + "|".join(sorted(_NAMES, key=len, reverse=True)) + r")\.?(?P<space>\s+)(?P<year>20\d{2})\b",
+    re.IGNORECASE)
+
+
+def roll_none_rows(block, source: ReportPeriod | None, target: ReportPeriod):
+    """Carry a month-specific "nothing this month" table row into the new month.
+
+    A starting report's empty Capital Renewal table often says, for example,
+    "No October 2026 ... recommendations are included in this report."
+    Copied unchanged into November it is wrong (#1780). The row rolls only
+    when it is the sole text in its row; any listed item keeps its wording.
+    """
+    if source is None or (source.year, source.month) >= (target.year, target.month) or block.source == "Omit":
+        return block
+
+    def roll_rows(rows):
+        result, changed = [], False
+        for row in rows:
+            filled = [i for i, cell in enumerate(row) if str(cell or "").strip()]
+            new = _rolled_none_cell(row[filled[0]], source, target) if len(filled) == 1 else None
+            if new is None:
+                result.append(row)
+                continue
+            cells = list(row)
+            cells[filled[0]] = new
+            result.append(type(row)(cells) if isinstance(row, (list, tuple)) else row)
+            changed = True
+        return tuple(result), changed
+
+    rows, any_changed = roll_rows(block.rows)
+    tables = []
+    for table in block.extra_tables:
+        table_rows, changed = roll_rows(table.rows)
+        tables.append(replace(table, rows=table_rows) if changed else table)
+        any_changed = any_changed or changed
+    if not any_changed:
+        return block
+    return preserve_asset_reviews(block, replace(block, rows=rows, extra_tables=tuple(tables),
+                                                 reviewed_fingerprint="", client_reviewed_fingerprint=""))
+
+
 def roll_block_labels(block, source: ReportPeriod | None, target: ReportPeriod):
     # Only whole-line structural labels roll (see roll_period_labels), so
     # dated sections keep their facts while their headings move forward.
+    if block.key not in SKIP_KEYS and _manual(block):
+        block = roll_none_rows(block, source, target)
     if block.key in SKIP_KEYS or not _manual(block) or not block.text:
         return block
     text = roll_period_labels(block.text, source, target)
