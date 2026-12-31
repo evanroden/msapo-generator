@@ -1218,6 +1218,11 @@ def build_starting_import(path, inspection, plans, *, source_view=None, profile=
     return _build_starting_import(path, inspection, plans, profile=profile, period=period)
 
 
+def is_standing_artwork(key):
+    """Section divider pages and logos: design that does not change by month."""
+    return key.startswith("divider_") or key in ("brand_logo", "client_logo")
+
+
 def _build_starting_import(path, inspection, plans, *, source_view=None, _operation=None, profile=None, period=None):
     if source_view is not None:
         from app.monthly_report_operational_source import checked_operation
@@ -1292,6 +1297,10 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
     # the author's intentional spacing or a currently reviewed historical note.
     from app.monthly_report_native_capital_rollover import omission_references
     suppressed_capital = omission_references(inspection, active, profile, period)
+    same_site_refs = {f"docx:{inspection.sha256}:{identity}" for p in active if p.get("automatic")
+                      and p.get("source_sha256") == inspection.sha256
+                      and p.get("source_site_relation") in ("same", "subset")
+                      for identity in p.get("selected", ())}
     automatic_refs = {f"docx:{inspection.sha256}:{identity}" for p in active if p.get("automatic")
                       for identity in p.get("selected", ())}
     # A source-bound Word diagram screenshot was rendered, not human-certified
@@ -1331,6 +1340,13 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
                     if any(slot == block.key and f"docx:{inspection.sha256}:{identity}" in contexts.get(ref, ())
                            for identity, slot in automatic_workflows)}
         unreviewed.difference_update(approved)
+        if is_standing_artwork(block.key):
+            # Owner decision (31 Dec 2026): section divider pages and logos
+            # carried from last month's report for the same sites skip the
+            # picture check. Every other carried picture is still checked.
+            unreviewed.difference_update(
+                asset_fingerprint(block, index) for index, ref in enumerate(block.asset_hashes)
+                if same_site_refs.intersection(contexts.get(ref, ())))
         if unreviewed:
             block = replace(block, client_reviewed_fingerprint="",
                             client_asset_reviews=tuple(v for v in block.client_asset_reviews if v not in unreviewed))
