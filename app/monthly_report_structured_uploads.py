@@ -1311,6 +1311,18 @@ def _without_non_activity_sheets(content):
                    for title in table.columns))
 
 
+_PRIOR_REPORT_SECTION = re.compile(r"(?im)^\s*section\s+(\d{1,2})\s*[:\u2013\u2014-]")
+
+
+def is_prior_monthly_report(source):
+    """A whole monthly report (title plus its contents list), not this month's work (#1795)."""
+    if source.suffix not in {".docx", ".pdf"}:
+        return False
+    text = "\n".join(source.page_texts)
+    return ("monthly review" in " ".join(text.casefold().split())
+            and len(set(_PRIOR_REPORT_SECTION.findall(text))) >= 4)
+
+
 def native_update(contents, destination, existing=None, *, table_columns=None, profile=None, period=None):
     existing = existing or ResolvedBlock(destination, "This month")
     references = list(existing.references)
@@ -1323,6 +1335,8 @@ def native_update(contents, destination, existing=None, *, table_columns=None, p
         for content in contents:
             if is_reference_incident(content.source):
                 continue  # Explicitly review one passage; never auto-copy this packet.
+            if is_prior_monthly_report(content.source):
+                continue  # An earlier report stays a reference; its pages are not prose.
             if content.source.suffix == ".xlsx" and any(
                     table.hidden or table.missing_formula_cache_count for table in content.tables):
                 continue  # Untrusted or hidden workbook facts need explicit review.
