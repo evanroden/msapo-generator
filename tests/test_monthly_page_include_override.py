@@ -24,6 +24,11 @@ from app.monthly_report_sources import ingest, prepare_pages
 from app.monthly_report_source_details import correct_source_details
 from datetime import date
 
+
+# These tests find each attached page in the output by its automatic label.
+pytestmark = pytest.mark.usefixtures("print_source_page_labels")
+
+
 PERIOD = ReportPeriod(2026, 9)
 TECHNICAL = ("Water Treatment Reports\nSite: Demo North\nService date: 2026-09-16\n"
              "Conductivity stayed within limits. The softener was inspected "

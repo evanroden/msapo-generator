@@ -753,7 +753,8 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
     # source-bound report or its audit records. Native layouts add the same
     # labels after their own source validation.
     from app.monthly_report_capital_replacement import label_carried_timings_for_output
-    draft = label_carried_timings_for_output(draft)
+    from app.monthly_report_client_captions import hide_source_page_labels
+    draft = hide_source_page_labels(label_carried_timings_for_output(draft))
     document = Document(SHELL_PATH)
     # Override the shell's stock blue theme without modifying the content-free
     # shell or importing any private branding into git.

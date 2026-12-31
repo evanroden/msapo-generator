@@ -2187,8 +2187,9 @@ def _build_native_docx(draft, source_path, *, asset_loader=None, section_key=Non
     # Source and asset authority was checked on the original draft by the
     # enclosing render operation. Labels are added only to this layout view.
     from app.monthly_report_capital_replacement import label_carried_timings_for_output
+    from app.monthly_report_client_captions import hide_source_page_labels
     original_draft = draft
-    draft = label_carried_timings_for_output(draft)
+    draft = hide_source_page_labels(label_carried_timings_for_output(draft))
     from app.monthly_report_native_package import passive_docx
 
     source_path = Path(source_path)

@@ -153,6 +153,7 @@ def test_unreadable_signed_result_never_gets_automatic_review():
     assert not plan.pages and not plan.content.source.client_page_reviews
 
 
+@pytest.mark.usefixtures("print_source_page_labels")  # Finds the page by its automatic label.
 def test_reviewed_signed_result_survives_reopen_and_actual_word_pdf(tmp_path):
     from io import BytesIO
     from shutil import which

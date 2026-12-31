@@ -11,6 +11,10 @@ from app.monthly_report_model import ResolvedBlock, synthetic_profiles
 from test_monthly_report_mbcx_pdf import APP, pdf_bytes
 
 
+# These tests find each attached page in the output by its automatic label.
+pytestmark = pytest.mark.usefixtures("print_source_page_labels")
+
+
 @pytest.fixture
 def prepared(monkeypatch, tmp_path):
     monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))

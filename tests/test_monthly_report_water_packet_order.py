@@ -22,6 +22,10 @@ from app.monthly_report_testing import isolated
 from test_monthly_report_sources import pdf_bytes
 
 
+# These tests find each attached page in the output by its automatic label.
+pytestmark = pytest.mark.usefixtures("print_source_page_labels")
+
+
 def _block(pages, key="water_reports"):
     references = tuple(f"{source}:{number}:synthetic" for source, number in pages)
     assets = tuple(f"image-{source}-{number}.png" for source, number in pages)
