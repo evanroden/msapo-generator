@@ -70,6 +70,12 @@ def saved_copilot_prompt(draft):
                           contract_facilities=site_choices(profile.contract, profiles))
 
 
+def notes_source(text):
+    """Pasted notes kept whole as one page, for the document reader to read."""
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    return ReportSource("notes-" + digest[:20], "Pasted notes.txt", digest, ".txt", page_texts=(text,))
+
+
 def copilot_source(text, profile, period):
     lines, unmatched = parse_copilot(text)
     digest = hashlib.sha256(text.encode()).hexdigest()
@@ -1036,6 +1042,27 @@ def render_drafting(draft, blocks, prefix, field, allowed_keys=None, *, editor_c
                                 SourceContent(candidate),
                             )
                         st.rerun()
+                    if not candidate.facts and unmatched and ai.configured():
+                        # Free-form notes (for example an evidence pack written
+                        # from another prompt) match no template line. Keep
+                        # them as one text source so the document reader can
+                        # find the work, findings and follow-ups in them.
+                        notes = notes_source(pasted)
+                        if st.button(
+                            "Read these notes with the document reader",
+                            key=prefix + "_copilot_read_" + ai.digest((_approval_scope(draft, prefix), notes.fingerprint)),
+                        ):
+                            if notes.id not in {c.source.id for c in contents}:
+                                from app.monthly_report_sources import _path, MAX_SOURCES, MAX_REPORT_TEXT
+                                if (len(contents) >= MAX_SOURCES
+                                        or sum(len(t) for c in contents for t in c.source.page_texts)
+                                        + len(pasted) > MAX_REPORT_TEXT):
+                                    raise ValueError(
+                                        "This report's source/text allowance is used. Remove unused sources before adding notes."
+                                    )
+                                library._atomic_write(_path(draft.profile, notes.sha256, ".txt"), pasted.encode())
+                                st.session_state[evidence_key] = (*contents, SourceContent(notes))
+                            st.rerun()
                 except ValueError as exc:
                     st.warning(str(exc))
         sources = tuple(c.source for c in st.session_state.get(evidence_key, ()))
