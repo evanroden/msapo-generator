@@ -31,7 +31,7 @@ def content(*texts, classification="Reference only", facility=None, selected=Non
     ("UTILITY ANALYSIS\nEnergy use 120 kWh.", "utility", "utility_analysis"),
     ("PROPOSAL\nReplacement pending review.", "proposals", None),
     ("CAPITAL RENEWAL\nEquipment condition documented.", "capital", None),
-    ("TRAINING RECORD\nSession completed.", "training", None),
+    ("TRAINING RECORD\nSession completed.", "training", "training_summary"),
     ("WORK ORDER SUMMARY\nPM closed.", "work_orders", None),
     ("PROGRESS PHOTO\nReplacement documented.", "photos", "improvements"),
     ("ORGANIZATIONAL CHART\nReporting lines.", "standing", None),
@@ -322,11 +322,10 @@ def test_unclassified_reviewed_page_routes_to_activity():
 
 def test_typed_destinationless_sections_keep_reference_behavior():
     """The unclassified fallback must not swallow sections that have their own
-    structured editors."""
+    structured editors. Training progress pages print in Training (#1780)."""
     profile = synthetic_profiles()[0]
     for heading in ("PROPOSAL\nReplacement pending review.",
                     "CAPITAL RENEWAL\nEquipment condition documented.",
-                    "TRAINING RECORD\nSession completed.",
                     "WORK ORDER SUMMARY\nPM closed.",
                     "ORGANIZATIONAL CHART\nReporting lines."):
         route, = route_pages((content(heading),), profile)

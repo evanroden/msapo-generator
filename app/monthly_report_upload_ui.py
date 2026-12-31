@@ -923,7 +923,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     destinations = []
     defaults = {"Vendor service": "improvements", "Water treatment": "water_reports",
                 "MBCx": "mbcx_report", "Utility results": "utility_analysis",
-                "Improvement / training photo": "improvements"}
+                "Improvement / training photo": "improvements", "Training": "training_summary"}
     labels = {AUTO_PAGE_ROUTE: "Automatic: each page by its heading, otherwise by the file type",
               "Do not embed": "Keep as reference only",
               "vendor_reports": "Maintenance — ENFRA or hospital staff work only",
@@ -931,7 +931,8 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
               "mbcx_report": "MBCx — commissioning report pages",
               "utility_analysis": "Monthly scorecards — utility results and charts",
               "improvements": "Monthly activity — vendor service reports and photos",
-              "accounts_receivable_pdf": "Accounts Receivable — statement pages"}
+              "accounts_receivable_pdf": "Accounts Receivable — statement pages",
+              "training_summary": "Training — training progress report pages"}
     manual_key = key + "_manual_page_routes"
     manual = dict(st.session_state.get(manual_key, {}))
     route_controls = []
@@ -1298,7 +1299,8 @@ def _move_page_controls(source, page, prefix, field, block, destination, scope, 
                    "mbcx_report": "MBCx — commissioning report pages",
                    "utility_analysis": "Monthly scorecards — utility results and charts",
                    "improvements": "Monthly activity — vendor service reports and photos",
-                   "accounts_receivable_pdf": "Accounts Receivable — statement pages"}
+                   "accounts_receivable_pdf": "Accounts Receivable — statement pages",
+                   "training_summary": "Training — training progress report pages"}
     move_options = tuple(name for name in sources.PAGE_DESTINATIONS if name != destination)
     p = prefix + "_" + source.id
     move_key = field(p + f"_move_to_{page}_" + context, move_options[0])

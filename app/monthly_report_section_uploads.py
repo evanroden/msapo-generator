@@ -14,6 +14,8 @@ SECTION_UPLOADS = {
     "mbcx_report": ("System performance reports", "MBCx report files"),
     "utility_analysis": ("Monthly Scorecards", "Scorecard files"),
     "accounts_receivable_pdf": ("Accounts Receivable statement", "Accounts Receivable statement PDF"),
+    # A supplied training progress report prints as pages in Training (#1780).
+    "training_summary": ("Training progress reports", "Training report files"),
 }
 CLASSIFICATION_DESTINATIONS = {
     "Vendor service": "improvements", "Water treatment": "water_reports",
