@@ -345,3 +345,24 @@ def test_reference_capital_omitted_section_does_not_publish_retained_rows(native
     assert persist_reference_capital(omitted, source_sha=digest, expected_revision=1) is None
     assert load_capital_master(both.contract) == first
     assert path.read_bytes() == original
+
+
+def test_reference_with_only_a_no_recommendations_row_has_nothing_to_verify(native):
+    # A starting report whose Capital Renewal table only says there are no
+    # recommendations this month saves no defaults and raises no error (#1780).
+    from app.monthly_report_capital_ui import persist_reference_capital
+    from app.monthly_report_model import ReportTable
+
+    both, _, _, _, draft, block, path, original = native
+    digest = block.references[0].split(":")[1]
+    placeholder = ReportTable(("Equipment Description", "End of Useful Life", "Summary of deficiency"), (
+        ("No October 2026 Priority Zero capital-renewal recommendations are included in this report.", "", ""),),
+        block.references[0])
+    empty = replace(draft, blocks=(replace(block, rows=(), extra_tables=(placeholder,)),))
+    assert persist_reference_capital(empty, source_sha=digest, expected_revision=0) is None
+    assert load_capital_master(both.contract).revision == 0
+    unknown = replace(placeholder, rows=(("Chiller CH-1", "2031", "Replace"),))
+    with pytest.raises(ValueError, match="could not be verified"):
+        persist_reference_capital(replace(draft, blocks=(replace(block, rows=(), extra_tables=(unknown,)),)),
+                                  source_sha=digest, expected_revision=0)
+    assert path.read_bytes() == original
