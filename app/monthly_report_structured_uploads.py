@@ -745,7 +745,7 @@ def _vendor_page_identity(source, page, fallback, *, has_date_labels=False,
 def _spreadsheet_has_site_scope_column(content):
     """A row-specific site/client needs target mapping before auto-Activity."""
     site_tokens = {"facility", "site", "client", "customer",
-                   "hospital", "building", "location"}
+                   "hospital", "building", "location", "campus"}
     # Exported identity headings may join their words (SiteID, FacilityName).
     # Match only exact identities; unrelated words such as Website stay ordinary.
     site_tokens |= {site + field for site in site_tokens
@@ -1288,6 +1288,29 @@ def _with_capital_rows(rows, added, table_columns):
     return rows
 
 
+_ACTIVITY_HEADING_WORDS = frozenset({
+    "action", "actions", "activity", "activities", "comment", "comments",
+    "description", "details", "finding", "findings", "note", "notes",
+    "observation", "observations", "summary", "task", "tasks", "work",
+    "workdescription", "workperformed", "servicenotes", "servicedetails",
+})
+
+
+def _without_non_activity_sheets(content):
+    """Keep only spreadsheet tables that have a heading naming work (#1789).
+
+    Setup, lookup and contract tabs of a tracker workbook read as unnamed
+    columns. Their rows can list other clients' sites, so they never become
+    Activity prose on their own. Page numbers stay the originals.
+    """
+    if content.source.suffix not in {".csv", ".xlsx"} or not content.tables:
+        return frozenset()
+    return frozenset(
+        number for number, table in enumerate(content.tables, 1)
+        if not any(_ACTIVITY_HEADING_WORDS.intersection(re.findall(r"[a-z0-9]+", title.casefold()))
+                   for title in table.columns))
+
+
 def native_update(contents, destination, existing=None, *, table_columns=None, profile=None, period=None):
     existing = existing or ResolvedBlock(destination, "This month")
     references = list(existing.references)
@@ -1332,7 +1355,10 @@ def native_update(contents, destination, existing=None, *, table_columns=None, p
                                        for text in content.source.page_texts)
             from app.monthly_report_vendor_passages import read_vendor_document
             passage_pages = read_vendor_document(content.source)
+            other_sheets = _without_non_activity_sheets(content)
             for number, text in _activity_source_pages(content):
+                if number in other_sheets:
+                    continue
                 if _payment_source_page(content, number):
                     continue  # Reader projection is not approval to publish an excerpt.
                 if content.source.suffix == ".pdf":
