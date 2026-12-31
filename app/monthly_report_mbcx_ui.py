@@ -2,7 +2,8 @@
 
 The owner removed the free-text status box (25 Nov 2026). A plain note saved
 earlier has no editor here; normalize_mbcx leaves it out of the report while
-keeping its text in the draft.
+keeping its text in the draft. The standing ENFRA Connect wording carried
+into each month (owner decision, 31 Dec 2026) prints and has its own box.
 """
 
 from dataclasses import replace
@@ -31,6 +32,13 @@ def render_mbcx(status, pages, prefix, field, edit_pages):
     scope = _rich_text_scope(prefix)
     if status.source == "Omit" and status.ai_paragraphs:
         st.info("This saved update is currently left out.")
+    from app.monthly_report_standing_status import STANDING_REF
+    if not status.ai_paragraphs and status.source != "Omit" and STANDING_REF in status.references:
+        key = prefix + "_mbcx_status_text"
+        text = st.text_area("MBCx status wording", value=status.text, key=field(key, status.text),
+                            height=160, help="Printed at the start of the MBCx section.")
+        if text != status.text:
+            status = replace(status, text=text, reviewed_fingerprint="", client_reviewed_fingerprint="")
     if status.ai_paragraphs:
         status = _include_update(status, prefix, scope)
         # The shared source editor owns the linked paragraphs and their review.

@@ -1341,4 +1341,9 @@ def _build_starting_import(path, inspection, plans, *, source_view=None, _operat
                             automatic_workflow_reviews=tuple(dict.fromkeys(
                                 (*block.automatic_workflow_reviews, *automatic_assets))))
         blocks.append(block)
+    # Standing "pending" status carries with the month updated (owner, 31 Dec 2026).
+    from app.monthly_report_sections import _builtin_design
+    from app.monthly_report_standing_status import imported_standing_blocks
+    blocks = imported_standing_blocks(inspection, active, tuple(blocks), period,
+                                      builtin=_builtin_design(profile))
     return replace(mapped, blocks=tuple(blocks)), mappings

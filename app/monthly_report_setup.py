@@ -444,8 +444,13 @@ def _leave_out_plain_status(status: ResolvedBlock) -> ResolvedBlock:
 
     A plain note saved earlier or carried from an earlier month has no editor,
     so it is left out of the report rather than printed unchecked. Its text
-    stays in the draft and history; nothing is deleted.
+    stays in the draft and history; nothing is deleted. Standing ENFRA
+    Connect wording carried into each month (owner decision, 31 Dec 2026)
+    is the exception: it prints and has its own box in the MBCx section.
     """
+    from app.monthly_report_standing_status import STANDING_REF
+    if STANDING_REF in status.references:
+        return status
     if not status.ai_paragraphs and status.source != "Omit" and status.text.strip():
         return replace(status, source="Omit", reviewed_fingerprint="", client_reviewed_fingerprint="")
     return status
@@ -540,6 +545,7 @@ def _carry_period_content(block: ResolvedBlock, period: ReportPeriod) -> Resolve
 
 def start_report_month(draft: ReportDraft, period: ReportPeriod, *, profile=None) -> ReportDraft:
     """Seed a live submission. Raw historical rollover remains available for saved-data replay."""
+    original = draft
     if isinstance(period, ReportPeriod) and draft.period != period:
         # A prior utility narrative, its charts and its report-only references
         # belong to the saved month. Reset before resolving retained sources.
@@ -549,6 +555,8 @@ def start_report_month(draft: ReportDraft, period: ReportPeriod, *, profile=None
     result = new_month_draft(draft, period, profile=profile)
     if not isinstance(period, ReportPeriod) or draft.period == period:
         return result
+    from app.monthly_report_standing_status import carry_standing_status
+    result = carry_standing_status(original, result, original.period, period)
     # Owner decision 2026-12-29: a new month's Proposals start as "None".
     from app.monthly_report_followups import start_proposals_empty
     return start_proposals_empty(result, draft)
@@ -716,4 +724,6 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
             result = rebind_carried_master_tables(result, {prior.key: prior}, draft.profile.template)
         except ValueError as exc:
             raise WorkOrderRolloverError(str(exc)) from exc
-    return result
+    # Standing "pending" status carries with the month updated (owner, 31 Dec 2026).
+    from app.monthly_report_standing_status import carry_standing_status
+    return carry_standing_status(draft, result, draft.period, period)
