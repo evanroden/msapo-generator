@@ -361,8 +361,10 @@ def test_reference_with_only_a_no_recommendations_row_has_nothing_to_verify(nati
     empty = replace(draft, blocks=(replace(block, rows=(), extra_tables=(placeholder,)),))
     assert persist_reference_capital(empty, source_sha=digest, expected_revision=0) is None
     assert load_capital_master(both.contract).revision == 0
-    unknown = replace(placeholder, rows=(("Chiller CH-1", "2031", "Replace"),))
-    with pytest.raises(ValueError, match="could not be verified"):
-        persist_reference_capital(replace(draft, blocks=(replace(block, rows=(), extra_tables=(unknown,)),)),
-                                  source_sha=digest, expected_revision=0)
+    for rows in ((("Chiller CH-1", "2031", "Replace"),),
+                 (("No spare parts are available for the obsolete controller; replace the controller", "", ""),)):
+        unknown = replace(placeholder, rows=rows)
+        with pytest.raises(ValueError, match="could not be verified"):
+            persist_reference_capital(replace(draft, blocks=(replace(block, rows=(), extra_tables=(unknown,)),)),
+                                      source_sha=digest, expected_revision=0)
     assert path.read_bytes() == original

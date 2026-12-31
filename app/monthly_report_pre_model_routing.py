@@ -124,7 +124,7 @@ def structured_service_job_summary(page_texts):
             or page_status(first_text)[0] != "technical"
             or any(_JOB_QUOTE_FIELD.match(line) for line in first)):
         return False
-    from app.monthly_report_content_policy import _without_payment_instructions
+    from app.monthly_report_content_policy import _without_payment_instructions, contains_price
 
     for text, lines in pages:
         for i, line in enumerate(lines):
@@ -133,7 +133,10 @@ def structured_service_job_summary(page_texts):
             # A vendor's remittance block printed on the labor page names how
             # to pay, not a price or an offer, so it does not make the form a
             # quote (#1780). The page itself stays held back from the report.
-            if (page_status(_without_payment_instructions(text))[0] != "technical"
+            # A price anywhere on the original page (even on a remittance
+            # line) still keeps the form out of service reports.
+            if (contains_price(text)
+                    or page_status(_without_payment_instructions(text))[0] != "technical"
                     or any(_JOB_QUOTE_FIELD.match(x) for x in lines)):
                 continue
             row = lines[i + 1:i + 9]

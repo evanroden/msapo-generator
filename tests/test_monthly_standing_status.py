@@ -52,12 +52,21 @@ def test_standing_text_updates_the_month_and_stops_at_dated_work():
     assert standing_text("Synthetic study from August 2026 is pending.", OCTOBER, NOVEMBER) == ""
     assert standing_text("Synthetic work cost $400 and is pending.", OCTOBER, NOVEMBER) == ""
     assert standing_text("Synthetic study may be pending.", OCTOBER, NOVEMBER) == "Synthetic study may be pending."
+    for dated in ("Inspection on 13 October 2026 is pending.", "Inspection on 2026-10-13 is pending.",
+                  "Inspection on 10/13/2026 is pending.", "Synthetic checks this month are pending."):
+        assert standing_text(dated, OCTOBER, NOVEMBER) == ""
 
 
 def test_pending_grid_is_recognized_and_a_counted_grid_is_not():
     assert pending_table((GRID.columns, *GRID.rows))
     assert not pending_table((GRID.columns, ("", "12", "Pending")))
     assert not pending_table((GRID.columns, ("", "", "")))
+    year_grid = (("Received", "Jan", "Feb"), ("", "Pending", "Pending"), ("", "July", "Aug"),
+                 ("Closed", "Pending", "Pending"))
+    assert pending_table(year_grid)
+    # Completed work beside a pending row is monthly work, not standing status.
+    assert not pending_table((("Task", "Status"), ("Pump inspection", "Completed"),
+                              ("Valve inspection", "Pending")))
 
 
 def test_new_month_carries_pending_status_with_the_month_updated():
@@ -141,7 +150,8 @@ def test_starting_report_import_fills_standing_status(monkeypatch):
         _item(8, "text", "mbcx", "", "Synthetic platform explanation."),
     )
     inspection = type("Inspection", (), {"items": items, "sha256": "synthetic"})()
-    plans = ({"key": "activity"}, {"key": "scorecards"}, {"key": "mbcx"})
+    same = {"source_site_relation": "same", "source_sha256": "synthetic"}
+    plans = ({"key": "activity", **same}, {"key": "scorecards", **same}, {"key": "mbcx", **same})
     blocks = {b.key: b for b in imported_standing_blocks(inspection, plans, (), NOVEMBER)}
     expected = PENDING.replace("October", "November")
     assert blocks["work_orders"].text == "SYNTHETIC STATUS\n\nSynthetic grid lead-in."
@@ -149,7 +159,17 @@ def test_starting_report_import_fills_standing_status(monkeypatch):
     assert blocks["utility_analysis"].text == "November 2026\n\n" + expected
     assert blocks["mbcx_status"].text == expected + "\n\nSynthetic platform explanation."
     assert all(STANDING_REF in b.references for b in blocks.values())
-    omitted = ({"key": "activity"}, {"key": "scorecards", "omit": True})
+    omitted = ({"key": "activity", **same}, {"key": "scorecards", "omit": True, **same})
     assert set(b.key for b in imported_standing_blocks(inspection, omitted, (), NOVEMBER)) == {"work_orders"}
+    other_site = tuple({**plan, "source_site_relation": "different"} for plan in plans)
+    assert imported_standing_blocks(inspection, other_site, (), NOVEMBER) == ()
     monkeypatch.setattr(start_import, "cover_report_periods", lambda inspection: [(2026, 11)])
     assert imported_standing_blocks(inspection, plans, (), NOVEMBER) == ()
+
+
+def test_edited_wording_that_is_no_longer_pending_stops_carrying():
+    edited = ResolvedBlock("mbcx_status", "This month", text="Synthetic commissioning checks passed.",
+                           references=(STANDING_REF,))
+    following = new_month_draft(draft_with(edited, ResolvedBlock("mbcx_report", "This month")), NOVEMBER)
+    status = block(following, "mbcx_status")
+    assert STANDING_REF not in status.references and status.source == "Omit"

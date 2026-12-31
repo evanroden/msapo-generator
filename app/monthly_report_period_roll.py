@@ -230,12 +230,25 @@ def _rolled_none_cell(text, source: ReportPeriod, target: ReportPeriod):
     """
     from app.monthly_report_start_import import mentioned_periods
     if (not isinstance(text, str) or not re.match(r"\s*no\b", text, re.IGNORECASE)
-            or len(text) > 240 or mentioned_periods(text) != {(source.year, source.month)}):
+            or len(text) > 240 or mentioned_periods(text) != {(source.year, source.month)}
+            or not _NOTHING_INCLUDED.search(text) or _DAY_DATE.search(text)):
         return None
     changed, count = _NONE_MONTH.subn(
         lambda m: m[0] if (_NAMES[m["name"].casefold()], int(m["year"])) != (source.month, source.year)
         else calendar.month_name[target.month] + m["space"] + str(target.year), text)
     return changed if count and changed != text else None
+
+
+# Only the "nothing is included this month" placeholder rolls; a finding
+# such as "No deficiencies were found on 15 October 2026" or "No October
+# 2026 recommendations were approved" is a dated fact and stays as written.
+_NOTHING_INCLUDED = re.compile(
+    r"\b(?:are|is|were|was)\s+(?:not\s+)?included\b|\bto report\b|\bthis (?:month|period)\b|\bat this time\b",
+    re.IGNORECASE)
+_DAY_DATE = re.compile(
+    r"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:" + "|".join(sorted(_NAMES, key=len, reverse=True)) + r")\b"
+    r"|\b(?:" + "|".join(sorted(_NAMES, key=len, reverse=True)) + r")\.?\s+\d{1,2}(?:st|nd|rd|th)?\b(?!\d)"
+    r"|\b\d{1,2}/\d{1,2}/\d{2,4}\b|\b20\d{2}-\d{2}-\d{2}\b", re.IGNORECASE)
 
 
 _NONE_MONTH = re.compile(

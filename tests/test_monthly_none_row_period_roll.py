@@ -58,3 +58,15 @@ def test_next_month_rollover_moves_the_placeholder(monkeypatch, tmp_path):
     rolled = new_month_draft(draft, ReportPeriod(2026, 12))
     block = next(b for b in rolled.blocks if b.key == "capital_renewal")
     assert block.extra_tables[0].rows[0][0].startswith("No December 2026 Priority Zero")
+
+
+def test_dated_findings_and_other_statements_are_not_rolled():
+    from app.monthly_report_period_roll import _rolled_none_cell
+    from app.monthly_report_model import ReportPeriod
+    october, november = ReportPeriod(2026, 10), ReportPeriod(2026, 11)
+    for text in ("No deficiencies were found on 15 October 2026.",
+                 "No October 2026 recommendations were approved by the owner.",
+                 "No items from October 12, 2026 are included."):
+        assert _rolled_none_cell(text, october, november) is None
+    assert _rolled_none_cell("No October 2026 capital items to report.", october, november) == \
+        "No November 2026 capital items to report."
