@@ -464,7 +464,10 @@ def test_amount_mileage_parsers_and_irs_rate_boundaries():
     assert irs_business_mileage_rate(date(2025, 12, 31)) == Decimal("0.70")
     assert irs_business_mileage_rate(date(2026, 6, 30)) == Decimal("0.725")
     assert irs_business_mileage_rate(date(2026, 7, 1)) == Decimal("0.76")
-    assert irs_business_mileage_rate(date(2027, 1, 1)) is None
+    assert irs_business_mileage_rate(date(2026, 12, 31)) == Decimal("0.76")
+    assert irs_business_mileage_rate(date(2027, 1, 1)) == Decimal("0.765")
+    assert irs_business_mileage_rate(date(2027, 12, 31)) == Decimal("0.765")
+    assert irs_business_mileage_rate(date(2028, 1, 1)) is None
 
 
 def test_mileage_rows_use_travel_date_rate_and_leave_prohibited_columns_blank():
@@ -495,6 +498,27 @@ def test_mileage_rows_use_travel_date_rate_and_leave_prohibited_columns_blank():
     assert total_reimbursement([], mileage) == Decimal("148.50")
 
 
+@requires_libreoffice
+def test_a_january_report_pays_each_trip_at_its_own_years_rate():
+    package = build_expense_package(
+        _details(report_date=date(2027, 1, 4)),
+        [],
+        mileage_items=[
+            _mileage("december", travel_date=date(2026, 12, 31), miles="100"),
+            _mileage("january", travel_date=date(2027, 1, 1), miles="100"),
+        ],
+    )
+
+    form = load_workbook(BytesIO(package.workbook_bytes))["EXPENSE REIMBURSEMENT"]
+    assert form["B6"].value == "GAS MILEAGE @ APPLICABLE IRS RATE"
+    assert form["H10"].value == "=ROUND(G10*0.76,2)"
+    assert form["H11"].value == "=ROUND(G11*0.765,2)"
+    assert package.total == Decimal("152.50")
+    with fitz.open(stream=package.pdf_bytes, filetype="pdf") as document:
+        printed = document[0].get_text().split()
+    assert {"$76.00", "$76.50", "$152.50"} <= set(printed)
+
+
 def test_mileage_half_cent_matches_excels_round_half_up():
     mileage = _mileage(
         "half-cent",
@@ -515,9 +539,9 @@ def test_mileage_half_cent_matches_excels_round_half_up():
 
 def test_unknown_future_mileage_rate_blocks_instead_of_guessing():
     problems = validate_expense_report(
-        _details(report_date=date(2027, 1, 3)),
+        _details(report_date=date(2028, 1, 3)),
         [],
-        [_mileage(travel_date=date(2027, 1, 2))],
+        [_mileage(travel_date=date(2028, 1, 2))],
     )
     assert any("IRS business-mileage rate" in problem for problem in problems)
 

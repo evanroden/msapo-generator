@@ -106,10 +106,11 @@ MAX_ENTERTAINMENT_ITEMS = len(ENTERTAINMENT_ROWS)
 MINIMUM_REIMBURSEMENT = Decimal("20.00")
 
 # Official IRS business-mileage rates. The IRS made a mid-year change in 2026,
-# so rates are selected from the travel date rather than the report date.
+# so rates are selected from the travel date rather than the report date. 2027
+# is from Notice 2027-2, sections 3 and 7.
 #
-# The absence of a row for the CURRENT year's successor is deliberate and must
-# stay that way. A travel date outside every window resolves to None, and
+# The absence of a row for a year the IRS has not published yet is deliberate and
+# must stay that way. A travel date outside every window resolves to None, and
 # validate_expense_report turns that into a blocking message naming the exact
 # date. The tempting alternatives -- carry the last known rate forward, or
 # extend the final window's end date -- both reimburse an employee at an
@@ -121,6 +122,7 @@ _IRS_BUSINESS_MILEAGE_RATES: tuple[tuple[date, date, Decimal], ...] = (
     (date(2025, 1, 1), date(2025, 12, 31), Decimal("0.70")),
     (date(2026, 1, 1), date(2026, 6, 30), Decimal("0.725")),
     (date(2026, 7, 1), date(2026, 12, 31), Decimal("0.76")),
+    (date(2027, 1, 1), date(2027, 12, 31), Decimal("0.765")),
 )
 
 _MAX_RECEIPT_PAGES_PER_FILE = 10

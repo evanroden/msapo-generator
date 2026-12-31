@@ -156,13 +156,28 @@ def test_missing_mileage_rate_keeps_the_travel_date_and_asks_for_the_rate(
         toggle for toggle in app.toggle
         if toggle.label == "Include reimbursable business mileage"
     ).set_value(True).run()
-    next(
-        field for field in app.date_input if field.label == "Travel date *"
-    ).set_value(date(2027, 1, 2)).run()
+
+    def enter_travel_date(value):
+        next(
+            field for field in app.date_input if field.label == "Travel date *"
+        ).set_value(value).run()
+
+    enter_travel_date(date(2028, 1, 2))
     _assert_no_internal_status(app)
     errors = [str(element.value) for element in app.error]
     rate_errors = [message for message in errors if "IRS business-mileage rate" in message]
     assert rate_errors, errors
-    assert all("2027-01-02" in message for message in rate_errors)
+    assert all("2028-01-02" in message for message in rate_errors)
     assert all("Keep the actual travel date" in message for message in rate_errors)
     assert not any("Enter a travel date" in message for message in rate_errors)
+
+    # A year with a published rate is priced at it straight away.
+    enter_travel_date(date(2027, 1, 1))
+    next(
+        field for field in app.number_input if field.label == "Business miles *"
+    ).set_value(100.0).run()
+    assert not any("IRS business-mileage rate" in str(element.value) for element in app.error)
+    assert any(
+        "$0.765 per mile" in str(caption.value) and "$76.50" in str(caption.value)
+        for caption in app.caption
+    )

@@ -191,10 +191,15 @@ Mileage is optional and supports up to eight form rows. Each entry collects:
 - Editable job number, Account / Cost Type, and Cost Code
 
 The travel date selects the IRS business rate. The dated table uses `$0.725`
-through June 30, 2026 and `$0.76` beginning July 1, 2026, matching the
-[initial 2026 IRS rate](https://www.irs.gov/newsroom/irs-sets-2026-business-standard-mileage-rate-at-725-cents-per-mile-up-25-cents)
-and the [July 2026 IRS revision](https://www.irs.gov/irb/2026-29_irb).
-Unknown future dates block instead of silently reusing an expired rate.
+through June 30, 2026, `$0.76` from July 1, 2026 and `$0.765` for 2027, matching
+the [initial 2026 IRS rate](https://www.irs.gov/newsroom/irs-sets-2026-business-standard-mileage-rate-at-725-cents-per-mile-up-25-cents),
+the [July 2026 IRS revision](https://www.irs.gov/irb/2026-29_irb) and
+[Notice 2027-2](https://www.irs.gov/pub/irs-drop/n-27-02.pdf).
+Dates in 2028 and later block instead of silently reusing an expired rate.
+
+In the Excel form, a corrected number of miles recalculates the amount. A
+corrected trip date does not change the rate, so correct dates in the tool and
+generate the report again.
 
 ### 5. Confirm signature, generate, and open the approval draft
 
@@ -449,7 +454,7 @@ disable only the memory convenience.
 | Employee/receipt text begins with an Excel formula character | Every user-editable text and code cell is forced to Excel string type; formulas exist only in the fixed total/mileage cells written by the generator. |
 | Wrong RRH service-year Account / Cost Type | One service-year selector updates untouched receipt/mileage defaults from `01AMA` to `02AMA`, `03AMA`, etc.; manual row edits are preserved. |
 | Stale job number survives an account change | UI choices reset and generator validation rejects any catalog job outside the selected account. |
-| Mileage crosses the July 2026 IRS change | Rate is selected per travel date: `$0.725` through June 30 and `$0.76` beginning July 1. |
+| Mileage crosses an IRS rate change | Rate is selected per travel date: `$0.725` through June 30, 2026, `$0.76` through December 31, 2026, and `$0.765` in 2027. |
 | Future IRS rate is unknown | Generation blocks with the exact unconfigured travel date rather than carrying a prior rate forward. |
 | More rows than official form | Clear split-report blocker at 15 Miscellaneous or 14 Entertainment; no silent truncation. |
 | Total is $20 or less | Generation blocks because the supplied form says the total must exceed $20.00. |
