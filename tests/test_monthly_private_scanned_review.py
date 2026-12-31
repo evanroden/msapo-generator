@@ -248,11 +248,12 @@ def test_reviewed_private_scan_reaches_word_and_pdf_without_shared_report_writes
     package = generate_reviewed(draft, (upload(raw),), page_destinations=routes,
                                 expected_fingerprint=fingerprint, acknowledged_fingerprint=fingerprint)
     assert package.docx.startswith(b'PK') and package.pdf.startswith(b'%PDF-')
+    # The page reaches both outputs; its automatic file-name label does not (#1780).
     with ZipFile(BytesIO(package.docx)) as word:
-        assert b'synthetic-scan.pdf' in word.read('word/document.xml')
+        assert b'synthetic-scan.pdf' not in word.read('word/document.xml')
     with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
         assert any(page.get_image_info() for page in pdf)
-        assert any('synthetic-scan.pdf' in page.get_text() for page in pdf)
+        assert not any('synthetic-scan.pdf' in page.get_text() for page in pdf)
     after = shared_files()
     assert {path: after[path] for path in before} == before
     assert all(path.parts[:2] == ('monthly_reports', 'render-jobs')

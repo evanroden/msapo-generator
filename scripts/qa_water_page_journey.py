@@ -97,11 +97,14 @@ def assert_docx_water_pages(word, expected_pages):
                                 "paragraph": paragraph})
         assert [item["asset_sha256"] for item in occurrences] == expected, "DOCX Water inline page order/count differs from the working report"
         for actual, wanted in zip(occurrences, expected_pages):
-            assert actual["caption_sha256"] == wanted["caption_sha256"], "DOCX Water caption is missing, changed or attached to the wrong page"
+            printed = wanted.get("printed_caption_sha256", wanted["caption_sha256"])
+            assert actual["caption_sha256"] == printed, "DOCX Water caption is missing, changed or attached to the wrong page"
         # A moved/duplicated caption elsewhere cannot satisfy the adjacent
         # check or hide behind one correct copy next to its intended image.
         blank = sha256(b"").hexdigest()
-        wanted_captions = Counter(item["caption_sha256"] for item in expected_pages if item["caption_sha256"] != blank)
+        wanted_captions = Counter(item.get("printed_caption_sha256", item["caption_sha256"])
+                                  for item in expected_pages
+                                  if item.get("printed_caption_sha256", item["caption_sha256"]) != blank)
         paragraph_captions = Counter(sha256(text(p).encode()).hexdigest() for p in body.findall(".//w:p", ns))
         assert all(paragraph_captions[digest] == count for digest, count in wanted_captions.items()), "DOCX Water caption occurrence count differs from the working report"
         return [{key: value for key, value in item.items() if key != "paragraph"} for item in occurrences]

@@ -212,7 +212,8 @@ def test_private_attached_source_page_keeps_normal_review_gate(tmp_path, monkeyp
     package = generate_reviewed(reviewed, (upload(),), page_destinations=destinations)
     with pymupdf.open(stream=package.pdf, filetype='pdf') as actual:
         assert any(len(page.get_image_info()) for page in actual)
-        assert any('service.pdf' in page.get_text() for page in actual)
+        # The reviewed page prints without its automatic file-name label (#1780).
+        assert not any('service.pdf' in page.get_text() for page in actual)
     assert not any('objects' in p.parts or 'library' in p.parts for p in files(tmp_path))
 
 

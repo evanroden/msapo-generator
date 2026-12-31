@@ -11,15 +11,19 @@ def water_state(draft):
     from app.monthly_report_asset_review import asset_context, pending_asset_indexes
     from app.monthly_report_section_uploads import page_identity
     from app.monthly_report_content_policy import page_allowed, page_fingerprint
+    from app.monthly_report_client_captions import is_source_page_label
     block = next((b for b in draft.blocks if b.key == "water_reports"), None)
     pages = []
     if block is not None:
         for n, asset in enumerate(block.asset_hashes):
             pairs = sorted({p for ref in asset_context(block, n)
                             if (p := page_identity(ref)) is not None})
+            caption = block.asset_captions[n] if n < len(block.asset_captions) else ""
+            # The report leaves the automatic "<file> · page/item N" label off.
+            printed = "" if is_source_page_label(caption) else caption
             pages.append({"asset": asset, "source_pages": pairs,
-                          "caption_sha256": sha256((block.asset_captions[n]
-                              if n < len(block.asset_captions) else "").encode()).hexdigest()})
+                          "caption_sha256": sha256(caption.encode()).hexdigest(),
+                          "printed_caption_sha256": sha256(printed.encode()).hexdigest()})
     sources = [{"id": s.id, "sha256": s.sha256,
                 "selected": list(s.selected_pages),
                 "reviewed": [n for n in s.selected_pages if page_allowed(s, n)],
