@@ -41,7 +41,7 @@ _HEADINGS = (
         r"^(?:proposals?(?:\s+summary)?|quotation|quote(?:\s+summary)?|scope of work)\b", re.I)),
     ("capital", None, re.compile(
         r"^(?:capital (?:renewal|replacement|plan|projects?)|equipment replacement plan)\b", re.I)),
-    ("training", None, re.compile(
+    ("training", "training_summary", re.compile(
         r"^(?:training (?:record|summary|log|attendance)|completed training)\b", re.I)),
     # "Work order: WO-123" or "Work order # 123" is an identifier field on a
     # service report, not a work-order section heading.
@@ -59,11 +59,12 @@ _CLASSIFICATION = {
     "Improvement / training photo": ("photos", "improvements"),
     "Proposal / quote": ("proposals", None),
     "Capital renewal": ("capital", None),
-    "Training": ("training", None),
+    "Training": ("training", "training_summary"),
     "CMMS export": ("work_orders", None),
 }
 _PAGE_DESTINATIONS = frozenset({"vendor_reports", "water_reports", "mbcx_report",
-                                "utility_analysis", "improvements", "accounts_receivable_pdf"})
+                                "utility_analysis", "improvements", "accounts_receivable_pdf",
+                                "training_summary"})
 _SECTION_LABELS = {
     "vendor_reports": "Maintenance",
     "water_reports": "Water treatment",
@@ -71,6 +72,7 @@ _SECTION_LABELS = {
     "utility_analysis": "Monthly scorecards",
     "improvements": "Monthly activity",
     "accounts_receivable_pdf": "Accounts Receivable",
+    "training_summary": "Training",
 }
 
 
