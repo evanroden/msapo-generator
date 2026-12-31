@@ -1062,6 +1062,8 @@ def _build_verified_docx(draft, *, asset_loader=None, source_view=None):
     from app.monthly_report_generic_contact_balance import center_contact_table
     for heading, table in contact_tables:
         center_contact_table(document, heading, table)
+    from app.monthly_report_table_separation import separate_adjacent_tables
+    separate_adjacent_tables(document.element.body)
     return _save(document)
 
 
