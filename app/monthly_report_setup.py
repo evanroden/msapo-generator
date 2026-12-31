@@ -257,7 +257,39 @@ def _new_extra_tables(existing, incoming):
     """
     carried = {(t.reference, t.rows) for t in existing.extra_tables if t.reference}
     return tuple(t for t in incoming.extra_tables
-                 if t not in existing.extra_tables and (t.reference, t.rows) not in carried)
+                 if t not in existing.extra_tables and (t.reference, t.rows) not in carried
+                 and not _rows_already_carried(existing, t))
+
+
+_REPEATED_SCHEDULE_ROWS = 5
+
+
+def _table_text(rows):
+    return Counter(tuple(" ".join(str(cell or "").split()) for cell in row) for row in rows)
+
+
+def _rows_already_carried(existing, table):
+    """The same end-of-life schedule arriving from another file or copy (#1796).
+
+    That schedule is one standing contract list, so equal headings and rows
+    count, as does a long schedule whose rows are all already in one carried
+    table that has grown. Other sections keep separate physical tables.
+    """
+    if existing.key != "end_of_life":
+        return False
+    def headings(columns):
+        return tuple(" ".join(str(title).split()).casefold() for title in columns)
+
+    incoming = _table_text(table.rows)
+    if not incoming:
+        return False
+    for carried in existing.extra_tables:
+        if headings(carried.columns) != headings(table.columns):
+            continue
+        saved = _table_text(carried.rows)
+        if saved == incoming or (len(table.rows) >= _REPEATED_SCHEDULE_ROWS and not incoming - saved):
+            return True
+    return False
 
 
 def merge_blocks(existing: ResolvedBlock | None, incoming: ResolvedBlock) -> ResolvedBlock:

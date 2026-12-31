@@ -1067,6 +1067,8 @@ def _table(element, columns, rows, *, physical_indices=(), continuation=False, k
         # Source fixed row heights cannot clip the user's longer current text.
         for height in list(row.iter(qn("w:trHeight"))):
             height.set(qn("w:hRule"), "atLeast")
+        if not preserve_band_geometry and (continuation or index):
+            _span_band_row(row, values, width)
         element.append(row)
     if explicit_header and rows:
         from app.monthly_report_table_pagination import keep_current_header_with_rows
@@ -1080,6 +1082,33 @@ def _table(element, columns, rows, *, physical_indices=(), continuation=False, k
             for index, row in enumerate(band_output):
                 for node in row.iter(qn("w:p")):
                     Paragraph(node, None).paragraph_format.keep_with_next = index < len(band_output) - 1
+
+
+def _span_band_row(row, values, width):
+    """Keep a campus or group heading across the table (#1797).
+
+    Rebuilding a row gives each column its own cell, which squeezes a
+    full-width source heading into a narrow first column. A short row is a
+    data row with blanks, never a band.
+    """
+    from app.monthly_report_docx import _band_label
+    texts = ["" if value is None else str(value).strip() for value in values]
+    cells = row.findall(qn("w:tc"))
+    if (width < 3 or len(texts) != width or len(cells) != width
+            or any(texts[1:]) or not _band_label(texts[0])):
+        return
+    total = 0
+    for cell in cells:
+        size = cell.find("./" + qn("w:tcPr") + "/" + qn("w:tcW"))
+        total += int(size.get(qn("w:w"), "0")) if size is not None and size.get(qn("w:type")) == "dxa" else 0
+    for cell in cells[1:]:
+        row.remove(cell)
+    props = cells[0].get_or_add_tcPr()
+    size = props.find(qn("w:tcW"))
+    if size is not None and total:
+        size.set(qn("w:w"), str(total))
+        size.set(qn("w:type"), "dxa")
+    props.get_or_add_gridSpan().val = width
 
 
 # Contact tables with recognized identity fields can use neutral geometry if
