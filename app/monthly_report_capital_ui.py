@@ -439,6 +439,11 @@ def persist_reference_capital(draft, *, source_sha, expected_revision):
         original = block
         draft, block = _reference_native_draft(draft, block)
         if not block.rows:
+            # A table that only says there are no recommendations this month
+            # has no items to remember, so there is nothing to verify (#1780).
+            if all(_table_shape(table) == "end_of_life" or _no_items_placeholder(table)
+                   for table in original.extra_tables):
+                return None
             if original.extra_tables or original.references:
                 raise ValueError("The reference Capital Renewal table could not be verified.")
             return None
@@ -466,6 +471,16 @@ def persist_reference_capital(draft, *, source_sha, expected_revision):
     return save_capital_master(
         draft.profile, items, expected_revision=expected_revision,
         actor=draft.prepared_by, confirmed=True)
+
+
+def _no_items_placeholder(table):
+    """A table whose rows each hold one cell that starts with "No", such as
+    "No October 2026 Priority Zero capital-renewal recommendations ..."."""
+    rows = [row for row in table.rows if any(str(cell or "").strip() for cell in row)]
+    return bool(rows) and all(
+        len([cell for cell in row if str(cell or "").strip()]) == 1
+        and re.match(r"(?i)no\b", str(row[0] or "").strip()) is not None
+        for row in rows)
 
 
 def _table_shape(table):
