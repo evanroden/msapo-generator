@@ -1297,7 +1297,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
         # Every derived cache and parse checkpoint records these extraction
         # policies. Raising any of them invalidates both, never an original.
         policies = {"client_page_policy": 1, "native_action_policy": 1, "vendor_passage_policy": 8,
-            "native_header_policy": 1, "job_summary_policy": 1,
+            "native_header_policy": 1, "job_summary_policy": 2,
             **({"docx_inventory_policy": 1} if suffix == ".docx" else {}),
             **({"pdf_scan_policy": 1, "pdf_reader_policy": 1} if suffix == ".pdf" else {}),
             **({"jpeg_frame_policy": 1} if suffix in (".jpg", ".jpeg") else {}),
@@ -1375,7 +1375,7 @@ def _ingest_locked(profile: ReportProfile, filename: str, raw: bytes | StagedUpl
                         enumerate(source.page_texts, 1)
                         if passage_notice(number, reason="geometry") not in source.notices)
                     source = replace(source, service_date=_labeled_service_date(metadata_text))
-                if (data.get("job_summary_policy") != 1
+                if (data.get("job_summary_policy") != 2
                         and source.classification in {"Reference only", "Proposal / quote"}
                         and source.page_texts
                         and any(line.strip().rstrip(":").strip().casefold() == "job summary"

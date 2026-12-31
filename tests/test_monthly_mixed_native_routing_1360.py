@@ -211,10 +211,14 @@ def test_disposable_pdf_cache_refresh_does_not_redecode_original(monkeypatch, tm
 _JOB_FORM = "Job Summary\nFrom\nSynthetic Service Company\nJob No.\nS-119\nType\nPlanned Maintenance"
 _USED_LABOR = "Parts, labor and items used\nQTY\nLabor\nService technician\n4"
 _TERMS = "Warranty and force majeure apply. See quotation for the original scope."
+_REMIT = "\nRemit payment by ACH\nABA Routing: 021000021\nAccount Number: 4400123456"
 
 
 @pytest.mark.parametrize("pages,classification", [
     ((_JOB_FORM, _USED_LABOR, _TERMS), "Vendor service"),
+    # A remittance block on the labor page is not a quote (#1780).
+    ((_JOB_FORM, _USED_LABOR + _REMIT, _TERMS), "Vendor service"),
+    ((_JOB_FORM, _USED_LABOR + _REMIT + "\nQuote Amount: $1,234.00", _TERMS), "Proposal / quote"),
     ((_JOB_FORM, "Planned labor to be estimated", _TERMS), "Proposal / quote"),
     ((_JOB_FORM + "\nQuotation for scheduled inspection", _USED_LABOR, _TERMS), "Proposal / quote"),
     ((_JOB_FORM + "\nQuote No: Q-123", _USED_LABOR, _TERMS), "Proposal / quote"),
