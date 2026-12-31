@@ -34,7 +34,9 @@ def render_mbcx(status, pages, prefix, field, edit_pages):
         st.info("This saved update is currently left out.")
     from app.monthly_report_standing_status import STANDING_REF
     if not status.ai_paragraphs and status.source != "Omit" and STANDING_REF in status.references:
-        key = prefix + "_mbcx_status_text"
+        # Bound to this report incarnation: a replaced report must not get
+        # the old box's wording back (the scope rotates on replacement).
+        key = prefix + "_mbcx_status_text_" + scope
         text = st.text_area("MBCx status wording", value=status.text, key=field(key, status.text),
                             height=160, help="Printed at the start of the MBCx section.")
         if text != status.text:

@@ -38,11 +38,18 @@ def _roll(sentence, source, target):
     return _MONTH_YEAR.sub(swap, sentence)
 
 
+_DAY = re.compile(
+    r"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MONTH_WORD + r"\b"
+    r"|\b" + _MONTH_WORD + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?\b(?!\d)"
+    r"|\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b|\b20\d{2}-\d{1,2}-\d{1,2}\b"
+    r"|\b(?:this|last|next)\s+(?:month|week)\b|\b(?:today|yesterday|tomorrow)\b", re.I)
+
+
 def _dated(sentence, source):
     """A day, another month or year, or a bare month name makes it dated work."""
     from app.monthly_report_content_policy import contains_price
     from app.monthly_report_start_import import mentioned_periods
-    if contains_price(sentence):
+    if contains_price(sentence) or _DAY.search(sentence):
         return True
     if not mentioned_periods(sentence) <= {(source.year, source.month)}:
         return True
@@ -72,11 +79,21 @@ def standing_text(text, source, target):
 
 
 def pending_table(rows) -> bool:
-    """A grid whose values all read "Pending", with only month and label text beside them."""
-    cells = [str(cell or "").strip() for row in rows for cell in row]
-    if not any(cell.casefold() == "pending" for cell in cells):
+    """A grid whose every value reads "Pending" (or is blank, or repeats a month
+    label), with a heading row and at most a short label in each row's first cell."""
+    rows = [tuple(str(cell or "").strip() for cell in row) for row in rows]
+    if len(rows) < 2:
         return False
-    return not any(re.search(r"\d", cell) for cell in cells)
+    values = [cell for row in rows[1:] for cell in row[1:]]
+    # Year grids repeat their month labels between the rows of values.
+    if not values or any(cell.casefold() not in _PENDING_CELLS
+                         and cell.casefold().rstrip(".") not in _MONTHS for cell in values):
+        return False
+    if not any(cell.casefold() == "pending" for cell in values):
+        return False
+    # A headerless continuation has an empty first row.
+    labels = [row[0] if row else "" for row in rows]
+    return not any(re.search(r"\d", cell) or len(cell) > 40 for cell in labels)
 
 
 def carry_standing_status(prior, result, source, target):
@@ -96,11 +113,20 @@ def carry_standing_status(prior, result, source, target):
         if old is None or old.source == "Omit" or old.ai_paragraphs or old.ai_written:
             blocks.append(block)
             continue
-        text = standing_text(old.text, source, target) if (
-            STANDING_REF in old.references or has_standing_marker(old.text)) else ""
+        # Only wording that still says something is pending is standing. An
+        # edit that turned it into a monthly update starts fresh as usual.
         old_tables = {index: table for index, table in enumerate(old.extra_tables)
                       if table.rows and pending_table((table.columns, *table.rows))}
+        # Headings and lead-in wording of a standing Pending grid carry with
+        # the grid; wording alone carries only while it still says pending.
+        standing = has_standing_marker(old.text) or (bool(old_tables) and STANDING_REF in old.references)
+        text = standing_text(old.text, source, target) if standing else ""
         if not text and not old_tables:
+            if STANDING_REF in block.references:
+                block = replace(block, references=tuple(r for r in block.references if r != STANDING_REF))
+                if block.key == "mbcx_status" and block.text.strip() and block.source != "Omit":
+                    # Back under the 25 Nov rule for plain MBCx notes.
+                    block = replace(block, source="Omit")
             blocks.append(block)
             continue
         tables = list(block.extra_tables)
@@ -146,7 +172,12 @@ def imported_standing_blocks(inspection, plans, blocks, target, *, builtin=True)
     if target is None or len(periods) != 1 or tuple(periods[0]) >= (target.year, target.month):
         return blocks
     source = ReportPeriod(*periods[0])
-    active = {plan.get("key") for plan in plans if not plan.get("omit")}
+    # Another site's report never supplies this site's status (its grids
+    # are imported with their rows cleared); only a report for the same
+    # sites carries standing status.
+    active = {plan.get("key") for plan in plans if not plan.get("omit")
+              and plan.get("source_site_relation") == "same"
+              and plan.get("source_sha256") == inspection.sha256}
     known = {b.key for section in known_sections() for b in section.blocks}
     sections = {section.key for section in known_sections()}
     runs = {}

@@ -479,8 +479,20 @@ def _no_items_placeholder(table):
     rows = [row for row in table.rows if any(str(cell or "").strip() for cell in row)]
     return bool(rows) and all(
         len([cell for cell in row if str(cell or "").strip()]) == 1
-        and re.match(r"(?i)no\b", str(row[0] or "").strip()) is not None
+        and _NO_ITEMS.match(str(row[0] or "").strip()) is not None
         for row in rows)
+
+
+# An explicit statement that there is nothing to list, not any sentence that
+# begins with "No" ("No spare parts are available; replace the controller" is
+# a recommendation and still raises the verification notice).
+_NO_ITEMS = re.compile(
+    r"(?i)(?:none|n/?a|no\b(?:(?!\b(?:available|longer|spare)\b)[^.;]){0,120}?"
+    r"\b(?:recommendations?|items?|projects?|entries|capital[- ]renewal)\b[^.;]{0,80}?"
+    r"\b(?:included|identified|listed|to report|at this time|this (?:month|period))\b[^;]{0,60}"
+    # A bare empty-list sentence: "No recommendations." "No capital projects are required."
+    r"|no\s+(?:capital\s+(?:renewal\s+)?)?(?:recommendations?|items?|projects?|entries)"
+    r"(?:\s+(?:are|is|were|was))?(?:\s+(?:required|needed|planned|recommended|proposed))?\.?)$")
 
 
 def _table_shape(table):

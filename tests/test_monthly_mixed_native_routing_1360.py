@@ -219,6 +219,8 @@ _REMIT = "\nRemit payment by ACH\nABA Routing: 021000021\nAccount Number: 440012
     # A remittance block on the labor page is not a quote (#1780).
     ((_JOB_FORM, _USED_LABOR + _REMIT, _TERMS), "Vendor service"),
     ((_JOB_FORM, _USED_LABOR + _REMIT + "\nQuote Amount: $1,234.00", _TERMS), "Proposal / quote"),
+    ((_JOB_FORM, _USED_LABOR + "\nTotal: $1,234.00 | ABA Routing: 021000021\nAccount Number: 4400123456", _TERMS),
+     "Proposal / quote"),
     ((_JOB_FORM, "Planned labor to be estimated", _TERMS), "Proposal / quote"),
     ((_JOB_FORM + "\nQuotation for scheduled inspection", _USED_LABOR, _TERMS), "Proposal / quote"),
     ((_JOB_FORM + "\nQuote No: Q-123", _USED_LABOR, _TERMS), "Proposal / quote"),

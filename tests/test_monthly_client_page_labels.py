@@ -66,3 +66,16 @@ def test_word_report_prints_typed_captions_but_not_file_names(monkeypatch, tmp_p
     assert "Typed scorecard note" in text
     saved = library.load_snapshot(profile.contract, profile.key, draft.period).draft
     assert next(b for b in saved.blocks if b.key == "utility_analysis").asset_captions == block.asset_captions
+
+
+def test_hidden_label_keeps_the_page_approval():
+    from app.monthly_report_asset_review import asset_fingerprint, asset_reviewed
+    from app.monthly_report_client_captions import hide_source_page_labels
+    from app.monthly_report_model import ReportDraft, ReportPeriod, ResolvedBlock, synthetic_profiles
+    block = ResolvedBlock("improvements", "This month", asset_hashes=("page.png",),
+                          asset_captions=("synthetic-report.pdf · page/item 2",))
+    block = ResolvedBlock(**{**block.__dict__, "client_asset_reviews": (asset_fingerprint(block, 0),)})
+    draft = ReportDraft(synthetic_profiles()[0], ReportPeriod(2026, 10), "Synthetic Editor", (), (block,))
+    shown = hide_source_page_labels(draft).blocks[0]
+    assert shown.asset_captions == ("",) and asset_reviewed(shown, 0)
+    assert draft.blocks[0].asset_captions == ("synthetic-report.pdf · page/item 2",)

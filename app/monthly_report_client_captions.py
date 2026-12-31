@@ -24,7 +24,14 @@ def hide_source_page_labels(draft):
     for block in draft.blocks:
         captions = tuple("" if is_source_page_label(caption) else caption for caption in block.asset_captions)
         if captions != tuple(block.asset_captions):
+            # Picture approval is bound to the caption. A page that was
+            # approved keeps its approval in this view, so layout checks that
+            # ask whether a page was reviewed answer as they did before.
+            from app.monthly_report_asset_review import asset_fingerprint, asset_reviewed
+            reviewed = [index for index in range(len(block.asset_hashes)) if asset_reviewed(block, index)]
             block = replace(block, asset_captions=captions)
+            block = replace(block, client_asset_reviews=tuple(dict.fromkeys((
+                *block.client_asset_reviews, *(asset_fingerprint(block, index) for index in reviewed)))))
             changed = True
         blocks.append(block)
     return replace(draft, blocks=tuple(blocks)) if changed else draft
