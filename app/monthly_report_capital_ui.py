@@ -489,7 +489,10 @@ def _no_items_placeholder(table):
 _NO_ITEMS = re.compile(
     r"(?i)(?:none|n/?a|no\b(?:(?!\b(?:available|longer|spare)\b)[^.;]){0,120}?"
     r"\b(?:recommendations?|items?|projects?|entries|capital[- ]renewal)\b[^.;]{0,80}?"
-    r"\b(?:included|identified|listed|to report|at this time|this (?:month|period))\b[^;]{0,60})$")
+    r"\b(?:included|identified|listed|to report|at this time|this (?:month|period))\b[^;]{0,60}"
+    # A bare empty-list sentence: "No recommendations." "No capital projects are required."
+    r"|no\s+(?:capital\s+(?:renewal\s+)?)?(?:recommendations?|items?|projects?|entries)"
+    r"(?:\s+(?:are|is|were|was))?(?:\s+(?:required|needed|planned|recommended|proposed))?\.?)$")
 
 
 def _table_shape(table):

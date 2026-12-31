@@ -64,6 +64,9 @@ def test_pending_grid_is_recognized_and_a_counted_grid_is_not():
     year_grid = (("Received", "Jan", "Feb"), ("", "Pending", "Pending"), ("", "July", "Aug"),
                  ("Closed", "Pending", "Pending"))
     assert pending_table(year_grid)
+    # A headerless continuation fragment is checked, not an error.
+    assert pending_table(((), ("", "Pending", "Pending")))
+    assert not pending_table(((), ()))
     # Completed work beside a pending row is monthly work, not standing status.
     assert not pending_table((("Task", "Status"), ("Pump inspection", "Completed"),
                               ("Valve inspection", "Pending")))
@@ -173,3 +176,16 @@ def test_edited_wording_that_is_no_longer_pending_stops_carrying():
     following = new_month_draft(draft_with(edited, ResolvedBlock("mbcx_report", "This month")), NOVEMBER)
     status = block(following, "mbcx_status")
     assert STANDING_REF not in status.references and status.source == "Omit"
+
+
+def test_headings_of_a_standing_pending_grid_carry_with_the_grid():
+    heading = "Synthetic work orders received\nSynthetic work orders closed"
+    standing = ResolvedBlock("work_orders", "This month", text=heading, extra_tables=(GRID,),
+                             references=(STANDING_REF,))
+    following = new_month_draft(draft_with(standing, ResolvedBlock("mbcx_report", "This month")), NOVEMBER)
+    carried = block(following, "work_orders")
+    assert carried.text == heading and carried.extra_tables[0].rows == GRID.rows
+    # Wording that is no longer pending and has no grid still starts fresh.
+    plain = ResolvedBlock("work_orders", "This month", text=heading, references=(STANDING_REF,))
+    following = new_month_draft(draft_with(plain, ResolvedBlock("mbcx_report", "This month")), NOVEMBER)
+    assert not block(following, "work_orders").text

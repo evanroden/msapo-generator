@@ -91,7 +91,8 @@ def pending_table(rows) -> bool:
         return False
     if not any(cell.casefold() == "pending" for cell in values):
         return False
-    labels = [row[0] for row in rows]
+    # A headerless continuation has an empty first row.
+    labels = [row[0] if row else "" for row in rows]
     return not any(re.search(r"\d", cell) or len(cell) > 40 for cell in labels)
 
 
@@ -114,9 +115,12 @@ def carry_standing_status(prior, result, source, target):
             continue
         # Only wording that still says something is pending is standing. An
         # edit that turned it into a monthly update starts fresh as usual.
-        text = standing_text(old.text, source, target) if has_standing_marker(old.text) else ""
         old_tables = {index: table for index, table in enumerate(old.extra_tables)
                       if table.rows and pending_table((table.columns, *table.rows))}
+        # Headings and lead-in wording of a standing Pending grid carry with
+        # the grid; wording alone carries only while it still says pending.
+        standing = has_standing_marker(old.text) or (bool(old_tables) and STANDING_REF in old.references)
+        text = standing_text(old.text, source, target) if standing else ""
         if not text and not old_tables:
             if STANDING_REF in block.references:
                 block = replace(block, references=tuple(r for r in block.references if r != STANDING_REF))

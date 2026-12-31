@@ -360,6 +360,10 @@ def test_reference_with_only_a_no_recommendations_row_has_nothing_to_verify(nati
         block.references[0])
     empty = replace(draft, blocks=(replace(block, rows=(), extra_tables=(placeholder,)),))
     assert persist_reference_capital(empty, source_sha=digest, expected_revision=0) is None
+    for bare in ("No recommendations.", "No capital projects are required."):
+        short = replace(placeholder, rows=((bare, "", ""),))
+        assert persist_reference_capital(replace(draft, blocks=(replace(block, rows=(), extra_tables=(short,)),)),
+                                         source_sha=digest, expected_revision=0) is None
     assert load_capital_master(both.contract).revision == 0
     for rows in ((("Chiller CH-1", "2031", "Replace"),),
                  (("No spare parts are available for the obsolete controller; replace the controller", "", ""),)):
