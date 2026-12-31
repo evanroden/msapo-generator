@@ -13,6 +13,7 @@ from io import BytesIO
 
 import numpy as np
 import pymupdf
+import pytest
 from docx import Document
 from docx.oxml import OxmlElement
 from docx.shared import Inches
@@ -34,6 +35,11 @@ from tests.test_monthly_report_native_all_section_journey import (
     HEADINGS, OLD_ACTIVITY, TABLES, TEXT, _block, _body_regions, _edit,
 )
 from tests.test_monthly_report_start_import import report_file, save_start, start_app
+
+
+# These tests find each attached page in the output by its automatic label.
+pytestmark = pytest.mark.usefixtures("print_source_page_labels")
+
 
 COVER_RGB = (231, 17, 197)
 OLD_COVER_RGB = (16, 160, 48)

@@ -22,6 +22,10 @@ from app.monthly_report_section_uploads import prepare_section_pages
 from app.monthly_report_testing import isolated
 
 
+# These tests find each attached page in the output by its automatic label.
+pytestmark = pytest.mark.usefixtures("print_source_page_labels")
+
+
 def _read_originals():
     with ZipFile(BytesIO(load_pack())) as archive:
         return (

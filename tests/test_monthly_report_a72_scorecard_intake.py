@@ -24,6 +24,10 @@ from app.monthly_report_source_scope import correct_scope
 from test_monthly_report_mbcx_pdf import APP, pdf_bytes
 
 
+# These tests find each attached page in the output by its automatic label.
+pytestmark = pytest.mark.usefixtures("print_source_page_labels")
+
+
 def _scorecard_app(monkeypatch, tmp_path, *, count=3, bad_page=None):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     from app import monthly_report_upload_ui as ui

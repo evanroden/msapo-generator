@@ -16,6 +16,10 @@ from app.monthly_report_model import (BlockSpec, ReportDraft, ReportPeriod, Reso
                                       SectionSpec, synthetic_profiles)
 
 
+# These tests find each attached page in the output by its automatic label.
+pytestmark = pytest.mark.usefixtures("print_source_page_labels")
+
+
 def pdf_bytes(count=3, bad_page=None):
     with fitz.open() as pdf:
         for number in range(1, count + 1):

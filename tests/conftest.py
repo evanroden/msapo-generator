@@ -220,6 +220,17 @@ def _word_can_open_every_report(monkeypatch):
     assert not broken, "Word may refuse a report file from this test: " + "; ".join(sorted(broken))
 
 
+@pytest.fixture
+def print_source_page_labels(monkeypatch):
+    """Print automatic "file · page/item N" captions in rendered reports.
+
+    Client reports leave these working labels off (#1780). Tests that find
+    each attached page in the output by its label opt back in here.
+    """
+    import app.monthly_report_client_captions as captions
+    monkeypatch.setattr(captions, "hide_source_page_labels", lambda draft: draft)
+
+
 def _workflow_escape(value: str, *, property_value: bool = False) -> str:
     value = value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     if property_value:

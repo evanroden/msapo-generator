@@ -20,6 +20,10 @@ from app.monthly_report_model import (
 from test_monthly_report_mbcx_pdf import APP, pdf_bytes
 
 
+# These tests find each attached page in the output by its automatic label.
+pytestmark = pytest.mark.usefixtures("print_source_page_labels")
+
+
 @pytest.mark.parametrize("count", [12, 40])
 def test_complete_varied_pdf_preserves_every_source_page_and_word_geometry(
     monkeypatch, tmp_path, count

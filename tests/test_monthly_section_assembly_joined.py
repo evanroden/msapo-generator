@@ -30,6 +30,10 @@ from app.monthly_report_source_scope import correct_scope
 from tests.conftest import requires_libreoffice
 
 
+# These tests find each attached page in the output by its automatic label.
+pytestmark = pytest.mark.usefixtures("print_source_page_labels")
+
+
 # Same four edge sentinels on every page; unique center per physical occurrence.
 CORNERS = ((250, 18, 184), (18, 231, 34), (254, 200, 20), (23, 100, 251))
 CENTERS = (
