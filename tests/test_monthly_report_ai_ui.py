@@ -143,3 +143,36 @@ def test_copilot_originals_and_unmatched_lines_are_retained(tmp_path, monkeypatc
     )
     assert saved.draft.sources[0].facts == source.facts
     assert source_bytes(saved.draft.profile, saved.draft.sources[0]).decode() == notes
+
+
+def test_free_form_pasted_notes_can_be_read_by_the_document_reader(tmp_path, monkeypatch):
+    # An evidence pack written from another prompt matches no template line
+    # (#1780 items 11-15). With the reader on, it can still become evidence.
+    from app import monthly_report_ai as ai
+    from app.monthly_report_sources import source_bytes
+
+    monkeypatch.setattr(ai, "configured", lambda: True)
+    app = monthly(monkeypatch, tmp_path)
+    step(app, 2)
+    notes = "Synthetic evidence pack\nSteam plant\n    •    Ordered gasket kits for the synthetic boiler.\n"
+    next(w for w in app.text_area if w.label == "Paste Copilot's response").set_value(notes).run()
+    assert any("0 usable lines" in w.value for w in app.caption)
+    button(app, "Read these notes with the document reader").click().run()
+    assert not app.exception
+    key = next(k for k, v in app.session_state.filtered_state.items()
+               if k.startswith("report_guided_") and k.endswith("_draft") and hasattr(v, "sources"))
+    source = next(s for s in app.session_state[key].sources if s.filename == "Pasted notes.txt")
+    assert source.page_texts == (notes,) and not source.facts
+    assert source_bytes(app.session_state[key].profile, source).decode() == notes
+    assert any(b.label == "Find work, findings and follow-ups" for b in app.button)
+
+
+def test_free_form_notes_offer_no_reader_when_it_is_off(tmp_path, monkeypatch):
+    from app import monthly_report_ai as ai
+
+    monkeypatch.setattr(ai, "configured", lambda: False)
+    app = monthly(monkeypatch, tmp_path)
+    step(app, 2)
+    next(w for w in app.text_area if w.label == "Paste Copilot's response").set_value(
+        "Synthetic evidence pack\nOrdered gasket kits.").run()
+    assert not any(b.label == "Read these notes with the document reader" for b in app.button)
