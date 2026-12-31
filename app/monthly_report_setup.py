@@ -269,11 +269,14 @@ def _table_text(rows):
 
 
 def _rows_already_carried(existing, table):
-    """The same table arriving again from another file or copy (#1796).
+    """The same end-of-life schedule arriving from another file or copy (#1796).
 
-    Equal headings and rows always count. A long schedule also counts when
-    every one of its rows is already in one carried table that has grown.
+    That schedule is one standing contract list, so equal headings and rows
+    count, as does a long schedule whose rows are all already in one carried
+    table that has grown. Other sections keep separate physical tables.
     """
+    if existing.key != "end_of_life":
+        return False
     def headings(columns):
         return tuple(" ".join(str(title).split()).casefold() for title in columns)
 
