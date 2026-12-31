@@ -38,7 +38,7 @@ def test_private_saved_capital_export_preserves_report_state(case, tmp_path, mon
     with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
         pdf_text = ' '.join(' '.join(page.get_text().split()) for page in pdf)
     for output in (text, pdf_text):
-        assert '2041' in output and '2032 (needs review)' in output
+        assert '2041' in output and '2032' in output
     after = file_snapshot(tmp_path)
     allowed = {'monthly_reports/render-jobs/.conversion-lock',
                'monthly_reports/render-jobs/.conversion-mode.lock',

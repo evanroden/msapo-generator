@@ -4,13 +4,11 @@ from hashlib import sha256
 
 import streamlit as st
 
-from app.monthly_report_capital_replacement import apply, carried_unverified, propose
+from app.monthly_report_capital_replacement import apply, propose
 
 
 def render_replacement_review(draft, blocks, prefix):
     draft = replace(draft, blocks=tuple(blocks.values()))
-    if carried_unverified(draft):
-        st.warning("Some replacement timings have not been checked against reviewed replacement evidence for this report.")
     cache_key = prefix + "_capital_replacement_candidates"
     with st.expander("Review replacement evidence"):
         st.caption("Use a reviewed, site-scoped CSV or Excel source containing the site, item, asset, expected end-of-life year and effective date. Check each match before applying it.")
