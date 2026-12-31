@@ -44,6 +44,9 @@ BLOCK_KINDS = {
     "training_summary": {"training"},
     "work_orders": {"action", "finding"},
     "proposals": {"proposal", "follow_up", "recommendation"},
+    # Section 5 notes and the Section 6 introduction (#1780 items 12, 15).
+    "service_calls": {"action", "finding", "follow_up"},
+    "subcontractor_matrix": {"action", "finding"},
 }
 FACT_KINDS = set.union(*BLOCK_KINDS.values())
 

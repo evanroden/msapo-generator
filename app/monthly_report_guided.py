@@ -29,6 +29,16 @@ MONTHLY_EDIT_KEYS = MONTHLY_BLOCKS | {"equipment_issues", "utility_analysis", "c
 STEPS = ("1 · Report", "2 · This month’s work", "3 · Site information", "4 · Review & download")
 
 
+
+# Narrative parts outside Monthly Activity Summary that its one shared
+# "Help write this summary" panel also drafts (#1780 items 12-15).
+SHARED_WRITING_TARGETS = ("equipment_issues", "proposals", "training_summary",
+                          "service_calls", "subcontractor_matrix")
+
+
+def _activity_title(draft) -> str:
+    return next((s.title for s in draft.sections if s.key == "activity" and s.included), "")
+
 def _retain_approved_pictures(draft, assets, before):
     """After a successful save, organization pictures approved since before serve the entire contract.
 
@@ -432,6 +442,8 @@ def review_message(check, draft):
     if check.code == "required":
         return f"Add {label.lower()} in {location}."
     if check.code == "ai_date":
+        if key in SHARED_WRITING_TARGETS and _activity_title(draft):
+            location = _activity_title(draft)
         return (check.message + f" Open Help write this summary in {location} above "
                 "to read the cited page again. Accept the corrected facts with Use these facts "
                 "before updating and reviewing the paragraph.")
@@ -1469,10 +1481,19 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         from app.monthly_report_ai_ui import render_drafting
         # One shared evidence workspace: rendering this once avoids duplicated
         # source/job widget identities when every report section is visible.
+        # One shared panel also writes the other sections' narrative parts
+        # (#1780 items 12–15), for sections in this report.
+        included = {spec.key for current in draft.sections for spec in current.blocks}
         draft, blocks = render_drafting(draft, blocks, prefix, field,
-            allowed_keys={spec.key for spec in section.blocks}, editor_container=writing)
+            allowed_keys={spec.key for spec in section.blocks}, editor_container=writing,
+            extra_targets=tuple(key for key in SHARED_WRITING_TARGETS if key in included))
     if section.key != "activity":
         from app.monthly_report_ai_ui import edit_linked_paragraphs
+        if any(spec.key in SHARED_WRITING_TARGETS for spec in section.blocks) and _activity_title(draft):
+            from app import monthly_report_ai as ai
+            if ai.configured():
+                st.caption("To draft this section's wording from your sources, open Help write this summary in "
+                           + _activity_title(draft) + ".")
         blocks = edit_linked_paragraphs(draft, blocks, prefix, field, {spec.key for spec in section.blocks})
     specs.update({b.key: b for current in draft.sections for b in current.blocks})
     handled = set()
