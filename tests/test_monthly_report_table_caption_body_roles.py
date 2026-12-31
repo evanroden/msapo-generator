@@ -147,10 +147,8 @@ def test_unchanged_source_captions_and_headings_remain_exact(tmp_path):
     for paragraph in original.paragraphs:
         current = next(p for p in output.paragraphs if p.text == paragraph.text)
         assert current._p.xml == paragraph._p.xml
-    assert output.tables[0].cell(1, 1).text == '2040 (needs review)'
-    nodes = output.tables[0]._tbl.findall('.//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t')
-    changed, = (node for node in nodes if node.text == '2040 (needs review)')
-    changed.text = '2040'
+    # The carried year prints exactly as in the source, with no review tag.
+    assert output.tables[0].cell(1, 1).text == '2040'
     assert output.tables[0]._tbl.xml == original.tables[0]._tbl.xml
     assert source.read_bytes() == before
 
@@ -168,32 +166,8 @@ def _caption_with_imported_table(source, draft):
     return replace(draft, blocks=(block,))
 
 
-@pytest.mark.parametrize('phase', ['section_choices', 'later_transform', 'later_change'])
-def test_missing_patched_table_fails_closed(tmp_path, monkeypatch, phase):
-    from app.monthly_report_native_layout import NativeLayoutError
-    source, draft = caption_scene(tmp_path)
-    draft = _caption_with_imported_table(source, draft)
-    if phase == 'section_choices':
-        from app import monthly_report_native_section_inclusion as module
-        function = 'apply_native_section_choices'
-    else:
-        from app import monthly_report_divider_monochrome as module
-        function = 'monochrome_divider_photos'
-    original = getattr(module, function)
-    def remove_table(document, *args, **kwargs):
-        original(document, *args, **kwargs)
-        table = document.tables[0]._tbl
-        if phase == 'later_change':
-            document.tables[0].cell(1, 1).text = '2040'
-        else:
-            table.getparent().remove(table)
-    monkeypatch.setattr(module, function, remove_table)
-    with pytest.raises(NativeLayoutError, match='changed during rendering'):
-        build_native_docx(draft, source, section_key='capital')
-
-
 @pytest.mark.parametrize('case', ['edited', 'removed_price'])
-def test_review_labels_do_not_bypass_edit_or_price_removal(tmp_path, case):
+def test_carried_years_do_not_bypass_edit_or_price_removal(tmp_path, case):
     from dataclasses import replace
     source, draft = caption_scene(tmp_path)
     if case == 'removed_price':
@@ -210,12 +184,12 @@ def test_review_labels_do_not_bypass_edit_or_price_removal(tmp_path, case):
         draft = replace(draft, blocks=(replace(block, extra_tables=(value,)),))
     output = Document(BytesIO(build_native_docx(draft, source, section_key='capital')))
     cells = [cell.text for table in output.tables for row in table.rows for cell in row.cells]
-    assert '2040 (needs review)' in cells
+    assert '2040' in cells
     assert '$123,456.00' not in cells
     assert ('Synthetic edited pump' if case == 'edited' else 'Synthetic pump') in cells
 
 
-def test_review_suffixes_bind_each_table_and_each_row(tmp_path):
+def test_long_carried_table_prints_plain_years_on_every_page(tmp_path):
     source, draft = caption_scene(tmp_path)
     document = Document(source)
     table = document.tables[0]
@@ -233,9 +207,9 @@ def test_review_suffixes_bind_each_table_and_each_row(tmp_path):
     output = Document(BytesIO(build_native_docx(draft, source, section_key='capital')))
     first, = (table for table in output.tables if table.cell(1, 0).text == 'Synthetic pump')
     second, = (table for table in output.tables if table.cell(1, 0).text == 'Second pump')
-    assert first.cell(1, 1).text == '2040 (needs review)'
-    assert all(row.cells[1].text == '2041 (needs review)' for row in first.rows[2:])
-    assert second.cell(1, 1).text == '2042 (needs review)'
+    assert first.cell(1, 1).text == '2040'
+    assert all(row.cells[1].text == '2041' for row in first.rows[2:])
+    assert second.cell(1, 1).text == '2042'
 
 
 @requires_libreoffice
@@ -257,8 +231,8 @@ def test_review_suffixes_survive_on_each_pdf_continuation(tmp_path):
         pages = [' '.join(page.get_text().split()) for page in pdf]
     relevant = [page for page in pages if 'Synthetic pump' in page]
     assert len(relevant) >= 2
-    assert all('(needs review)' in page for page in relevant)
-    assert sum(page.count('(needs review)') for page in pages) == 50
+    assert all('2041' in page for page in relevant)
+    assert not any('(needs review)' in page for page in pages)
 
 
 @pytest.mark.parametrize('body', ['', 'before', 'after'])

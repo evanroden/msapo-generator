@@ -395,10 +395,8 @@ def test_reviewed_current_recommendation_beside_standing_tables_1633(monkeypatch
 
     checks = preflight(draft)
     assert not any(c.code == "source_missing" for c in checks)
-    # Stale replacement-year handling is tracked separately: a distinct,
-    # non-blocking signal, not conflated with the narrative.
-    assert [(c.code, c.blocking, c.block_key) for c in checks] == [
-        ("capital_replacement_unverified", False, "end_of_life")]
+    # Carried replacement years raise no warning (owner decision, #1780).
+    assert [(c.code, c.blocking, c.block_key) for c in checks] == []
 
     # Date and provenance survive a snapshot reopen.
     reopened = draft_from_dict(shared_draft_dict(draft))

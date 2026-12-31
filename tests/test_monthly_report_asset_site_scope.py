@@ -260,7 +260,7 @@ def test_scoping_keeps_emphasis_on_the_same_physical_row(sites):
     word = Document(BytesIO(assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint)))
     north = next(row for table in word.tables for row in table.rows
                  if len(row.cells) == 3 and row.cells[1].text == 'NORTH-1')
-    assert north.cells[2].text == '2032 (needs review)'
+    assert north.cells[2].text == '2032'
     assert any(run.bold is True for paragraph in north.cells[1].paragraphs for run in paragraph.runs)
     assert draft.blocks[0].extra_tables[0].bold_rows == ((1, values[1]),)
 

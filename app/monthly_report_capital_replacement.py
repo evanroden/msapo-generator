@@ -23,7 +23,6 @@ from app.monthly_report_model import ReportDraft
 PREFIX = "capital-replacement:v1:"
 CARRIED = "capital-carry:v1:"
 REVIEW_LABEL = " (needs review)"
-REVIEW_NOTE = "This carried asset schedule needs review before its replacement timings can be relied upon."
 _CAPITAL_BLOCKS = frozenset({"capital_renewal", "end_of_life"})
 # A matching covered-asset appendix table can sit beside Training or
 # Equipment Performance Issues without its own section (#1640/#1709);
@@ -735,100 +734,6 @@ def mark_carried(block, source_period, target_period, *, sections=()):
     if any(ref.startswith(CARRIED) for ref in block.references):
         return block
     return replace(block, references=(*block.references, CARRIED + source_period.key))
-
-
-def carried_unverified(draft):
-    """Whether an active carried schedule contains a nonempty unverified timing."""
-    try:
-        reviewed = {(_record_key(record)[0], _record_key(record)[1], record["site"],
-                     record["target"]["row_digest"])
-                    for _, records in _active_records(draft) for record in records
-                    if record["reviewed_period"] == draft.period.key}
-        for block in draft.blocks:
-            if (block.key not in _SCHEDULE_BLOCKS or block.key not in _active(draft) or block.source == "Omit"
-                    or not (block.source == "Last month" or any(
-                        ref.startswith((CARRIED, "docx:")) for ref in block.references))):
-                continue
-            for table_index, reference, columns, rows in _tables(draft, block):
-                if block.key in _APPENDIX_BLOCKS and table_index < 0:
-                    continue
-                roles = _columns(columns, ("asset", "year"))
-                if roles is None:
-                    # A populated schedule with an unknown schema is not proven.
-                    if block.key == "end_of_life":
-                        return True
-                    continue
-                for _, row, site, is_band in _site_rows(draft, columns, rows):
-                    if is_band or len(row) != len(columns) or not str(row[roles["asset"]] or "").strip():
-                        continue
-                    table_key = ("ref", reference) if reference else ("index", table_index)
-                    if (block.key, table_key, site, _digest(row)) not in reviewed:
-                        return True
-    except (ValueError, TypeError, IndexError, KeyError):
-        return True
-    return False
-
-
-def label_carried_timings_for_output(draft):
-    """Add visible review status to carried values in a disposable render view.
-
-    The saved draft, source rows and audit receipts retain their exact values.
-    Verification is performed against those originals before this view is used.
-    A current-period reviewed row keeps its original numeric value and the
-    independently recorded source note. A previous label is never duplicated.
-    """
-    reviewed = {(_record_key(record)[0], _record_key(record)[1], record["site"],
-                 record["target"]["row_digest"])
-                for _, records in _active_records(draft) for record in records
-                if record["reviewed_period"] == draft.period.key}
-    active = _active(draft)
-    blocks = []
-    for block in draft.blocks:
-        if (block.key not in _SCHEDULE_BLOCKS or block.key not in active
-                or block.source == "Omit" or not (block.source == "Last month" or any(
-                    ref.startswith((CARRIED, "docx:")) for ref in block.references))):
-            blocks.append(block)
-            continue
-        primary, tables, needs_note = block.rows, list(block.extra_tables), False
-        for table_index, reference, columns, rows in _tables(draft, block):
-            if block.key in _APPENDIX_BLOCKS and table_index < 0:
-                continue
-            roles = _columns(columns, ("asset", "year"))
-            if roles is None:
-                if block.key == "end_of_life" and any(
-                        str(cell or "").strip() for row in rows for cell in row):
-                    needs_note = True
-                continue
-            table_key = ("ref", reference) if reference else ("index", table_index)
-            displayed = []
-            for _, row, site, is_band in _site_rows(draft, columns, rows):
-                value = str(row[roles["year"]] or "").strip() if len(row) == len(columns) else ""
-                if (not is_band and value and _identity(_without_review_label(value)) not in _UNKNOWN
-                        and str(row[roles["asset"]] or "").strip()
-                        and (block.key, table_key, site, _digest(row)) not in reviewed
-                        and not value.casefold().endswith(REVIEW_LABEL.casefold())):
-                    cells = list(row)
-                    cells[roles["year"]] = value + REVIEW_LABEL
-                    row = tuple(cells)
-                displayed.append(row)
-            if table_index < 0:
-                primary = tuple(displayed)
-            else:
-                table = tables[table_index]
-                fields = {"rows": tuple(displayed)}
-                if hasattr(table, "bold_rows"):
-                    # A display-only suffix does not revoke emphasis that was
-                    # verified against the original, unchanged row.
-                    fields["bold_rows"] = tuple((index, tuple(displayed[index]))
-                        for index, expected in table.bold_rows
-                        if 0 <= index < len(rows) and tuple(rows[index]) == tuple(expected))
-                tables[table_index] = replace(table, **fields)
-        paragraphs = block.text.split("\n\n") if block.text else []
-        if needs_note and REVIEW_NOTE not in paragraphs:
-            paragraphs.append(REVIEW_NOTE)
-        blocks.append(replace(block, rows=primary, extra_tables=tuple(tables),
-                              text="\n\n".join(paragraphs)))
-    return replace(draft, blocks=tuple(blocks))
 
 
 def verify_originals(draft):

@@ -40,7 +40,7 @@ def test_incident_and_capital_verify_independently_and_in_one_actual_export(monk
     with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
         text = ' '.join(' '.join(page.get_text().split()) for page in pdf)
     for rendered in (word, text):
-        assert 'synthetic feed pump' in rendered and '2041' in rendered and '2032 (needs review)' in rendered
+        assert 'synthetic feed pump' in rendered and '2041' in rendered and '2032' in rendered
         assert PRIVATE not in rendered and PRICE not in rendered
     removed = content.source if removed_role == 'incident' else source
     for path in sources._original_candidates(draft.profile, removed.sha256, removed.suffix):

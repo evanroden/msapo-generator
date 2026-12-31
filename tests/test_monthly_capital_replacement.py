@@ -97,7 +97,7 @@ def test_generated_labeled_report_can_be_reimported_and_reconciled(case, tmp_pat
     verify_originals(corrected)
     years = [cell for block in corrected.blocks if block.key in ('capital_renewal', 'end_of_life')
              for table in block.extra_tables for row in table.rows for cell in row]
-    assert '2041' in years and '2032 (needs review)' in years
+    assert '2041' in years and '2032' in years
 
 
 def test_changed_source_scope_or_row_invalidates_review(case):
@@ -295,7 +295,8 @@ def test_carried_schedule_is_flagged_without_rewriting_prior_report(case):
     draft, _ = case
     next_month = new_month_draft(draft, ReportPeriod(2026, 12))
     assert rows(draft, 'end_of_life') == rows(next_month, 'end_of_life')
-    assert 'capital_replacement_unverified' in {check.code for check in preflight(next_month)}
+    # Carried years raise no warning in either month (#1780).
+    assert 'capital_replacement_unverified' not in {check.code for check in preflight(next_month)}
     assert 'capital_replacement_unverified' not in {check.code for check in preflight(draft)}
     unchanged_month = new_month_draft(next_month, ReportPeriod(2026, 12))
     assert unchanged_month == next_month
@@ -325,10 +326,10 @@ def test_carried_timing_is_labeled_in_preview_word_and_pdf_without_changing_save
         south = [row for row in table_rows if len(row) == 5 and row[0] == draft.profile.facilities[1].title and row[2] == 'PUMP-A']
         assert north and south
         assert all(row[3] == '2041' for row in north)
-        assert all(row[3] == '2032 (needs review)' for row in south)
+        assert all(row[3] == '2032' for row in south)
     with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
         text = ' '.join(page.get_text() for page in pdf)
-    assert '2032 (needs review)' in ' '.join(text.split())
+    assert '2032' in ' '.join(text.split())
     assert library.shared_draft_dict(reviewed) == before
     assert rows(reviewed, 'end_of_life')[1][3] == '2032'
     assert rows(draft, 'end_of_life')[0][3] == '2031'
@@ -353,13 +354,12 @@ def test_headerless_carried_continuation_labels_each_timing(case):
     with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
         pdf_text = ' '.join(' '.join(page.get_text().split()) for page in pdf)
     for text in (words, pdf_text):
-        assert '2031 (needs review)' in text and '2032 (needs review)' in text
+        assert '2031' in text and '2032' in text
     assert library.shared_draft_dict(draft) == original
 
 
 @requires_libreoffice
 def test_identical_rows_at_different_site_bands_do_not_share_review(case):
-    from app.monthly_report_capital_replacement import carried_unverified
     from app.monthly_report_docx import generate_report
 
     draft, _ = case
@@ -371,16 +371,15 @@ def test_identical_rows_at_different_site_bands_do_not_share_review(case):
     draft = replace(draft, blocks=(replace(block, source='Last month', extra_tables=(table,)),))
     candidate, = propose(draft)[0]
     reviewed = apply(draft, candidate, confirmed=True)
-    assert carried_unverified(reviewed)
     package = generate_report(reviewed, acknowledged_fingerprint=reviewed.fingerprint)
     document = Document(BytesIO(package.docx))
     items = [row.cells[2].text for table in document.tables for row in table.rows
              if len(row.cells) == 3 and row.cells[1].text == 'PUMP-A']
-    assert items == ['2041', '2041 (needs review)']
+    assert items == ['2041', '2041']
 
 
 @requires_libreoffice
-def test_unknown_schedule_schema_gets_a_visible_review_note(case):
+def test_unknown_schedule_schema_prints_without_a_review_note(case):
     import pymupdf
     from app.monthly_report_docx import generate_report
     from app.monthly_report_preview import section_preview_docx
@@ -398,12 +397,12 @@ def test_unknown_schedule_schema_gets_a_visible_review_note(case):
     note = 'This carried asset schedule needs review before its replacement timings can be relied upon.'
     for word in (preview, package.docx):
         document = Document(BytesIO(word))
-        assert note in '\n'.join(paragraph.text for paragraph in document.paragraphs)
+        assert note not in '\n'.join(paragraph.text for paragraph in document.paragraphs)
         values = [cell.text for table in document.tables for row in table.rows for cell in row.cells]
         assert '2031' in values and '2032' in values
     with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
         text = ' '.join(' '.join(page.get_text().split()) for page in pdf)
-    assert note in text
+    assert note not in text
     assert library.shared_draft_dict(draft) == before
 
 
@@ -424,7 +423,7 @@ def test_review_label_preserves_approved_row_emphasis(case):
     north = next(row for table in document.tables for row in table.rows
                  if len(row.cells) == 5 and row.cells[2].text == 'PUMP-A'
                  and row.cells[0].text == draft.profile.facilities[0].title)
-    assert north.cells[3].text == '2031 (needs review)'
+    assert north.cells[3].text == '2031'
     assert any(run.bold is True for paragraph in north.cells[3].paragraphs for run in paragraph.runs)
     assert block.extra_tables[0].bold_rows == ((0, table.rows[0]),)
 
@@ -504,7 +503,7 @@ def test_native_mixed_review_status_stays_bound_to_each_timing(native_capital_so
     rows = [[cell.text for cell in row.cells] for table in document.tables for row in table.rows]
     first, = (row for row in rows if len(row) == 4 and row[1] == 'CH-001')
     second, = (row for row in rows if len(row) == 4 and row[1] == 'CH-002')
-    assert first[2] == '2041' and second[2] == '2032 (needs review)'
+    assert first[2] == '2041' and second[2] == '2032'
     assert path.read_bytes() == original
     for candidate in sources._original_candidates(reviewed.profile, source.sha256, '.csv'):
         candidate.unlink(missing_ok=True)
@@ -513,7 +512,7 @@ def test_native_mixed_review_status_stays_bound_to_each_timing(native_capital_so
 
 
 @requires_libreoffice
-def test_native_unknown_schedule_schema_displays_review_note(native_capital_source):
+def test_native_unknown_schedule_schema_prints_without_a_review_note(native_capital_source):
     import pymupdf
     from app.monthly_report_native_layout import build_native_docx
     from app.monthly_report_setup import new_month_draft
@@ -532,14 +531,14 @@ def test_native_unknown_schedule_schema_displays_review_note(native_capital_sour
     word = build_native_docx(draft, path, section_key='capital')
     note = 'This carried asset schedule needs review before its replacement timings can be relied upon.'
     document = Document(BytesIO(word))
-    assert note in '\n'.join(paragraph.text for paragraph in document.paragraphs)
+    assert note not in '\n'.join(paragraph.text for paragraph in document.paragraphs)
     cells = [cell.text for table in document.tables for row in table.rows for cell in row.cells]
     assert '2031' in cells and '2032' in cells
     output = path.parent / 'synthetic-unknown-capital.docx'
     output.write_bytes(word)
     with pymupdf.open(convert_to_pdf(output)) as pdf:
         text = ' '.join(' '.join(page.get_text().split()) for page in pdf)
-    assert note in text
+    assert note not in text
     assert library.shared_draft_dict(draft) == saved and path.read_bytes() == original
 
 
@@ -574,12 +573,12 @@ def test_native_capital_labels_only_unreviewed_carried_year_in_word_and_pdf(nati
     first, = (row for row in all_rows if len(row) == 4 and row[1] == 'CH-001')
     second, = (row for row in all_rows if len(row) == 4 and row[1] == 'CH-002')
     assert first[2] == '2041'
-    assert second[2] == '2032 (needs review)'
+    assert second[2] == '2032'
     output = path.parent / 'synthetic-capital-review-status.docx'
     output.write_bytes(word)
     with pymupdf.open(convert_to_pdf(output)) as pdf:
         text = ' '.join(' '.join(page.get_text().split()) for page in pdf)
-    assert '2041' in text and '2032 (needs review)' in text
+    assert '2041' in text and '2032' in text
     assert library.shared_draft_dict(reviewed) == saved
     assert path.read_bytes() == original
     evidence = tuple(dict.fromkeys(sources._original_candidates(reviewed.profile, source.sha256, '.csv')))
@@ -734,21 +733,22 @@ def test_actual_replacement_year_is_not_guessed_as_end_of_life(case):
     assert rows(draft, 'end_of_life')[0][3] == '2031'
 
 
-def test_new_month_marks_prior_review_as_needing_confirmation(case):
-    from app.monthly_report_capital_replacement import carried_unverified
+def test_new_month_keeps_reviewed_year_and_raises_no_warning(case):
+    from app.monthly_report_checks import preflight
     from app.monthly_report_setup import new_month_draft
     draft, _ = case
-    # Keep just the one synthetic asset so its confirmation is measurable.
+    # Keep just the one synthetic asset so its value is measurable.
     blocks = tuple(replace(block, extra_tables=(replace(block.extra_tables[0],
         rows=block.extra_tables[0].rows[:1]),)) for block in draft.blocks)
     draft = replace(draft, blocks=blocks)
     candidate, = propose(draft)[0]
     reviewed = apply(draft, candidate, confirmed=True)
     rolled = new_month_draft(reviewed, ReportPeriod(2026, 12))
-    assert carried_unverified(rolled)
+    assert rows(rolled, 'end_of_life')[0][3] == '2041'
+    # A carried year needs no monthly confirmation (owner decision, #1780).
+    assert 'capital_replacement_unverified' not in {check.code for check in preflight(rolled)}
     candidate, = propose(rolled)[0]
     reconfirmed = apply(rolled, candidate, confirmed=True)
-    assert not carried_unverified(reconfirmed)
     verify_originals(reconfirmed)
     assert rows(reviewed, 'end_of_life')[0][3] == '2041'
 
@@ -1125,12 +1125,12 @@ def test_reviewed_appendix_year_and_source_are_visible_in_preview_word_and_pdf(c
     for raw in (section_preview_docx(changed, section_key), package.docx):
         document = Document(BytesIO(raw))
         appendix = [table for table in document.tables if table.rows[0].cells[0].text == 'Facility'][-1]
-        # Only the reviewed row changed; its carried neighbour stays unverified.
-        assert [row.cells[3].text for row in appendix.rows[1:]] == ['2041', '2032 (needs review)']
+        # Only the reviewed row changed; its carried neighbour prints unchanged.
+        assert [row.cells[3].text for row in appendix.rows[1:]] == ['2041', '2032']
         assert any(note in paragraph.text for paragraph in document.paragraphs)
     with pymupdf.open(stream=package.pdf, filetype='pdf') as pdf:
         page = [' '.join(page.get_text().split()) for page in pdf if 'PUMP-A' in page.get_text()][-1]
-    assert note in page and '2041' in page and '2032 (needs review)' in page and '2031' not in page
+    assert note in page and '2041' in page and '2032' in page and '2031' not in page
 
 
 def test_equipment_issues_appendix_binding_survives_issue_card_normalization(case):
@@ -1155,21 +1155,17 @@ def test_equipment_issues_appendix_binding_survives_issue_card_normalization(cas
     assert canonical_issues(normalized) == normalized
 
 
-def test_carried_asset_appendix_year_is_labeled_unverified(case):
-    from app.monthly_report_capital_replacement import (
-        carried_unverified, label_carried_timings_for_output, mark_carried)
+def test_carried_asset_appendix_year_prints_plain(case):
+    from app.monthly_report_capital_replacement import mark_carried
+    from app.monthly_report_checks import preflight
     draft, _ = case
     draft = _with_asset_appendix(replace(draft, sources=()))
     # Only the appendix is carried; Capital blocks are this month's own.
     draft = replace(draft, blocks=tuple(
         replace(block, source='This month') if block.key != 'training_summary' else block
         for block in draft.blocks))
-    assert carried_unverified(draft)
-    labeled = label_carried_timings_for_output(draft)
-    appendix = next(b for b in labeled.blocks if b.key == 'training_summary')
-    assert appendix.extra_tables[0].rows[0][3] == '2031 (needs review)'
-    assert appendix.extra_tables[0].rows[1][3] == '2032 (needs review)'
-    assert next(b for b in labeled.blocks if b.key == 'end_of_life').extra_tables[0].rows[0][3] == '2031'
+    # Carried years carry no tag and raise no warning (owner decision, #1780).
+    assert 'capital_replacement_unverified' not in {check.code for check in preflight(draft)}
     original = next(b for b in draft.blocks if b.key == 'training_summary')
     assert original.extra_tables[0].rows[0][3] == '2031'
     marked = mark_carried(replace(original, source='This month'),
@@ -1447,12 +1443,10 @@ def test_bound_appendix_table_found_by_reference_after_reorder(case):
     verify_originals(normalized)
 
 
-def test_omitted_carried_appendix_keeps_needs_review_label_when_included_again(case):
+def test_omitted_carried_appendix_prints_plain_years_when_included_again(case):
     # A left-out Training appendix keeps its asset rows over a rollover.
-    # "Include in this report" sets its source to This month, so the carry
-    # marker must already be there or previous timings print as current.
-    from app.monthly_report_capital_replacement import (
-        carried_unverified, label_carried_timings_for_output)
+    # Included again, its years print as they are, with no tag or warning.
+    from app.monthly_report_checks import preflight
     from app.monthly_report_setup import new_month_draft
     draft, _ = case
     draft = _with_asset_appendix(replace(draft, sources=()))
@@ -1467,8 +1461,7 @@ def test_omitted_carried_appendix_keeps_needs_review_label_when_included_again(c
     included = replace(rolled, blocks=tuple(
         replace(b, source='This month') if b.key == 'training_summary' else b
         for b in rolled.blocks))
-    assert carried_unverified(included)
-    labeled = label_carried_timings_for_output(included)
-    shown = next(b for b in labeled.blocks if b.key == 'training_summary')
+    assert 'capital_replacement_unverified' not in {check.code for check in preflight(included)}
+    shown = next(b for b in included.blocks if b.key == 'training_summary')
     years = [row[3] for table in shown.extra_tables for row in table.rows if len(row) > 3]
-    assert years and all(year.endswith('(needs review)') for year in years)
+    assert years and not any('(needs review)' in year for year in years)
