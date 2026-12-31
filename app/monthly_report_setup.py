@@ -680,7 +680,9 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
                         (*rolled.references, *source_ids, *receipts))),
                     extra_tables=tuple(tables))
         preserved.append(rolled)
-    blocks = tuple(mark_carried(block, draft.period, period, sections=draft.sections)
+    from app.monthly_report_period_roll import roll_none_rows
+    blocks = tuple(mark_carried(roll_none_rows(block, draft.period, period), draft.period, period,
+                                sections=draft.sections)
                    for block in preserved)
     # Keep evidence backing carried content at its original date and hash;
     # removing all sources would strand reviewed wording and attached charts.
