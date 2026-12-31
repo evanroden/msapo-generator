@@ -6,6 +6,7 @@ from streamlit.testing.v1 import AppTest
 
 from app import monthly_report_ai as ai
 from app.monthly_report_model import EvidenceFact, ReportPeriod, ReportSource
+from test_monthly_report_training_retention import training  # noqa: F401  (fixture)
 
 PERIOD = ReportPeriod(2026, 9)
 
@@ -69,3 +70,36 @@ def test_activity_panel_without_extra_parts_is_unchanged():
     app.run()
     assert not app.exception
     assert not any(box.label == "Part to help write" for box in app.selectbox)
+
+
+def test_ai_written_training_wording_has_one_editor(training):
+    from dataclasses import replace
+    from streamlit.testing.v1 import AppTest
+    from test_monthly_report_training_retention import APP as TRAINING_APP
+    from app.monthly_report_model import DraftParagraph as AiParagraph
+    app, draft, *_ = training
+    assert any(w.label == "Training notes" for w in app.text_area)
+    block = app.session_state['blocks']['training_summary']
+    linked = replace(block, text="Synthetic operators attended a controls class.",
+                     ai_paragraphs=(AiParagraph("Synthetic operators attended a controls class.", ("fact-x",), ()),))
+    again = AppTest.from_string(TRAINING_APP, default_timeout=30)
+    again.session_state['draft'] = draft
+    again.session_state['blocks'] = {linked.key: linked}
+    again.run()
+    assert not again.exception
+    assert not any(w.label == "Training notes" for w in again.text_area)
+    assert again.session_state['blocks']['training_summary'].text == linked.text
+
+
+def test_left_out_sections_are_not_offered_in_the_shared_panel():
+    from dataclasses import replace
+    from app.monthly_report_guided import shared_writing_targets
+    from app.monthly_report_model import synthetic_draft, synthetic_profiles
+    from app.monthly_report_model import default_sections
+    draft = replace(synthetic_draft(synthetic_profiles()[0], PERIOD), sections=default_sections())
+    offered = shared_writing_targets(draft)
+    assert {"service_calls", "subcontractor_matrix", "equipment_issues"} <= set(offered)
+    left_out = replace(draft, sections=tuple(replace(s, included=False) if s.key == "maintenance" else s
+                                             for s in draft.sections))
+    assert "service_calls" not in shared_writing_targets(left_out)
+    assert "subcontractor_matrix" in shared_writing_targets(left_out)

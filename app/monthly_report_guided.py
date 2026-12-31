@@ -36,6 +36,15 @@ SHARED_WRITING_TARGETS = ("equipment_issues", "proposals", "training_summary",
                           "service_calls", "subcontractor_matrix")
 
 
+def shared_writing_targets(draft) -> tuple[str, ...]:
+    """The other sections' parts offered in the Activity writing panel.
+
+    A section the user left out is not offered: accepting wording would
+    include it again."""
+    included = {spec.key for current in draft.sections if current.included for spec in current.blocks}
+    return tuple(key for key in SHARED_WRITING_TARGETS if key in included)
+
+
 def _activity_title(draft) -> str:
     return next((s.title for s in draft.sections if s.key == "activity" and s.included), "")
 
@@ -1483,10 +1492,9 @@ def _render_ordered_section(draft, section, blocks, specs, state, prefix, assets
         # source/job widget identities when every report section is visible.
         # One shared panel also writes the other sections' narrative parts
         # (#1780 items 12–15), for sections in this report.
-        included = {spec.key for current in draft.sections for spec in current.blocks}
         draft, blocks = render_drafting(draft, blocks, prefix, field,
             allowed_keys={spec.key for spec in section.blocks}, editor_container=writing,
-            extra_targets=tuple(key for key in SHARED_WRITING_TARGETS if key in included))
+            extra_targets=shared_writing_targets(draft))
     if section.key != "activity":
         from app.monthly_report_ai_ui import edit_linked_paragraphs
         if any(spec.key in SHARED_WRITING_TARGETS for spec in section.blocks) and _activity_title(draft):
