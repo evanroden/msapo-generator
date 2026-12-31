@@ -21,6 +21,8 @@ LABELS = {
     "training_summary": "Training summary",
     "work_orders": "Work-order narrative",
     "proposals": "Proposals and follow-ups",
+    "service_calls": "Service call notes",
+    "subcontractor_matrix": "Subcontractor introduction",
 }
 
 
@@ -675,7 +677,8 @@ def edit_linked_paragraphs(draft, blocks, prefix, field, allowed_keys=None):
     return blocks
 
 
-def render_drafting(draft, blocks, prefix, field, allowed_keys=None, *, editor_container=None):
+def render_drafting(draft, blocks, prefix, field, allowed_keys=None, *, editor_container=None,
+                    extra_targets=()):
     """Return updated draft/blocks; caller still owns snapshot confirmation."""
     # Bind this editor incarnation even before a suggestion is displayed.
     from app.monthly_report_guided import _rich_text_scope
@@ -719,7 +722,10 @@ def render_drafting(draft, blocks, prefix, field, allowed_keys=None, *, editor_c
         contents = tuple(enriched)
         st.session_state[evidence_key] = contents
     draft = replace(draft, sources=tuple(content.source for content in contents))
-    targets = [key for key in LABELS if allowed_keys is None or key in allowed_keys]
+    # extra_targets adds parts from other sections to the one shared panel
+    # (their own sections keep their linked-wording editors).
+    targets = [key for key in LABELS
+               if allowed_keys is None or key in allowed_keys or key in extra_targets]
     if not targets:
         return draft, edit_linked_paragraphs(draft, blocks, prefix, field, allowed_keys)
     from app.monthly_report_activity_notes_draft import render_activity_notes

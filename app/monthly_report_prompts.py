@@ -112,6 +112,10 @@ Every paragraph must cite at least one supplied fact ID. Never claim that an ope
 issue was resolved without explicit evidence. Do not silently omit unresolved
 issues. Improvement text should be a short title/caption grounded in the photo
 description; training should mention only known roles and known hours.
+Service call notes (block service_calls) cover only service calls and repairs by
+ENFRA or hospital staff, not vendor visits. A subcontractor introduction (block
+subcontractor_matrix) is one or two sentences naming the vendors that worked
+this month and what they did, from vendor facts only.
 Exclude out-of-period facts except explicit upcoming/follow-up evidence. If
 evidence is insufficient return an empty paragraphs list. Maximum 60 paragraphs."""
 
