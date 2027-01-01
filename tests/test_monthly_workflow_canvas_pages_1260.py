@@ -302,7 +302,7 @@ def test_unlabelled_page_is_retained_for_explicit_role_choice(monkeypatch):
     assert not pending_asset_indexes(selected), "The explicit visual review binds this exact picture."
     for changes in ({"reviewed": False}, {"reviewed": "yes"},
                     {"text": "Vendor quote: Price $1,234.56"},
-                    {"text": "Bank routing number: 123456789; wire transfer"},
+                    # A payment block no longer holds a page (#1780); prices still do.
                     {"sha256": "0" * 64}, {"source_sha256": "0" * 64},
                     {"sections": (99,)}, {"page": 0}):
         bad = {**plan, "word_page_records": [{**plan["word_page_records"][0], **changes}]}
