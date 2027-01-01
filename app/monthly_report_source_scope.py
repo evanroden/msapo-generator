@@ -106,6 +106,28 @@ def reviewed_scope(source, profile):
     return None
 
 
+def recorded_sites(source, profile):
+    """Keys of this report's sites a file is recorded for: one, several, or none while that is open."""
+    if source.scope_review:
+        return tuple((reviewed_scope(source, profile) or {}).get("facilities", ()))
+    name = source.facility.strip().casefold()
+    matches = [site.key for site in profile.facilities if name and name in {
+        value.strip().casefold() for value in (site.key, site.title, *site.aliases)}]
+    return tuple(matches) if len(matches) == 1 else ()
+
+
+def sites_text(source, profile):
+    """The sites a file is recorded for, in words."""
+    scope = reviewed_scope(source, profile)
+    if scope:
+        if scope["kind"] == "contract_artwork":
+            return "Shared contract artwork"
+        return ", ".join(site.title for site in profile.facilities if site.key in scope["facilities"])
+    if source.scope_review:
+        return "Scope needs review" + (" · source facility: " + source.facility if source.facility else "")
+    return source.facility or "Site not established"
+
+
 _PAGE_SITE_LABEL = re.compile(
     r"(?im)^[ \t]*(?:facility|site|building)[ \t]*[:=][ \t]*([^\r\n]{1,160})")
 

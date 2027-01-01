@@ -2094,12 +2094,8 @@ def render_workorder_metrics(profile, period, prefix, contents, blocks, *, addit
         current_source = next(c.source for c in contents if c.source.id == report.source_id)
         confirmed = True
         if report.needs_site_confirmation:
-            from app.monthly_report_source_details import facility_choice
-            from app.monthly_report_source_scope import reviewed_scope
-            scope_review = reviewed_scope(current_source, profile)
-            confirmed = (bool(scope_review and scope_review["kind"] == "sites") or
-                         (not current_source.scope_review and
-                          facility_choice(current_source, profile) in {site.key for site in profile.facilities}))
+            from app.monthly_report_source_scope import recorded_sites
+            confirmed = bool(recorded_sites(current_source, profile))
             if not confirmed:
                 st.caption("Choose this file's sites in Source details before inserting its totals.")
         action_scope = _rich_text_scope(prefix)

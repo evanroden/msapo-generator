@@ -693,7 +693,7 @@ def render_drafting(draft, blocks, prefix, field, allowed_keys=None, *, editor_c
     evidence_key = prefix + "_evidence"
     contents = st.session_state.get(evidence_key, ())
     from app.monthly_report_ai_replay import ReviewedReplay, replay_reviewed_facts
-    from app.monthly_report_source_scope import preserve_descriptive_scope
+    from app.monthly_report_source_scope import preserve_descriptive_scope, recorded_sites
     replay_seen_key = prefix + "_accepted_replay_seen"
     seen = set(st.session_state.get(replay_seen_key, ()))
     replayed = {}
@@ -758,7 +758,7 @@ def render_drafting(draft, blocks, prefix, field, allowed_keys=None, *, editor_c
             eligible_all = tuple(
                 c for c in structured.reader_sources(contents, "activity_summary")
                 if c.source.classification != "Reference only"
-                and c.source.facility.casefold() in names
+                and recorded_sites(c.source, draft.profile)
             )
             if len(contents) > 1:
                 st.caption(

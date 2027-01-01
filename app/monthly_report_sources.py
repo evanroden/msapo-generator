@@ -341,9 +341,29 @@ def action_evidence(source: ReportSource):
 def _native_site_evidence(source, profile, *, tables=()):
     """Return primary identity, empty for conflict, None for no evidence.
 
+    Do not choose a site if the file's own names conflict, even on a one-site report.
+    """
+    evidence = _native_sites(source, profile, tables)
+    if evidence is None:
+        return None
+    if len(evidence) != 1 or next(iter(evidence))[0] == "ambiguous":
+        return ""
+    return next(iter(evidence.values()))
+
+
+def named_report_sites(source, profile, *, tables=()):
+    """Keys of the report's sites that the file's own labels name; none when they name any other place."""
+    evidence = _native_sites(source, profile, tables) or {}
+    if any(kind != "site" for kind, _ in evidence):
+        return ()
+    return tuple(site.key for site in profile.facilities if ("site", site.key) in evidence)
+
+
+def _native_sites(source, profile, tables):
+    """{(kind, identity): name as written}; None without evidence, empty when a row has no site.
+
     A site's name in comparison prose or in a filename never sets scope.
-    Native labels and a bounded, standalone document masthead can. Do not
-    choose a site if those sources conflict, even on a one-site report.
+    Native labels and a bounded, standalone document masthead can.
     """
     from itertools import islice
     from app.monthly_report_vendor_passages import passage_notice
@@ -384,7 +404,7 @@ def _native_site_evidence(source, profile, *, tables=()):
             col, = indexes
             for row in table.rows:
                 if col >= len(row) or not row[col].strip():
-                    return ""
+                    return {}
                 record(row[col])
 
     for number, text in enumerate(source.page_texts, 1):
@@ -423,11 +443,7 @@ def _native_site_evidence(source, profile, *, tables=()):
             qualified = re.fullmatch(r"([^/|]+?)\s*[/|]\s*([^/|]+)", line)
             if qualified and norm(qualified[1]) == contract:
                 record(qualified[2], canonical=True)
-    if not evidence:
-        return None
-    if len(evidence) != 1 or next(iter(evidence))[0] == "ambiguous":
-        return ""
-    return next(iter(evidence.values()))
+    return evidence or None
 
 
 _WATER_ANALYTES = tuple(re.compile(r"\b" + term + r"\b") for term in (

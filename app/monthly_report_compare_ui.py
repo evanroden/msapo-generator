@@ -9,6 +9,7 @@ import streamlit as st
 
 from app.monthly_report_asset_review import normalize_asset_reviews, pending_asset_indexes
 from app.monthly_report_sections import readable_label
+from app.monthly_report_source_scope import sites_text
 
 
 @dataclass(frozen=True)
@@ -95,19 +96,6 @@ def _followups(items):
                   for item in items)
 
 
-def _source_scope(source, profile):
-    from app.monthly_report_source_scope import reviewed_scope
-    scope = reviewed_scope(source, profile)
-    if scope:
-        if scope["kind"] == "contract_artwork":
-            return "Shared contract artwork"
-        sites = set(scope["facilities"])
-        return ", ".join(site.title for site in profile.facilities if site.key in sites)
-    if source.scope_review:
-        return "Scope needs review" + (" · source facility: " + source.facility if source.facility else "")
-    return source.facility or "Site not established"
-
-
 def compare_drafts(working, saved):
     """Return visible differences without exposing hashes, object IDs or JSON."""
     changes = []
@@ -183,7 +171,7 @@ def compare_drafts(working, saved):
                           + (", ".join(str(p) for p in s.selected_pages) or "None")
                           + "\nVendor: " + (s.vendor or "Not entered")
                           + "\nService date: " + (s.service_date or "Not entered")
-                          + "\nSource scope: " + _source_scope(s, profile)
+                          + "\nSource scope: " + sites_text(s, profile)
                           + ("\nWork: " + s.actions if s.actions else "")
                           + ("\nFindings: " + s.findings if s.findings else "")
                           + ("\nRecommendations: " + s.recommendations if s.recommendations else "")

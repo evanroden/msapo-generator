@@ -108,8 +108,7 @@ def automatic_water_upload(profile, period, content, blocks):
     from app.monthly_report_content_policy import (
         contains_price, page_fingerprint, source_page_status, water_measurement_needs_review,
     )
-    from app.monthly_report_source_details import facility_choice, source_date
-    from app.monthly_report_source_scope import preserve_descriptive_scope, reviewed_scope
+    from app.monthly_report_source_scope import preserve_descriptive_scope, recorded_sites
     from app.monthly_report_model import ReportPeriod
 
     source = content.source
@@ -120,12 +119,10 @@ def automatic_water_upload(profile, period, content, blocks):
             "The file type is not confirmed as Water treatment; use page review to select its destination.",))
     if blocks.get("water_reports") is not None and blocks["water_reports"].source == "Omit":
         return AutomaticWaterUpload(content, (), ("Water treatment is left out of this report; its retained pages were not changed.",))
-    from app.monthly_report_source_details import source_month
-    site = facility_choice(source, profile)
-    allowed_sites = {facility.key for facility in profile.facilities}
-    if (source_month(source) != (period.year, period.month)
-            or site not in allowed_sites
-            or source.scope_review and reviewed_scope(source, profile) is None):
+    from app.monthly_report_source_details import establish_sites, source_month
+    source = establish_sites(source, profile)
+    content = replace(content, source=source)
+    if source_month(source) != (period.year, period.month) or not recorded_sites(source, profile):
         return AutomaticWaterUpload(content, (), (
             "Confirm the PDF's exact source date and site for this report before including its pages.",))
 

@@ -2397,13 +2397,15 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     # in or out of the viewport must not change the report fingerprint.
     if setup_pages.enabled(prefix):
         from app.monthly_report_source_details import establish_from_body
-        normalized = tuple(establish_from_body(source, draft.profile, draft.period)
+        contents = st.session_state.get(prefix + "_evidence", ())
+        tables = {content.source.id: content.tables for content in contents}
+        normalized = tuple(establish_from_body(source, draft.profile, draft.period, tables=tables.get(source.id, ()))
                            for source in draft.sources)
         if normalized != draft.sources:
             draft = replace(draft, sources=normalized)
-        contents = st.session_state.get(prefix + "_evidence", ())
         normalized_contents = tuple(
-            replace(content, source=establish_from_body(content.source, draft.profile, draft.period))
+            replace(content, source=establish_from_body(
+                content.source, draft.profile, draft.period, tables=content.tables))
             for content in contents)
         if normalized_contents != contents:
             st.session_state[prefix + "_evidence"] = normalized_contents
