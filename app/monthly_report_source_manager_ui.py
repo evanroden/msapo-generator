@@ -475,8 +475,9 @@ def render_guided_source_manager(draft, blocks, prefix, field, apply_prepared, k
         if additions:
             previous_blocks = blocks
             draft, blocks = apply_prepared(draft, blocks, additions, incoming_specs, prefix)
-            updated = _statuses(draft, blocks, prefix)
-            if blocks is not previous_blocks and updated and all(item.resolved for item in updated):
+            if blocks is not previous_blocks:
+                # The page decisions above are bound to what the report holds. Until they
+                # are drawn again, the next press on one of them would do nothing.
                 st.session_state[prefix + "_period_editor_refresh"] = True
         if selected and has_activity:
             render_workorder_metrics(draft.profile, draft.period, prefix,

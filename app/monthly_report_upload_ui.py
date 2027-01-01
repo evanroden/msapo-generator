@@ -913,7 +913,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     # one section; review, omissions and actual existing ownership still win.
     from app.monthly_report_auto_page_routing import batch_destinations, route_pages
     from app.monthly_report_section_uploads import included_pages
-    from collections import defaultdict
+    from collections import Counter, defaultdict
     destinations = []
     defaults = {"Vendor service": "improvements", "Water treatment": "water_reports",
                 "MBCx": "mbcx_report", "Utility results": "utility_analysis",
@@ -1057,6 +1057,24 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                    " No pages or tables from this selection have been added."))
         if accepted:
             st.caption("Adding replaces the last added pages and tables in this detailed layout. Other report content and original files stay unchanged.")
+    # A page that is still to be checked does not hold back the checked ones. The
+    # detailed editor accepts its whole selection at once, so there it still does.
+    actions = {(choice.source_id, choice.page): choice.action for choice in choices}
+    checked = [entry for entry in destinations if actions[entry[0], entry[2]] != "review"]
+    waiting = Counter(entry[0] for entry in destinations) - Counter(entry[0] for entry in checked)
+    blank_key = key + "_blank_references"
+    with st.container():  # always there, so a note that comes or goes never moves the forms below
+        _blank_reference_notice(st.session_state.pop(blank_key, ()))
+        if not retain_accepted and (
+                blocks or any(actions[entry[0], entry[2]] == "ready" for entry in checked)):
+            given = {content.source.id: content.source for content in contents}
+            # With something new to add, a page the report holds as the file gives it stays as it is.
+            destinations = [entry for entry in checked if actions[entry[0], entry[2]] != "retained"
+                            or not _as_included((attached_blocks or {}).get(entry[1]), given[entry[0]], entry[2])]
+            if waiting:
+                st.caption("Only checked pages are added. Still to check: " + ", ".join(
+                    f"{count} page{'s' if count != 1 else ''} of {given[identity].filename}"
+                    for identity, count in waiting.items()) + ".")
     # The guided editor commits additions into its canonical draft once. The
     # retained detailed editor reconstructs its draft on every native action,
     # so it keeps a source/mapping-bound accepted selection for that consumer.
@@ -1085,7 +1103,9 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                                                  tuple(content.source for content in contents))
                 st.session_state[pending_key] = False
                 st.session_state.pop(failure_key, None)
-            _blank_reference_notice(blank_references)
+                _blank_reference_notice(blank_references)
+            else:  # the caller draws this page again once the pages are in the report
+                st.session_state[blank_key] = tuple(blank_references)
             return tuple(c.source for c in contents), blocks, specs
         except (ValueError, OSError) as exc:
             if retain_accepted:
@@ -1096,6 +1116,14 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     if accepted:
         return tuple(accepted[3]), dict(accepted[1]), dict(accepted[2])
     return tuple(c.source for c in contents), {}, {}
+
+
+def _as_included(block, source, number):
+    """The report holds this page once, under the caption its file gives it."""
+    from app.monthly_report_page_controls import page_asset_index
+    index = page_asset_index(block, source.id, number)
+    return (index is not None and block.asset_captions[index:index + 1]
+            == (dict(source.captions).get(number, f"{source.filename} · page/item {number}"),))
 
 
 def _blank_reference_notice(refs):
