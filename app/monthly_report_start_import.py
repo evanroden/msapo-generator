@@ -975,6 +975,10 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
         for identity, slot in automatic_workflows.items():
             # An explicit Word caption always outranks a visual suggestion.
             named_pages.setdefault(identity, slot)
+    if analysis.site_relation in ("same", "subset"):
+        # A hand-made report often prints each title inside its picture instead.
+        from app.monthly_report_workflow_picture_reader import printed_pages
+        named_pages.update(printed_pages(source_path, inspection, titles, named_pages))
 
     def picture_slot(section, item):
         if item.id in named_pages:

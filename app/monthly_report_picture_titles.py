@@ -74,6 +74,10 @@ def named_hours(text):
     return day, night
 
 
+def names_procedure(text):
+    return bool(_DOCUMENT.search(_words(text)) or _EVENT.search(_words(text)))
+
+
 def _procedures(text):
     """The outage procedures this wording names. Two need a choice."""
     hours, compact = named_hours(text), letters(text)
@@ -208,10 +212,16 @@ class PictureTitles(NamedTuple):
     pages: dict     # picture: the pages its words name; more than one needs a choice
     owners: dict    # title line: the picture or table it names
     captions: dict  # picture or table: (its title line, the pages that line names)
+    untimed: set = frozenset()  # pictures whose words name an outage procedure, but not its hours
 
     @property
     def roles(self):
         return {picture: one_page(pages) for picture, pages in self.pages.items()}
+
+    def left_open(self, picture):
+        """The pages these words leave to choose from: every one when they name none."""
+        pages = self.pages.get(picture, ORGANIZATION_PICTURES)
+        return WORKFLOW_PICTURES if picture in self.untimed else pages if len(pages) > 1 else ()
 
     def caption(self, owner, slot):
         """The title line to print with this picture or table, if it titles the page it is used as."""
@@ -222,11 +232,13 @@ class PictureTitles(NamedTuple):
 
 def read_titles(items):
     """Pair each organization picture with the words that name it."""
-    lines, found = _lines(items), PictureTitles({}, {}, {})
+    lines, found = _lines(items), PictureTitles({}, {}, {}, set())
     beside = set()  # pictures named by words in their own paragraph or table cell
 
-    def ask(picture, *pages):
+    def ask(picture, *pages, words):
         found.pages[picture.id] = tuple(page for page in ORGANIZATION_PICTURES if page in pages)
+        timed = picture.image_role or set(pages) - set(WORKFLOW_PICTURES) or any(any(named_hours(text)) for text in words)
+        (found.untimed.discard if timed else found.untimed.add)(picture.id)
 
     def own(title, owner, pages):
         found.owners[title.id] = owner.id
@@ -249,7 +261,7 @@ def read_titles(items):
                 beside.add(picture.id)
             # This tool's own label is exact, unless the visible words disagree with it.
             if pages or picture.image_role:
-                ask(picture, *pages, *filter(None, (picture.image_role,)))
+                ask(picture, *pages, *filter(None, (picture.image_role,)), words=(words,))
 
     # A title next to a picture already known to be that page is its caption.
     for first, second in pairwise(lines):
@@ -276,16 +288,17 @@ def read_titles(items):
         fits_below = bool(pictures) and len(below) == len(pictures) and not claimed
         if fits_above and fits_below:
             for (first, line), (second, _) in zip(above, below):
-                ask(line.pictures[0], *first.title, *second.title)
+                ask(line.pictures[0], *first.title, *second.title, words=(first.text.text, second.text.text))
                 if first.title == second.title:
                     own(first.text, line.pictures[0], first.title)
                     own(second.text, line.pictures[0], second.title)
             return
         section_title = title_pages(lines[start - 1].text.text) if start and lines[start - 1].heading else ()
         for title, line in below if fits_below else above:
-            ask(line.pictures[0], *title.title)
+            ask(line.pictures[0], *title.title, words=(title.text.text,))
             if fits_below and len(run) == 2 and section_title and section_title != title.title:
-                ask(line.pictures[0], *title.title, *section_title)  # The section's title and the line below disagree.
+                # The section's title and the line below disagree.
+                ask(line.pictures[0], *title.title, *section_title, words=(title.text.text, lines[start - 1].text.text))
             own(title.text, line.pictures[0], title.title)
 
     start = None
@@ -310,7 +323,7 @@ def read_titles(items):
                         and near.pictures[0].image_role and (near is after or after is None or after.title or after.heading)]
             if labelled:
                 picture = labelled[0].pictures[0]
-                ask(picture, picture.image_role, *line.title)
+                ask(picture, picture.image_role, *line.title, words=(line.text.text,))
                 own(line.text, picture, line.title)
         # Any wording directly above still names an outage procedure.
         if (before is None or before.pictures or before.text is None or before.heading or line.text is not None
@@ -319,7 +332,7 @@ def read_titles(items):
         for picture in line.pictures:
             pages = _procedures(before.text.text)
             if pages and picture.id not in found.pages and not _other_use(picture):
-                ask(picture, *(pages if len(line.pictures) == 1 else WORKFLOW_PICTURES))
+                ask(picture, *(pages if len(line.pictures) == 1 else WORKFLOW_PICTURES), words=(before.text.text,))
     return found
 
 
