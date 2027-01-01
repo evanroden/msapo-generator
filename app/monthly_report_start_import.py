@@ -1318,6 +1318,25 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
                 plan.setdefault("monthly_not_carried", []).append(item.id)
             else:
                 plan["selected"].append(item.id)
+        standing = plan.get("standing_asset_list")
+        if standing:
+            # A title carries only with the asset table it heads. A title whose
+            # list was not carried would print alone (#1780).
+            kinds = {item.id: item.kind for item in section.items}
+            kept, pending = [], []
+            for identity in (item.id for item in section.items if item.id in standing):
+                if kinds[identity] == "table":
+                    kept.extend((*pending, identity))
+                    pending = []
+                else:
+                    pending.append(identity)
+            for orphan in pending:
+                plan["selected"].remove(orphan)
+                plan.setdefault("monthly_not_carried", []).append(orphan)
+            if kept:
+                plan["standing_asset_list"] = kept
+            else:
+                plan.pop("standing_asset_list")
         if section.key == "capital" and analysis.prior_capital_captions:
             plan["prior_capital_captions"] = analysis.prior_capital_captions
         for title_id, picture_id in older_titles.items():
