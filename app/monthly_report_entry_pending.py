@@ -300,6 +300,12 @@ def reclaim_disk_space() -> None:
     """Best-effort disk reclaim for ENOSPC recovery paths."""
     reclaim_unreferenced_stages()
     try:
+        from app.memory import _data_dir
+        from app.monthly_report_testing import reclaim_orphaned
+        reclaim_orphaned(_data_dir())
+    except Exception:
+        pass
+    try:
         from app.office_conversion_admission import prune_orphaned_profiles
         from app.monthly_report_library import _root
         prune_orphaned_profiles(_root() / "render-jobs", old_seconds=0)

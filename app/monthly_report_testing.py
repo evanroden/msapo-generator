@@ -338,6 +338,32 @@ def reclaim_idle(base: Path, identity: str, generation: str, *, now: float | Non
     return True
 
 
+# Nobody can reopen a test copy on a deployed site; the hour only covers a
+# deployment rollover that still serves the previous build.
+_ORPHAN_IDLE_SECONDS = 60 * 60
+
+
+def reclaim_orphaned(base: Path) -> None:
+    """Free the disk held by test copies on a site that has no test mode (#1800).
+
+    Only marked namespaces inside the test bucket are removed. Live reports,
+    history, uploads and shared originals are outside it. Local and CI runs,
+    which still have test mode, are left alone.
+    """
+    bucket = Path(base) / _BUCKET
+    if test_mode_available() or bucket.is_symlink() or not bucket.is_dir():
+        return
+    recover_set_aside(base, frozenset())
+    for entry in list(bucket.iterdir()):
+        if not _COOKIE.fullmatch(entry.name) or entry.is_symlink() or not entry.is_dir():
+            continue
+        try:
+            reclaim_idle(base, entry.name, _marker(entry / _SENTINEL, entry.name),
+                         idle_seconds=_ORPHAN_IDLE_SECONDS)
+        except (OSError, UnicodeError):
+            continue
+
+
 def current_generation_matches(base: Path) -> bool:
     """Read-only lease check for an already-owned synthetic UI callback.
 
