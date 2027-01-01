@@ -1936,9 +1936,9 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     suggested_sites = ()
     if entry_stage:
         from app.monthly_report_start_ui import site_choices
-        from app.monthly_report_start_import import source_sites
-        suggested_sites = tuple(s.key for s in source_sites(
-            entry_stage[2], site_choices(contract, profiles)))
+        from app.monthly_report_start_import import cover_sites
+        suggested_sites = tuple(s.key for s in cover_sites(
+            entry_stage[2], contract, site_choices(contract, profiles), profiles))
     # Previous reports for this contract suggest the site set even without an
     # entry upload, and a starting report that lands after site selection
     # re-suggests from its own detected sites (recorded by section setup).
