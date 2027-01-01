@@ -470,3 +470,14 @@ def test_every_carried_asset_schema_beside_training_is_scoped(sites):
     draft = ReportDraft(profile, ReportPeriod(2026, 11), "Synthetic reviewer", (training,), (block,))
     assert not any("South" in row[0] for row in table_text(
         scope_asset_tables_to_report(draft).blocks[0].extra_tables[0]))
+
+
+def test_a_training_roster_with_designation_and_location_is_not_an_asset_list(sites):
+    from app.monthly_report_checks import preflight
+    training = SectionSpec("training", "11", "Training Summary", (BlockSpec("training_summary", "rich_text"),))
+    roster = ReportTable(("Participant", "Designation", "Location", "Course"),
+                         (("Synthetic operator", "Lead", "Conference Room", "Synthetic course"),))
+    block = ResolvedBlock("training_summary", "This month", extra_tables=(roster,))
+    profile = ReportProfile(CONTRACT, "synthetic-asset-scope", "Synthetic asset scope report", (NORTH,))
+    draft = ReportDraft(profile, ReportPeriod(2026, 11), "Synthetic reviewer", (training,), (block,))
+    assert not any(item.code == "asset_site_scope" for item in preflight(draft))

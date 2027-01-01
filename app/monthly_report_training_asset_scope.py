@@ -25,8 +25,10 @@ def _name(value):
     return ' '.join(re.findall(r'[a-z0-9]+', str(value).casefold()))
 
 
-# A contract asset list names each item by its designation and life year.
-_ASSET_LIST_FIELDS = frozenset({'designation', 'end of useful life'})
+# A contract asset list gives each item's end of useful life. A designation
+# alone is also a staff job title, so it is no evidence on its own.
+_ASSET_LIST_FIELDS = frozenset({'end of useful life', 'expected end of useful life',
+                                'estimated end of useful life'})
 
 
 def _site_columns(columns):
