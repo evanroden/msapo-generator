@@ -99,25 +99,50 @@ _FUTURE = re.compile(
     r"\b(?:will|shall|to be|next visit|upcoming)\b", re.I)
 
 
-def _asserted_without_negation(text: str, assertion) -> bool:
-    # Only positive assertions need completed-work proof. A linked negative
-    # outcome ("no repair was completed") must not be converted to success or
-    # rejected merely because the verb "completed" occurs in that sentence.
+_CLAUSE_BOUNDARY = re.compile(r"[;,\n]|\.(?=\s|$)")
+
+
+def _clause_around(text: str, match) -> str:
+    """The comma/semicolon clause holding a match, on both sides of it.
+
+    A decimal point ("1.2 ppm") is not a sentence boundary.
+    """
+    start = 0
+    end = len(text)
+    for boundary in _CLAUSE_BOUNDARY.finditer(text):
+        if boundary.end() <= match.start():
+            start = boundary.end()
+        elif boundary.start() >= match.end():
+            end = boundary.start()
+            break
+    return text[start:end]
+
+
+def _asserted_completed(text: str, assertion) -> bool:
+    # Only positive completed assertions need completed-work proof. A linked
+    # negative outcome ("no repair was completed") must not be converted to
+    # success or rejected merely because the verb "completed" occurs, and a
+    # future/planned follow-up ("the tower will be repaired next visit",
+    # "a replacement is planned") is not a completion assertion on either
+    # side: preserving it in a summary needs no completed evidence (#1812).
     for match in assertion.finditer(text):
-        clause = re.split(r"[.;,\n]", text[:match.start()])[-1]
-        if not _NEGATION.search(clause):
+        clause = _clause_around(text, match)
+        if _NEGATION.search(clause):
+            continue
+        past = re.search(r"\b(?:was|were|been)(?:\s+\w+ly)?\s*$",
+                         text[:match.start()], re.I)
+        if past or not (_PLANNED.search(clause) or _FUTURE.search(clause)):
             return True
     return False
 
 
 def verify_draft_outcomes(text: str, facts) -> None:
     for assertion in _COMPLETED_ASSERTIONS:
-        if not _asserted_without_negation(text, assertion):
+        if not _asserted_completed(text, assertion):
             continue
         if not any(
-            _asserted_without_negation(fact.text, assertion)
-            and _asserted_without_negation(fact.quote, assertion)
-            and not _PLANNED.search(fact.quote)
+            _asserted_completed(fact.text, assertion)
+            and _asserted_completed(fact.quote, assertion)
             for fact in facts
         ):
             raise ValueError(
@@ -136,19 +161,85 @@ def verify_completed_claims(text: str, evidence) -> None:
     """
     passages = tuple(evidence)
     for assertion in _COMPLETED_ASSERTIONS:
-        if not _asserted_without_negation(text, assertion):
+        if not _asserted_completed(text, assertion):
             continue
-        supported = False
-        for passage in passages:
-            for match in assertion.finditer(passage):
-                clause = re.split(r"[.;,\n]", passage[:match.start()])[-1]
-                if not _NEGATION.search(clause) and not _PLANNED.search(clause) \
-                        and not _FUTURE.search(clause):
-                    supported = True
-        if not supported:
+        if not any(_asserted_completed(passage, assertion)
+                   for passage in passages):
             raise ValueError(
                 "Suggested wording asserted completed work absent from "
                 "its cited evidence.")
+
+
+# A readings summary states an overall result plus exceptions, so its
+# result polarity must be grounded in the cited readings: evidence that a
+# reading was within range never supports "dangerously out of range", and
+# an invented exception or all-clear is a reversal, not a summary (#1812).
+_RESULT_CLAIMS = (
+    (re.compile(r"\bno exceptions?\b", re.I), True),
+    (re.compile(r"\b(?:out of|outside(?: of)?) (?:the )?"
+                r"(?:range|limits?|specification|spec|tolerance)\b", re.I), False),
+    (re.compile(r"\b(?:above|below|exceed(?:s|ed|ing)?) (?:the )?"
+                r"(?:limit|range|specification|spec|tolerance)\b", re.I), False),
+    (re.compile(r"\bwithin (?:the )?"
+                r"(?:range|limits?|specification|spec|tolerance)\b", re.I), True),
+    (re.compile(r"\bin range\b", re.I), True),
+    (re.compile(r"\bmeets? (?:the )?(?:requirements?|specification|spec|"
+                r"limits?)\b", re.I), True),
+    (re.compile(r"\bunsatisfactory\b|\bunacceptable\b|\babnormal\b|"
+                r"\bnon-?compliant\b|\bdangerously\b", re.I), False),
+    (re.compile(r"\bsatisfactory\b|\bacceptable\b|\bcompliant\b", re.I), True),
+    (re.compile(r"\bfailed\b", re.I), False),
+    (re.compile(r"\bpassed\b", re.I), True),
+)
+_EXCEPTION = re.compile(r"\bexcept(?:ion|ions)?\b", re.I)
+_UNIVERSAL = re.compile(r"\b(?:all|every|each)\b", re.I)
+_NUMBER_TOKEN = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?(?![\w.])")
+
+
+def _result_claims(text: str):
+    """(polarity, clause) for each result claim; negation flips polarity."""
+    claims = []
+    for pattern, polarity in _RESULT_CLAIMS:
+        for match in pattern.finditer(text):
+            clause = _clause_around(text, match)
+            prefix = clause[:clause.casefold().find(match.group().casefold())]
+            if _NEGATION.search(prefix):
+                polarity = not polarity
+            claims.append((polarity, clause))
+    return claims
+
+
+def verify_result_claims(text: str, evidence) -> None:
+    """Reject summary result/exception claims the cited readings reverse."""
+    cited = [claim for passage in evidence
+             for claim in _result_claims(passage)]
+    cited_polarities = {polarity for polarity, _ in cited}
+    for polarity, clause in _result_claims(text):
+        if polarity not in cited_polarities:
+            raise ValueError(
+                "Suggested summary reversed a cited reading result.")
+        # A claim tied to a numbered reading must match that reading's own
+        # result, not another reading's ("conductivity at 2400 was within
+        # range" when 2400 was the exception). An except-clause names the
+        # exception's number beside the overall result, so it is exempt.
+        numbers = {n.replace(",", "") for n in _NUMBER_TOKEN.findall(clause)}
+        if numbers and not _EXCEPTION.search(clause) and not any(
+                cited_polarity == polarity
+                and numbers & {n.replace(",", "")
+                               for n in _NUMBER_TOKEN.findall(cited_clause)}
+                for cited_polarity, cited_clause in cited):
+            raise ValueError(
+                "Suggested summary reversed a cited reading result.")
+        # An all-clear (or all-failed) overall claim cannot stand over
+        # cited readings of the opposite result.
+        if _UNIVERSAL.search(clause) and (not polarity) in cited_polarities:
+            raise ValueError(
+                "Suggested summary reversed a cited reading result.")
+    # Naming an exception requires a cited reading that is one.
+    if _EXCEPTION.search(text) and not re.search(
+            r"\bno exceptions?\b", text, re.I) and False not in cited_polarities:
+        raise ValueError(
+            "Suggested summary invented an exception to its cited readings.")
 
 
 def anchored_fact_problem(fact, source, *, allow_legacy: bool = True) -> str:

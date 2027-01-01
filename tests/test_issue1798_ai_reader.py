@@ -318,3 +318,105 @@ def test_summary_completed_work_supported_by_evidence_is_kept():
     block, *_ = structured.reader_update(
         (content,), "activity_summary", {"items": [item]})
     assert "returned to service" in block.text
+
+
+# Codex P2 (PR #1812): a summary may not reverse the cited reading result.
+@pytest.mark.parametrize("text,evidence", (
+    # Within range in evidence, dangerously out of range in summary.
+    ("Chlorine measured 1.2 ppm and was dangerously out of range.",
+     ["Chlorine measured 1.2 ppm and was within range."]),
+    # Out of range in evidence, all-clear in summary.
+    ("Chlorine measured 1.2 ppm and was within range.",
+     ["Chlorine measured 1.2 ppm and was out of range."]),
+    # Invented exception: no cited reading is an exception.
+    ("Readings were within range except chlorine at 1.2 ppm, which was "
+     "above the limit.",
+     ["Chlorine measured 1.2 ppm and was within range."]),
+    # Overall verdict reversed.
+    ("Water treatment results were unsatisfactory at 1.2 ppm.",
+     ["Chlorine measured 1.2 ppm; results were satisfactory."]),
+    ("Water treatment results were satisfactory at 1.2 ppm.",
+     ["Chlorine measured 1.2 ppm; results were unsatisfactory."]),
+    # Negated evidence does not support the affirmative claim.
+    ("Chlorine measured 1.2 ppm and was within range.",
+     ["Chlorine measured 1.2 ppm and was not within range."]),
+))
+def test_summary_result_reversal_rejected(text, evidence):
+    page = " ".join(evidence)
+    content = SourceContent(source([page], classification="Vendor service"))
+    item = {"source": content.source.id, "page": 1, "row": [],
+            "text": text, "evidence": evidence}
+    with pytest.raises(ValueError):
+        structured.reader_update(
+            (content,), "activity_summary", {"items": [item]})
+
+
+def test_summary_preserving_future_followup_is_kept():
+    # Codex P2 (PR #1812): future/planned wording in the summary is not a
+    # completed-work assertion needing completed evidence.
+    page = ("Chlorine measured 1.2 ppm and was within range. "
+            "The cooling tower will be repaired next visit. "
+            "A filter replacement is planned.")
+    content = SourceContent(source([page], classification="Vendor service"))
+    item = {"source": content.source.id, "page": 1, "row": [],
+            "text": "Readings were within range at 1.2 ppm; the cooling "
+                    "tower will be repaired next visit and a filter "
+                    "replacement is planned.",
+            "evidence": ["Chlorine measured 1.2 ppm and was within range.",
+                         "The cooling tower will be repaired next visit.",
+                         "A filter replacement is planned."]}
+    block, *_ = structured.reader_update(
+        (content,), "activity_summary", {"items": [item]})
+    assert "will be repaired next visit" in block.text
+
+
+# Codex P2 (PR #1812): device/network addresses are work evidence, not
+# personal mailing or street addresses.
+def test_technical_device_address_is_not_private_detail():
+    for text in ("The controller BACnet address: 42 was corrected.",
+                 "Modbus address: 17 conflicted with the second controller.",
+                 "The gateway IP address: 192.168.1.10 was reassigned.",
+                 "Device address: 5 did not respond on the network."):
+        assert not contains_private_detail(text), text
+        assert technical_source_text(text) == text, text
+    page = ("The controller BACnet address: 42 was corrected. "
+            "Address: 123 Main Street, Buffalo, NY 14201")
+    facts = ai.normalize_facts(
+        {"facts": [
+            fact(1, "action",
+                 "The controller BACnet address: 42 was corrected.",
+                 "The controller BACnet address: 42 was corrected."),
+            fact(1, "finding",
+                 "Address: 123 Main Street, Buffalo, NY 14201",
+                 "Address: 123 Main Street, Buffalo, NY 14201"),
+        ]}, source([page]), (1,), PROFILE, PERIOD)
+    assert [f.text for f in facts] == [
+        "The controller BACnet address: 42 was corrected."]
+
+
+def test_personal_address_fields_still_stripped():
+    for text in ("Address: 123 Main Street, Buffalo, NY 14201",
+                 "Mailing address: PO Box 9",
+                 "Service address: 44 Oak Avenue",
+                 "Email address: jane@example.com",
+                 # A street value stays private even under a device label.
+                 "BACnet address: 123 Main Street"):
+        assert contains_private_detail(text), text
+        assert "Main Street" not in technical_source_text(text), text
+
+
+@pytest.mark.parametrize("text", (
+    # Each numbered reading's result swapped for the other's.
+    "Conductivity at 2400 uS/cm was within range, chlorine at 1.2 ppm "
+    "was not within range.",
+    # All-clear overall claim over a cited exception.
+    "All readings were within range at 1.2 ppm.",
+))
+def test_summary_swapped_or_universal_result_rejected(text):
+    content = SourceContent(source([READINGS_PAGE],
+                                   classification="Vendor service"))
+    item = {"source": content.source.id, "page": 1, "row": [],
+            "text": text, "evidence": READINGS_EVIDENCE}
+    with pytest.raises(ValueError):
+        structured.reader_update(
+            (content,), "activity_summary", {"items": [item]})

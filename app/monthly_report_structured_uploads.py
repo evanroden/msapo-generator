@@ -11,7 +11,7 @@ from app.monthly_report_content_policy import (
     source_has_payment_instructions, technical_source_text,
 )
 from app.monthly_report_fact_provenance import (
-    verify_claim_qualifiers, verify_completed_claims)
+    verify_claim_qualifiers, verify_completed_claims, verify_result_claims)
 from app.monthly_report_model import ResolvedBlock, capital_row_within
 from app.monthly_report_pre_model_routing import (
     choose_reader_pages, classify_page, hidden_worksheet_pages, payment_source_page as _payment_source_page,
@@ -1545,6 +1545,12 @@ def _validate_readings_summary(text, evidence, page_text, *, check_page=True):
         raise ValueError(
             "Suggested summary asserted completed work absent from its "
             "cited evidence.") from None
+    try:
+        verify_result_claims(text, evidence)
+    except ValueError:
+        raise ValueError(
+            "Suggested summary reversed the result of its cited "
+            "evidence.") from None
     try:
         verify_claim_qualifiers(text, joined)
     except ValueError:

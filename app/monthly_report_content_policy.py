@@ -141,12 +141,23 @@ _BOILERPLATE = re.compile(
     r"confidentiality notice|this (?:report|document) is provided)\b", re.I)
 _PRIVATE_DETAIL = re.compile(
     r"(?i:\b(?:technician|service technician|engineer|inspector|"
-    r"reported by|performed by|prepared by|signed by|signature|"
-    r"(?:billing |service |mailing )?address)\s*[:=]"
+    r"reported by|performed by|prepared by|signed by|signature)\s*[:=]"
     r"|\bP\.?\s?O\.?\s+Box\s+\d+\b)"
     r"|\b\d{1,6}\s+(?:[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,3}\s+)"
     r"(?:Street|Avenue|Road|Boulevard|Drive|Lane|Court|Place|Highway|Parkway)\b"
     r"|,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?\b")
+# "Address:" is a personal mailing/street field, but a device or network
+# address (BACnet/Modbus/IP/MAC/controller...) is legitimate maintenance
+# evidence: "The controller BACnet address: 42 was corrected" must survive
+# (#1812). Only the immediately qualifying word decides; a street-shaped
+# value stays private under any label via _PRIVATE_DETAIL above.
+_ADDRESS_FIELD = re.compile(
+    r"(?i)(?:\b(?P<qualifier>[A-Za-z][A-Za-z0-9]*)\s+)?\baddress\s*[:=]")
+_TECHNICAL_ADDRESS_QUALIFIERS = frozenset({
+    "bacnet", "bus", "controller", "device", "ethernet", "fieldbus", "ip",
+    "ipv4", "ipv6", "mac", "modbus", "network", "node", "register",
+    "slave", "station",
+})
 # "Operator" is also an equipment label (valve/door/damper operator): only a
 # personal operator field is private. A bare "Operator:" stays private unless
 # its value is plainly a technical predicate/status, and an equipment label
@@ -241,6 +252,10 @@ def _operator_field_is_private(text: str, match) -> bool:
 
 def _private_detail_field(text: str) -> bool:
     if _PRIVATE_DETAIL.search(text):
+        return True
+    if any((match.group("qualifier") or "").casefold()
+           not in _TECHNICAL_ADDRESS_QUALIFIERS
+           for match in _ADDRESS_FIELD.finditer(text)):
         return True
     return any(_operator_field_is_private(text, match)
                for match in _OPERATOR_FIELD.finditer(text))
