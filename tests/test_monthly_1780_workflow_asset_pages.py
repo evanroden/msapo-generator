@@ -361,6 +361,27 @@ def test_asset_list_after_training_carries_as_the_standing_list(tmp_path):
     assert rolled.text == block.text
 
 
+def test_a_split_list_follows_the_pictures_as_one_piece():
+    from app.monthly_report_docx import _after_pictures, _follow_anchors
+    document = Document()
+    picture = document.add_paragraph("Synthetic training page")
+    title = document.add_paragraph("Contract Asset List")
+    first, second = document.add_table(rows=1, cols=1), document.add_table(rows=1, cols=1)
+    body = document.element.body
+    body.remove(title._p); body.remove(first._tbl); body.remove(second._tbl)
+    picture._p.addprevious(title._p)
+    body.append(first._tbl); body.append(second._tbl)
+    tables = [ReportTable(("A",), (), "one"), ReportTable(("A",), (), "two")]
+    from app.monthly_report_model import AnchoredTable
+    tables = [AnchoredTable(t.columns, t.rows, t.reference, "Contract Asset List", "Contract Asset List")
+              for t in tables]
+    placed = [(("Contract Asset List", [first._tbl]), tables[0]), (("Contract Asset List", [second._tbl]), tables[1])]
+    _follow_anchors([title._p], placed)
+    _after_pictures([title._p], [picture._p], placed)
+    order = list(body)
+    assert order.index(picture._p) < order.index(title._p) < order.index(first._tbl) < order.index(second._tbl)
+
+
 def test_a_table_moved_under_its_heading_keeps_with_it():
     from app.monthly_report_docx import _follow_anchors
     document = Document()

@@ -395,7 +395,12 @@ def _after_pictures(text_items, picture_items, placed_tables) -> None:
         if start.getparent() is None or nodes[-1].getparent() is None:
             continue
         body = list(start.getparent())
-        first, last = body.index(start), body.index(nodes[-1])
+        # Tables sharing one lead (a list split across Word tables) move
+        # together, so no fragment is left before the pictures (#1780).
+        ends = [other[-1] for (_, other), shared in placed_tables
+                if other and _plain_line(getattr(shared, "lead", "")) == lead
+                and other[-1].getparent() is start.getparent()]
+        first, last = body.index(start), max(body.index(node) for node in (nodes[-1], *ends))
         if body.index(picture_items[0]) < first or last < first:
             continue  # already after the pictures, or not where it was placed
         target = picture_items[-1]

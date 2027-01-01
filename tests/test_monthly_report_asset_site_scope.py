@@ -460,3 +460,13 @@ def test_a_category_band_beside_the_campus_column_neither_blocks_nor_leaks(sites
     assert not any(item.code == "asset_site_scope" for item in preflight(draft))
     rows = table_text(scope_asset_tables_to_report(draft).blocks[0].extra_tables[0])
     assert rows == [("NEW EQUIPMENT", "", "", ""), ("Synthetic pump", "North Campus", "P-1", "2031")]
+
+
+def test_every_carried_asset_schema_beside_training_is_scoped(sites):
+    training = SectionSpec("training", "11", "Training Summary", (BlockSpec("training_summary", "rich_text"),))
+    block = ResolvedBlock("training_summary", "Last month", text="Contract Asset List",
+                          extra_tables=(CAMPUS_COLUMN,))
+    profile = ReportProfile(CONTRACT, "synthetic-asset-scope", "Synthetic asset scope report", (NORTH,))
+    draft = ReportDraft(profile, ReportPeriod(2026, 11), "Synthetic reviewer", (training,), (block,))
+    assert not any("South" in row[0] for row in table_text(
+        scope_asset_tables_to_report(draft).blocks[0].extra_tables[0]))

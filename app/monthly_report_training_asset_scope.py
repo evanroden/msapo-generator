@@ -40,7 +40,12 @@ def _asset_table(columns):
     # The contract's covered-asset list carried beside Training (#1780). Its
     # rows name their site in a column or under campus band rows; a list
     # with neither is this report's own and stays untouched (_band_sites).
-    return any(_name(title) in _ASSET_LIST_FIELDS for title in columns)
+    if any(_name(title) in _ASSET_LIST_FIELDS for title in columns):
+        return True
+    # Any asset schedule the capital checks recognize (an asset and its life
+    # year) is scoped the same way wherever it is carried.
+    from app.monthly_report_capital_replacement import _columns
+    return bool(_columns(columns, ('asset', 'year')))
 
 
 def _row_site_label(row, columns, site):
