@@ -122,6 +122,14 @@ def contains_private_contact(text: str) -> bool:
         if (_SOURCE_PHONE.fullmatch(match.group())
                 and _SOURCE_TECHNICAL_ID.search(text[max(0, match.start() - 100):match.start()])):
             continue
+        words = match.group().split()
+        # Title-cased equipment heading, not a person ("Valve Operator
+        # Motor Failed"); helpers are defined with the operator field below.
+        if (words and words[0].casefold() == "operator"
+                and _equipment_qualified_operator(text, match.start())
+                and {w.casefold() for w in words[1:]}
+                & _TECHNICAL_OPERATOR_VALUE):
+            continue
         return True
     return False
 
@@ -132,13 +140,110 @@ _BOILERPLATE = re.compile(
     r"does not guarantee|for information(?:al)? (?:purposes )?only|"
     r"confidentiality notice|this (?:report|document) is provided)\b", re.I)
 _PRIVATE_DETAIL = re.compile(
-    r"(?i:\b(?:technician|service technician|engineer|operator|inspector|"
+    r"(?i:\b(?:technician|service technician|engineer|inspector|"
     r"reported by|performed by|prepared by|signed by|signature|"
     r"(?:billing |service |mailing )?address)\s*[:=]"
     r"|\bP\.?\s?O\.?\s+Box\s+\d+\b)"
     r"|\b\d{1,6}\s+(?:[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,3}\s+)"
     r"(?:Street|Avenue|Road|Boulevard|Drive|Lane|Court|Place|Highway|Parkway)\b"
     r"|,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?\b")
+# "Operator" is also an equipment label (valve/door/damper operator): only a
+# personal operator field is private. A bare "Operator:" stays private unless
+# its value is plainly a technical predicate/status, and an equipment label
+# stays technical unless its value is a person's name.
+_OPERATOR_FIELD = re.compile(r"(?i)\boperators?(?P<name>\s+name)?\s*[:=]")
+_EQUIPMENT_OPERATOR_QUALIFIERS = frozenset({
+    "actuator", "automatic", "belt", "boiler", "breaker", "chain", "chiller",
+    "compressor", "conveyor", "crane", "cylinder", "damper", "dock", "door",
+    "drive", "electric", "elevator", "fan", "gate", "gear", "handler",
+    "hoist", "hydraulic", "lift", "louver", "louvre", "mechanical", "motor",
+    "overhead", "piston", "pneumatic", "pump", "relay", "rolling", "screw",
+    "shutter", "sliding", "solenoid", "starter", "switch", "valve", "vent",
+    "window",
+})
+_TECHNICAL_OPERATOR_VALUE = frozenset({
+    "above", "abnormal", "actuator", "adjusted", "adjustment", "all",
+    "assembly", "automatic", "awaiting", "below", "belt", "both", "broken",
+    "calibrated", "calibration", "chain", "checked", "cleaned", "closed",
+    "closing", "complete", "completed", "condition", "cycles", "cycling",
+    "damage", "damaged", "damper", "defective", "device", "door", "due",
+    "electric", "existing", "failed", "failure", "fails", "faulty", "found",
+    "functional", "gate", "gear", "high", "hydraulic", "inoperable",
+    "inspected", "inspection", "installation", "installed", "intermittent",
+    "is", "leak", "leaking", "linkage", "low", "lubricated", "maintenance",
+    "maintained", "manual", "mechanism", "model", "motor", "needed",
+    "needs", "new", "no", "noisy", "none", "normal", "not", "observed",
+    "open", "opening", "operation", "operational", "operating", "original",
+    "out", "overdue", "pending", "pneumatic", "relay", "remained",
+    "remains", "removal", "removed", "repair", "repaired", "repairs",
+    "replaced", "replacement", "required", "requires", "reset", "response",
+    "responded", "responding", "running", "satisfactory", "scheduled",
+    "seized", "serial", "service", "serviced", "slow", "solenoid", "starts",
+    "starting", "status", "stopped", "stops", "stopping", "stuck", "switch",
+    "tag", "test", "tested", "testing", "tripped", "type", "unit",
+    "unresponsive", "unsatisfactory", "valve", "verified", "was", "were",
+    "within", "working", "works", "worn",
+    # Equipment nouns a finding can start with ("operator: stem packing ...").
+    "arm", "bearing", "bracket", "cable", "cam", "coil", "conduit",
+    "contactor", "coupling", "cover", "current", "doors", "entrance",
+    "exit", "fuse", "gasket", "gearbox", "handle", "housing", "insulation",
+    "lever", "limit", "mount", "packing", "position", "pulley",
+    "resistance", "rod", "rotation", "seal", "sensor", "shaft", "speed",
+    "spring", "sprocket", "stem", "stroke", "terminal", "torque", "travel",
+    "valves", "voltage", "wheel", "wiring",
+})
+# A name followed by an action verb is a person even in lowercase
+# ("valve operator: jane doe replaced it"); state words are not listed.
+_OPERATOR_ACTION_VERBS = frozenset({
+    "adjusted", "adjusts", "calibrated", "calibrates", "checked", "checks",
+    "cleaned", "cleans", "completed", "completes", "found", "inspected",
+    "inspects", "installed", "installs", "lubricated", "lubricates",
+    "noted", "notes", "observed", "observes", "operated", "operates",
+    "performed", "performs", "removed", "removes", "repaired", "repairs",
+    "replaced", "replaces", "reported", "reports", "reset", "resets",
+    "restarted", "restarts", "serviced", "services", "tested", "tests",
+    "verified", "verifies",
+})
+
+
+def _equipment_qualified_operator(text: str, start: int) -> bool:
+    before = text[:start].rstrip(" \t-")
+    word = re.search(r"([A-Za-z]+)$", before)
+    return bool(word and word[1].casefold() in _EQUIPMENT_OPERATOR_QUALIFIERS)
+
+
+def _operator_field_is_private(text: str, match) -> bool:
+    if match.group("name"):
+        return True  # "operator name:" names a person whatever follows.
+    head = re.split(r"[;\n]", text[match.end():], maxsplit=1)[0].strip()
+    words = re.findall(r"[A-Za-z][A-Za-z'’-]*", head)
+    if words and words[0].casefold() in _TECHNICAL_OPERATOR_VALUE:
+        return False  # "operator: failed to respond" is a finding, not a name.
+    if not _equipment_qualified_operator(text, match.start()):
+        return True
+    if re.match(r"[A-Za-z]*\d", head):
+        return False  # Equipment tag/model value, e.g. "valve operator: X200".
+    # Equipment label with a name-shaped value is still a person:
+    # "valve operator: Jane Doe" / "valve operator: Jane Doe replaced it".
+    if words and len(words) <= 3 and not (
+            {w.casefold() for w in words} & _TECHNICAL_OPERATOR_VALUE) \
+            and re.fullmatch(r"[A-Za-z][A-Za-z'’.-]*(?:[ ,]+[A-Za-z][A-Za-z'’.-]*){0,2}\.?", head):
+        return True
+    lowered = [w.casefold() for w in words]
+    if (len(words) >= 2 and lowered[0] not in _TECHNICAL_OPERATOR_VALUE
+            and (lowered[1] in _OPERATOR_ACTION_VERBS
+                 or len(words) >= 3
+                 and lowered[1] not in _TECHNICAL_OPERATOR_VALUE
+                 and lowered[2] in _OPERATOR_ACTION_VERBS)):
+        return True
+    return bool(len(words) >= 2 and all(w[:1].isupper() for w in words[:2]))
+
+
+def _private_detail_field(text: str) -> bool:
+    if _PRIVATE_DETAIL.search(text):
+        return True
+    return any(_operator_field_is_private(text, match)
+               for match in _OPERATOR_FIELD.finditer(text))
 
 
 def contains_boilerplate(text: str) -> bool:
@@ -151,10 +256,24 @@ _NAMED_INDIVIDUAL = re.compile(
     r"(?-i:[A-Z][a-z]+\s+[A-Z][a-z]+)\b", re.I)
 
 
+def _named_individual(text: str) -> bool:
+    for match in _NAMED_INDIVIDUAL.finditer(text):
+        words = match.group().split()
+        # A title-cased equipment heading ("Valve Operator Motor Failed")
+        # is not a named person; a real name after an equipment label is.
+        if (words[0].casefold() == "operator"
+                and _equipment_qualified_operator(text, match.start())
+                and {w.casefold() for w in words[1:]}
+                & _TECHNICAL_OPERATOR_VALUE):
+            continue
+        return True
+    return False
+
+
 def contains_private_detail(text: str) -> bool:
     """A named technician/inspector or a street address, not contact fields."""
     value = str(text)
-    return bool(_PRIVATE_DETAIL.search(value) or _NAMED_INDIVIDUAL.search(value))
+    return bool(_private_detail_field(value) or _named_individual(value))
 
 
 def private_or_boilerplate(text: str) -> bool:
@@ -164,7 +283,7 @@ def private_or_boilerplate(text: str) -> bool:
     projections and drafted wording exclude these details (#1798).
     """
     value = str(text)
-    return (contains_boilerplate(value) or bool(_PRIVATE_DETAIL.search(value))
+    return (contains_boilerplate(value) or _private_detail_field(value)
             or contains_private_contact(value))
 
 

@@ -5,7 +5,7 @@ from datetime import timedelta
 import re
 
 
-PROMPT_VERSION = "monthly-facts-v3-summarized-readings"
+PROMPT_VERSION = "monthly-facts-v4-grounded-reading-summaries"
 COPILOT_TEMPLATE = """I'm preparing the {MONTH} {YEAR} Operations & Maintenance monthly report for
 the selected facilities ({FACILITY_LIST}) in the {CONTRACT} contract. The reporting
 period is {START_DATE} to {END_DATE}, inclusive.
@@ -101,7 +101,11 @@ Keep negation, approximate quantities, engineering units, scheduled/pending stat
 and date qualifiers unchanged in the concise text. Do not use legal boilerplate, prices or signatures
 as work evidence. Summarize routine readings (water treatment, meters, inspections)
 into one fact per system or visit stating the overall result and any out-of-range
-exceptions; do not emit one fact per reading. Never include a technician's or other
+exceptions; do not emit one fact per reading. A summarized fact's quote must be
+one exact passage containing every reading summarized and every number, unit,
+date and negative/pending qualifier in its text; when no single exact passage
+contains them all, emit separate reading facts per exact passage instead and
+let drafting summarize them. Never include a technician's or other
 individual's name, a street address, or disclaimer/boilerplate text in a fact or its
 quote. Preserve uncertainty and mixed dates; do not infer a date from
 a cover title. Each fact must cite exactly one real numbered page."""

@@ -7,7 +7,8 @@ import pytest
 from app import monthly_report_ai as ai
 from app import monthly_report_ai_coverage as coverage
 from app import monthly_report_structured_uploads as structured
-from app.monthly_report_content_policy import technical_source_text
+from app.monthly_report_content_policy import (
+    contains_private_detail, technical_source_text)
 from app.monthly_report_model import ReportPeriod, ReportSource, synthetic_profiles
 from app.monthly_report_prompts import DRAFT_PROMPT, EXTRACT_PROMPT
 from app.monthly_report_sources import SourceContent
@@ -178,3 +179,112 @@ def test_site_decision_survives_accepting_facts():
     with_facts = replace(accepted, facts=facts, findings="Inspected the pump.")
     assert reviewed_scope(with_facts, PROFILE) is not None
     assert "site" not in " ".join(detail_problems(with_facts, PROFILE, PERIOD))
+
+
+# Codex P2 (PR #1806): a readings summary is authored wording, so native
+# contiguous-substring grounding rejected it and failed the whole chunk.
+# Summaries now carry separately validated verbatim evidence passages.
+READINGS_PAGE = (
+    "Water treatment readings. Chlorine measured 1.2 ppm and was within range. "
+    "pH measured 7.4 and was within range. "
+    "Conductivity measured 2400 uS/cm and was not within range. "
+    "The cooling tower was inspected and found clean.")
+READINGS_EVIDENCE = [
+    "Chlorine measured 1.2 ppm and was within range.",
+    "pH measured 7.4 and was within range.",
+    "Conductivity measured 2400 uS/cm and was not within range.",
+]
+READINGS_SUMMARY = (
+    "Water treatment readings were within range except conductivity at "
+    "2400 uS/cm, which was not within range.")
+
+
+def readings_content():
+    return SourceContent(source([READINGS_PAGE], classification="Vendor service"))
+
+
+def test_reader_prompt_requests_evidence_for_readings_summaries():
+    payload = structured.reader_request(None, (readings_content(),), "activity_summary")
+    prompt = payload[0]["text"]
+    assert '"evidence":[]' in prompt
+    assert "evidence must list the verbatim source passage" in prompt
+    assert "Every other passage is copied verbatim with evidence empty" in prompt
+
+
+def test_readings_summary_with_verbatim_evidence_keeps_siblings():
+    content = readings_content()
+    items = [
+        {"source": content.source.id, "page": 1, "text": READINGS_SUMMARY,
+         "evidence": READINGS_EVIDENCE, "row": []},
+        {"source": content.source.id, "page": 1,
+         "text": "The cooling tower was inspected and found clean.", "row": []},
+    ]
+    value = {"coverage": [{
+        "pages": [[content.source.id, 1]], "skipped": [], "status": "processed",
+        "items": items, "visual_pages": [], "reason": "",
+    }]}
+    block, _, processed, failed, _ = structured.reader_coverage_update(
+        (content,), "activity_summary", value)
+    assert processed == ((content.source.id, 1),) and not failed
+    assert READINGS_SUMMARY in block.text
+    assert "The cooling tower was inspected and found clean." in block.text
+    # Individual readings are summarized, not listed.
+    assert "Chlorine measured" not in block.text
+
+
+@pytest.mark.parametrize("item", (
+    # Summary without evidence is still ungrounded authored wording.
+    {"text": READINGS_SUMMARY, "row": []},
+    # Invented evidence passage.
+    {"text": READINGS_SUMMARY, "row": [],
+     "evidence": [*READINGS_EVIDENCE, "Bromine measured 9 ppm."]},
+    # Number absent from the cited evidence.
+    {"text": READINGS_SUMMARY.replace("2400", "9999"), "row": [],
+     "evidence": READINGS_EVIDENCE},
+    # Lost negative qualifier.
+    {"text": "Water treatment readings were within range, including "
+             "conductivity at 2400 uS/cm.", "row": [],
+     "evidence": READINGS_EVIDENCE},
+))
+def test_ungrounded_readings_summary_still_rejected(item):
+    content = readings_content()
+    item = {"source": content.source.id, "page": 1, **item}
+    with pytest.raises(ValueError):
+        structured.reader_update(
+            (content,), "activity_summary", {"items": [item]})
+
+
+# Codex P2 (PR #1806): "operator" is an equipment label as well as a person.
+def test_equipment_operator_finding_is_not_private_detail():
+    finding = "Findings: Valve operator: failed to respond; replacement is pending."
+    assert not contains_private_detail(finding)
+    assert technical_source_text(finding) == finding
+    assert technical_source_text(
+        "Door operator: motor replaced and tested.") == \
+        "Door operator: motor replaced and tested."
+    facts = ai.normalize_facts(
+        {"facts": [fact(1, "finding", finding, finding)]},
+        source([finding]), (1,), PROFILE, PERIOD)
+    assert [f.text for f in facts] == [finding]
+
+
+def test_personal_operator_name_is_still_stripped():
+    for text in ("Operator: Jane Doe inspected the pump.",
+                 "Operator name: Jane Doe",
+                 "Valve operator: Jane Doe",
+                 "Valve operator: jane doe replaced the actuator."):
+        assert contains_private_detail(text), text
+    projected = technical_source_text(
+        "Operator: Jane Doe; the pump was inspected and found clean.")
+    assert "Jane Doe" not in projected
+    assert "the pump was inspected and found clean." in projected
+    page = ("Operator: Jane Doe inspected the pump. "
+            "The cooling tower was inspected and found clean.")
+    facts = ai.normalize_facts({"facts": [
+        fact(1, "action", "Operator: Jane Doe inspected the pump.",
+             "Operator: Jane Doe inspected the pump."),
+        fact(1, "action", "The cooling tower was inspected and found clean.",
+             "The cooling tower was inspected and found clean."),
+    ]}, source([page]), (1,), PROFILE, PERIOD)
+    assert [f.text for f in facts] == [
+        "The cooling tower was inspected and found clean."]
