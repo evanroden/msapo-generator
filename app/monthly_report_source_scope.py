@@ -62,6 +62,21 @@ def _site_revision(source):
     return revision(replace(source, vendor="", work_order=""))
 
 
+def _site_revision_v3(source):
+    # Accepting facts or editing extracted descriptive fields must not
+    # invalidate an accepted site decision and re-ask it (#1798). The site
+    # decision binds only the original's identity, bytes, page text and the
+    # facility it was decided for.
+    return replace(
+        source, classification="", confidence="", vendor="",
+        tags=(), work_order="", actions="", findings="",
+        recommendations="", follow_ups="", quotes="", out_of_limit="",
+        selected_pages=(), captions=(), notices=(), client_page_reviews=(),
+        client_page_exclusions=(), client_page_include_overrides=(), facts=(),
+        scope_review="", financial_source_review=None, financial_page_reviews=(),
+    ).fingerprint
+
+
 def source_review(source):
     return _decode(source.scope_review) if source.scope_review else {}
 
@@ -69,11 +84,12 @@ def source_review(source):
 def reviewed_scope(source, profile):
     record = source_review(source)
     version = record.get("version")
-    if (version not in (1, 2) or record.get("source") != source.id
+    if (version not in (1, 2, 3) or record.get("source") != source.id
             or record.get("sha256") != source.sha256
             or record.get("contract") != profile.contract):
         return None
-    expected = _site_revision(source) if version == 2 else revision(source)
+    expected = (_site_revision_v3(source) if version == 3
+                else _site_revision(source) if version == 2 else revision(source))
     if record.get("revision") != expected:
         return None
     sites = record.get("facilities")
@@ -140,8 +156,8 @@ def correct_scope(source, profile, facilities=(), *, contract_artwork=False, art
             raise ValueError("Contract-wide scope is only available for this source's shared report artwork.")
     elif not selected or set(selected) - {site.key for site in profile.facilities}:
         raise ValueError("Choose the exact selected sites covered by this source.")
-    record = {"version": 2, "source": source.id, "sha256": source.sha256,
-              "revision": _site_revision(source), "contract": profile.contract,
+    record = {"version": 3, "source": source.id, "sha256": source.sha256,
+              "revision": _site_revision_v3(source), "contract": profile.contract,
               "kind": "contract_artwork" if contract_artwork else "sites",
               "facilities": list(selected)}
     return replace(source, scope_review=_encode(record))

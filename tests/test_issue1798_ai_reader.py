@@ -1,0 +1,180 @@
+"""#1798 AI-reader items. Synthetic sources, mocked reader; no paid calls."""
+from dataclasses import replace
+import time
+
+import pytest
+
+from app import monthly_report_ai as ai
+from app import monthly_report_ai_coverage as coverage
+from app import monthly_report_structured_uploads as structured
+from app.monthly_report_content_policy import technical_source_text
+from app.monthly_report_model import ReportPeriod, ReportSource, synthetic_profiles
+from app.monthly_report_prompts import DRAFT_PROMPT, EXTRACT_PROMPT
+from app.monthly_report_sources import SourceContent
+
+PROFILE = synthetic_profiles()[1]  # two sites: north, south
+PERIOD = ReportPeriod(2026, 9)
+
+
+def source(pages, **kw):
+    return ReportSource(kw.pop("id", "src1798"), kw.pop("filename", "synthetic.pdf"),
+                        "d" * 64, kw.pop("suffix", ".pdf"),
+                        page_texts=tuple(pages), **kw)
+
+
+def fact(page, kind, text, quote):
+    return {"page": page, "kind": kind, "text": text, "quote": quote}
+
+
+# 1. Water write-up: summarize readings, exclude technician/address/disclaimer.
+def test_prompts_summarize_readings_and_exclude_private_boilerplate():
+    for prompt in (EXTRACT_PROMPT, DRAFT_PROMPT):
+        low = prompt.casefold()
+        assert "summar" in low and "reading" in low
+        assert "technician" in low and "address" in low and "disclaimer" in low
+
+
+def test_technical_projection_strips_technician_address_and_disclaimer():
+    page = ("Technician: Jane Doe\n123 Main Street, Buffalo, NY 14201\n"
+            "Disclaimer: readings are for information only and do not guarantee results.\n"
+            "Chlorine measured 1.2 ppm and remained within range.")
+    projected = technical_source_text(page)
+    assert "Jane Doe" not in projected
+    assert "123 Main Street" not in projected
+    assert "Disclaimer" not in projected
+    assert "Chlorine measured 1.2 ppm" in projected
+
+
+def test_private_or_boilerplate_fact_is_skipped_not_fatal_to_siblings():
+    page = ("Technician Jane Doe recorded chlorine at 1.2 ppm. "
+            "Disclaimer: this report does not guarantee results. "
+            "The cooling tower was inspected and found clean.")
+    value = {"facts": [
+        fact(1, "reading", "Technician Jane Doe recorded chlorine at 1.2 ppm.",
+             "Technician Jane Doe recorded chlorine at 1.2 ppm."),
+        fact(1, "finding", "Disclaimer: this report does not guarantee results.",
+             "Disclaimer: this report does not guarantee results."),
+        fact(1, "action", "The cooling tower was inspected and found clean.",
+             "The cooling tower was inspected and found clean."),
+    ]}
+    facts = ai.normalize_facts(value, source([page]), (1,), PROFILE, PERIOD)
+    assert [f.text for f in facts] == ["The cooling tower was inspected and found clean."]
+
+
+def test_draft_drops_disclaimer_paragraph_keeps_work():
+    page = "The cooling tower was inspected and found clean."
+    src = source([page])
+    facts = ai.normalize_facts(
+        {"facts": [fact(1, "action", page, page)]}, src, (1,), PROFILE, PERIOD)
+    src = replace(src, facts=facts)
+    block = ai.normalize_draft({"paragraphs": [
+        {"text": "Disclaimer: readings do not guarantee results.",
+         "fact_ids": [facts[0].id]},
+        {"text": page, "fact_ids": [facts[0].id]},
+    ]}, "activity_summary", facts, (src,))
+    assert "Disclaimer" not in block.text and page in block.text
+
+
+# 2. Evidence quote not found: case/whitespace/smart-punctuation variants of a
+# real quote resolve to the exact source span instead of failing the read.
+@pytest.mark.parametrize("page,quote", (
+    ("The cooling tower was\ninspected and found clean.",
+     "the cooling tower was inspected and found clean."),
+    ("Chlorine — measured at 1.2 ppm.", "Chlorine - measured at 1.2 ppm."),
+    ("The vendor said “within range” today.", 'The vendor said "within range" today.'),
+    ("Conductivity:  1,200 µS/cm recorded.", "Conductivity: 1,200 µS/cm recorded."),
+))
+def test_quote_variants_resolve_to_exact_source_span(page, quote):
+    facts = ai.normalize_facts(
+        {"facts": [fact(1, "finding", quote, quote)]},
+        source([page]), (1,), PROFILE, PERIOD)
+    assert len(facts) == 1
+    assert facts[0].quote in page  # stored quote is verbatim source text
+
+
+def test_invented_quote_still_rejected():
+    with pytest.raises(ValueError, match="evidence quote was not found"):
+        ai.normalize_facts(
+            {"facts": [fact(1, "finding", "Invented claim.", "Invented claim.")]},
+            source(["Something else entirely."]), (1,), PROFILE, PERIOD)
+
+
+# 3/4/5. Partial reads, training-PDF timeout, tracker workbook: smaller
+# bounded chunks, parallel batches, one failure keeps siblings.
+def test_reader_chunks_are_bounded_for_large_workbooks_and_pdfs():
+    pages = ["x" * 9000] * 30  # tracker/training sized pages
+    content = SourceContent(source(pages, suffix=".xlsx", classification="Vendor service",
+                                   facility="north"))
+    chunks, skipped, eligible = structured.reader_page_plan(
+        (content,), "activity_summary", profile=PROFILE, period=PERIOD)
+    assert not skipped and len(eligible) == 30
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert len(chunk) <= 10
+        assert sum(len(pages[n - 1]) for _, n in chunk) <= 30_000
+
+
+def test_coverage_batches_are_bounded():
+    pages = [("Training session completed for operators. " * 200) for _ in range(12)]
+    plan = coverage.plan(source(pages, classification="Training"))
+    assert len(plan.batches) > 1
+    for batch in plan.batches:
+        assert len(batch.regions) <= 10
+        assert sum(len(r.text) for r in batch.regions) <= 24_000
+
+
+def test_read_batches_partial_failure_keeps_siblings_and_runs_bounded(monkeypatch):
+    calls = []
+
+    def fake_read(payload):
+        text = payload[0]["text"]
+        calls.append(text)
+        time.sleep(0.05)
+        if "PAGE 2" in text:
+            raise TimeoutError("slow chunk")
+        refs = structured._payload_pages(payload)[0]
+        return {"pages": [{"source": s, "page": n, "result": "read"} for s, n in refs],
+                "items": []}
+
+    monkeypatch.setattr(ai, "request_json", fake_read)
+    sid = "a" * 64
+    payloads = [[{"type": "text", "text": f"SOURCE {sid} PAGE {n}\nwork"}]
+                for n in (1, 2, 3)]
+    started = time.monotonic()
+    result = structured.read_batches(payloads)
+    elapsed = time.monotonic() - started
+    statuses = [c["status"] for c in result["coverage"]]
+    assert statuses == ["processed", "failed", "processed"]
+    assert elapsed < 0.14  # bounded parallel, not three serial timeouts
+
+
+# 6/7. Find-facts eligibility + source site re-asked after accept.
+def test_accepted_multi_site_source_is_eligible_for_find_facts():
+    from app.monthly_report_ai_ui import eligible_fact_sources
+    from app.monthly_report_source_details import correct_source_details
+    from app.monthly_report_source_scope import MULTIPLE_FACILITIES
+    from app.monthly_report_model import synthetic_draft
+
+    src = source(["Inspected the pump."], classification="Vendor service")
+    accepted = correct_source_details(
+        src, PROFILE, None, MULTIPLE_FACILITIES, chosen_facilities=("north", "south"))
+    draft = synthetic_draft(PROFILE, PERIOD)
+    eligible = eligible_fact_sources((SourceContent(accepted),), draft)
+    assert [c.source.id for c in eligible] == [accepted.id]
+
+
+def test_site_decision_survives_accepting_facts():
+    from app.monthly_report_source_details import correct_source_details, detail_problems
+    from app.monthly_report_source_scope import MULTIPLE_FACILITIES, reviewed_scope
+
+    src = source(["Inspected the pump."], classification="Vendor service",
+                 service_date="2026-09-03")
+    accepted = correct_source_details(
+        src, PROFILE, None, MULTIPLE_FACILITIES, chosen_facilities=("north", "south"))
+    assert reviewed_scope(accepted, PROFILE) is not None
+    facts = ai.normalize_facts(
+        {"facts": [fact(1, "action", "Inspected the pump.", "Inspected the pump.")]},
+        accepted, (1,), PROFILE, PERIOD)
+    with_facts = replace(accepted, facts=facts, findings="Inspected the pump.")
+    assert reviewed_scope(with_facts, PROFILE) is not None
+    assert "site" not in " ".join(detail_problems(with_facts, PROFILE, PERIOD))

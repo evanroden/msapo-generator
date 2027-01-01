@@ -24,7 +24,8 @@ from app.api_retry import (
 from app.ai_client import ai_available, foundry_settings, make_client
 from app.config import ANTHROPIC_API_KEY, ANTHROPIC_MODEL
 from app.monthly_report_content_policy import (
-    contains_price, contains_private_contact, source_has_payment_instructions, technical_source_text,
+    contains_boilerplate, contains_price, contains_private_contact,
+    contains_private_detail, source_has_payment_instructions, technical_source_text,
 )
 from app.monthly_report_fact_provenance import (
     anchored_fact_problem, page_digest, verify_claim_qualifiers,
@@ -695,6 +696,65 @@ def _quote_on_source_token_boundaries(native: str, quote: str) -> bool:
     return False
 
 
+# Smart quotes fold; dash variants do not: a unicode minus is a sign, and an
+# ASCII hyphen must not become evidence for a negative reading. Only a
+# spaced en/em dash (prose punctuation) folds to a hyphen below.
+_QUOTE_PUNCTUATION = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u00a0": " ",
+})
+
+
+def _normalized_quote_span(text):
+    """Case/whitespace/punctuation-folded text plus a map back to source spans."""
+    folded, starts, ends = [], [], []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char.isspace():
+            end = index
+            while end < len(text) and text[end].isspace():
+                end += 1
+            if folded and end < len(text):
+                folded.append(" ")
+                starts.append(index)
+                ends.append(end)
+            index = end
+            continue
+        if char in ("\u2013", "\u2014") and index and text[index - 1].isspace() \
+                and index + 1 < len(text) and text[index + 1].isspace():
+            char = "-"
+        for piece in char.translate(_QUOTE_PUNCTUATION).casefold():
+            folded.append(piece)
+            starts.append(index)
+            ends.append(index + 1)
+        index += 1
+    return "".join(folded), starts, ends
+
+
+def exact_quote(page_text, quote):
+    """The verbatim source span a reader quote cites, or None (#1798).
+
+    Readers routinely reflow line breaks, change case, or straighten smart
+    punctuation when copying a quote; that used to fail the whole read as
+    "evidence quote was not found". Fold only those presentation differences
+    and store the source's own characters. Token boundaries still apply, so
+    a prefix of F-20 or 400psi is not evidence for F-2 or 40.
+    """
+    if quote in page_text and _quote_on_source_token_boundaries(page_text, quote):
+        return quote
+    folded_page, starts, ends = _normalized_quote_span(page_text)
+    folded_quote, _, _ = _normalized_quote_span(quote.strip())
+    if not folded_quote:
+        return None
+    at = folded_page.find(folded_quote)
+    while at != -1:
+        span = page_text[starts[at]:ends[at + len(folded_quote) - 1]]
+        if _quote_on_source_token_boundaries(page_text, span):
+            return span
+        at = folded_page.find(folded_quote, at + 1)
+    return None
+
+
 def normalize_facts(value, source, pages, profile, period, vendors=()):
     raw = value.get("facts")
     if not isinstance(raw, list) or len(raw) > 100:
@@ -744,9 +804,15 @@ def normalize_facts(value, source, pages, profile, period, vendors=()):
             raise ValueError(
                 "A fact was incomplete or exceeded its bounds. No facts were accepted."
             )
+        # A disclaimer, named technician or street address is not a fact;
+        # skip it instead of failing the whole read or publishing it (#1798).
+        if (contains_boilerplate(text) or contains_boilerplate(quote)
+                or contains_private_detail(text) or contains_private_detail(quote)):
+            continue
         page_text = source.page_texts[page - 1]
         native = " ".join(page_text.split()).casefold()  # Date/tag lookup; not quote evidence.
-        if not _quote_on_source_token_boundaries(page_text, quote) or quote not in page_text:
+        quote = exact_quote(page_text, quote)
+        if quote is None:
             raise ValueError(
                 "A fact's evidence quote was not found on its page. Review the source manually."
             )
@@ -1052,6 +1118,8 @@ def normalize_draft(value, key, facts, sources):
             )
         )
         text = clean_text(item.get("text", ""))
+        if contains_boilerplate(text) or contains_private_detail(text):
+            continue  # Disclaimer/technician/address wording never publishes (#1798).
         if not text or len(text) > 2000 or contains_price(text):
             raise ValueError(
                 "A draft included prices or invalid text. Your narrative was preserved."

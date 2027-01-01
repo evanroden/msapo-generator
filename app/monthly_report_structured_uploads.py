@@ -7,7 +7,8 @@ from app import monthly_report_sources as sources
 from app.monthly_report_content_policy import (
     _CURRENCIES, _CURRENCY_SYMBOLS, ambiguous_price_columns, contains_price,
     contains_private_contact, page_allowed, page_status, price_column,
-    table_price_columns, proposal_price_columns, source_has_payment_instructions, technical_source_text,
+    private_or_boilerplate, table_price_columns, proposal_price_columns,
+    source_has_payment_instructions, technical_source_text,
 )
 from app.monthly_report_model import ResolvedBlock, capital_row_within
 from app.monthly_report_pre_model_routing import (
@@ -1527,6 +1528,10 @@ def reader_request(profile, contents, destination, page_refs=None, table_columns
         native_mapped=(_native_reader_page_pairs(contents, destination, table_columns)
                        | _proposal_held_pages(contents, destination, profile, period, table_columns))))
     selected = set(page_refs) & eligible if page_refs is not None else eligible
+    if destination == "activity_summary":
+        # Same tracker-tab exclusion as reader_page_plan (#1798).
+        selected -= {(c.source.id, n) for c in contents
+                     for n in _without_non_activity_sheets(c)}
     if not selected:
         # Every page was excluded by policy or already mapped natively. There
         # is no model request to make, and no readable evidence was admitted.
@@ -1545,7 +1550,7 @@ def reader_request(profile, contents, destination, page_refs=None, table_columns
         "Preserve negative statements and pending qualifiers. Maximum 500 items. "
     )
     if destination == "activity_summary":
-        prompt += "Extract work performed, findings and follow-ups. Set include_page true only when the entire page is relevant technical work with NO pricing, contact details, legal-only content, cover-only content, standalone logo/signature or blank page. Inspect all page images, including embedded prices and contact details. Do not include pages you cannot read. row must be empty."
+        prompt += "Extract work performed, findings and follow-ups. Summarize routine readings into one passage per system or visit (overall result plus out-of-range exceptions); never list each reading, and never include a technician's name, a street address, or disclaimer/boilerplate text. Set include_page true only when the entire page is relevant technical work with NO pricing, contact details, legal-only content, cover-only content, standalone logo/signature or blank page. Inspect all page images, including embedded prices and contact details. Do not include pages you cannot read. row must be empty."
     else:
         prompt += f"Extract {'capital renewal recommendations' if destination == 'capital_renewal' else 'proposal scope and decision'} into row columns {columns!r}. Missing cells stay empty. include_page must always be false: original quote pages must never enter the report."
     payload = [{"type": "text", "text": prompt}]
@@ -1687,7 +1692,7 @@ def reader_update(contents, destination, value, existing=None, *, table_columns=
                 continue
         refs.append(sources.source_reference(source, number))
         if destination == "activity_summary":
-            if text.strip() and useful_activity(text):
+            if text.strip() and useful_activity(text) and not private_or_boilerplate(text):
                 proposed = _activity_text(text)
                 # The native extractive pass may have already inserted this
                 # verbatim source passage with its reviewed event-date/vendor
@@ -1720,6 +1725,12 @@ def reader_update(contents, destination, value, existing=None, *, table_columns=
     return result, pages
 
 
+# One chunk must finish inside the reader timeout: a 20-page/60k chunk of a
+# training PDF or tracker workbook timed out and read nothing (#1798).
+MAX_READER_CHUNK_PAGES = 8
+MAX_READER_CHUNK_CHARS = 24_000
+
+
 def reader_page_plan(contents, destination, page_refs=None, *, profile=None, table_columns=None,
                      period=None, corrections=None, accepted_pages=()):
     """Deterministic page inventory: every eligible page is sent or explicitly skipped.
@@ -1733,6 +1744,12 @@ def reader_page_plan(contents, destination, page_refs=None, *, profile=None, tab
         accepted_pages=accepted_pages,
         native_mapped=(_native_reader_page_pairs(contents, destination, table_columns)
                        | _proposal_held_pages(contents, destination, profile, period, table_columns))))
+    if destination == "activity_summary":
+        # Tracker setup/lookup tabs are not Activity evidence; sending every
+        # sheet made workbook reads run forever (#1798).
+        other_sheets = {(c.source.id, n) for c in contents
+                        for n in _without_non_activity_sheets(c)}
+        eligible = tuple(ref for ref in eligible if ref not in other_sheets)
     if page_refs is not None:
         requested = tuple(page_refs)
         if any(not isinstance(ref, (tuple, list)) or len(ref) != 2
@@ -1750,7 +1767,8 @@ def reader_page_plan(contents, destination, page_refs=None, *, profile=None, tab
             if len(text) > 60_000:
                 skipped.append(ref)
                 continue
-            if current and (len(current) >= 20 or size + len(text) > 60_000):
+            if current and (len(current) >= MAX_READER_CHUNK_PAGES
+                            or size + len(text) > MAX_READER_CHUNK_CHARS):
                 chunks.append(tuple(current))
                 current, size = [], 0
             current.append(ref)
@@ -1806,9 +1824,30 @@ def read_batches(payloads):
     """
     from app.monthly_report_ai import request_json
 
+    # Fetch bounded-parallel (a tracker workbook's chunks read serially never
+    # finished, #1798), then validate/dedupe in payload order so receipts
+    # and item order stay deterministic. A failed chunk keeps its siblings.
+    from concurrent.futures import ThreadPoolExecutor
+
+    def fetch(payload):
+        refs, _checked, unavailable = _payload_pages(payload)
+        if not refs or len(refs) > 20 or set(refs).issubset(set(unavailable)):
+            return None
+        try:
+            return request_json(payload)
+        except Exception:
+            return None
+
+    payloads = tuple(payloads)
+    if len(payloads) > 1:
+        with ThreadPoolExecutor(max_workers=2,
+                                thread_name_prefix="monthly-section") as executor:
+            fetched = tuple(executor.map(fetch, payloads))
+    else:
+        fetched = tuple(fetch(payload) for payload in payloads)
     items, visual_pages, notices, coverage = [], [], [], []
     seen_items = set()
-    for payload in payloads:
+    for payload, value in zip(payloads, fetched):
         refs, checked, unavailable = _payload_pages(payload)
         blocked = set(unavailable)
         if unavailable:
@@ -1826,7 +1865,8 @@ def read_batches(payloads):
         try:
             if not refs or len(refs) > 20:
                 raise ValueError("Invalid chunk inventory.")
-            value = request_json(payload)
+            if value is None:
+                raise ValueError("Reader chunk failed or timed out.")
             if not isinstance(value, dict) or not isinstance(value.get("items"), list) or len(value["items"]) > 500:
                 raise ValueError("Invalid reader response.")
             reviewed = value.get("pages")

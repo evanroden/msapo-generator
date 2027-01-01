@@ -126,6 +126,48 @@ def contains_private_contact(text: str) -> bool:
     return False
 
 
+_BOILERPLATE = re.compile(
+    r"\b(?:disclaimer|terms and conditions|limitation of liability|indemnif\w*|"
+    r"governing law|entire agreement|warranty disclaimer|no warranty|"
+    r"does not guarantee|for information(?:al)? (?:purposes )?only|"
+    r"confidentiality notice|this (?:report|document) is provided)\b", re.I)
+_PRIVATE_DETAIL = re.compile(
+    r"(?i:\b(?:technician|service technician|engineer|operator|inspector|"
+    r"reported by|performed by|prepared by|signed by|signature|"
+    r"(?:billing |service |mailing )?address)\s*[:=]"
+    r"|\bP\.?\s?O\.?\s+Box\s+\d+\b)"
+    r"|\b\d{1,6}\s+(?:[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,3}\s+)"
+    r"(?:Street|Avenue|Road|Boulevard|Drive|Lane|Court|Place|Highway|Parkway)\b"
+    r"|,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?\b")
+
+
+def contains_boilerplate(text: str) -> bool:
+    """Legal/disclaimer boilerplate is never work evidence or report wording."""
+    return bool(_BOILERPLATE.search(str(text)))
+
+
+_NAMED_INDIVIDUAL = re.compile(
+    r"\b(?:technician|engineer|operator|inspector|reported\s+by|performed\s+by)\s+"
+    r"(?-i:[A-Z][a-z]+\s+[A-Z][a-z]+)\b", re.I)
+
+
+def contains_private_detail(text: str) -> bool:
+    """A named technician/inspector or a street address, not contact fields."""
+    value = str(text)
+    return bool(_PRIVATE_DETAIL.search(value) or _NAMED_INDIVIDUAL.search(value))
+
+
+def private_or_boilerplate(text: str) -> bool:
+    """Technician names, street addresses and disclaimers stay out of write-ups.
+
+    The original page is retained for review; only extracted facts, reader
+    projections and drafted wording exclude these details (#1798).
+    """
+    value = str(text)
+    return (contains_boilerplate(value) or bool(_PRIVATE_DETAIL.search(value))
+            or contains_private_contact(value))
+
+
 def technical_source_text(text: str, *, allow_contact: bool = False) -> str:
     """Project only independently safe source spans, preserving their wording.
 
@@ -197,7 +239,8 @@ def technical_source_text(text: str, *, allow_contact: bool = False) -> str:
                 piece = clause.strip()
                 if (not piece or contains_price(piece)
                         or _MONEY.search(piece)
-                        or (not allow_contact and contains_private_contact(piece))
+                        or contains_boilerplate(piece)
+                        or (not allow_contact and private_or_boilerplate(piece))
                         or _SOURCE_UNQUALIFIED_TOTAL.fullmatch(piece)
                         or (_SOURCE_BARE_NUMBER.fullmatch(piece) and not technical_number)):
                     continue
