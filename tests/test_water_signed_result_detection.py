@@ -66,7 +66,7 @@ def test_signed_water_non_ph_result_reports_review_status_while_keeping_delibera
 
 
 @pytest.mark.parametrize('with_picture', [False, True])
-def test_signed_result_still_needs_visual_review(monkeypatch, tmp_path, with_picture):
+def test_signed_result_goes_in_on_upload_with_or_without_a_picture(monkeypatch, tmp_path, with_picture):
     from app import monthly_report_sources as sources
 
     monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
@@ -88,6 +88,6 @@ def test_signed_result_still_needs_visual_review(monkeypatch, tmp_path, with_pic
     source = replace(content.source, classification='Water treatment',
                      facility=profile.facilities[0].title, service_date='2026-09-02')
     decision = automatic_water_upload(profile, ReportPeriod(2026, 9), replace(content, source=source), {})
-    assert not decision.pages
-    assert any('visual' in reason for reason in decision.exceptions), decision.exceptions
-    assert not decision.content.source.client_page_reviews
+    # Its text was read, so it goes in with no look by a person (#1780).
+    assert decision.pages == (1,), decision.exceptions
+    assert decision.content.source.client_page_reviews

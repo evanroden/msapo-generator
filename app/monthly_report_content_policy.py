@@ -1203,8 +1203,10 @@ def read_pages(source):
     result = []
     for number, text in enumerate(source.page_texts, 1):
         kind, _ = source_page_status(source, number)
+        # A page of bare numbers was not really read (a footer, or a table
+        # without its headings); it keeps its own include step.
         if (kind in {"technical", "review", "pricing"} and text.strip()
-                and not is_near_blank(text)):
+                and not is_near_blank(text) and not numeric_only_page(text)):
             result.append(number)
     return tuple(result)
 

@@ -146,7 +146,13 @@ def automatic_section_upload(profile, period, content, blocks, destination):
                 continue
             permitted.append(route.page)
         elif route.action in {"blocked", "review"}:
-            exceptions.append(f"Page {route.page}: {route.reason}")
+            from app.monthly_report_content_policy import source_page_status
+            kind, reason = source_page_status(source, route.page)
+            exceptions.append(f"Page {route.page}: {reason if kind == 'review' else route.reason}")
+    from app.monthly_report_page_ai_read import unread_pages
+    reported = {int(item.split(":")[0].split()[1]) for item in exceptions if item.startswith("Page ")}
+    exceptions.extend(f"Page {number}: no text could be read on it, so it stays out of the report."
+                      for number in unread_pages(content) if number not in reported)
     return AutomaticWaterUpload(content, tuple(permitted), tuple(exceptions))
 
 

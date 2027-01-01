@@ -22,10 +22,11 @@ def test_first_failed_source_preparation_stays_pending_until_corrected(monkeypat
         select(app, "Preview page / item").set_value(page).run()
         button(app, "Include page").click().run()
     prepare = upload_ui.sources.prepare_pages
-    if len(reviewed) == 2:
-        def fail(*args, **kwargs):
-            raise OSError("Synthetic first-batch conversion failed")
-        monkeypatch.setattr(upload_ui.sources, "prepare_pages", fail)
+    # Every read page is admitted on upload (#1780), so the first Add always
+    # has pages; a failed conversion is what keeps it pending.
+    def fail(*args, **kwargs):
+        raise OSError("Synthetic first-batch conversion failed")
+    monkeypatch.setattr(upload_ui.sources, "prepare_pages", fail)
     button(app, "Add selected pages and tables to report").click().run()
     assert not app.exception
     assert any("Nothing was added" in item.value for item in app.caption)
