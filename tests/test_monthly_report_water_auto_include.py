@@ -93,13 +93,14 @@ def test_changed_caption_requires_new_water_review_before_auto_add(monkeypatch, 
     assert app.session_state["test_apply_count"] == 1
 
 
-def test_rejected_price_page_never_auto_enters_water(monkeypatch, tmp_path):
+def test_a_priced_water_page_can_be_included_and_left_out(monkeypatch, tmp_path):
+    # Water covers a vendor's prices when the page prints (#1780); leaving it out still works.
     with fitz.open() as pdf:
         p = pdf.new_page()
         p.insert_text((48, 60), "Chemical service report, invoice amount $1,250.00.")
         priced = pdf.tobytes()
     app = _water_app(monkeypatch, tmp_path, priced)
-    assert button(app, "Include page").disabled
+    assert not button(app, "Include page").disabled
     button(app, "Exclude page").click().run()
     assert not app.exception
     assert "water_reports" not in app.session_state["test_blocks"]

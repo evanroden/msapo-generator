@@ -807,7 +807,9 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             from app.monthly_report_content_policy import page_requires_deliberate_include, page_include_overridden
             overridden = page_include_overridden(source, page)
             needs_deliberate = page_requires_deliberate_include(source, page)
-            blocked_content = (kind == "pricing" or needs_deliberate) and not overridden
+            # A PDF page's vendor prices are covered when it prints (#1780).
+            priced_blocked = kind == "pricing" and source.suffix != ".pdf"
+            blocked_content = (priced_blocked or needs_deliberate) and not overridden
             priced_caption = contains_price(caption)
             from app.monthly_report_source_scope import page_site_conflicts
             site_conflict = page_site_conflicts(source.page_texts[page-1], profile)
@@ -829,7 +831,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             elif overridden:
                 st.caption("Selected by your deliberate review. Pages that print blank stay in the original only.")
             if (blocked_content or site_conflict) and page in selected_pages:
-                st.error(("Pages with prices cannot be included." if kind == "pricing" else
+                st.error(("Pages with prices cannot be included." if priced_blocked else
                           "This page needs the deliberate review below before it can be included.")
                          if blocked_content else "Leave this page out. It names a site outside this report's selected sites.")
             fingerprint = page_fingerprint(source, page)
@@ -1549,7 +1551,10 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         overridable = needs_deliberate and not contains_price(caption) and not site_conflict
         override_key = p + f"_include_override_{page}"
         override_ticked = bool(st.session_state.get(override_key)) if overridable else False
-        blocked_content = (kind == "pricing" and not ar_upload) or needs_deliberate
+        from app.monthly_report_price_cover import covers_prices, keeps_prices
+        # A vendor's prices are covered where the page prints; ENFRA's own keep theirs (#1780).
+        prices_print = keeps_prices(destination) or covers_prices(destination) and source.suffix == ".pdf"
+        blocked_content = (kind == "pricing" and not ar_upload and not prices_print) or needs_deliberate
         blocked = ((blocked_content and not overridden and not override_ticked)
                    or (contains_price(caption) and not ar_upload) or site_conflict)
         if site_conflict:

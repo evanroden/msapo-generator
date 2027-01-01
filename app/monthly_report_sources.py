@@ -2139,6 +2139,35 @@ def covered_page_asset(profile: ReportProfile, source: ReportSource, number: int
     return reference if isinstance(reference, str) else None
 
 
+def _covered_record(profile, source, number):
+    directory = _path(profile, source.sha256, source.suffix).parent / "prepared" / source.sha256
+    return directory / f"{number}-{COVERED_PURPOSE}.json"
+
+
+def covered_page_assets(profile: ReportProfile, source: ReportSource, number: int) -> frozenset:
+    """Every picture of this page with its prices covered: the one made, and
+    any smaller copy of it re-encoded to fit the report's picture allowance."""
+    first = covered_page_asset(profile, source, number)
+    if first is None:
+        return frozenset()
+    try:
+        saved = library._read(_covered_record(profile, source, number))
+    except Exception:  # noqa: BLE001 - the made picture alone still counts
+        return frozenset({first})
+    smaller = saved.get("smaller", ()) if isinstance(saved, dict) else ()
+    return frozenset({first, *(ref for ref in smaller if isinstance(ref, str))})
+
+
+def _remember_smaller_cover(profile, source, number, original, smaller):
+    """A covered picture re-encoded smaller keeps its covering: the boxes are in the pixels."""
+    if covered_page_asset(profile, source, number) != original:
+        return
+    record = _covered_record(profile, source, number)
+    saved = library._read(record)
+    kept = tuple(dict.fromkeys((*saved.get("smaller", ()), smaller)))
+    library._atomic_write(record, library._store_json_bytes({**saved, "smaller": list(kept)}))
+
+
 def prices_can_be_covered(profile: ReportProfile, content: SourceContent, number: int, destination: str) -> bool:
     """Whether this page can print in `destination`: no price, kept prices, or all covered."""
     from app.monthly_report_price_cover import cover_boxes, needs_cover
@@ -2338,8 +2367,11 @@ def prepare_pages(profile: ReportProfile, contents: tuple[SourceContent, ...],
                     from app.monthly_report_image_shrink import shrink_image_bytes
                     smaller = shrink_image_bytes(normalized.data, budget - total)
                     if smaller is not None and len(smaller[0]) < len(normalized.data):
+                        original = library.asset_reference(normalized.data, normalized.extension)
                         normalized = replace(normalized, data=smaller[0], extension=smaller[1],
                                              width=smaller[2], height=smaller[3])
+                        _remember_smaller_cover(profile, content.source, number, original,
+                                                library.asset_reference(normalized.data, normalized.extension))
                 total += len(normalized.data)
                 if total > budget:
                     raise over_budget(content.source, number)

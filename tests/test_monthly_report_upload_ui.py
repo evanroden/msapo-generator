@@ -202,7 +202,8 @@ def test_guided_page_review_keeps_omits_and_invalidates_caption(monkeypatch, tmp
     assert next(w for w in app.multiselect if w.label == "Included pages / extracted items").value == [1, 2, 3]
 
 
-def test_priced_page_cannot_be_included_by_guided_action(monkeypatch, tmp_path):
+def test_a_priced_pdf_page_can_be_included_by_guided_action(monkeypatch, tmp_path):
+    # Its vendor prices are covered wherever the page prints (#1780).
     import pymupdf as fitz
     with fitz.open() as pdf:
         page = pdf.new_page()
@@ -213,7 +214,7 @@ def test_priced_page_cannot_be_included_by_guided_action(monkeypatch, tmp_path):
     app.run()
     app.run()  # Upload performs the free native read.
     assert not app.exception
-    assert button(app, "Include page").disabled
+    assert not button(app, "Include page").disabled
     assert not any(w.label.startswith("I checked this page:") for w in app.checkbox)
     button(app, "Exclude page").click().run()
     assert not app.exception

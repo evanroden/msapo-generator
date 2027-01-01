@@ -157,15 +157,15 @@ def test_section_upload_does_not_embed_same_file_elsewhere(monkeypatch, tmp_path
     assert not any(w.label == "Add reviewed pages" for w in app.button)
 
 
-def test_price_pages_cannot_be_included_even_by_direct_include(monkeypatch, tmp_path):
+def test_a_priced_pdf_page_can_be_included_and_prints_by_its_section(monkeypatch, tmp_path):
+    # ENFRA's own section keeps its prices; a vendor section covers them (#1780).
     with fitz.open() as pdf:
         page = pdf.new_page()
         page.insert_text((50, 50), "Equipment inspection. Invoice amount $500.")
         raw = pdf.tobytes()
     app = section_app(monkeypatch, tmp_path, raw)
     assert not app.exception
-    assert button(app, "Include page").disabled
-    assert button(app, "Add reviewed pages").disabled
+    assert not button(app, "Include page").disabled
 
 
 def test_changed_caption_needs_one_new_review_without_rereading(monkeypatch, tmp_path):

@@ -22,6 +22,10 @@ _CURRENCY = re.compile(r"^(?:[$€£¥]|USD|CAD|EUR|GBP)$", re.I)
 _MONEY_TOKEN = re.compile(
     r"[$€£¥]|^\(?-?\d{1,3}(?:,\d{3})+(?:\.\d+)?\)?[.,;:]?$|^\(?-?\d+\.\d{2}\)?[.,;:]?$")
 _DIGIT = re.compile(r"\d")
+_UNIT = re.compile(r"^(?:psig?|°[fc]?|deg(?:rees)?|[fc]|gpm|cfm|kw|kwh|hp|ppm|ppb|%|amps?|volts?|vac|hz|"
+                   r"rpm|ft|inches|lbs?|gal(?:lons?)?|tons?|mbh|btu|inwc|in\.?\s*wc)[.,;:)]?$", re.I)
+# Points between two rows of one table column; a wider gap ends the table.
+_TABLE_GAP = 36
 
 
 def keeps_prices(destination) -> bool:
@@ -47,10 +51,10 @@ def uncovered_price_assets(profile, source, page, block, reference):
     if not needs_cover(source, page, block.key):
         return ()
     from app.monthly_report_asset_review import asset_context
-    from app.monthly_report_sources import covered_page_asset
-    expected = covered_page_asset(profile, source, page)
+    from app.monthly_report_sources import covered_page_assets
+    covered = covered_page_assets(profile, source, page)
     return tuple(index for index, asset in enumerate(block.asset_hashes)
-                 if reference in asset_context(block, index) and asset != expected)
+                 if reference in asset_context(block, index) and asset not in covered)
 
 
 def page_has_price(text: str) -> bool:
@@ -108,16 +112,20 @@ def cover_boxes(page, page_text: str, ocr_lines=()):
         text = " ".join(word for _, word in words)
         if not contains_price(text):
             continue
-        money = [wi for wi, (_, word) in enumerate(words) if _money(word)]
-        for wi in money or [wi for wi, (_, word) in enumerate(words) if _DIGIT.search(word)]:
+        for wi in _price_indexes([word for _, word in words]):
             cover(li, wi)
-    # 2. Numbers printed under a price heading in a table.
+    # 2. Numbers printed under a price heading, down to the end of its table:
+    #    the first text or wide gap in that column ends it.
     for left, right, top in _column_ranges(lines):
-        for li, words in enumerate(lines):
-            for wi, (box, word) in enumerate(words):
-                middle = (box[0] + box[2]) / 2
-                if box[1] > top and left <= middle <= right and _DIGIT.search(word):
-                    cover(li, wi)
+        below = sorted(((box[1], li, wi, box, word) for li, words in enumerate(lines)
+                        for wi, (box, word) in enumerate(words)
+                        if box[1] > top and left <= (box[0] + box[2]) / 2 <= right))
+        bottom = top
+        for y, li, wi, box, word in below:
+            if y - bottom > _TABLE_GAP or not _DIGIT.search(word):
+                break
+            cover(li, wi)
+            bottom = box[3]
     # A lone currency sign takes the amount printed after it, even when a
     # table puts the amount in the next cell or on the next line.
     for li, words in enumerate(lines):
@@ -164,9 +172,22 @@ def _key(word):
     return re.sub(r"[^\d.]", "", word).strip(".")
 
 
+def _measured(words, index):
+    """A number followed by an engineering unit ("80.00 psi") is a reading, not money."""
+    word = words[index]
+    return (not re.search(r"[$€£¥]", word) and index + 1 < len(words)
+            and bool(_UNIT.match(words[index + 1])))
+
+
+def _price_indexes(words):
+    """Which words of a priced line are its amounts."""
+    money = [i for i, word in enumerate(words) if _money(word) and not _measured(words, i)]
+    return money or [i for i, word in enumerate(words)
+                     if _DIGIT.search(word) and not _measured(words, i)]
+
+
 def _price_numbers(words):
-    money = [word for word in words if _money(word)]
-    return money or [word for word in words if _DIGIT.search(word)]
+    return [words[i] for i in _price_indexes(words)]
 
 
 def _amounts(text):

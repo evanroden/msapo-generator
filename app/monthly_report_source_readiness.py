@@ -113,6 +113,9 @@ def unresolved_reading_notices(source, *, unfetched_content_parts=None):
     def gates(notice):
         if notice in _INFORMATIONAL_NOTICES or _retained_item_notice(notice):
             return False
+        from app.monthly_report_page_ai_read import is_reader_note
+        if is_reader_note(notice):
+            return False  # the AI reader's outcome needs nothing from a person (#1780)
         if _EXTERNAL_RELS_NOTICE.match(notice):
             return _external_content_unfetched(notice, unfetched_content_parts)
         page = noted_page(notice, len(source.page_texts))
