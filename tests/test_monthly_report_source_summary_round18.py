@@ -77,11 +77,10 @@ def summary(monkeypatch, tmp_path):
         assert fact.source_id == source.id and fact.page == 1
         assert fact.text == wording and fact.quote == wording
         assert not fact.flags
-        # Facts/classification are part of the scope-bound source revision.
-        # The earlier site decision cannot authorize this changed revision.
+        # Accepting facts does not reopen the site decision (#1798): the
+        # reviewed site scope survives the facts being attached.
         source = replace(source, facts=facts)
-        assert detail_problems(source, profile, period, in_report=True) == (
-            "source scope changed; review its sites",)
+        assert not detail_problems(source, profile, period, in_report=True)
         source = correct_source_details(
             source, profile, date(2026, 9, day), profile.facilities[0].key)
         assert not detail_problems(source, profile, period, in_report=True)

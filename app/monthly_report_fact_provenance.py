@@ -84,7 +84,19 @@ _COMPLETED_ASSERTIONS = (
     re.compile(r"\binstalled\b", re.I),
     re.compile(r"\brestored\b", re.I),
     re.compile(r"\bcommissioned\b", re.I),
+    re.compile(r"\bfixed\b", re.I),
+    re.compile(r"\bcleaned\b", re.I),
+    re.compile(r"\bcorrected\b", re.I),
+    re.compile(r"\bserviced\b", re.I),
+    re.compile(r"\badjusted\b", re.I),
+    re.compile(r"\bflushed\b", re.I),
+    re.compile(r"\breturned to service\b", re.I),
+    re.compile(r"\bback in (?:service|operation)\b", re.I),
+    re.compile(r"\bnow (?:operational|working|in service)\b", re.I),
 )
+
+_FUTURE = re.compile(
+    r"\b(?:will|shall|to be|next visit|upcoming)\b", re.I)
 
 
 def _asserted_without_negation(text: str, assertion) -> bool:
@@ -112,6 +124,31 @@ def verify_draft_outcomes(text: str, facts) -> None:
                 "A draft asserted unsupported completed work or resolution; "
                 "the cited quotation does not confirm that outcome."
             )
+
+
+def verify_completed_claims(text: str, evidence) -> None:
+    """Reject completed-work claims the cited evidence does not assert.
+
+    For authored wording grounded only by cited passages (a readings
+    summary, #1798): every completion assertion in the text must be
+    asserted, unnegated and not merely planned or future, in at least
+    one cited evidence passage.
+    """
+    passages = tuple(evidence)
+    for assertion in _COMPLETED_ASSERTIONS:
+        if not _asserted_without_negation(text, assertion):
+            continue
+        supported = False
+        for passage in passages:
+            for match in assertion.finditer(passage):
+                clause = re.split(r"[.;,\n]", passage[:match.start()])[-1]
+                if not _NEGATION.search(clause) and not _PLANNED.search(clause) \
+                        and not _FUTURE.search(clause):
+                    supported = True
+        if not supported:
+            raise ValueError(
+                "Suggested wording asserted completed work absent from "
+                "its cited evidence.")
 
 
 def anchored_fact_problem(fact, source, *, allow_legacy: bool = True) -> str:

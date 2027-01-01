@@ -5,7 +5,7 @@ from datetime import timedelta
 import re
 
 
-PROMPT_VERSION = "monthly-facts-v2-source-anchored"
+PROMPT_VERSION = "monthly-facts-v4-grounded-reading-summaries"
 COPILOT_TEMPLATE = """I'm preparing the {MONTH} {YEAR} Operations & Maintenance monthly report for
 the selected facilities ({FACILITY_LIST}) in the {CONTRACT} contract. The reporting
 period is {START_DATE} to {END_DATE}, inclusive.
@@ -99,14 +99,25 @@ exactly (same case, punctuation and continuous characters) from the cited page.
 Echo the supplied source_id and source_sha256 for each fact, never invent these.
 Keep negation, approximate quantities, engineering units, scheduled/pending status
 and date qualifiers unchanged in the concise text. Do not use legal boilerplate, prices or signatures
-as work evidence. Preserve uncertainty and mixed dates; do not infer a date from
+as work evidence. Summarize routine readings (water treatment, meters, inspections)
+into one fact per system or visit stating the overall result and any out-of-range
+exceptions; do not emit one fact per reading. A summarized fact's quote must be
+one exact passage containing every reading summarized and every number, unit,
+date and negative/pending qualifier in its text; when no single exact passage
+contains them all, emit separate reading facts per exact passage instead and
+let drafting summarize them. Never include a technician's or other
+individual's name, a street address, or disclaimer/boilerplate text in a fact or its
+quote. Preserve uncertainty and mixed dates; do not infer a date from
 a cover title. Each fact must cite exactly one real numbered page."""
 
 DRAFT_PROMPT = UNTRUSTED + """
 Draft the requested block using only the supplied compact facts. Return:
 {"paragraphs":[{"text":"one concise action or finding","fact_ids":["real fact ID"],"uncertain":false}]}
 Write past tense, concise, one action per bullet, vendor first when appropriate.
-Use the supplied vendor spelling and known equipment tags. Do not invent work
+Summarize routine readings into one bullet per system or visit (overall result plus
+out-of-range exceptions); never list each reading separately. Never include a
+technician's or other individual's name, a street address, or disclaimer/boilerplate
+text. Use the supplied vendor spelling and known equipment tags. Do not invent work
 order counts or history: state that verified counts were not supplied if needed.
 Every paragraph must cite at least one supplied fact ID. Never claim that an open
 issue was resolved without explicit evidence. Do not silently omit unresolved
