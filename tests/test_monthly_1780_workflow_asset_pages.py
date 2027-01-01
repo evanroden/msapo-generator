@@ -221,6 +221,7 @@ def test_asset_list_after_training_carries_as_the_standing_list(tmp_path):
     document.add_heading("11. Training Summary", 1)
     document.add_paragraph("Training provided")
     document.add_paragraph("A synthetic operator completed a synthetic course in October 2026.")
+    document.add_paragraph("Contract Asset List was reviewed during synthetic operator training.")
     document.add_paragraph("Contract Asset List – Synthetic Exhibit, Covered Equipment")
     assets = document.add_table(rows=2, cols=4)
     for row, values in zip(assets.rows, (["#", "Description", "Campus", "Designation"],
@@ -234,6 +235,8 @@ def test_asset_list_after_training_carries_as_the_standing_list(tmp_path):
     assert (table.section, table.suggested_slot) == ("capital", "end_of_life")
     training = [item for item in inspection.items if item.kind == "text" and "synthetic course" in item.text]
     assert training and training[0].section == "training"
+    prose = next(item for item in inspection.items if item.text.endswith("operator training."))
+    assert prose.section == "training"  # Prose that names the list is not its heading.
     analysis = analyze_starting_report(inspection, profile, ReportPeriod(2026, 11))
     plans = automatic_section_plans(inspection, analysis, profile=profile, period=ReportPeriod(2026, 11))
     assert plans["capital"]["destinations"][table.id] == "end_of_life"

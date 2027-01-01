@@ -461,7 +461,10 @@ _SECTION_TERMS = {
 
 # Sections that can precede the standing covered-asset list in a report.
 _AFTER_CAPITAL = frozenset({"issues", "proposals", "training"})
-_CONTRACT_ASSET_LIST = re.compile(r"contract\s+asset\s+list\b", re.IGNORECASE)
+# A heading, not prose that mentions the list: the title alone, or the title
+# and a separator-led qualifier such as "– Exhibit D (Covered Equipment)".
+_CONTRACT_ASSET_LIST = re.compile(
+    r"contract\s+asset\s+list\s*(?:[\u2013\u2014:|(-][^.!?]{0,100})?", re.IGNORECASE)
 
 
 def heading_fragment(text: str) -> str:
@@ -964,7 +967,7 @@ def inspect_docx(path: Path) -> DocxInspection:
                                 # belong with the list they precede (#1780).
                                 content_slot = "end_of_life"
                             elif (section in _AFTER_CAPITAL and table_element is None
-                                    and _CONTRACT_ASSET_LIST.match(text.strip())):
+                                    and _CONTRACT_ASSET_LIST.fullmatch(text.strip())):
                                 # The standing covered-asset list often follows
                                 # the month's training notes. It is the contract's
                                 # list, not training or proposal wording (#1780).
