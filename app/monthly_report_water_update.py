@@ -17,7 +17,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from hashlib import sha256
 
-from app.monthly_report_content_policy import contains_price, contains_private_contact, page_fingerprint
+from app.monthly_report_content_policy import contains_price, contains_private_contact, page_fingerprint, private_or_boilerplate
 from app.monthly_report_model import ReportDraft, ReportPeriod, ReportProfile, ReportSource, ResolvedBlock, WaterDraftReview
 from app.monthly_report_page_reference import page_identity
 from app.monthly_report_source_details import date_in_period, explicit_service_date, facility_choice
@@ -168,7 +168,7 @@ def _safe_lines(text: str) -> list[str]:
     """Extracted field lines that may appear in client wording."""
     lines = []
     for line in (line.strip() for line in str(text).splitlines()):
-        if not line or line in lines or contains_price(line) or contains_private_contact(line):
+        if not line or line in lines or contains_price(line) or private_or_boilerplate(line):
             continue
         lines.append(line)
     return lines
@@ -352,7 +352,7 @@ def _observations(source, pages, *, legacy=False):
         page_lines = ([raw.strip() for raw in page.splitlines() if raw.strip()]
                       if legacy else _logical_lines(page))
         for line in page_lines:
-            if contains_price(line) or contains_private_contact(line):
+            if contains_price(line) or private_or_boilerplate(line):
                 continue
             lowered = line.casefold()
             label = next((label for label, _p in _PAGE_LABELS if lowered.startswith(label)), None)

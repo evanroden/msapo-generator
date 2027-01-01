@@ -16,11 +16,13 @@ import time
 
 from app.monthly_report_prompts import EXTRACT_PROMPT, PROMPT_VERSION
 
-MAX_REGION_CHARS = 20_000
-MAX_BATCH_CHARS = 48_000
-MAX_BATCH_REGIONS = 20
+# Bounded so one batch finishes inside the reader timeout instead of
+# timing out on a long training/tracker document (#1798); siblings proceed.
+MAX_REGION_CHARS = 12_000
+MAX_BATCH_CHARS = 24_000
+MAX_BATCH_REGIONS = 10
 MAX_REGION_LINES = 40
-MAX_BATCH_CANDIDATE_LINES = 80
+MAX_BATCH_CANDIDATE_LINES = 40
 MAX_VISUALS_PER_BATCH = 1
 MAX_PARALLEL_READS = 2
 VERSION = "monthly-full-coverage-v1"
@@ -348,9 +350,16 @@ def validate_batch(batch, value, source, profile, period, *, ai_module=None):
                 or raw.get("source") != source.id
                 or type(raw.get("page")) is not int or raw["page"] != region.page
                 or not isinstance(raw.get("quote"), str)
-                or not raw["quote"] or raw["quote"] not in region.text):
+                or not raw["quote"]):
             reject(region)
             continue
+        # Reflowed/smart-punctuation quotes resolve to the exact region span
+        # instead of rejecting the claim (#1798); invented quotes still fail.
+        exact = ai.exact_quote(region.text, raw["quote"])
+        if exact is None:
+            reject(region)
+            continue
+        raw = {**raw, "quote": exact}
         if (any(raw.get(field) and _token(raw[field]) not in _token(raw["quote"])
                 for field in ("vendor", "facility"))
                 or any(not isinstance(t, str) or _token(t) not in _token(raw["quote"])

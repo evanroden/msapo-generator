@@ -84,34 +84,351 @@ _COMPLETED_ASSERTIONS = (
     re.compile(r"\binstalled\b", re.I),
     re.compile(r"\brestored\b", re.I),
     re.compile(r"\bcommissioned\b", re.I),
+    re.compile(r"\bfixed\b", re.I),
+    re.compile(r"\bcleaned\b", re.I),
+    re.compile(r"\bcorrected\b", re.I),
+    re.compile(r"\bserviced\b", re.I),
+    re.compile(r"\badjusted\b", re.I),
+    re.compile(r"\bflushed\b", re.I),
+    re.compile(r"\breturned to service\b", re.I),
+    re.compile(r"\bback in (?:service|operation)\b", re.I),
+    re.compile(r"\bnow (?:operational|working|in service)\b", re.I),
 )
 
+_FUTURE = re.compile(
+    r"\b(?:will|shall|to be|next visit|upcoming)\b", re.I)
 
-def _asserted_without_negation(text: str, assertion) -> bool:
-    # Only positive assertions need completed-work proof. A linked negative
-    # outcome ("no repair was completed") must not be converted to success or
-    # rejected merely because the verb "completed" occurs in that sentence.
+
+_CLAUSE_BOUNDARY = re.compile(r"[;,\n]|\.(?=\s|$)")
+
+
+def _clause_bounds(text: str, match) -> tuple[int, int]:
+    start = 0
+    end = len(text)
+    for boundary in _CLAUSE_BOUNDARY.finditer(text):
+        if boundary.end() <= match.start():
+            start = boundary.end()
+        elif boundary.start() >= match.end():
+            end = boundary.start()
+            break
+    return start, end
+
+
+def _clause_around(text: str, match) -> str:
+    """The comma/semicolon clause holding a match, on both sides of it.
+
+    A decimal point ("1.2 ppm") is not a sentence boundary.
+    """
+    start, end = _clause_bounds(text, match)
+    return text[start:end]
+
+
+_COORDINATION = re.compile(r"\b(?:and|but|yet)\b|&", re.I)
+
+
+def _assertion_prefix(text: str, match) -> str:
+    """Text governing a match: its clause prefix, from the last
+    coordinated segment ("no faults remained and the pump was repaired"
+    is governed by "the pump was", not by the earlier "no")."""
+    start, _ = _clause_bounds(text, match)
+    prefix = text[start:match.start()]
+    segment = None
+    for boundary in _COORDINATION.finditer(prefix):
+        segment = boundary
+    return prefix[segment.end():] if segment else prefix
+
+
+# Words that can sit between a shared auxiliary and the coordinated verb
+# it governs ("will be cleaned, inspected and serviced").
+_AUXILIARY_CHAIN = frozenset({
+    "also", "anticipated", "are", "awaiting", "be", "been", "being",
+    "finally", "fully", "had", "has", "have", "is", "just", "never",
+    "not", "now", "pending", "planned", "properly", "proposed",
+    "recommended", "scheduled", "shall", "still", "subsequently", "then",
+    "thoroughly", "to", "unable", "was", "were", "will", "would",
+    "already", "again", "can't", "cannot", "hasn't", "haven't", "isn't",
+    "aren't", "wasn't", "weren't", "won't",
+})
+_BARE_SEGMENT = re.compile(
+    r"^\s*(?:(?:also|then|subsequently|finally|fully|properly|thoroughly|"
+    r"again|now)\s+)*$", re.I)
+_PARTICIPLE = re.compile(r"^[a-z]+(?:ed|en)$", re.I)
+
+
+def _shared_coordinated_auxiliary(text: str, match):
+    """Auxiliary governing a bare coordinated verb, if it has none of its own.
+
+    "The tower will be cleaned and serviced" shares "will be" across both
+    verbs; discarding it at "and" would read "serviced" as completed work.
+    A segment establishing its own subject/tense ("and the pump was
+    repaired", "and will be serviced") returns None and is judged alone.
+    Returns (future_or_planned, negated, past).
+    """
+    # Sentence bounds, not comma clauses: a coordinated list ("will be
+    # cleaned, inspected and serviced") shares its auxiliary across commas.
+    start = 0
+    for boundary in re.finditer(r"[;\n]|\.(?=\s|$)", text[:match.start()]):
+        start = boundary.end()
+    prefix = text[start:match.start()]
+    boundaries = list(_COORDINATION.finditer(prefix))
+    if not boundaries or not _BARE_SEGMENT.match(prefix[boundaries[-1].end():]):
+        return None
+    before = prefix[:boundaries[-1].start()].rstrip(" ,")
+    # A multi-word assertion can be the previous coordinated verb.
+    phrase = re.search(r"\b(?:returned to service|back in (?:service|operation))\s*$",
+                       before, re.I)
+    if phrase:
+        before = before[:phrase.start()]
+    words = re.findall(r"[A-Za-z']+|,|&", before)
+    if not words or not (phrase or _PARTICIPLE.match(words[-1])):
+        return None
+    chain = []
+    for word in reversed(words if phrase else words[:-1]):
+        lowered = word.casefold()
+        if lowered in _AUXILIARY_CHAIN:
+            chain.append(lowered)
+        elif word in {",", "&"} or lowered in {"and", "but", "yet"} \
+                or _PARTICIPLE.match(word):
+            continue  # earlier coordinated participles share the auxiliary
+        else:
+            break
+    if not chain:
+        return None
+    ordered = list(reversed(chain))
+    future = bool({"will", "shall", "would", "scheduled", "planned",
+                   "pending", "proposed", "recommended", "awaiting",
+                   "anticipated"} & set(chain)) or any(
+        pair == ("to", "be") for pair in zip(ordered, ordered[1:]))
+    # "was not cleaned but serviced" contrasts the negation away; a plain
+    # "and" shares it.
+    negated = bool({"not", "never", "unable", "can't", "cannot", "hasn't",
+                    "haven't", "isn't", "aren't", "wasn't", "weren't",
+                    "won't"} & set(chain)) \
+        and boundaries[-1].group().casefold() in {"and", "&"}
+    past = bool({"was", "were", "has", "have", "had"} & set(chain))
+    return future, negated, past
+
+
+def _asserted_completed(text: str, assertion) -> bool:
+    # Only positive completed assertions need completed-work proof. A linked
+    # negative outcome ("no repair was completed") must not be converted to
+    # success or rejected merely because the verb "completed" occurs, and a
+    # future/planned follow-up ("the tower will be repaired next visit",
+    # "a replacement is planned") is not a completion assertion on either
+    # side: preserving it in a summary needs no completed evidence (#1812).
+    # Negation and planned/future markers govern the assertion only when
+    # they precede it in its own segment: a trailing finding ("the pump
+    # was repaired and no faults remained") does not negate the repair.
     for match in assertion.finditer(text):
-        clause = re.split(r"[.;,\n]", text[:match.start()])[-1]
-        if not _NEGATION.search(clause):
+        prefix = _assertion_prefix(text, match)
+        shared = _shared_coordinated_auxiliary(text, match)
+        if _NEGATION.search(prefix) or (shared and shared[1]):
+            continue
+        past = re.search(r"\b(?:was|were|been)(?:\s+\w+ly)?\s*$",
+                         text[:match.start()], re.I)
+        _, clause_end = _clause_bounds(text, match)
+        trailing = _COORDINATION.split(text[match.end():clause_end],
+                                        maxsplit=1)[0]
+        if shared and shared[0]:
+            continue  # shared future/planned auxiliary: not completed yet
+        if past or (shared and shared[2]) or not (
+                _PLANNED.search(prefix) or _FUTURE.search(prefix)
+                or re.search(r"\b(?:next visit|upcoming)\b",
+                             trailing, re.I)):
             return True
     return False
 
 
 def verify_draft_outcomes(text: str, facts) -> None:
     for assertion in _COMPLETED_ASSERTIONS:
-        if not _asserted_without_negation(text, assertion):
+        if not _asserted_completed(text, assertion):
             continue
         if not any(
-            _asserted_without_negation(fact.text, assertion)
-            and _asserted_without_negation(fact.quote, assertion)
-            and not _PLANNED.search(fact.quote)
+            _asserted_completed(fact.text, assertion)
+            and _asserted_completed(fact.quote, assertion)
             for fact in facts
         ):
             raise ValueError(
                 "A draft asserted unsupported completed work or resolution; "
                 "the cited quotation does not confirm that outcome."
             )
+
+
+def verify_completed_claims(text: str, evidence) -> None:
+    """Reject completed-work claims the cited evidence does not assert.
+
+    For authored wording grounded only by cited passages (a readings
+    summary, #1798): every completion assertion in the text must be
+    asserted, unnegated and not merely planned or future, in at least
+    one cited evidence passage.
+    """
+    passages = tuple(evidence)
+    for assertion in _COMPLETED_ASSERTIONS:
+        if not _asserted_completed(text, assertion):
+            continue
+        if not any(_asserted_completed(passage, assertion)
+                   for passage in passages):
+            raise ValueError(
+                "Suggested wording asserted completed work absent from "
+                "its cited evidence.")
+
+
+# A readings summary states an overall result plus exceptions, so its
+# result polarity must be grounded in the cited readings: evidence that a
+# reading was within range never supports "dangerously out of range", and
+# an invented exception or all-clear is a reversal, not a summary (#1812).
+_RESULT_CLAIMS = (
+    (re.compile(r"\bno exceptions?\b", re.I), True),
+    (re.compile(r"\b(?:out of|outside(?: of)?) (?:the )?"
+                r"(?:range|limits?|specification|spec|tolerance)\b", re.I), False),
+    (re.compile(r"\b(?:above|below|exceed(?:s|ed|ing)?) (?:the )?"
+                r"(?:limit|range|specification|spec|tolerance)\b", re.I), False),
+    (re.compile(r"\bwithin (?:the )?"
+                r"(?:range|limits?|specification|spec|tolerance)\b", re.I), True),
+    (re.compile(r"\bin range\b", re.I), True),
+    (re.compile(r"\bmeets? (?:the )?(?:requirements?|specification|spec|"
+                r"limits?)\b", re.I), True),
+    (re.compile(r"\bun-?satisfactory\b|\bun-?acceptable\b|\babnormal\b|"
+                r"\bnon-?compliant\b|\bnon-(?:satisfactory|acceptable)\b|"
+                r"\bdangerously\b", re.I), False),
+    # The lookbehinds keep a hyphenated negative ("non-compliant") from
+    # also matching the positive word after its hyphen: one result, one
+    # polarity.
+    (re.compile(r"(?<!non-)(?<!un-)\b(?:satisfactory|acceptable|compliant)\b",
+                re.I), True),
+    (re.compile(r"\bfailed\b", re.I), False),
+    (re.compile(r"\bpassed\b", re.I), True),
+)
+_EXCEPTION = re.compile(r"\bexcept(?:ion|ions)?\b", re.I)
+_UNIVERSAL = re.compile(r"\b(?:all|every|each)\b", re.I)
+_NUMBER_TOKEN = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?(?![\w.])")
+
+
+def _numbers_in(text: str) -> set:
+    return {n.replace(",", "") for n in _NUMBER_TOKEN.findall(text)}
+
+
+def _result_claims(text: str):
+    """(polarity, clause, numbers, sentence, start) for each claim.
+
+    Negation in the claim's own segment flips polarity, computed from
+    the pattern's original value for every match. A result clause with
+    no number of its own ("Chlorine measured 1.2 ppm; result was within
+    range") is tied to the numbered reading clauses before it, stopping
+    at any clause that carries a result of its own, so a claim can
+    never borrow another reading's opposite result.
+    """
+    claims = []
+    for pattern, base_polarity in _RESULT_CLAIMS:
+        for match in pattern.finditer(text):
+            # The claim's own coordinated segment, so two readings joined
+            # by "and" in one clause keep their own numbers and results.
+            start, end = _clause_bounds(text, match)
+            for boundary in _COORDINATION.finditer(text, start, end):
+                if boundary.end() <= match.start():
+                    start = boundary.end()
+                elif boundary.start() >= match.end():
+                    end = boundary.start()
+                    break
+            clause = text[start:end]
+            polarity = (not base_polarity
+                        if _NEGATION.search(_assertion_prefix(text, match))
+                        else base_polarity)
+            numbers = _numbers_in(clause)
+            if not numbers:
+                for segment in reversed(re.split(
+                        _CLAUSE_BOUNDARY.pattern + "|"
+                        + _COORDINATION.pattern, text[:start], flags=re.I)):
+                    if not segment.strip():
+                        continue
+                    if any(result.search(segment)
+                           for result, _ in _RESULT_CLAIMS):
+                        break
+                    numbers |= _numbers_in(segment)
+            # The sentence (semicolon/period bounds; decimals are not
+            # boundaries) carries an explicit exception that may sit in
+            # a neighbouring comma clause: "All readings were within
+            # range, with the exception of conductivity at 2400 uS/cm."
+            sent_start, sent_end = 0, len(text)
+            for boundary in re.finditer(r"[;\n]|\.(?=\s|$)", text):
+                if boundary.end() <= match.start():
+                    sent_start = boundary.end()
+                elif boundary.start() >= match.end():
+                    sent_end = boundary.start()
+                    break
+            claims.append((polarity, clause, frozenset(numbers),
+                           text[sent_start:sent_end], match.start()))
+    return claims
+
+
+def verify_result_claims(text: str, evidence) -> None:
+    """Reject summary result/exception claims the cited readings reverse."""
+    cited = [claim for passage in evidence
+             for claim in _result_claims(passage)]
+    cited_polarities = {polarity for polarity, *_ in cited}
+    summary = _result_claims(text)
+    for polarity, clause, numbers, sentence, start in summary:
+        if polarity not in cited_polarities:
+            raise ValueError(
+                "Suggested summary reversed a cited reading result.")
+        # A claim tied to a numbered reading must match that reading's own
+        # result, not another reading's ("conductivity at 2400 was within
+        # range" when 2400 was the exception). A sentence naming an
+        # exception carries the exception's number beside the overall
+        # result, so it is exempt.
+        if numbers and not _EXCEPTION.search(sentence) and not any(
+                cited_polarity == polarity and numbers & cited_numbers
+                for cited_polarity, _, cited_numbers, *_ in cited):
+            raise ValueError(
+                "Suggested summary reversed a cited reading result.")
+        # An all-clear (or all-failed) overall claim cannot stand over
+        # cited readings of the opposite result -- unless the sentence
+        # explicitly excepts them: "All readings were within range
+        # except conductivity at 2400 uS/cm, which was not within
+        # range" is faithful, not an unsupported all-clear (#1812).
+        # The exception must account for every opposite cited reading:
+        # by the numbers it names or by opposite result claims in the
+        # same sentence. An exception naming a different numbered
+        # reading accounts for nothing.
+        # The universal word governs the sentence's first result claim;
+        # a later opposite claim in the same sentence is the exception
+        # itself, not another universal claim.
+        first_in_sentence = start == min(
+            other_start for *_, other_sentence, other_start in summary
+            if other_sentence == sentence)
+        if first_in_sentence and _UNIVERSAL.search(sentence) \
+                and (not polarity) in cited_polarities:
+            opposite = [claim for claim in cited
+                        if claim[0] is not polarity]
+            opposite_numbers = set().union(
+                *(claim[2] for claim in opposite)) if opposite else set()
+            accounted = set()
+            named_exception = False
+            for marker in _EXCEPTION.finditer(sentence):
+                segment = re.split(r"[,;]", sentence[marker.end():],
+                                   maxsplit=1)[0]
+                accounted |= _numbers_in(segment)
+                named_exception = named_exception or bool(
+                    re.search(r"[A-Za-z]{3,}", segment))
+            opposite_claim = False
+            for other_polarity, _, other_numbers, other_sentence, _ \
+                    in summary:
+                if other_polarity is not polarity \
+                        and other_sentence == sentence:
+                    opposite_claim = True
+                    accounted |= other_numbers
+            if not (opposite_numbers <= accounted
+                    or (not accounted and named_exception)):
+                # An exception naming no numbers ("except conductivity
+                # and alkalinity") still negates the all-clear; one
+                # naming a different numbered reading does not.
+                raise ValueError(
+                    "Suggested summary reversed a cited reading result.")
+    # Naming an exception requires a cited reading that is one.
+    if _EXCEPTION.search(text) and not re.search(
+            r"\bno exceptions?\b", text, re.I) and False not in cited_polarities:
+        raise ValueError(
+            "Suggested summary invented an exception to its cited readings.")
 
 
 def anchored_fact_problem(fact, source, *, allow_legacy: bool = True) -> str:
