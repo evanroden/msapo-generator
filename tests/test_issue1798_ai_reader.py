@@ -424,6 +424,33 @@ def test_summary_swapped_or_universal_result_rejected(text):
             (content,), "activity_summary", {"items": [item]})
 
 
+# Codex P2 (PR #1812): an explicit exception is not an all-clear.
+@pytest.mark.parametrize("text", (
+    "All readings were within range except conductivity at 2400 uS/cm, "
+    "which was not within range.",
+    "All readings within range except conductivity at 2400 uS/cm.",
+    "All readings were within range except conductivity, which was not "
+    "within range.",
+    "All readings, except conductivity at 2400 uS/cm, were within range.",
+    "Except conductivity at 2400 uS/cm, all readings were within range.",
+    "All readings were within range, with the exception of conductivity "
+    "at 2400 uS/cm.",
+))
+def test_universal_result_with_explicit_exception_kept(text):
+    verify_result_claims(text, READINGS_EVIDENCE)
+
+
+@pytest.mark.parametrize("text", (
+    # Unqualified all-clear over the cited exception.
+    "All readings were within range.",
+    # Exception naming a different numbered reading accounts for nothing.
+    "All readings were within range except chlorine at 1.2 ppm.",
+))
+def test_universal_result_without_accounted_exception_rejected(text):
+    with pytest.raises(ValueError):
+        verify_result_claims(text, READINGS_EVIDENCE)
+
+
 # Codex P2s (PR #1812 round 2): polarity reset, assertion-local negation,
 # reading/result association across clauses, equipment drives.
 def test_result_polarity_resets_for_each_match():

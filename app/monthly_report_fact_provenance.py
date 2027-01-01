@@ -309,7 +309,7 @@ def _numbers_in(text: str) -> set:
 
 
 def _result_claims(text: str):
-    """(polarity, clause, numbers) for each result claim.
+    """(polarity, clause, numbers, sentence, start) for each claim.
 
     Negation in the claim's own segment flips polarity, computed from
     the pattern's original value for every match. A result clause with
@@ -345,7 +345,19 @@ def _result_claims(text: str):
                            for result, _ in _RESULT_CLAIMS):
                         break
                     numbers |= _numbers_in(segment)
-            claims.append((polarity, clause, frozenset(numbers)))
+            # The sentence (semicolon/period bounds; decimals are not
+            # boundaries) carries an explicit exception that may sit in
+            # a neighbouring comma clause: "All readings were within
+            # range, with the exception of conductivity at 2400 uS/cm."
+            sent_start, sent_end = 0, len(text)
+            for boundary in re.finditer(r"[;\n]|\.(?=\s|$)", text):
+                if boundary.end() <= match.start():
+                    sent_start = boundary.end()
+                elif boundary.start() >= match.end():
+                    sent_end = boundary.start()
+                    break
+            claims.append((polarity, clause, frozenset(numbers),
+                           text[sent_start:sent_end], match.start()))
     return claims
 
 
@@ -353,25 +365,65 @@ def verify_result_claims(text: str, evidence) -> None:
     """Reject summary result/exception claims the cited readings reverse."""
     cited = [claim for passage in evidence
              for claim in _result_claims(passage)]
-    cited_polarities = {polarity for polarity, _, _ in cited}
-    for polarity, clause, numbers in _result_claims(text):
+    cited_polarities = {polarity for polarity, *_ in cited}
+    summary = _result_claims(text)
+    for polarity, clause, numbers, sentence, start in summary:
         if polarity not in cited_polarities:
             raise ValueError(
                 "Suggested summary reversed a cited reading result.")
         # A claim tied to a numbered reading must match that reading's own
         # result, not another reading's ("conductivity at 2400 was within
-        # range" when 2400 was the exception). An except-clause names the
-        # exception's number beside the overall result, so it is exempt.
-        if numbers and not _EXCEPTION.search(clause) and not any(
+        # range" when 2400 was the exception). A sentence naming an
+        # exception carries the exception's number beside the overall
+        # result, so it is exempt.
+        if numbers and not _EXCEPTION.search(sentence) and not any(
                 cited_polarity == polarity and numbers & cited_numbers
-                for cited_polarity, _, cited_numbers in cited):
+                for cited_polarity, _, cited_numbers, *_ in cited):
             raise ValueError(
                 "Suggested summary reversed a cited reading result.")
         # An all-clear (or all-failed) overall claim cannot stand over
-        # cited readings of the opposite result.
-        if _UNIVERSAL.search(clause) and (not polarity) in cited_polarities:
-            raise ValueError(
-                "Suggested summary reversed a cited reading result.")
+        # cited readings of the opposite result -- unless the sentence
+        # explicitly excepts them: "All readings were within range
+        # except conductivity at 2400 uS/cm, which was not within
+        # range" is faithful, not an unsupported all-clear (#1812).
+        # The exception must account for every opposite cited reading:
+        # by the numbers it names or by opposite result claims in the
+        # same sentence. An exception naming a different numbered
+        # reading accounts for nothing.
+        # The universal word governs the sentence's first result claim;
+        # a later opposite claim in the same sentence is the exception
+        # itself, not another universal claim.
+        first_in_sentence = start == min(
+            other_start for *_, other_sentence, other_start in summary
+            if other_sentence == sentence)
+        if first_in_sentence and _UNIVERSAL.search(sentence) \
+                and (not polarity) in cited_polarities:
+            opposite = [claim for claim in cited
+                        if claim[0] is not polarity]
+            opposite_numbers = set().union(
+                *(claim[2] for claim in opposite)) if opposite else set()
+            accounted = set()
+            named_exception = False
+            for marker in _EXCEPTION.finditer(sentence):
+                segment = re.split(r"[,;]", sentence[marker.end():],
+                                   maxsplit=1)[0]
+                accounted |= _numbers_in(segment)
+                named_exception = named_exception or bool(
+                    re.search(r"[A-Za-z]{3,}", segment))
+            opposite_claim = False
+            for other_polarity, _, other_numbers, other_sentence, _ \
+                    in summary:
+                if other_polarity is not polarity \
+                        and other_sentence == sentence:
+                    opposite_claim = True
+                    accounted |= other_numbers
+            if not (opposite_numbers <= accounted
+                    or (not accounted and named_exception)):
+                # An exception naming no numbers ("except conductivity
+                # and alkalinity") still negates the all-clear; one
+                # naming a different numbered reading does not.
+                raise ValueError(
+                    "Suggested summary reversed a cited reading result.")
     # Naming an exception requires a cited reading that is one.
     if _EXCEPTION.search(text) and not re.search(
             r"\bno exceptions?\b", text, re.I) and False not in cited_polarities:
