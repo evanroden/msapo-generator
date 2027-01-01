@@ -102,11 +102,7 @@ _FUTURE = re.compile(
 _CLAUSE_BOUNDARY = re.compile(r"[;,\n]|\.(?=\s|$)")
 
 
-def _clause_around(text: str, match) -> str:
-    """The comma/semicolon clause holding a match, on both sides of it.
-
-    A decimal point ("1.2 ppm") is not a sentence boundary.
-    """
+def _clause_bounds(text: str, match) -> tuple[int, int]:
     start = 0
     end = len(text)
     for boundary in _CLAUSE_BOUNDARY.finditer(text):
@@ -115,7 +111,31 @@ def _clause_around(text: str, match) -> str:
         elif boundary.start() >= match.end():
             end = boundary.start()
             break
+    return start, end
+
+
+def _clause_around(text: str, match) -> str:
+    """The comma/semicolon clause holding a match, on both sides of it.
+
+    A decimal point ("1.2 ppm") is not a sentence boundary.
+    """
+    start, end = _clause_bounds(text, match)
     return text[start:end]
+
+
+_COORDINATION = re.compile(r"\b(?:and|but|yet)\b|&", re.I)
+
+
+def _assertion_prefix(text: str, match) -> str:
+    """Text governing a match: its clause prefix, from the last
+    coordinated segment ("no faults remained and the pump was repaired"
+    is governed by "the pump was", not by the earlier "no")."""
+    start, _ = _clause_bounds(text, match)
+    prefix = text[start:match.start()]
+    segment = None
+    for boundary in _COORDINATION.finditer(prefix):
+        segment = boundary
+    return prefix[segment.end():] if segment else prefix
 
 
 def _asserted_completed(text: str, assertion) -> bool:
@@ -125,13 +145,21 @@ def _asserted_completed(text: str, assertion) -> bool:
     # future/planned follow-up ("the tower will be repaired next visit",
     # "a replacement is planned") is not a completion assertion on either
     # side: preserving it in a summary needs no completed evidence (#1812).
+    # Negation and planned/future markers govern the assertion only when
+    # they precede it in its own segment: a trailing finding ("the pump
+    # was repaired and no faults remained") does not negate the repair.
     for match in assertion.finditer(text):
-        clause = _clause_around(text, match)
-        if _NEGATION.search(clause):
+        prefix = _assertion_prefix(text, match)
+        if _NEGATION.search(prefix):
             continue
         past = re.search(r"\b(?:was|were|been)(?:\s+\w+ly)?\s*$",
                          text[:match.start()], re.I)
-        if past or not (_PLANNED.search(clause) or _FUTURE.search(clause)):
+        _, clause_end = _clause_bounds(text, match)
+        trailing = _COORDINATION.split(text[match.end():clause_end],
+                                        maxsplit=1)[0]
+        if past or not (_PLANNED.search(prefix) or _FUTURE.search(prefix)
+                        or re.search(r"\b(?:next visit|upcoming)\b",
+                                     trailing, re.I)):
             return True
     return False
 
@@ -196,16 +224,48 @@ _UNIVERSAL = re.compile(r"\b(?:all|every|each)\b", re.I)
 _NUMBER_TOKEN = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?(?![\w.])")
 
 
+def _numbers_in(text: str) -> set:
+    return {n.replace(",", "") for n in _NUMBER_TOKEN.findall(text)}
+
+
 def _result_claims(text: str):
-    """(polarity, clause) for each result claim; negation flips polarity."""
+    """(polarity, clause, numbers) for each result claim.
+
+    Negation in the claim's own segment flips polarity, computed from
+    the pattern's original value for every match. A result clause with
+    no number of its own ("Chlorine measured 1.2 ppm; result was within
+    range") is tied to the numbered reading clauses before it, stopping
+    at any clause that carries a result of its own, so a claim can
+    never borrow another reading's opposite result.
+    """
     claims = []
-    for pattern, polarity in _RESULT_CLAIMS:
+    for pattern, base_polarity in _RESULT_CLAIMS:
         for match in pattern.finditer(text):
-            clause = _clause_around(text, match)
-            prefix = clause[:clause.casefold().find(match.group().casefold())]
-            if _NEGATION.search(prefix):
-                polarity = not polarity
-            claims.append((polarity, clause))
+            # The claim's own coordinated segment, so two readings joined
+            # by "and" in one clause keep their own numbers and results.
+            start, end = _clause_bounds(text, match)
+            for boundary in _COORDINATION.finditer(text, start, end):
+                if boundary.end() <= match.start():
+                    start = boundary.end()
+                elif boundary.start() >= match.end():
+                    end = boundary.start()
+                    break
+            clause = text[start:end]
+            polarity = (not base_polarity
+                        if _NEGATION.search(_assertion_prefix(text, match))
+                        else base_polarity)
+            numbers = _numbers_in(clause)
+            if not numbers:
+                for segment in reversed(re.split(
+                        _CLAUSE_BOUNDARY.pattern + "|"
+                        + _COORDINATION.pattern, text[:start], flags=re.I)):
+                    if not segment.strip():
+                        continue
+                    if any(result.search(segment)
+                           for result, _ in _RESULT_CLAIMS):
+                        break
+                    numbers |= _numbers_in(segment)
+            claims.append((polarity, clause, frozenset(numbers)))
     return claims
 
 
@@ -213,8 +273,8 @@ def verify_result_claims(text: str, evidence) -> None:
     """Reject summary result/exception claims the cited readings reverse."""
     cited = [claim for passage in evidence
              for claim in _result_claims(passage)]
-    cited_polarities = {polarity for polarity, _ in cited}
-    for polarity, clause in _result_claims(text):
+    cited_polarities = {polarity for polarity, _, _ in cited}
+    for polarity, clause, numbers in _result_claims(text):
         if polarity not in cited_polarities:
             raise ValueError(
                 "Suggested summary reversed a cited reading result.")
@@ -222,12 +282,9 @@ def verify_result_claims(text: str, evidence) -> None:
         # result, not another reading's ("conductivity at 2400 was within
         # range" when 2400 was the exception). An except-clause names the
         # exception's number beside the overall result, so it is exempt.
-        numbers = {n.replace(",", "") for n in _NUMBER_TOKEN.findall(clause)}
         if numbers and not _EXCEPTION.search(clause) and not any(
-                cited_polarity == polarity
-                and numbers & {n.replace(",", "")
-                               for n in _NUMBER_TOKEN.findall(cited_clause)}
-                for cited_polarity, cited_clause in cited):
+                cited_polarity == polarity and numbers & cited_numbers
+                for cited_polarity, _, cited_numbers in cited):
             raise ValueError(
                 "Suggested summary reversed a cited reading result.")
         # An all-clear (or all-failed) overall claim cannot stand over

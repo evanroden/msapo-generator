@@ -9,6 +9,8 @@ from app import monthly_report_ai_coverage as coverage
 from app import monthly_report_structured_uploads as structured
 from app.monthly_report_content_policy import (
     contains_private_detail, technical_source_text)
+from app.monthly_report_fact_provenance import (
+    verify_draft_outcomes, verify_result_claims)
 from app.monthly_report_model import ReportPeriod, ReportSource, synthetic_profiles
 from app.monthly_report_prompts import DRAFT_PROMPT, EXTRACT_PROMPT
 from app.monthly_report_sources import SourceContent
@@ -420,3 +422,75 @@ def test_summary_swapped_or_universal_result_rejected(text):
     with pytest.raises(ValueError):
         structured.reader_update(
             (content,), "activity_summary", {"items": [item]})
+
+
+# Codex P2s (PR #1812 round 2): polarity reset, assertion-local negation,
+# reading/result association across clauses, equipment drives.
+def test_result_polarity_resets_for_each_match():
+    evidence = ["Chlorine measured 1.2 ppm and was not within range. "
+                "pH measured 7.4 and was within range."]
+    verify_result_claims("pH at 7.4 was within range.", evidence)
+    verify_result_claims(
+        "Chlorine at 1.2 ppm was not within range and pH at 7.4 was "
+        "within range.", evidence)
+    with pytest.raises(ValueError):
+        verify_result_claims(
+            "Chlorine at 1.2 ppm was within range and pH at 7.4 was "
+            "not within range.", evidence)
+
+
+def test_trailing_negation_does_not_suppress_completion():
+    from types import SimpleNamespace
+
+    def fact(text):
+        return SimpleNamespace(text=text, quote=text)
+
+    inspected = [fact("The pump was inspected and no faults remained.")]
+    with pytest.raises(ValueError, match="unsupported completed work"):
+        verify_draft_outcomes(
+            "The pump was repaired and no faults remained.", inspected)
+    verify_draft_outcomes(
+        "The pump was repaired and no faults remained.",
+        [fact("The pump was repaired and no faults remained.")])
+    # Negation and future/planned wording governing the assertion itself
+    # still suppress it; a past-tense scheduled repair still asserts.
+    verify_draft_outcomes("No repair was completed.", inspected)
+    verify_draft_outcomes("The pump was not repaired.", inspected)
+    verify_draft_outcomes("The pump will be repaired next visit.", inspected)
+    verify_draft_outcomes(
+        "The repair is planned to be completed.", inspected)
+    with pytest.raises(ValueError, match="unsupported completed work"):
+        verify_draft_outcomes("The scheduled repair was completed.", inspected)
+    verify_draft_outcomes(
+        "The scheduled repair was completed.",
+        [fact("The scheduled repair was completed.")])
+
+
+def test_result_clause_keeps_its_reading_number():
+    verify_result_claims(
+        "Chlorine at 1.2 ppm was within range.",
+        ["Chlorine measured 1.2 ppm; result was within range."])
+    evidence = ["Chlorine measured 1.2 ppm; result was within range.",
+                "Conductivity measured 2400 uS/cm; result was not "
+                "within range."]
+    verify_result_claims(
+        "Chlorine at 1.2 ppm was within range, conductivity at "
+        "2400 uS/cm was not within range.", evidence)
+    # The association must not let a claim borrow the other result.
+    with pytest.raises(ValueError):
+        verify_result_claims(
+            "Chlorine at 1.2 ppm was not within range, conductivity at "
+            "2400 uS/cm was within range.", evidence)
+
+
+def test_equipment_drive_is_not_a_street_address():
+    for text in ("AHU-1 Supply Fan Variable Frequency Drive was replaced.",
+                 "Pump 1 Variable Speed Drive failed.",
+                 "AHU-1 Supply Fan Drive was replaced."):
+        assert not contains_private_detail(text), text
+        assert technical_source_text(text) == text, text
+    for text in ("123 Main Street", "42 Elm Drive",
+                 "Address: 42 Elm Drive",
+                 "Mailing: 123 Variable Speed Drive",
+                 "123 Variable Speed Drive, Buffalo, NY 14201"):
+        assert contains_private_detail(text), text

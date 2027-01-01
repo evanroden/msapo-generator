@@ -143,14 +143,59 @@ _PRIVATE_DETAIL = re.compile(
     r"(?i:\b(?:technician|service technician|engineer|inspector|"
     r"reported by|performed by|prepared by|signed by|signature)\s*[:=]"
     r"|\bP\.?\s?O\.?\s+Box\s+\d+\b)"
-    r"|\b\d{1,6}\s+(?:[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,3}\s+)"
-    r"(?:Street|Avenue|Road|Boulevard|Drive|Lane|Court|Place|Highway|Parkway)\b"
     r"|,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?\b")
+_STREET_ADDRESS = re.compile(
+    r"\b(?P<number>\d{1,6})\s+"
+    r"(?P<name>[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,3})\s+"
+    r"(?P<suffix>Street|Avenue|Road|Boulevard|Drive|Lane|Court|Place|"
+    r"Highway|Parkway)\b")
+# "Drive" is also equipment: a variable frequency/speed, belt, chain,
+# gear, servo, direct, fan or motor drive, or one named by its equipment
+# tag ("AHU-1 Supply Fan Drive", "Pump 1 Variable Speed Drive"), is work
+# evidence, not a street address (#1812). An explicit mailing context or
+# a following city/state keeps even a technical-sounding name private.
+_TECHNICAL_DRIVE_WORDS = frozenset({
+    "belt", "chain", "direct", "fan", "frequency", "gear", "motor",
+    "servo", "speed", "variable",
+})
+_EQUIPMENT_TAG_WORDS = frozenset({
+    "ahu", "blower", "boiler", "breaker", "chiller", "compressor",
+    "condenser", "damper", "evaporator", "fan", "fcu", "generator",
+    "handler", "motor", "pump", "rtu", "tower", "transformer", "valve",
+    "vav",
+})
+_MAILING_CONTEXT = re.compile(
+    r"\b(?:address|mailing)\b[^;\n]{0,30}$"
+    r"|\b(?:send|ship|deliver)(?:\s+\w+){0,3}?\s+to\s*:?\s*$"
+    r"|\blocated\s+at\s*$", re.I)
+_CITY_STATE_AFTER = re.compile(
+    r"\s*,\s*(?:[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\s*,\s*)?[A-Z]{2}"
+    r"(?:\s+\d{5}(?:-\d{4})?)?\b")
+
+
+def _street_address_is_private(text: str, match) -> bool:
+    if match.group("suffix") != "Drive":
+        return True
+    name_words = [word.casefold() for word in match.group("name").split()]
+    technical = name_words[-1] in _TECHNICAL_DRIVE_WORDS
+    if not technical:
+        # The number is an equipment tag, not a house number, when an
+        # equipment name or tag immediately precedes it ("Pump 1 ...",
+        # "AHU-1 ...").
+        tag = re.search(r"([A-Za-z]+)[-\s]*$", text[:match.start()])
+        technical = bool(tag and tag[1].casefold() in _EQUIPMENT_TAG_WORDS)
+    if not technical:
+        return True
+    before = re.split(r"[;\n]", text[:match.start()])[-1]
+    return bool(_MAILING_CONTEXT.search(before)
+                or _CITY_STATE_AFTER.match(text[match.end():]))
+
+
 # "Address:" is a personal mailing/street field, but a device or network
 # address (BACnet/Modbus/IP/MAC/controller...) is legitimate maintenance
 # evidence: "The controller BACnet address: 42 was corrected" must survive
 # (#1812). Only the immediately qualifying word decides; a street-shaped
-# value stays private under any label via _PRIVATE_DETAIL above.
+# value stays private under any label via the street-address check above.
 _ADDRESS_FIELD = re.compile(
     r"(?i)(?:\b(?P<qualifier>[A-Za-z][A-Za-z0-9]*)\s+)?\baddress\s*[:=]")
 _TECHNICAL_ADDRESS_QUALIFIERS = frozenset({
@@ -252,6 +297,9 @@ def _operator_field_is_private(text: str, match) -> bool:
 
 def _private_detail_field(text: str) -> bool:
     if _PRIVATE_DETAIL.search(text):
+        return True
+    if any(_street_address_is_private(text, match)
+           for match in _STREET_ADDRESS.finditer(text)):
         return True
     if any((match.group("qualifier") or "").casefold()
            not in _TECHNICAL_ADDRESS_QUALIFIERS
