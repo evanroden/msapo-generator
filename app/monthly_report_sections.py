@@ -166,7 +166,7 @@ def monthly_unsupported_item(item, section_key):
 
 
 def _standing_asset_item(plan, item):
-    """The contract's covered-asset list beside the month's training notes.
+    """The contract's covered-asset list after the month's training notes.
 
     Only its title and tables, as the plan marked them, carry (#1780). The
     list is checked again here: a plan cannot mark other monthly work.
@@ -175,8 +175,7 @@ def _standing_asset_item(plan, item):
         return False
     from app.monthly_report_start_import import asset_list_columns, standing_asset_heading
     if item.kind == "table":
-        # A continuation carries under the list's schema the plan gave it.
-        table = plan.get("tables", {}).get(item.id) or table_without_prices(item)[0]
+        table = table_without_prices(item)[0]
         return bool(table) and asset_list_columns(table.columns)
     return item.kind == "text" and standing_asset_heading(item.text)
 

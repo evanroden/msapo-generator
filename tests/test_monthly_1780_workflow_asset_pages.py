@@ -261,8 +261,11 @@ def test_opening_the_training_card_keeps_the_carried_asset_list(tmp_path):
     profile = synthetic_profiles()[0]
     path = _training_with_asset_list(tmp_path, profile)
     inspection = inspect_docx(Path(path))
+    tables = [item for item in inspection.items if item.kind == "table"]
+    # A table without a list header ends the list; the next title starts it again.
+    continuation = tables[1]
     ids = {item.id for item in inspection.items
-           if item.kind == "table" or item.text.startswith("Contract Asset List")}
+           if item.kind == "table" and item is not continuation or item.text.startswith("Contract Asset")}
     app = AppTest.from_string(CARD, default_timeout=30)
     app.session_state.path = str(path)
     app.run()
@@ -270,19 +273,17 @@ def test_opening_the_training_card_keeps_the_carried_asset_list(tmp_path):
     plan = app.session_state.plans["training"]
     assert ids <= set(plan["selected"]) and ids <= set(plan["standing_asset_list"])
     assert not ids & set(plan.get("monthly_not_carried", ()))
+    assert continuation.id not in plan["selected"]
     order = [item.id for item in inspection.items]
     assert plan["selected"] == sorted(plan["selected"], key=order.index)
-    # Built from the reviewed card, each table keeps its own title and the
-    # continuation keeps its first row under the list's schema.
+    # Built from the reviewed card, each table keeps its own title.
     from app.monthly_report_start_import import build_starting_import
     mapped, _ = build_starting_import(path, inspection, (plan,), profile=profile,
                                       period=ReportPeriod(2026, 11))
     block = next(b for b in mapped.blocks if b.key == "training_summary")
     assert [(t.anchor, [r[0] for r in t.rows]) for t in block.extra_tables] == [
         ("Contract Asset List – Synthetic Exhibit, Covered Equipment", ["Synthetic pump"]),
-        ("Contract Asset List – Synthetic Exhibit, Covered Equipment", ["Synthetic fan"]),
         ("Contract Asset End of Useful Life Schedule", ["Synthetic boiler"])]
-    assert all(t.columns == block.extra_tables[0].columns for t in block.extra_tables)
 
 
 def test_asset_list_after_training_carries_as_the_standing_list(tmp_path):
@@ -380,6 +381,28 @@ def test_a_split_list_follows_the_pictures_as_one_piece():
     _after_pictures([title._p], [picture._p], placed)
     order = list(body)
     assert order.index(picture._p) < order.index(title._p) < order.index(first._tbl) < order.index(second._tbl)
+
+
+def test_titled_asset_tables_follow_the_pictures_in_source_order():
+    from app.monthly_report_docx import _after_pictures, _follow_anchors
+    from app.monthly_report_model import AnchoredTable
+    document = Document()
+    body = document.element.body
+    first_title = document.add_paragraph("Contract Asset List")
+    second_title = document.add_paragraph("Contract Asset End of Useful Life Schedule")
+    picture = document.add_paragraph("Synthetic training page")
+    first, second = document.add_table(rows=1, cols=1), document.add_table(rows=1, cols=1)
+    placed = [(("Contract Asset List", [first._tbl]),
+               AnchoredTable(("A",), (), "one", "Contract Asset List", "Contract Asset List")),
+              (("Contract Asset End of Useful Life Schedule", [second._tbl]),
+               AnchoredTable(("A",), (), "two", "Contract Asset End of Useful Life Schedule",
+                             "Contract Asset End of Useful Life Schedule"))]
+    texts = [first_title._p, second_title._p]
+    _follow_anchors(texts, placed)
+    _after_pictures(texts, [picture._p], placed)
+    order = list(body)
+    assert (order.index(picture._p) < order.index(first_title._p) < order.index(first._tbl)
+            < order.index(second_title._p) < order.index(second._tbl))
 
 
 def test_a_table_moved_under_its_heading_keeps_with_it():

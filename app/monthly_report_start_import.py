@@ -932,24 +932,18 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
         # The contract's covered-asset list can follow this month's training
         # notes. From its title on, its title and tables are standing content
         # that carries into the new month beside fresh training (#1780).
-        asset_list, asset_columns = False, None
+        asset_list = False
         for item in section.items:
-            if (section.key in ("training", "issues") and item.kind == "text"
-                    and standing_asset_heading(item.text)):
+            if section.key == "training" and item.kind == "text" and standing_asset_heading(item.text):
                 asset_list = True
-            standing_table = continuation = None
+            standing_table = None
             if asset_list and item.kind == "table":
                 listed = table_without_prices(item)[0]
-                columns = listed.columns if listed else ()
-                if asset_list_columns(columns):
-                    standing_table, asset_columns = listed, columns
-                elif listed and asset_columns is not None and len(columns) == len(asset_columns):
-                    # A list split across Word tables: its first row is data,
-                    # not a header. Keep every row under the list's schema.
-                    standing_table = continuation = replace(
-                        listed, columns=asset_columns, rows=(tuple(columns), *listed.rows))
+                if listed and asset_list_columns(listed.columns):
+                    standing_table = listed
                 else:
-                    asset_list, asset_columns = False, None
+                    # Any other table ends the list; it is this month's work.
+                    asset_list = False
             slot = item.suggested_slot
             if native_design and slot.startswith("divider_"):
                 # Record the exact source image consumed by the native design.
@@ -1204,12 +1198,10 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
             plan["destinations"][item.id] = slot
             if item.kind == "text":
                 plan["texts"][item.id] = item.text
-            if (asset_list and slot in ("training_summary", "equipment_issues")
+            if (asset_list and slot == "training_summary"
                     and (standing_table is not None or item.kind == "text" and standing_asset_heading(item.text))):
                 plan["selected"].append(item.id)
                 plan.setdefault("standing_asset_list", []).append(item.id)
-                if continuation is not None:
-                    plan["tables"][item.id] = continuation
             elif slot in MONTHLY_CARRYOVER_BLOCKS:
                 # Hard rule: monthly work belongs to the starting report's
                 # month and starts fresh. It is recorded so the card and

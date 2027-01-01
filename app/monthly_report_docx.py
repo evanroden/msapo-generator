@@ -387,7 +387,9 @@ def _after_pictures(text_items, picture_items, placed_tables) -> None:
         return
     texts = [_plain_line("".join(node.xpath(".//w:t/text()"))) if node.tag == qn("w:p") else None
              for node in text_items]
-    for (anchor, nodes), table in placed_tables:
+    # Last group first: each moves to just after the pictures, so groups
+    # with different titles keep their source order (#1780).
+    for (anchor, nodes), table in reversed(placed_tables):
         lead = _plain_line(getattr(table, "lead", ""))
         if not lead or not nodes or lead not in texts:
             continue
