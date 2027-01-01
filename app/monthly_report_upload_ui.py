@@ -829,32 +829,27 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             if advance.button("Next page needing review", key=p + "_next_page", disabled=not any(n != page for n in left)):
                 action = "next"
             if action:
-                chosen = set(source.selected_pages)
-                exclusions = dict(source.client_page_exclusions)
                 if action == "keep":
+                    chosen = {*source.selected_pages, page}
+                    exclusions = dict(source.client_page_exclusions)
                     if page not in dict(source.captions):
                         # Include confirms the caption shown, including one
                         # inherited from the attached page; record it so the
                         # page review and its attached occurrence agree.
                         source = replace(source, captions=tuple(sorted({**dict(source.captions), page: caption}.items())))
                         fingerprint = page_fingerprint(source, page)
-                    chosen.add(page)
                     reviews[page] = fingerprint
                     exclusions.pop(page, None)
                     if overridable:
                         overrides = dict(source.client_page_include_overrides)
                         overrides[page] = fingerprint
                         source = replace(source, client_page_include_overrides=tuple(sorted(overrides.items())))
+                    source = replace(source, selected_pages=tuple(sorted(chosen)),
+                                     client_page_reviews=tuple(sorted(reviews.items())),
+                                     client_page_exclusions=tuple(sorted(exclusions.items())))
                 elif action == "omit":
-                    chosen.discard(page)
-                    reviews.pop(page, None)
-                    exclusions[page] = page_fingerprint(source, page)
-                    overrides = dict(source.client_page_include_overrides)
-                    if overrides.pop(page, None) is not None:
-                        source = replace(source, client_page_include_overrides=tuple(sorted(overrides.items())))
-                source = replace(source, selected_pages=tuple(sorted(chosen)),
-                                 client_page_reviews=tuple(sorted(reviews.items())),
-                                 client_page_exclusions=tuple(sorted(exclusions.items())))
+                    from app.monthly_report_page_controls import leave_pages_out
+                    source = leave_pages_out(source, (page,))
                 if not retain_accepted and action in {"keep", "omit"}:
                     st.session_state[decision_key] = {
                         "source": source.id, "fingerprint": source.fingerprint, "page": page,
@@ -1533,24 +1528,20 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
             # decision receipt; a navigation-only visit does not do this.
             if page not in dict(source.captions):
                 source = replace(source, captions=tuple(sorted({**dict(source.captions), page: caption}.items())))
-            selected = set(source.selected_pages)
-            reviews, exclusions = dict(source.client_page_reviews), dict(source.client_page_exclusions)
-            overrides = dict(source.client_page_include_overrides)
             if action == "keep":
-                selected.add(page)
+                reviews, exclusions = dict(source.client_page_reviews), dict(source.client_page_exclusions)
+                overrides = dict(source.client_page_include_overrides)
                 reviews[page] = page_fingerprint(source, page)
                 exclusions.pop(page, None)
                 if overridable:
                     overrides[page] = page_fingerprint(source, page)
+                source = replace(source, selected_pages=tuple(sorted({*source.selected_pages, page})),
+                                 client_page_reviews=tuple(sorted(reviews.items())),
+                                 client_page_exclusions=tuple(sorted(exclusions.items())),
+                                 client_page_include_overrides=tuple(sorted(overrides.items())))
             else:
-                selected.discard(page)
-                reviews.pop(page, None)
-                exclusions[page] = page_fingerprint(source, page)
-                overrides.pop(page, None)
-            source = replace(source, selected_pages=tuple(sorted(selected)),
-                             client_page_reviews=tuple(sorted(reviews.items())),
-                             client_page_exclusions=tuple(sorted(exclusions.items())),
-                             client_page_include_overrides=tuple(sorted(overrides.items())))
+                from app.monthly_report_page_controls import leave_pages_out
+                source = leave_pages_out(source, (page,))
             if auto_include:
                 # Track actual Include clicks in the current review sequence.
                 # A page removed from the report may still be selected in its

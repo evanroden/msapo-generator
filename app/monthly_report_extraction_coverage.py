@@ -54,6 +54,7 @@ class CoverageLedger:
     deferred_review: int = 0
     deferred_excluded: int = 0
     deferred_applied: int = 0
+    by_page: bool = False  # A PDF or picture file: a person decides each page of it.
 
     @property
     def limited(self):
@@ -68,6 +69,17 @@ class CoverageLedger:
     @property
     def needs_review(self):
         return self.deferred_review + sum(item.state in ("review", "blocked") for item in self.items)
+
+    @property
+    def questions(self):
+        """How many decisions are open, and not how many rows: each page of a PDF, the whole of any other file,
+        and each note of the reader.
+        """
+        still_open = [item for item in self.items if item.state in ("review", "blocked")]
+        if self.by_page:
+            return len({item.page or item.item_id for item in still_open})
+        notes = sum(item.kind == "notice" for item in still_open)
+        return notes + bool(len(still_open) > notes or self.deferred_review)
 
     @property
     def applied(self):
@@ -156,6 +168,28 @@ def exclude_from_coverage(draft, item, reason, *, content=None):
     return replace(draft, source_coverage_receipts=(*kept, record))
 
 
+def _rest_receipt(draft, source):
+    """The line that leaves the rest of a file out: for this report, its month and this reading of the file."""
+    return json.dumps({"version": 3, "source": source.id, "rest": _digest((
+        draft.profile.contract, draft.profile.key, sorted(site.key for site in draft.profile.facilities),
+        draft.period.key, source.sha256, source.page_texts))}, sort_keys=True, separators=(",", ":"))
+
+
+def rest_left_out(draft, source):
+    """Whether a person decided that what this report does not show of a file stays out of it."""
+    return (any('"rest":' in receipt and source.id in receipt for receipt in draft.source_coverage_receipts)
+            and _rest_receipt(draft, source) in draft.source_coverage_receipts)
+
+
+def leave_rest_out(draft, source, *, undo=False):
+    """Record that decision, or take it back. Neither the original nor a section of the report changes."""
+    receipt = _rest_receipt(draft, source)
+    kept = tuple(known for known in draft.source_coverage_receipts if known != receipt)
+    if not undo and len(kept) >= MAX_RECEIPTS:
+        raise ValueError("Coverage receipt limit reached; resolve older entries.")
+    return replace(draft, source_coverage_receipts=kept if undo else (*kept, receipt))
+
+
 def source_coverage(draft, source, content=None, *, byte_count=None, include_word_rows=True):
     """Inventory every parser-visible page, table row, image and reading notice.
 
@@ -166,6 +200,7 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
     from app.monthly_report_source_readiness import gating_reading_notices, noted_page, page_decided
     from app.monthly_report_content_policy import page_fingerprint
     from app.monthly_report_source_rows import Settled, left_out_pages, settled_pages, settled_rows
+    from app.ocr import SUPPORTED_IMAGE_SUFFIXES
     # Hash the large extracted source once, never once per ledger element. The
     # same goes for a page's text: a sheet's rows all belong to one large page.
     source_revision = source.fingerprint
@@ -225,6 +260,7 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
         from app.monthly_report_source_manifest import _reviewed_images
         done_pages.update((number, Settled(key, "Reviewed original page attached in the report."))
                           for number, key in _reviewed_images(draft, source).items())
+    rest = rest_left_out(draft, source)
 
     def outcome(done, open_reason):
         """The state of one element, from what a person did with it."""
@@ -246,6 +282,9 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
                 item = replace(item, state="excluded", reason=exclusion)
             elif (item.item_id, item.digest) in legacy_exclusions:
                 item = replace(item, reason="Previous exclusion was recorded without report-site scope; confirm it for this report.")
+        # The reader's notes still matter to what the report does show of this file.
+        if rest and item.state in ("review", "blocked") and kind != "parser" and (kind != "notice" or not uses):
+            item = replace(item, state="excluded", reason="Left out of this report with the rest of its file.")
         items.append(item)
 
     if stale_content:
@@ -324,7 +363,7 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
                 done = settled.get((table.item_number, index))
                 value = (table.part, table.position, table.word_section, index, digest, role)
                 deferred["applied" if done and done.section and role != "repeated_header" else
-                         "excluded" if done or table.item_number in left_out or role == "repeated_header"
+                         "excluded" if done or rest or table.item_number in left_out or role == "repeated_header"
                          or identity in excluded_ids and (identity, _digest(value)) in exclusions else "review"] += 1
             continue
         for index, (digest, role) in enumerate(zip(table.row_digests, table.row_roles), 1):
@@ -377,7 +416,8 @@ def source_coverage(draft, source, content=None, *, byte_count=None, include_wor
                           len(source.facts), None, None, tuple(items),
                           compressed_images=_compressed_for_source(source),
                           deferred_review=deferred["review"], deferred_excluded=deferred["excluded"],
-                          deferred_applied=deferred["applied"])
+                          deferred_applied=deferred["applied"],
+                          by_page=source.suffix == ".pdf" or source.suffix in SUPPORTED_IMAGE_SUFFIXES)
 
 
 def _compressed_for_source(source) -> int:
@@ -397,7 +437,7 @@ def compressed_file_count() -> int:
 def all_sources_summary(ledgers):
     ledgers = tuple(ledgers)
     return {"files": len(ledgers), "useful_items_added": sum(x.applied for x in ledgers),
-            "issues": sum(x.needs_review for x in ledgers),
+            "issues": sum(x.questions for x in ledgers),
             "files_limited": sum(x.limited for x in ledgers),
             "pages_unread": sum(x.unread_pages for x in ledgers),
             "compressed_files": compressed_file_count()}

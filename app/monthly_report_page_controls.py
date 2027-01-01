@@ -114,6 +114,17 @@ def apply_omitted_section_request(contents, blocks, request, *, scope="", profil
     return {block.key: preserve_asset_reviews(block, included)}
 
 
+def leave_pages_out(source, numbers):
+    """Record that these original pages stay out of the report; the saved file itself is unchanged."""
+    def without(pairs):
+        return {number: receipt for number, receipt in pairs if number not in numbers}
+    return replace(source, selected_pages=tuple(n for n in source.selected_pages if n not in numbers),
+                   client_page_reviews=tuple(sorted(without(source.client_page_reviews).items())),
+                   client_page_include_overrides=tuple(sorted(without(source.client_page_include_overrides).items())),
+                   client_page_exclusions=tuple(sorted({**without(source.client_page_exclusions), **{
+                       number: page_fingerprint(source, number) for number in numbers}}.items())))
+
+
 def revise_included_page(block, source, number, action, *, caption=None, all_sources=(), profile=None):
     """Return an atomic draft/source change without changing the original bytes."""
     index = page_asset_index(block, source.id, number)
@@ -129,12 +140,7 @@ def revise_included_page(block, source, number, action, *, caption=None, all_sou
                                              caption=caption, all_sources=all_sources,
                                              profile=profile)
     if action == "omit":
-        reviews, exclusions = dict(source.client_page_reviews), dict(source.client_page_exclusions)
-        reviews.pop(number, None)
-        exclusions[number] = page_fingerprint(source, number)
-        revised = replace(source, selected_pages=tuple(n for n in source.selected_pages if n != number),
-                          client_page_reviews=tuple(sorted(reviews.items())),
-                          client_page_exclusions=tuple(sorted(exclusions.items())))
+        revised = leave_pages_out(source, (number,))
         removed = remove_saved_picture(block, index)
         from app.monthly_report_section_uploads import included_pages, SOURCE_ROUTE_PREFIX, SECTION_UPLOADS
         if block.key in SECTION_UPLOADS:
