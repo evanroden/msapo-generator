@@ -120,7 +120,10 @@ def pending_note_table(rows, source, target):
     heading = rows[1]
     if len(filled(heading)) < 2 or any(len(cell) > 40 for cell in heading):
         return None
-    notes = rows[2:]
+    # Blank rows (kept by the row editor after a removal) are not entries.
+    notes = [row for row in rows[2:] if filled(row)]
+    if not notes:
+        return None
     for row in notes:
         cells = filled(row)
         if (len(cells) != 1 or not has_standing_marker(cells[0])

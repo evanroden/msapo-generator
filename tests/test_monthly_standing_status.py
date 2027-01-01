@@ -207,6 +207,10 @@ def test_pending_note_table_rolls_its_title_and_keeps_its_note():
     done = NOTE_TABLE[:2] + (("Synthetic counts are now available.", "", ""),)
     for rows in (calls, dated, done):
         assert pending_note_table(rows, OCTOBER, NOVEMBER) is None
+    # A blank row left by the row editor is kept and does not block the carry.
+    blank = NOTE_TABLE + (("", "", ""),)
+    assert pending_note_table(blank, OCTOBER, NOVEMBER)[3] == ("", "", "")
+    assert pending_note_table(NOTE_TABLE[:2] + (("", "", ""),), OCTOBER, NOVEMBER) is None
 
 
 def test_starting_report_import_carries_the_service_call_note(monkeypatch):
