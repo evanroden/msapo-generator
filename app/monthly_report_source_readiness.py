@@ -40,6 +40,7 @@ _RETAINED_ITEM_NOTES = (
 )
 
 _ITEM_NOTICE = re.compile(r"^Item [1-9][0-9]*: (?P<note>.*)$", re.DOTALL)
+_PAGE_NOTICE = re.compile(r"Page (?P<page>[1-9][0-9]{0,2}): (?P<note>.+)", re.DOTALL)
 _EXTERNAL_RELS_NOTICE = re.compile(
     r"^(?P<part>[\w./-]+): [1-9][0-9]* external or unsafe relationships were not fetched\.$")
 
@@ -75,26 +76,47 @@ def _external_content_unfetched(notice, unfetched_content_parts):
     return match.group("part") in unfetched_content_parts
 
 
-def unresolved_reading_notices(source, *, unfetched_content_parts=None):
-    from app.monthly_report_content_policy import page_allowed, page_fingerprint
+def noted_page(notice, page_count):
+    """The page a reader's own note asks a person to look at, or None.
+
+    The PDF reader keeps what it could read and says which page needs a look:
+    a photo, a scan, columns, a passage it did not take over. These notes are a
+    closed family compared word for word. One this version does not know, or
+    one with anything added to it, names no page here and keeps asking.
+    """
+    from app.monthly_report_pdf_reader import is_page_note
     from app.monthly_report_vendor_passages import passage_notice_page
+    from app.ocr import PAGE_REVIEW_NOTICES
 
-    def acknowledged_passage(notice):
-        page = passage_notice_page(notice, len(source.page_texts))
-        if page is None:
-            return False
-        # Reuse only the user's existing full-original-page decision. Merely
-        # changing classification, typing a fact or deselecting is not consent.
-        if page in source.selected_pages:
-            return page_allowed(source, page)
-        return dict(source.client_page_exclusions).get(page) == page_fingerprint(source, page)
+    page = passage_notice_page(notice, page_count)
+    match = _PAGE_NOTICE.fullmatch(notice)
+    if page is not None or match is None:
+        return page
+    page, note = int(match["page"]), match["note"]
+    known = is_page_note(note) or note in {text + "." for text in PAGE_REVIEW_NOTICES}
+    return page if known and page <= page_count else None
 
+
+def page_decided(source, page, *, profile=None):
+    """Whether a person has put this exact page in the report or left it out.
+
+    Reuse only the user's existing full-original-page decision. Merely
+    changing classification, typing a fact or deselecting is not consent.
+    """
+    from app.monthly_report_content_policy import page_allowed, page_fingerprint
+    if page in source.selected_pages:
+        return page_allowed(source, page, profile=profile)
+    return dict(source.client_page_exclusions).get(page) == page_fingerprint(source, page)
+
+
+def unresolved_reading_notices(source, *, unfetched_content_parts=None):
     def gates(notice):
         if notice in _INFORMATIONAL_NOTICES or _retained_item_notice(notice):
             return False
         if _EXTERNAL_RELS_NOTICE.match(notice):
             return _external_content_unfetched(notice, unfetched_content_parts)
-        return not acknowledged_passage(notice)
+        page = noted_page(notice, len(source.page_texts))
+        return page is None or not page_decided(source, page)
 
     return tuple(notice for notice in source.notices if gates(notice))
 
@@ -120,6 +142,16 @@ def gating_reading_notices(profile, source):
             # the notices stay blocking instead of crashing source rendering.
             parts = None
     return unresolved_reading_notices(source, unfetched_content_parts=parts)
+
+
+def quiet_notes_caption(source, gating):
+    """One line about the reading notes that are not (or no longer) asking for anything."""
+    quiet = [notice for notice in source.notices if notice not in gating]
+    settled = sum(noted_page(notice, len(source.page_texts)) is not None for notice in quiet)
+    ordinary = len(quiet) - settled
+    return " ".join(filter(None, (
+        f"{ordinary} stored reading note(s) describe normal extraction; they never block review." if ordinary else "",
+        f"Your page decisions settled {settled} reading note{'' if settled == 1 else 's'}." if settled else "")))
 
 
 @dataclass(frozen=True)

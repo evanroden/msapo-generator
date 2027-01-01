@@ -2510,16 +2510,12 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                                     and st.session_state.get(prefix + "_source_resident_forms"))
         # Park the source buffer for the Sources/Review correction round trip.
         # Do not put the source widget tree in unrelated section editors.
+        places = paged_editor.page_places(draft, page, parked=retain_source_correction) if paged else {}
         if sources_active or retain_source_correction:
-            if not sources_active:
-                st.html('<style>[data-testid="stLayoutWrapper"]:has(> '
-                        '.st-key-monthly_paged_source_workspace){display:none}</style>')
-            else:
-                st.empty()  # Keep the parked workspace at the same delta path.
             # Navigating to Review must not remount an already opened native
             # source form. Draft inputs still belong to its browser form; this
             # neither saves them nor mounts untouched sources off the Sources page.
-            with st.container(key="monthly_paged_source_workspace"):
+            with places[paged_editor.SOURCES]:
                 st.subheader("Sources")
                 with st.expander("Copilot prompt (optional)"):
                     st.caption("Copy into Microsoft 365 Copilot with your work account. This sends nothing.")
@@ -2536,7 +2532,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 render_design_status(draft)
                 render_apply_master_design(replace(draft, blocks=tuple(blocks.values())), prefix)
         if not paged or page == paged_editor.COVER:
-            with workspace_section("monthly_cover", "Cover"):
+            with workspace_section("monthly_cover", "Cover", places.get(paged_editor.COVER)):
                 editor_column, preview_column = workspace_columns("monthly_cover")
                 with editor_column:
                     # A staged source owns the cover choice until it is committed
@@ -2597,7 +2593,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             if paged and section.key != page:
                 continue
             title = editor_section_title(section) or section.key.replace("_", " ").capitalize()
-            with workspace_section("monthly_" + section.key, title):
+            with workspace_section("monthly_" + section.key, title, places.get(section.key)):
                 st.divider()
                 # A unique blank included section title is an editable field,
                 # never an invitation to normalize any existing literal heading.
@@ -2836,6 +2832,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         st.session_state.pop(prefix + "_package", None)
         package = None
     checks = checked_draft = None
+    if not show_review:
+        st.empty()  # Review's own place, or its parts would stay in this page's status below.
     with st.container(key=prefix + ("_review_section" if show_review else "_recovery_section")):
         if show_review:
             st.subheader("Review and download", anchor="report-review")
@@ -2920,11 +2918,10 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             # failed request is retired, so a later successful retry cannot
             # unexpectedly navigate away while the user is still editing.
             if recovery_failed:
-                if paged_editor.cancel_request(prefix):
-                    st.warning("Still on this page because the latest changes could not be saved. "
-                               "Resolve the save problem, then choose the next page again.")
+                paged_editor.cancel_request(prefix)
             else:
                 paged_editor.finish(draft, prefix)
+            paged_editor.explain_rejection(prefix, saved=not recovery_failed)
             paged_editor.prepare_next(draft, assets, prefix, page)
         if show_review:
             if package and package.fingerprint != draft.fingerprint:

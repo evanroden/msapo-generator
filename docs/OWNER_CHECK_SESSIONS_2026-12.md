@@ -69,7 +69,7 @@ The code for these is finished. What is left needs a real file, desktop Word or 
 
 ### N13 — [#1529](https://github.com/evanroden/msapo-generator/issues/1529) · Phone
 1. Open a Monthly report. Go through a few sections with Next, Back and the section picker. Press **Shared report history** once while a preview above it is still loading.
-2. **Expected:** Every press works the first time, and nothing moves away under your finger. You see one section at a time, with its preview below the fields.
+2. **Expected:** Every press works the first time, and nothing moves away under your finger. You see one section at a time, with its preview below the fields. The picker keeps the name you chose, and nothing of the section before stays under the new heading.
 
 ## One-time fixture preparation (repository checkout, no production changes)
 

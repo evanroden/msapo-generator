@@ -273,6 +273,25 @@ def test_large_spreadsheet_hashes_source_once(monkeypatch):
     assert len(calls) == 1
 
 
+def test_large_sheet_left_out_reads_its_page_once_not_once_per_row(monkeypatch):
+    """All rows of a sheet belong to one page: 3,000 rows once took over a second on every click."""
+    from app import monthly_report_content_policy as policy
+    rows = tuple((str(n), "synthetic") for n in range(3000))
+    page = "\n".join("\t".join(row) for row in (("ID", "Detail"), *rows))
+    draft, content = fixture(pages=(page,), suffix=".csv", tables=(SourceTable("Synthetic", ("ID", "Detail"), rows),))
+    source = replace(content.source, client_page_exclusions=((1, policy.page_fingerprint(content.source, 1)),))
+    draft, content, original, calls = replace(draft, sources=(source,)), replace(content, source=source), policy.page_fingerprint, []
+
+    def counted(*args):
+        calls.append(args[1])
+        return original(*args)
+
+    monkeypatch.setattr(policy, "page_fingerprint", counted)
+    ledger = source_coverage(draft, source, content)
+    assert ledger.excluded == len(ledger.items) == 3001
+    assert len(calls) < 10
+
+
 def test_reviewed_image_with_context_marker_is_not_falsely_unread(monkeypatch):
     from app.monthly_report_content_policy import page_fingerprint
     from app.monthly_report_sources import source_reference

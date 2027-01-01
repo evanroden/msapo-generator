@@ -869,3 +869,144 @@ def test_schema_with_multiple_date_headings_is_preserved(
     proposed, removed = reviewed_capital_items(report, used, master)
     assert removed == ()
     assert proposed == (item,)
+
+
+def _approved_again(p, titles, items, edit=lambda rows: rows, **changes):
+    """Use the approved list in a design with these headings, edit its rows, and approve it again."""
+    from app.monthly_report_capital_ui import reviewed_capital_items, use_approved_capital
+    master = approve(p, items, load_capital_master(p.contract).revision)
+    report = titled(draft(p), *titles)
+    block = use_approved_capital(report, ResolvedBlock("capital_renewal", "This month", **changes), master)
+    reviewed, removed = reviewed_capital_items(report, replace(block, rows=edit(block.rows)), master)
+    assert removed == ()
+    return block, {item.key: item for item in reviewed}
+
+
+FIRST = ("Facility", "Priority", "Recommendation")
+OWN_DESIGNS = (
+    ("Facility", "Priority", "Recommendation", "Asset", "Condition"),
+    ("Facility", "Priority", "Recommendation", "Asset", "Inspection date", "Source"),
+    ("Facility", "Priority", "Recommendation", "Inspection date", "Service date", "Source note"),
+    ("Priority", "Equipment", "Facility", "Condition", "Asset ID", "Recommendation", "Status", "Date"),
+    ("Site", "Rank", "Project", "Service date", "Source document"),
+    ("Campus", "Urgency", "Proposed work", "Remarks", "Target date", "Capital ID"),
+    ("Facility", "Equipment", "Recommendation", "Date"),
+    ("Priority", "Recommendation"),
+    (),
+)
+
+
+@pytest.mark.parametrize("sites", [(), ("north",)], ids=("contract", "site"))
+@pytest.mark.parametrize("titles", OWN_DESIGNS, ids=" ".join)
+def test_an_unchanged_list_can_be_approved_again_in_every_design(monkeypatch, tmp_path, titles, sites):
+    """A design with columns of its own was refused as an unverified Word import."""
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    items = (replace(PUMP, site_keys=sites),
+             CapitalItem("roof", "Low", "Renew roof", site_keys=sites, target_date="2027-03-01", extra_fields=(
+                 ("Service date", "2026-10-02"), ("Inspection date", ""), ("Source note", "Synthetic visit "),
+                 ("Capital ID", "C-17"), ("Equipment", "Roof")), source_reference="docx:synthetic:r-1"),
+             CapitalItem("coil", "Low", "Clean coils", site_keys=sites, extra_fields=(("Target date", "Spring 2027"),)))
+    assert _approved_again(profile("Synthetic Contract A"), titles, items)[1] == {item.key: item for item in items}
+
+
+@pytest.mark.parametrize("titles, cells, changes", [
+    # Each cell speaks for the fact it shows, under the name that fact already has.
+    (("Asset", "Condition"), ("P-2", "Repaired"), {"asset": "P-2", "Condition": "Repaired"}),
+    (("Condition", "Date"), ("Worn", "2026-12-01"), {"Inspection date": "2026-12-01"}),
+    (("Recorded status", "Status recorded month"), ("Approved", "2026-09"),
+     {"status": "Approved", "status_period": "2026-09"}),
+    # An emptied cell empties its fact. Nothing else is lost.
+    (("Condition",), ("",), {"Condition": None}),
+    (("Date",), ("",), {"Inspection date": None}),
+    # What someone adds is kept under its heading; an undated status is never a current one.
+    (("Remarks", "Target date"), ("Ask first", "Spring 2027"), {"Remarks": "Ask first", "Target date": "Spring 2027"}),
+    (("Status",), ("Ordered",), {"Source status (historical, not current completion)": "Ordered"}),
+    (("Service date",), ("2026-10-02",), {"Service date": "2026-10-02"}),
+])
+def test_a_reviewed_cell_changes_only_its_own_fact(monkeypatch, tmp_path, titles, cells, changes):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    item = replace(PUMP, site_keys=("north",))
+    fields = {**dict(item.extra_fields), **{name: value for name, value in changes.items() if not hasattr(item, name)}}
+    expected = replace(item, **{name: value for name, value in changes.items() if hasattr(item, name)},
+                       extra_fields=tuple((name, value) for name, value in fields.items() if value is not None))
+    _block, reviewed = _approved_again(profile("Synthetic Contract A"), (*FIRST, *titles), (item,),
+                                       lambda rows: tuple((*row[:3], *cells) for row in rows))
+    assert reviewed == {"pump": expected}
+
+
+def test_a_new_row_in_a_design_of_its_own_comes_back_under_the_same_headings(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_capital_master import approved_row
+    titles = (*FIRST, "Asset ID", "Equipment", "Condition", "Target date", "Status")
+    row = ("Synthetic A North", "Low", "Renew roof", "R-1", "Roof", "Leaking", "Spring 2027", "Ordered")
+    _block, reviewed = _approved_again(profile("Synthetic Contract A"), titles, (replace(PUMP, site_keys=("north",)),),
+                                       lambda rows: (*rows, row))
+    new = next(item for key, item in reviewed.items() if key != "pump")
+    assert new.asset == "R-1" and new.site_keys == ("north",)
+    assert approved_row(titles, "Synthetic A North", new) == (
+        (*row[:-1], ""), (("Capital ID", new.key), ("Source status (historical, not current completion)", "Ordered")))
+
+
+def test_several_rows_that_got_a_date_are_still_known_by_their_words(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    items = tuple(CapitalItem(key, "High", words, asset=asset, site_keys=("north",)) for key, words, asset in (
+        ("pump-a", "Replace pump", "P-1"), ("pump-b", "Replace pump", "P-2"), ("roof", "Renew roof", "")))
+    dates = {"P-1": "2026-12-01", "P-2": "2026-12-02", "": "2026-12-03"}
+    dated = {item.key: replace(item, extra_fields=(("Date", dates[item.asset]),)) for item in items}
+    p = profile("Synthetic Contract A")
+    # In any order, and one of them with another priority.
+    _block, reviewed = _approved_again(p, (*FIRST, "Asset", "Date", "Source"), items, lambda rows: tuple(
+        (row[0], "Low" if row[2] == "Renew roof" else row[1], row[2], row[3], dates[row[3]], "")
+        for row in reversed(rows)))
+    assert reviewed == {**dated, "roof": replace(dated["roof"], priority="Low")}
+    # The standard table shows no asset, so there the two pumps are the same until one gets a date.
+    _block, reviewed = _approved_again(p, (*FIRST, "Date", "Source"), items, lambda rows: (
+        (*rows[0][:3], "2026-12-01", ""), *rows[1:]))
+    assert reviewed == {**{item.key: item for item in items}, "pump-a": dated["pump-a"]}
+
+
+@pytest.mark.parametrize("title, cell, message", [
+    ("Estimated cost", "$4,500", "remove monetary content"), ("Contact", "Synthetic Person", "Private contact")])
+def test_prices_and_contacts_in_columns_of_a_design_are_not_approved(monkeypatch, tmp_path, title, cell, message):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    p, titles = profile("Synthetic Contract A"), (*FIRST, title)
+    assert _approved_again(p, titles, (PUMP,))[1] == {"pump": PUMP}  # An empty column releases nothing.
+    with pytest.raises(ValueError, match=message):
+        _approved_again(p, titles, (PUMP,), lambda rows: tuple((*row[:3], cell) for row in rows))
+
+
+def test_a_design_without_a_priority_column_keeps_the_priority_listed_below(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    p, titles = profile("Synthetic Contract A"), ("Facility", "Equipment", "Recommendation")
+    item = replace(PUMP, site_keys=("north",))
+    _block, reviewed = _approved_again(p, titles, (item,), lambda rows: tuple((*row[:2], "Rebuild pump") for row in rows))
+    assert reviewed == {"pump": replace(item, recommendation="Rebuild pump")}
+    with pytest.raises(ValueError, match="needs a priority"):
+        _approved_again(p, titles, (item,), lambda rows: (*rows, ("Synthetic A North", "R-1", "Renew roof")))
+
+
+def test_the_approved_list_beside_kept_notes_of_a_word_report_is_not_an_import(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    block, reviewed = _approved_again(
+        profile("Synthetic Contract A"), OWN_DESIGNS[0], (PUMP,), text="Synthetic note",
+        references=("docx:" + "a" * 64 + ":block-1",))
+    assert len(block.references) == 2 and reviewed == {"pump": PUMP}
+
+
+def test_a_changed_row_of_an_own_design_is_approved_on_the_page(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_capital_ui import use_approved_capital
+    p = profile("Synthetic Contract A")
+    master = approve(p, (replace(PUMP, site_keys=("north",)),))
+    report = titled(draft(p), *OWN_DESIGNS[0])
+    block = use_approved_capital(report, ResolvedBlock("capital_renewal", "This month"), master)
+    block = replace(block, rows=tuple((*row[:4], "Repaired") for row in block.rows))
+    app = AppTest.from_string(SCRIPT, default_timeout=20)
+    app.session_state["draft"], app.session_state["block"] = replace(report, blocks=(block,)), block
+    app.run()
+    check(app, "I reviewed these capital recommendations and approve a new contract version").check().run()
+    button(app, "Save approved Capital Renewal version").click().run()
+    assert not app.exception and not app.warning
+    saved = load_capital_master(p.contract)
+    assert saved.revision == 2 and dict(saved.items[0].extra_fields)["Condition"] == "Repaired"
+    assert app.session_state["block"] == block

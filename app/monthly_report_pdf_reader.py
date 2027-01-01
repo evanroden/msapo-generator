@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import csv
 from io import BytesIO, StringIO
 import math
+import re
 import shutil
 import subprocess
 import time
@@ -26,6 +27,37 @@ MAX_LOCAL_OCR_SECONDS = 90
 MAX_OCR_PIXELS = 8_000_000
 MAX_OCR_PIXELS_LOW_MEMORY = 4_000_000
 MIN_IMAGE_PAGE_FRACTION = 0.01
+
+# What read_page says about a page a person has to look at. The note is kept
+# with the file and later compared word for word, never by a part of it: a new
+# wording belongs here, and an unknown one keeps asking.
+_COLUMNS_NOTE = "side-by-side text columns need visual reading-order review."
+_PICTURE_NOTE = "native text with image/graphic/annotation content; verify completeness visually."
+_UNREAD_NOTE = "unread/needs visual review"
+_UNREAD_REASONS = {
+    "limit": "local OCR page/time budget reached",
+    "missing": "local OCR is unavailable on this server",
+    "time": "local OCR time budget reached",
+    "size": "page exceeds local OCR raster budget",
+    "failed": "local OCR failed; original page remains available",
+    "nothing": "local OCR returned no readable text",
+}
+_OCR_NOTE = ("local OCR extracted unverified text (mean confidence {confidence}%). "
+             "Review against the original page.")
+
+
+def _unread_note(reason: str) -> str:
+    return f"{_UNREAD_NOTE} ({_UNREAD_REASONS[reason]})."
+
+
+_FIXED_NOTES = frozenset({_COLUMNS_NOTE, _PICTURE_NOTE, *map(_unread_note, _UNREAD_REASONS)})
+_OCR_NOTE_PATTERN = re.compile(
+    "(?:100|[1-9]?[0-9])".join(re.escape(part) for part in _OCR_NOTE.split("{confidence}")))
+
+
+def is_page_note(note: str) -> bool:
+    """Whether this is a note of read_page's own, given without its "Page N: "."""
+    return note in _FIXED_NOTES or _OCR_NOTE_PATTERN.fullmatch(note) is not None
 
 
 @dataclass(frozen=True)
@@ -199,28 +231,29 @@ def read_page(page, number: int, *, native_text: str, needs_ocr: bool,
     if not needs_visual:
         return PageRead(ordered)
     if not (needs_ocr or regions or has_annotations):
-        return PageRead(ordered, True, f"Page {number}: side-by-side text columns need visual reading-order review.")
-    label = f"Page {number}: unread/needs visual review"
+        return PageRead(ordered, True, f"Page {number}: {_COLUMNS_NOTE}")
+
+    def unread(reason: str, *, attempted: bool = False) -> PageRead:
+        return PageRead(ordered, True, f"Page {number}: {_unread_note(reason)}", attempted_ocr=attempted)
+
     # Searchable text layers over scanned/image-heavy pages should not be
     # duplicated by OCR of the entire raster. Mixed pages with *missing*
     # image regions are still read selectively above.
     if native and len(native) >= 20 and not regions:
-        return PageRead(ordered, True,
-                        f"Page {number}: native text with image/graphic/annotation content; verify completeness visually.")
+        return PageRead(ordered, True, f"Page {number}: {_PICTURE_NOTE}")
     if (regions and not needs_ocr and not has_annotations and not columns
             and len(native.split()) >= 35):
         # Substantive native text is the page evidence; a chart/image region
         # still needs a visual check, but the page is readable, not unread.
         # Keep the review notice without marking the page unreadable, so a
         # technical annex is not dropped from the suggested pages.
-        return PageRead(ordered, False,
-                        f"Page {number}: native text with image/graphic/annotation content; verify completeness visually.")
+        return PageRead(ordered, False, f"Page {number}: {_PICTURE_NOTE}")
     if not may_ocr:
-        return PageRead(ordered, True, label + " (local OCR page/time budget reached).")
+        return unread("limit")
     if not shutil.which("tesseract"):
-        return PageRead(ordered, True, label + " (local OCR is unavailable on this server).")
+        return unread("missing")
     if deadline is not None and time.monotonic() >= deadline:
-        return PageRead(ordered, True, label + " (local OCR time budget reached).")
+        return unread("time")
     try:
         clip = fitz.Rect(regions[0]) if regions and page.rotation == 0 else fitz.Rect(page.rect)
         # A page with image strips is read once. Raster bytes stay in memory
@@ -229,7 +262,7 @@ def read_page(page, number: int, *, native_text: str, needs_ocr: bool,
         dpi = min(170, max(70, math.floor(72 * math.sqrt(cap / max(1, clip.get_area())))))
         width, height = math.ceil(clip.width * dpi / 72), math.ceil(clip.height * dpi / 72)
         if width * height > cap or width <= 0 or height <= 0:
-            return PageRead(ordered, True, label + " (page exceeds local OCR raster budget).")
+            return unread("size")
         pix = page.get_pixmap(dpi=dpi, clip=clip, colorspace=fitz.csGRAY, alpha=False)
         png = pix.tobytes("png")
         if page.rotation:
@@ -248,15 +281,14 @@ def read_page(page, number: int, *, native_text: str, needs_ocr: bool,
                            image_width=rotated_width,
                            image_height=rotated_height)
     except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError, fitz.mupdf.FzErrorBase):
-        return PageRead(ordered, True, label + " (local OCR failed; original page remains available).", attempted_ocr=True)
+        return unread("failed", attempted=True)
     if not lines:
-        return PageRead(ordered, True, label + " (local OCR returned no readable text).", attempted_ocr=True)
+        return unread("nothing", attempted=True)
     text, spans = ordered, []
     for line, confidence, bbox in lines:
         start = len(text) + (1 if text else 0)
         text += ("\n" if text else "") + line
         spans.append((number, start, len(text), confidence, bbox))
     mean_confidence = round(sum(span[3] for span in spans) / len(spans))
-    return PageRead(text, True, f"Page {number}: local OCR extracted unverified text "
-                    f"(mean confidence {mean_confidence}%). Review against the original page.",
+    return PageRead(text, True, f"Page {number}: " + _OCR_NOTE.format(confidence=mean_confidence),
                     tuple(spans), True)

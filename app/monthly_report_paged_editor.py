@@ -33,6 +33,10 @@ def _request_key(prefix):
     return prefix + "_editor_page_request"
 
 
+def _rejected_key(prefix):
+    return prefix + "_editor_page_rejected"
+
+
 def available() -> bool:
     setting = os.environ.get(ENV, "").strip()
     if setting in {"0", "1"}:
@@ -89,11 +93,20 @@ def _request(prefix, target):
 
 def cancel_request(prefix):
     """Retire this navigation attempt without hiding a failed save."""
-    if st.session_state.pop(_request_key(prefix), None) is None:
-        return False
+    if st.session_state.pop(_request_key(prefix), None) is not None:
+        st.session_state[_rejected_key(prefix)] = True
+        st.rerun()  # The picker still names the chosen page. Only a new run can set it back.
+
+
+def explain_rejection(prefix, saved):
+    """Say once, beside the save status, why this page is still open."""
+    if not st.session_state.pop(_rejected_key(prefix), False):
+        return
     from uuid import uuid4
     st.html(f'<span hidden data-epc-monthly-page-rejected="{uuid4().hex}"></span>')
-    return True
+    st.warning("Still on this page because the latest changes could not be saved. "
+               + ("They are saved now. Choose the next page again." if saved else
+                  "Resolve the save problem, then choose the next page again."))
 
 
 def open_correction(draft, prefix):
@@ -176,7 +189,9 @@ def render_navigation(draft, prefix: str, page: str, *, where: str) -> None:
     keys = work_pages(draft)
     previous, following = neighbours(draft, page)
     select_key = prefix + "_editor_page_select_" + where
-    st.session_state[select_key] = page
+    chosen = st.session_state.get(_request_key(prefix))
+    if chosen is None or st.session_state.get(select_key) != chosen:
+        st.session_state[select_key] = page  # A choice made here stays while the page it leaves is saved.
     with st.container(key="monthly_page_navigation_" + where, horizontal=True, width="content",
                       vertical_alignment="center"):
         st.button("Back", key=prefix + "_editor_page_back_" + where, disabled=previous is None,
@@ -203,6 +218,28 @@ def render_navigation(draft, prefix: str, page: str, *, where: str) -> None:
             for key in keys:
                 st.button(page_title(draft, key), key="monthly_page_jump_" + key,
                           on_click=_request, args=(prefix, key))
+
+
+def page_places(draft, page: str, *, parked: bool = False) -> dict:
+    """Give every page its own place, so opening one clears the last one at once.
+
+    The browser keeps what a run has not overwritten yet. In one shared place
+    the old section's fields and preview stood under the new heading until the
+    run ended (#1529). ``parked`` keeps the Sources forms mounted but hidden.
+    """
+    if parked:
+        st.html('<style>[data-testid="stLayoutWrapper"]:has(> '
+                '.st-key-monthly_paged_source_workspace){display:none}</style>')
+    else:
+        st.empty()  # Keep every place below at the same delta path.
+    places = {}
+    for key in (SOURCES, *page_keys(draft)):
+        if key == page or parked and key == SOURCES:
+            places[key] = st.container(key="monthly_paged_source_workspace" if key == SOURCES
+                                       else "epc_pair_monthly_" + key)
+        else:
+            places[key] = st.empty()
+    return places
 
 
 def setup_navigation_slot():
@@ -288,10 +325,9 @@ def prepare_next(draft, assets, prefix: str, page: str) -> None:
 def finish(draft, prefix: str) -> None:
     """Apply a requested page change after this page's edits were saved."""
     target = st.session_state.pop(_request_key(prefix), None)
-    if target is None or target not in work_pages(draft):
+    if target is None or target == st.session_state.get(_page_key(prefix)):
         return
-    if target == st.session_state.get(_page_key(prefix)):
-        return
-    st.session_state[_page_key(prefix)] = target
-    st.session_state[prefix + "_editor_page_scroll_top"] = True
-    st.rerun()
+    if target in work_pages(draft):
+        st.session_state[_page_key(prefix)] = target
+        st.session_state[prefix + "_editor_page_scroll_top"] = True
+    st.rerun()  # Also for a page that is gone by now: the picker names this one again.

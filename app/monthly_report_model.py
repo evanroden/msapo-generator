@@ -622,7 +622,7 @@ CAPITAL_KINDS = (
     ("facility", ("facility", "site", "location", "building")), ("priority", ("priority", "rank")),
     ("recommendation", ("recommendation", "description", "project")),
     ("date", CAPITAL_DATE_TITLES), ("source", CAPITAL_SOURCE_TITLES),
-    ("asset", ("asset", "asset id", "equipment", "equipment id")))
+    ("asset", ("asset", "asset id", "equipment id", "equipment")))
 
 
 def heading_name(title):

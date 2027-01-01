@@ -2,8 +2,8 @@
 
 Each entry is taken through every simulated window, zoom and fold shape, an
 input method (Chromium), a lost connection and a late answer, on local synthetic
-forms with real browser engines. No real device, assistive technology or live
-app is used.
+forms with real browser engines. Then every page change must show one page
+alone (#1529). No real device, assistive technology or live app is used.
 
     python scripts/qa_layout_continuity.py [purchase] [expense] [monthly]
 """
@@ -32,6 +32,7 @@ from playwright.sync_api import expect, sync_playwright
 from qa_device_metadata import browser_evidence
 from workspace_browser_observations import CLIENT_INIT, CLIENT_SNAPSHOT
 import workspace_layout_continuity as continuity
+import workspace_page_changes as page_changes
 from workspace_text_acceptance import exercise_larger_text
 from workspace_touch_acceptance import exercise_touch_targets
 
@@ -93,10 +94,15 @@ def number_after(page, words):
     return int(page.get_by_text(re.compile('^' + words + r': \d+$')).inner_text().rsplit(' ', 1)[1])
 
 
-def turn_to(page, form, title, key):
-    picker = page.locator(f'.st-key-form_page_navigation_{form}_top').get_by_role('combobox', name='Form page')
+def choose(page, scope, title):
+    picker = page.locator(scope).get_by_role('combobox', name=re.compile('^(Report|Form) page$'))
     picker.click()
     page.get_by_role('option', name=re.compile('· ' + title + '$')).click()
+    return picker
+
+
+def turn_to(page, form, title, key):
+    picker = choose(page, f'.st-key-form_page_navigation_{form}_top', title)
     expect(picker).to_have_value(re.compile('· ' + title + '$'), timeout=60000)
     # The page being replaced can stay beside the new one for a moment.
     page.wait_for_function("""key => {
@@ -108,7 +114,20 @@ def turn_to(page, form, title, key):
     return page.locator(f'.st-key-form_page_{form}_{key}')
 
 
+def form_turns(page, form, *titles):
+    """A round that ends where it began; the last but one step is Back."""
+    scope = f'.st-key-form_page_navigation_{form}_top'
+    turns = [(title, lambda title=title: choose(page, scope, title)) for title in titles]
+    back = ('Back', lambda: page.locator(scope).get_by_role('button', name='Back', exact=True).click())
+    return [*turns[:-1], back, turns[-1]]
+
+
 class Purchase:
+    pages = '[class*="st-key-form_page_purchase_"]'
+
+    def turns(self, page):
+        return form_turns(page, 'purchase', 'Generate and submit', 'Scope')
+
     def open(self, page):
         expect(page.locator('.epc-workspace')).to_be_attached(timeout=60000)
         continuity.idle(page)
@@ -127,6 +146,11 @@ class Purchase:
 
 
 class Expense:
+    pages = '[class*="st-key-form_page_expense_"]'
+
+    def turns(self, page):
+        return form_turns(page, 'expense', 'Receipts', 'Generate', 'Report details', 'Expenses and coding')
+
     def open(self, page):
         expect(page.locator('.epc-workspace')).to_be_attached(timeout=60000)
         continuity.idle(page)
@@ -159,6 +183,21 @@ class Expense:
 
 
 class Monthly:
+    pages = ('[class*="st-key-epc_pair_monthly_"], .st-key-monthly_paged_source_workspace, '
+             '[class*="_review_section"]')
+
+    def turns(self, page):
+        bar = '.epc-workspace:not([data-epc-retired-monthly]) .st-key-monthly_page_navigation_top'
+        press = lambda scope, name: page.locator(scope).get_by_role('button', name=name, exact=True).click()
+        return [('Organizational Chart', lambda: choose(page, bar, 'Organizational Chart')),
+                ('Sources', lambda: press('.st-key-monthly_workflow_actions', 'Sources')),
+                ('Monthly Activity Summary', lambda: choose(page, bar, 'Monthly Activity Summary')),
+                ('Review and download', lambda: press('.st-key-monthly_workflow_actions', 'Review and download')),
+                ('Back', lambda: press(bar, 'Back')),
+                ('Next', lambda: press(bar, 'Next')),
+                ('Sources again', lambda: press('.st-key-monthly_workflow_actions', 'Sources')),
+                ('Cover', lambda: press(bar, 'Next'))]
+
     def open(self, page):
         page.get_by_role('button', name='Load known-value report', exact=True).click()
         expect(page.locator('.epc-workspace:not([data-epc-retired-monthly])')).to_be_attached(timeout=90000)
@@ -237,6 +276,10 @@ def journey(browser, engine, form, url):
             field = steps.number(page)
             continuity.start_writing(page, field, connection, 12.5)
             result['lost_connection_number'] = continuity.survive_lost_connection(page, field, connection)
+        for width, height in ((1440, 900), (390, 844)):
+            page.set_viewport_size({'width': width, 'height': height})
+            continuity.idle(page)
+            result[f'page_changes_{width}'] = page_changes.open_alone(page, steps.pages, steps.turns(page))
         assert not outside, f'The form asked for something outside itself: {outside}'
         assert not errors, errors
         return result

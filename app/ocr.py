@@ -308,6 +308,27 @@ def _image_backed_page_looks_blank(page) -> bool:
     )
 
 
+_ARTWORK_ONLY = "vector artwork has no readable native text; visual review required"
+_SEARCHABLE_SCAN = (
+    "searchable text overlaps an image-backed scan; verify it against "
+    "the original page"
+)
+_BLANK_AT_PREVIEW = (
+    "image-backed page appears blank at preview scale; verify the "
+    "original before treating it as empty"
+)
+_UNREAD_IMAGE = (
+    "scanned or diagram image may contain unread technical content; "
+    "visual review required"
+)
+_SMALL_IMAGE = "small embedded image on otherwise unread page; verify visually"
+# Every notice _page_visual_decision can give. Monthly keeps it with the page
+# and later compares it word for word, so a new wording belongs in this list.
+PAGE_REVIEW_NOTICES = (
+    _ARTWORK_ONLY, _SEARCHABLE_SCAN, _BLANK_AT_PREVIEW, _UNREAD_IMAGE, _SMALL_IMAGE,
+)
+
+
 def _page_visual_decision(
     page, *, native_text: str | None = None,
 ) -> tuple[bool, str]:
@@ -324,7 +345,7 @@ def _page_visual_decision(
     if not images:
         # A separator line is not itself a scanned page.
         if len(native) < 20 and len(page.get_drawings()) >= 3:
-            return True, "vector artwork has no readable native text; visual review required"
+            return True, _ARTWORK_ONLY
         return False, ""
     bounds = page.rect * page.derotation_matrix
     area = max(1.0, bounds.get_area())
@@ -337,15 +358,9 @@ def _page_visual_decision(
         return False, ""
     large_scan = _images_cover_half_page(page, images)
     if large_scan and _native_layer_covers_scan(page, regions, native):
-        return False, (
-            "searchable text overlaps an image-backed scan; verify it against "
-            "the original page"
-        )
+        return False, _SEARCHABLE_SCAN
     if large_scan and len(native) < 20 and _image_backed_page_looks_blank(page):
-        return False, (
-            "image-backed page appears blank at preview scale; verify the "
-            "original before treating it as empty"
-        )
+        return False, _BLANK_AT_PREVIEW
     material = any(
         (rect.get_area() / area >= 0.10 or (
             rect.get_area() / area >= 0.07
@@ -360,12 +375,9 @@ def _page_visual_decision(
     if large_scan or material or (
         len(native) < 20 and any(rect.get_area() / area >= 0.03 for rect in regions)
     ):
-        return True, (
-            "scanned or diagram image may contain unread technical content; "
-            "visual review required"
-        )
+        return True, _UNREAD_IMAGE
     if len(native) < 20:
-        return False, "small embedded image on otherwise unread page; verify visually"
+        return False, _SMALL_IMAGE
     return False, ""
 
 

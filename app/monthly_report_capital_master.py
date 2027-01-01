@@ -314,20 +314,80 @@ def apply_capital_defaults(draft):
     return replace(draft, blocks=tuple(blocks)) if changed else draft
 
 
+_FIELDS = (("Asset", "asset"), ("Recorded status", "status"),
+           ("Status recorded month", "status_period"), ("Target date", "target_date"))
+
+
 def approved_row(titles, site_title, item):
     """One approved item under this table's headings, and the facts it has no column for."""
-    main = (site_title, item.priority, item.recommendation)
-    fields = (("Capital ID", item.key), ("Asset", item.asset), ("Recorded status", item.status),
-              ("Status recorded month", item.status_period), ("Target date", item.target_date),
-              *item.extra_fields)
-    if not titles:
-        return main, fields
-    # The details name the facility of every line, so only these two could go missing.
+    titles = titles or MAIN_COLUMNS[:3]
+    facts = _facts(titles, item)
+    row, shown = _fill(titles, _placed(titles, (site_title, item.priority, item.recommendation)), facts)
+    return row, (("Capital ID", item.key), *(fact for index, fact in enumerate(facts) if index not in shown))
+
+
+def reviewed_item(titles, row, item, details=None):
+    """An approved item as its reviewed row and the lines below the table give it now.
+
+    The reverse of approved_row: each cell speaks for the fact its column
+    shows, and the lines below for every other one. Where a table has no such
+    lines, or a row no cell for a column yet, those facts stay as they were.
+    """
+    titles = titles or MAIN_COLUMNS[:3]
+    facts, places = _facts(titles, item), capital_places(titles)
+    before, shown = _fill(titles, _placed(titles, ("", item.priority, item.recommendation)), facts)
+    names = [None if index is None else facts[index][0] for index in shown]
+    for name in ("Priority", "Recommendation"):
+        if name.casefold() in places:
+            names[places[name.casefold()]] = name
+    own = dict.fromkeys(name for name, _value in item.extra_fields)
+    if details and "Capital ID" in details and "Capital ID" not in own:
+        raise ValueError("Capital detail identity cannot be edited.")
+    # An empty fact only keeps another date or source out of its column. No line below shows it.
+    kept = dict(facts) if details is None else {**{name: "" for name, value in facts if not value}, **details}
+    emptied = []
+    for column, (title, cell) in enumerate(zip(titles, row)):
+        name, value = names[column], cell.strip()
+        if column == places.get("facility") or name is None and not value:
+            continue
+        if name is None:
+            # "Equipment" stays a field of its own, as in an imported table.
+            name = ("Asset" if column == places.get("asset") and heading_name(title) != "equipment"
+                    else approved_name(title))
+            if name in names:
+                raise ValueError("Two columns of this table hold the same field. Give each its own heading.")
+            names[column] = name
+            if name != "Asset":
+                own[name] = None  # Free text: no exact date and no month of a status is asked for.
+        else:
+            # What a line below still says was never moved into its empty cell, nor cleared.
+            value = value or (details or {}).get(name, "").strip()
+            if value == before[column].strip():
+                kept[name] = before[column]  # To the letter, also where it is empty.
+                continue
+        if value:
+            kept[name] = value
+        else:
+            kept.pop(name, None)
+            emptied.append((name, _words(title)))
+    kept.update((name, "") for name, words in emptied if any(heading_name(other) in words for other in kept))
+    known = {field: kept.pop(name, "") for name, field in _FIELDS if name not in own}
+    return replace(item, priority=kept.pop("Priority", ""), recommendation=kept.pop("Recommendation", ""), **known,
+                   extra_fields=tuple((name, kept[name]) for name in dict.fromkeys((*own, *kept)) if name in kept))
+
+
+def approved_name(title):
+    """The name a cell's fact gets in the approved list. A status without its month is never a current one."""
+    return "Source status (historical, not current completion)" if heading_name(title) == "status" else title
+
+
+def _facts(titles, item):
+    """What an item says beside its facility, by name. The facts with a main column of this table are not in it."""
     places = capital_places(titles)
-    fields = (*((name, value) for name, value in zip(("Priority", "Recommendation"), main[1:])
-                if name.casefold() not in places), *fields)
-    row, shown = _fill(titles, _placed(titles, main), fields)
-    return row, tuple(field for index, field in enumerate(fields) if index not in shown)
+    main = (("Priority", item.priority), ("Recommendation", item.recommendation))
+    return (*(fact for fact in main if fact[0].casefold() not in places),
+            # An empty field of ours must not hide the one of that name from the item's own source.
+            *((name, getattr(item, field)) for name, field in _FIELDS if getattr(item, field)), *item.extra_fields)
 
 
 def _placed(titles, main):
@@ -339,26 +399,36 @@ def _placed(titles, main):
     return cells
 
 
-def _fill(titles, cells, fields):
-    """Put each fact into the open cell of its column; tell which facts found one.
+def _words(title):
+    """Every name a fact of this column's kind can have. The plain one, such as Date, comes first."""
+    name = heading_name(title)
+    return next((words for _kind, words in CAPITAL_KINDS if name in words), (name,))
 
-    A column named Date shows the first date an item has, and Source its first
-    source. A column with a longer name takes only the fact of that same name,
-    or one plainly called Date, Source or Asset.
+
+def _fill(titles, cells, facts):
+    """Put each fact into the open cell of its column; tell which fact each column shows.
+
+    First a column with a longer name takes the fact of that same name. Then
+    Date shows the first date the item has left, and Source its first source.
+    What is plainly called Date, Source or Asset can still stand under a
+    longer name, an asset under Asset ID rather than under Equipment.
     """
-    row, shown = list(cells), set()
-    for column, title in enumerate(titles):
-        if row[column] is not None:
-            continue
-        name = heading_name(title)
-        words = next((words for _kind, words in CAPITAL_KINDS if name in words), (name,))
-        named = [(index, heading_name(field[0])) for index, field in enumerate(fields)
-                 if index not in shown and heading_name(field[0]) in words]
-        index = next((index for index, field in named if field == name or name == words[0]),
-                     next((index for index, field in named if field == words[0]), None))
-        row[column] = "" if index is None else fields[index][1]
-        shown.add(index)
-    return tuple(row), shown - {None}
+    names, shown = [heading_name(name) for name, _value in facts], [None] * len(titles)
+    own, words = [heading_name(title) for title in titles], [_words(title) for title in titles]
+
+    def take(columns, wanted):
+        for column in columns:
+            if shown[column] is None:
+                shown[column] = next((index for index, name in enumerate(names)
+                                      if name in wanted(column) and index not in shown), None)
+    still_open = [column for column, cell in enumerate(cells) if cell is None]
+    longer = sorted((column for column in still_open if own[column] != words[column][0]),
+                    key=lambda column: words[column].index(own[column]))
+    take(longer, lambda column: own[column:column + 1])
+    take([column for column in still_open if column not in longer], lambda column: words[column])
+    take(longer, lambda column: words[column][:1])
+    return tuple(cell if cell is not None else "" if index is None else facts[index][1]
+                 for cell, index in zip(cells, shown)), shown
 
 
 def show_date_and_source(draft):
@@ -383,38 +453,33 @@ def show_date_and_source(draft):
     return replace(draft, blocks=tuple(moved if item is block else item for item in draft.blocks))
 
 
-def _said(row):
+def said(row):
     """A row without the empty cells at its end: they say nothing."""
     return tuple(row[:max((number for number, cell in enumerate(row, 1) if cell), default=0)])
 
 
-def _shown_items(rows, approved, titles, listed):
+def known_items(rows, approved, views, listed):
     """The approved item each row shows, or None where the rows leave it open.
 
-    An item is known by its content, never by its place in the list. The whole
-    row decides before a part of it. Rows that say the same can stand for each
-    other. A row that could show either of two items gets neither: their
-    details stay below the table, where each still names its own item.
+    An item is known by its content, never by its place in the list. Each view
+    compares one part of the rows with that part of the items, the whole row
+    first. Rows that say the same can stand for each other. A row that could
+    show either of two items gets neither: their details stay below the table,
+    where each still names its own item.
     """
-    def written(chosen, titles=()):  # Without headings: the three cells of every earlier version.
-        return _said(approved_row(titles, chosen.site_title, chosen.item)[0])
     found, unused = [None] * len(rows), list(approved)
-    for of_row, of_item in (
-            (_said, lambda chosen: written(chosen, titles)),
-            (_said, written),
-            (lambda row: row[:3], written),  # Someone worked in the further cells,
-            (lambda row: row[:1] + row[2:3], lambda chosen: written(chosen)[::2])):  # or changed the priority.
+    for of_row, of_item in views:
         places, items = {}, {}
         for place, row in enumerate(rows):
             if found[place] is None:
                 places.setdefault(of_row(row), []).append(place)
         for chosen in unused:
             items.setdefault(of_item(chosen), []).append(chosen)
-        for said, alike in places.items():
-            named = items.get(said, [])
+        for words, alike in places.items():
+            named = items.get(words, [])
             if len(named) > len(alike):
                 named = [chosen for chosen in named if (chosen.site_title, chosen.item.key) in listed]
-            if len(named) <= len(alike) and len({_said(rows[place]) for place in alike}) == 1:
+            if len(named) <= len(alike) and len({said(rows[place]) for place in alike}) == 1:
                 for place, chosen in zip(alike, named):
                     found[place] = chosen
                     unused.remove(chosen)
@@ -432,14 +497,22 @@ def _details_moved_up(draft, block, before, titles):
         return block
     tables = [list(table.rows) if table.columns == DETAIL_COLUMNS else None for table in block.extra_tables]
     listed = {line[:2] for lines in tables if lines for line in lines}
+
+    def written(chosen, titles=()):  # Without headings: the three cells of every earlier version.
+        return said(approved_row(titles, chosen.site_title, chosen.item)[0])
+    views = ((said, lambda chosen: written(chosen, before)),
+             (said, written),
+             (lambda row: row[:3], written),  # Someone worked in the further cells,
+             (lambda row: row[:1] + row[2:3], lambda chosen: written(chosen)[::2]))  # or changed the priority.
     rows = []
-    for row, chosen in zip(block.rows, _shown_items(block.rows, approved, before, listed)):
+    for row, chosen in zip(block.rows, known_items(block.rows, approved, views, listed)):
         if chosen is None or len(row) == len(titles):
             rows.append(row)
             continue
-        row = _said(row)  # What was never filled in is open, as in a shorter row.
+        row = said(row)  # What was never filled in is open, as in a shorter row.
         places = [(lines, index) for lines in tables if lines is not None for index, line in enumerate(lines)
-                  if line is not None and len(line) == 4 and line[:2] == (chosen.site_title, chosen.item.key)]
+                  if line is not None and len(line) == 4 and line[:2] == (chosen.site_title, chosen.item.key)
+                  and line[2:] != ("Capital ID", chosen.item.key)]
         # Earlier versions wrote these three first, whatever the headings said.
         cells = (_placed(titles, row) if row == (
             chosen.site_title, chosen.item.priority, chosen.item.recommendation) else [])
@@ -447,8 +520,9 @@ def _details_moved_up(draft, block, before, titles):
             cells = [*row, *[None] * (len(titles) - len(row))]
         cells, shown = _fill(titles, cells, [lines[index][2:] for lines, index in places])
         for number in shown:
-            lines, index = places[number]
-            lines[index] = None
+            if number is not None:
+                lines, index = places[number]
+                lines[index] = None
         rows.append(cells)
     return replace(block, rows=tuple(rows), extra_tables=tuple(
         table if lines is None else replace(table, rows=tuple(line for line in lines if line is not None))

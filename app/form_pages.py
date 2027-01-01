@@ -174,7 +174,9 @@ class Pages:
         if where == "top" and hide_closed:
             self._hide_closed()
         select_key = f"form_page_select_{workflow}_{where}"
-        st.session_state[select_key] = page
+        chosen = st.session_state.get(_request_key(workflow))
+        if chosen is None or st.session_state.get(select_key) != chosen:
+            st.session_state[select_key] = page  # A choice made here stays while the page it leaves is saved.
         with st.container(key=f"form_page_navigation_{workflow}_{where}", horizontal=True,
                           vertical_alignment="center"):
             st.button("Back", key=f"form_page_back_{workflow}_{where}", disabled=previous is None,

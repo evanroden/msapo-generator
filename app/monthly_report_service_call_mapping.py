@@ -384,6 +384,13 @@ def reimport_service_calls(previous: ServiceCallReview, incoming: ServiceCallRev
     return previous
 
 
+def call_row(review: ServiceCallReview, row: ServiceCallRow):
+    """One reviewed call as the report's list prints it."""
+    sites = {key: title for key, title, _ in review.facilities}
+    area = sites[row.site] + " — " + row.area if len(sites) > 1 else row.area
+    return (row.wo, row.finished, area, row.task, row.tag)
+
+
 def reviewed_service_call_block(review: ServiceCallReview, *, existing=None):
     """Produce a report-scoped result only after explicit mapping/review.
 
@@ -392,14 +399,7 @@ def reviewed_service_call_block(review: ServiceCallReview, *, existing=None):
     """
     if not review.ready_for_inclusion:
         raise ValueError("Review unresolved onsite calls, source layout and excluded financial columns first.")
-    selected = [row for row in review.rows if not row.excluded]
-    sites = {key: title for key, title, _ in review.facilities}
-    values = []
-    for row in selected:
-        area = row.area
-        if len(sites) > 1:
-            area = sites[row.site] + " — " + row.area
-        values.append((row.wo, row.finished, area, row.task, row.tag))
+    values = [call_row(review, row) for row in review.rows if not row.excluded]
     from app.monthly_report_content_policy import table_has_pricing
     if table_has_pricing(OUTPUT_COLUMNS, tuple(values), work_orders=True):
         raise ValueError("Reviewed service calls contain pricing; remove it before report inclusion.")

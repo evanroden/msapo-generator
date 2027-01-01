@@ -5,6 +5,7 @@ import pytest
 
 from app import form_pages
 from scripts import workspace_layout_continuity as continuity
+from scripts import workspace_page_changes as page_changes
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,3 +39,35 @@ def test_the_check_opens_the_forms_as_people_do():
     assert ('review', 'Expenses and coding') in form_pages.PAGES['expense']
     workflow = (ROOT / '.github' / 'workflows' / 'unsaved-entry-continuity.yml').read_text()
     assert 'python scripts/qa_layout_continuity.py' in workflow and 'chromium webkit' in workflow
+
+
+def frame(name, *pages, controls=(), columns=None):
+    return {'name': name, 'pages': list(pages), 'controls': list(controls), 'columns': columns}
+
+
+OLD = frame('1 of 2', 'one', controls=['Heading one', 'Add photos', 'Save'], columns=[500, 440])
+NEW = frame('2 of 2', 'two', controls=['Heading two', 'Edit chart', 'Save'], columns=[500, 440])
+
+
+@pytest.mark.parametrize('between, fault', [
+    ([], None),
+    ([{**OLD, 'name': '2 of 2'}], None),  # the old page stays until the new one is there
+    ([{**OLD, 'name': '2 of 2'}, frame('2 of 2')], None),
+    ([frame('2 of 2', 'two', controls=['Heading two'])], None),  # still arriving
+    ([{**OLD, 'name': '2 of 2'}, OLD], 'the name went back'),
+    ([frame('2 of 2', 'one', 'two')], 'two pages at once'),
+    ([frame('2 of 2', 'two', controls=['Heading two', 'Add photos'])], 'left from the page before'),
+    ([{**NEW, 'columns': [470, 410]}], 'the columns moved'),
+])
+def test_a_page_change_is_judged_frame_by_frame(between, fault):
+    wrong = page_changes.judge([OLD, *between, NEW])
+    assert [line.split(':')[0] for line in wrong] == ([fault] if fault else [])
+
+
+def test_every_form_is_taken_through_its_page_changes():
+    runner = (ROOT / 'scripts' / 'qa_layout_continuity.py').read_text()
+    assert 'page_changes.open_alone(page, steps.pages, steps.turns(page))' in runner
+    assert '((1440, 900), (390, 844))' in runner
+    workflow = (ROOT / '.github' / 'workflows' / 'unsaved-entry-continuity.yml').read_text()
+    for path in ('scripts/workspace_page_changes.py', 'app/monthly_report_guided.py'):
+        assert workflow.count(f"- '{path}'") == 2, path

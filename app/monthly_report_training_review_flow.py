@@ -231,6 +231,14 @@ def _selected_review(draft, value):
     return review, tuple(history)
 
 
+def history_reference(source_id, number):
+    return "training:history:v1:" + revision((source_id, number))[:24]
+
+
+def history_columns(review):
+    return ("Historical training", *review.normalized_columns[1:])
+
+
 def publish_review(draft, value, *, expected_revision, expected_block, carry_prior=False,
                    replace_source=False, replace_matrix=False):
     validate(draft, value)
@@ -281,8 +289,7 @@ def publish_review(draft, value, *, expected_revision, expected_block, carry_pri
         proposed = accepted_training_block(review, proposed,
             expected_block_fingerprint=proposed.fingerprint, carry_prior_requirements=carry_prior)
     if history:
-        reference = "training:history:v1:" + revision((source.id, value["table"]))[:24]
-        table = ReportTable(("Historical training", *review.normalized_columns[1:]), history, reference)
+        table = ReportTable(history_columns(review), history, history_reference(source.id, value["table"]))
         proposed = replace(proposed, extra_tables=(*proposed.extra_tables, table),
             references=tuple(dict.fromkeys((*proposed.references, review.source.reference))),
             source="This month", reviewed_fingerprint="", client_reviewed_fingerprint="")
