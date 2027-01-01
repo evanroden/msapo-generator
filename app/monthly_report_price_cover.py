@@ -131,9 +131,11 @@ def cover_boxes(page, page_text: str, ocr_lines=()):
     for li, words in enumerate(lines):
         for wi, (_, word) in enumerate(words):
             if _CURRENCY.match(word):
-                cover(li, wi)
+                # A sign whose amount can't be placed stays uncovered, so the
+                # check below still sees a price and refuses the page.
                 follower = _amount_after(lines, li, wi)
                 if follower is not None:
+                    cover(li, wi)
                     cover(*follower)
     picture_boxes = [box for text, box in ocr_lines
                      if contains_price(text) or any(_money(word) for word in text.split())]

@@ -2125,7 +2125,9 @@ def page_image(profile: ReportProfile, content: SourceContent, number: int, *, p
     return result
 
 
-COVERED_PURPOSE = PRINT_CACHE_PURPOSE + "-prices-covered-v1"
+# v2: every amount must be covered, and a sign's amount in the next cell (#1780).
+# Pictures made under an older rule are made again, never reused.
+COVERED_PURPOSE = PRINT_CACHE_PURPOSE + "-prices-covered-v2"
 
 
 def covered_page_asset(profile: ReportProfile, source: ReportSource, number: int) -> str | None:

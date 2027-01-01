@@ -215,3 +215,15 @@ def test_an_amount_on_the_line_after_its_currency_sign_is_covered():
         boxes = cover_boxes(page, page.get_text())
         amount = next(word for word in page.get_text("words") if word[4] == "500")
         assert boxes and any(box[1] <= amount[1] and box[3] >= amount[3] for box in boxes)
+
+
+def test_a_currency_sign_whose_amount_cannot_be_placed_keeps_the_page_out():
+    pdf, page = _page([(40, 60, "Balance"), (300, 60, "CAD"), (40, 100, "("), (40, 140, "500"),
+                       (40, 180, ")")])
+    with pdf:
+        text = "Balance\nCAD\n(\n500\n)"
+        assert cover_boxes(page, text) is None
+
+
+def test_pictures_covered_under_an_older_rule_are_made_again():
+    assert sources.COVERED_PURPOSE.endswith("-prices-covered-v2")
