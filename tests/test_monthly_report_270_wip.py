@@ -266,3 +266,118 @@ def test_capital_id_from_another_facility_scope_is_refused(monkeypatch, tmp_path
         references=(master.reference,))
     with pytest.raises(ValueError, match="same Capital ID"):
         reviewed_capital_items(report, doubled, master)
+
+
+def _source_capital_id_design(monkeypatch, tmp_path, source_id, **changes):
+    """An approved pump whose own imported Capital ID fact fills that column."""
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_capital_ui import use_approved_capital
+    from app.monthly_report_model import ResolvedBlock
+    from tests.test_monthly_report_capital_ui import PUMP, approve, draft, profile, titled
+    p = profile("Synthetic Contract A")
+    item = replace(PUMP, site_keys=("north",),
+                   extra_fields=(*PUMP.extra_fields, ("Capital ID", source_id)),
+                   **changes)
+    master = approve(p, (item,))
+    report = titled(draft(p), "Facility", "Priority", "Recommendation",
+                    "Capital ID", "Asset", "Condition")
+    block = use_approved_capital(
+        report, ResolvedBlock("capital_renewal", "This month"), master)
+    assert block.rows[0][3] == source_id
+    return master, report, block
+
+
+@pytest.mark.parametrize("source_id", ["c-17", "17"])
+def test_unchanged_imported_capital_id_fact_reapproves(monkeypatch, tmp_path, source_id):
+    """A source Capital ID that looks like a row key is still the item's fact.
+
+    Lowercase and numeric imported IDs match ROW_ID, but the column holds
+    pump's own fact here, not its internal key, so an unchanged row must
+    re-approve as the same item instead of refusing an identity edit.
+    """
+    from app.monthly_report_capital_ui import reviewed_capital_items
+    master, report, block = _source_capital_id_design(monkeypatch, tmp_path, source_id)
+    assert reviewed_capital_items(report, block, master) == (master.items, ())
+
+
+@pytest.mark.parametrize("source_id, edited_id", [("c-17", "c-18"), ("17", "18")])
+def test_edited_imported_capital_id_fact_stays_a_fact_edit(
+        monkeypatch, tmp_path, source_id, edited_id):
+    """Editing that fact updates the fact; it neither renames nor refuses the row."""
+    from app.monthly_report_capital_ui import reviewed_capital_items
+    master, report, block = _source_capital_id_design(monkeypatch, tmp_path, source_id)
+    row = (*block.rows[0][:3], edited_id, *block.rows[0][4:])
+    items, removed = reviewed_capital_items(report, replace(block, rows=(row,)), master)
+    assert removed == ()
+    assert items == (replace(master.items[0], extra_fields=tuple(
+        (name, edited_id if name == "Capital ID" else value)
+        for name, value in master.items[0].extra_fields)),)
+
+
+def test_source_capital_id_row_keeps_its_identity_beside_an_added_row(
+        monkeypatch, tmp_path):
+    """The unchanged source fact names its item when its words are edited."""
+    from app.monthly_report_capital_ui import reviewed_capital_items
+    source = "docx:" + "b" * 64 + ":capital:r-0123456789abcdef0123-001"
+    master, report, block = _source_capital_id_design(
+        monkeypatch, tmp_path, "c-17", source_reference=source)
+    edited = (block.rows[0][0], block.rows[0][1], "Replace pump now",
+              *block.rows[0][3:])
+    added = ("Synthetic A North", "Low", "Renew roof", "", "", "")
+    items, removed = reviewed_capital_items(
+        report, replace(block, rows=(edited, added)), master)
+    assert removed == ()
+    assert items[0] == replace(master.items[0], recommendation="Replace pump now")
+    assert items[0].key == "pump" and items[0].source_reference == source
+    assert [item.recommendation for item in items] == ["Replace pump now", "Renew roof"]
+
+
+def test_capital_id_fact_matching_another_key_or_repeated_still_reapproves(
+        monkeypatch, tmp_path):
+    """Content tells apart rows whose Capital ID cells happen to read alike."""
+    from app.monthly_report_capital_master import CapitalItem
+    from app.monthly_report_capital_ui import reviewed_capital_items, use_approved_capital
+    from app.monthly_report_model import ResolvedBlock
+    from tests.test_monthly_report_capital_ui import PUMP, approve, draft, profile, titled
+    pump = replace(PUMP, site_keys=("north",),
+                   extra_fields=(*PUMP.extra_fields, ("Capital ID", "c-17")))
+    for name, other in (
+            ("other-key", CapitalItem("c-17", "Low", "Renew roof", site_keys=("north",))),
+            ("repeated-fact", CapitalItem(
+                "roof", "Low", "Renew roof", site_keys=("north",),
+                extra_fields=(("Capital ID", "c-17"),)))):
+        monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path / name))
+        p = profile("Synthetic Contract A")
+        master = approve(p, (pump, other))
+        report = titled(draft(p), "Facility", "Priority", "Recommendation",
+                        "Capital ID", "Asset", "Condition")
+        block = use_approved_capital(
+            report, ResolvedBlock("capital_renewal", "This month"), master)
+        assert [row[3] for row in block.rows] == ["c-17", "c-17"]
+        assert reviewed_capital_items(report, block, master) == (master.items, ())
+
+
+def test_internal_capital_id_edit_is_refused_and_unknown_id_names_a_new_row(
+        monkeypatch, tmp_path):
+    """Where the column truly carries the internal key, its rules stay."""
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_capital_ui import reviewed_capital_items, use_approved_capital
+    from app.monthly_report_model import ResolvedBlock
+    from tests.test_monthly_report_capital_ui import PUMP, approve, draft, profile, titled
+    p = profile("Synthetic Contract A")
+    master = approve(p, (replace(PUMP, site_keys=("north",)),))
+    report = titled(draft(p), "Facility", "Priority", "Recommendation",
+                    "Capital ID", "Asset")
+    block = use_approved_capital(
+        report, ResolvedBlock("capital_renewal", "This month"), master)
+    assert block.rows[0][3] == "pump"
+    edited = (*block.rows[0][:3], "pump2", block.rows[0][4])
+    with pytest.raises(ValueError, match="identity cannot be edited"):
+        reviewed_capital_items(report, replace(block, rows=(edited,)), master)
+    added = ("Synthetic A North", "Low", "Renew roof", "new-1", "")
+    items, removed = reviewed_capital_items(
+        report, replace(block, rows=(*block.rows, added)), master)
+    assert removed == ()
+    assert items[0] == master.items[0]
+    assert items[1].key == "new-1"
+    assert all(name != "Capital ID" for name, _value in items[1].extra_fields)
