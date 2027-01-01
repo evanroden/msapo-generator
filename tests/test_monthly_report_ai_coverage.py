@@ -53,14 +53,14 @@ def result_for(plan, original, *, read=fake_reply):
     return cover.run(prepared_value, read=read)
 
 
-@pytest.mark.parametrize("count,batches", [(1, 1), (20, 1), (21, 2), (96, 5)])
+@pytest.mark.parametrize("count,batches", [(1, 1), (20, 2), (21, 3), (96, 10)])  # #1798 bounded batches
 def test_every_native_page_accounted_under_bounded_chunks(count, batches):
     original = source(count)
     before = asdict(original)
     planned = cover.plan(original)
     assert len(planned.pages) == count and len(planned.batches) == batches
     assert {r.page for b in planned.batches for r in b.regions} == set(range(1, count + 1))
-    assert all(len(b.regions) <= 20 and sum(len(r.text) for r in b.regions) <= 48_000
+    assert all(len(b.regions) <= 10 and sum(len(r.text) for r in b.regions) <= 24_000
                for b in planned.batches)
     completed = cover.collect(
         planned, result_for(planned, original), original, PROFILE, PERIOD)
@@ -82,7 +82,7 @@ def test_single_oversized_page_is_losslessly_split_not_rejected():
     regions = [r for b in planned.batches for r in b.regions]
     assert len(regions) >= 4
     assert "".join(r.text for r in regions) == text
-    assert all(len(r.text) <= 20_000 for r in regions)
+    assert all(len(r.text) <= 12_000 for r in regions)
     done = cover.collect(
         planned, result_for(planned, original), original, PROFILE, PERIOD)
     assert done["inventory"] == {1: "ready"}
@@ -112,7 +112,7 @@ def test_bad_claims_remain_accounted_but_are_not_promoted():
         original, PROFILE, PERIOD)
     assert len(done["inventory"]) == 21
     assert done["facts"] == ()
-    assert done["rejected_claims"] == 4
+    assert done["rejected_claims"] == 6  # 2 bad claims x 3 bounded batches
     assert all(status == "needs_review" for status in done["inventory"].values())
 
 
@@ -159,9 +159,10 @@ def test_partial_or_incomplete_reply_preserves_successful_siblings(mode):
     done = cover.collect(planned, result, original, PROFILE, PERIOD)
     assert len(done["inventory"]) == 21
     assert done["inventory"][21] == "ready"
-    assert all(done["inventory"][n] == "retry" for n in range(1, 21))
-    assert len(done["facts"]) == 1
-    assert len(done["cacheable"]) == 1
+    assert all(done["inventory"][n] == "retry" for n in range(1, 11))
+    assert all(done["inventory"][n] == "ready" for n in range(11, 22))
+    assert len(done["facts"]) == 11
+    assert len(done["cacheable"]) == 2
     assert len(result["responses"]) == len(planned.batches)
 
 
@@ -191,6 +192,7 @@ def test_cache_hits_and_quota_exhaustion_preserve_all_missing_pages(monkeypatch)
     class Quota:
         _date_supported = staticmethod(ai._date_supported)
         normalize_facts = staticmethod(ai.normalize_facts)
+        exact_quote = staticmethod(ai.exact_quote)
 
         @staticmethod
         def cached(profile, kind, key):
@@ -206,13 +208,13 @@ def test_cache_hits_and_quota_exhaustion_preserve_all_missing_pages(monkeypatch)
     prepared_value = cover.prepare_run(
         planned, content, PROFILE, PERIOD, ai_module=Quota)
     assert len(prepared_value["requests"]) == 2
-    assert len(prepared_value["unavailable"]) == 3
+    assert len(prepared_value["unavailable"]) == 8
     first = cover.collect(
         planned, cover.run(prepared_value, read=fake_reply),
         original, PROFILE, PERIOD)
-    assert len(first["inventory"]) == 96 and len(first["facts"]) == 40
-    assert all(s == "ready" for s in list(first["inventory"].values())[:40])
-    assert all(s == "needs_review" for s in list(first["inventory"].values())[40:])
+    assert len(first["inventory"]) == 96 and len(first["facts"]) == 20
+    assert all(s == "ready" for s in list(first["inventory"].values())[:20])
+    assert all(s == "needs_review" for s in list(first["inventory"].values())[20:])
     for key, value in first["cacheable"]:
         cache[key] = value
     repeated = cover.prepare_run(planned, content, PROFILE, PERIOD, ai_module=Quota)
@@ -378,7 +380,7 @@ def test_joined_two_source_read_keeps_exact_page_and_source_references():
     assert len(one["facts"]) == 21 and len(two["facts"]) == 1
     assert all(f.source_id == first.id for f in one["facts"])
     assert all(f.source_id == second.id for f in two["facts"])
-    assert one["admitted_calls"] == 2 and two["admitted_calls"] == 1
+    assert one["admitted_calls"] == 3 and two["admitted_calls"] == 1
 
 
 def test_reviewed_source_survives_synthetic_disk_serialization(tmp_path):

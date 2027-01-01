@@ -42,7 +42,7 @@ def model_payload(payload, *, duplicate=False):
                       for sid, page in refs(payload)]}
 
 
-@pytest.mark.parametrize("count,expected", [(24, [20, 4]), (96, [20, 20, 20, 20, 16])])
+@pytest.mark.parametrize("count,expected", [(24, [8, 8, 8]), (96, [8] * 12)])  # #1798 bounded chunks
 def test_all_eligible_pages_are_read_in_bounded_chunks_and_receipted(monkeypatch, count, expected):
     content = source(count)
     chunks, skipped, eligible = reader.reader_page_plan((content,), "activity_summary")
@@ -78,7 +78,7 @@ def test_failed_middle_chunk_isolated_and_only_that_chunk_retried(monkeypatch):
     content = source(96)
     first_payloads = reader.reader_batches(None, (content,), "activity_summary")
     calls = []
-    fail = {21}
+    fail = {17}
     def sometimes_fails(payload):
         first = refs(payload)[0][1]
         calls.append(first)
@@ -89,18 +89,18 @@ def test_failed_middle_chunk_isolated_and_only_that_chunk_retried(monkeypatch):
     first = reader.read_batches(first_payloads)
     current, _, processed, failed, skipped = reader.reader_coverage_update(
         (content,), "activity_summary", first)
-    assert len(processed) == 76 and len(failed) == 20 and not skipped
-    assert calls == [1, 21, 41, 61, 81]
-    assert not any("page 021" in text for text in current.text.split("\n\n"))
+    assert len(processed) == 88 and len(failed) == 8 and not skipped
+    assert sorted(calls) == list(range(1, 97, 8))  # bounded-parallel fetch
+    assert not any("page 017" in text for text in current.text.split("\n\n"))
     fail.clear()
     retry = reader.reader_batches(None, (content,), "activity_summary", page_refs=failed)
     assert len(retry) == 1 and refs(retry[0]) == list(failed)
     again = reader.read_batches(retry)
     final, _, newly_done, retry_failed, retry_skipped = reader.reader_coverage_update(
         (content,), "activity_summary", again, current)
-    assert len(newly_done) == 20 and not retry_failed and not retry_skipped
+    assert len(newly_done) == 8 and not retry_failed and not retry_skipped
     assert len(set((*processed, *newly_done))) == 96
-    assert calls == [1, 21, 41, 61, 81, 21]
+    assert sorted(calls) == sorted([*range(1, 97, 8), 17])
     assert len(final.references) == 96
     assert reader.reader_coverage_update(
         (content,), "activity_summary", again, final)[0].text == final.text
@@ -114,7 +114,7 @@ def test_unreadable_or_oversized_page_has_explicit_skip_not_silent_drop():
     chunks, skipped, eligible = reader.reader_page_plan((content,), "activity_summary")
     assert len(eligible) == 24 and skipped == ((SOURCE_ID, 8),)
     assert sorted(n for chunk in chunks for _, n in chunk) == [n for n in range(1, 25) if n != 8]
-    assert len(reader.reader_batches(None, (content,), "activity_summary")) == 2
+    assert len(reader.reader_batches(None, (content,), "activity_summary")) == 3
 
 
 def test_untrusted_model_cannot_claim_another_page_and_good_sibling_survives(monkeypatch):
@@ -128,7 +128,7 @@ def test_untrusted_model_cannot_claim_another_page_and_good_sibling_survives(mon
     value = reader.read_batches(reader.reader_batches(None, (content,), "activity_summary"))
     _, _, done, failed, _ = reader.reader_coverage_update(
         (content,), "activity_summary", value)
-    assert len(done) == 4 and len(failed) == 20
+    assert len(done) == 16 and len(failed) == 8
     assert set(done).isdisjoint(failed)
 
 
@@ -143,7 +143,7 @@ def test_invalid_grounding_is_failed_chunk_without_erasing_good_siblings(monkeyp
     monkeypatch.setattr(ai, "request_json", fake)
     value = reader.read_batches(reader.reader_batches(None, (content,), "activity_summary"))
     block, _, done, failed, _ = reader.reader_coverage_update((content,), "activity_summary", value)
-    assert len(done) == 4 and len(failed) == 20
+    assert len(done) == 16 and len(failed) == 8
     assert "Replaced motor." not in block.text
 
 
@@ -174,7 +174,7 @@ def test_unavailable_scanned_only_page_is_skipped_without_model_request(monkeypa
 
 def test_cached_partial_coverage_survives_retry_and_reload(monkeypatch):
     content = source(24)
-    fail = {21}
+    fail = {17}
     def model(payload):
         if refs(payload)[0][1] in fail:
             raise ValueError("synthetic interrupted chunk")
@@ -183,7 +183,7 @@ def test_cached_partial_coverage_survives_retry_and_reload(monkeypatch):
     first = reader.read_batches(reader.reader_batches(None, (content,), "activity_summary"))
     _, _, processed, failed, _ = reader.reader_coverage_update(
         (content,), "activity_summary", first)
-    assert len(processed) == 20 and len(failed) == 4
+    assert len(processed) == 16 and len(failed) == 8
     fail.clear()
     second = reader.read_batches(reader.reader_batches(None, (content,),
                                                         "activity_summary", page_refs=failed))
@@ -210,7 +210,7 @@ def test_model_must_receipt_every_page_even_when_no_facts(monkeypatch):
     monkeypatch.setattr(ai, "request_json", incomplete)
     payloads = reader.reader_batches(None, (content,), "activity_summary")
     result = reader.read_batches(payloads)
-    assert len(result["coverage"]) == 2
+    assert len(result["coverage"]) == 3
     assert all(receipt["status"] == "failed" for receipt in result["coverage"])
     assert not result["items"]
     _, _, done, failed, _ = reader.reader_coverage_update(

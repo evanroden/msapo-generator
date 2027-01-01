@@ -172,7 +172,7 @@ def test_reader_chunks_large_report_without_changing_page_identity(monkeypatch):
                         table_columns=None, *, period=None, corrections=None,
                         accepted_pages=(): refs)
     chunks = uploads.reader_batches(None, (source,), 'activity_summary')
-    assert list(map(len, chunks)) == [20, 20, 5]
+    assert list(map(len, chunks)) == [8, 8, 8, 8, 8, 5]  # #1798 bounded chunks
     assert [page for chunk in chunks for _, page in chunk] == list(range(1, 46))
 
 
