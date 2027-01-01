@@ -7,6 +7,7 @@ from streamlit.testing.v1 import AppTest
 
 from app import web_ui
 from app.web_ui import _document_signature, _parse_amount, _pricing_difference
+from synthetic_quote import load_synthetic_quote
 
 
 ROOT = Path(__file__).parents[1]
@@ -63,7 +64,7 @@ def test_review_path_does_not_return_before_rendering_correctable_fields():
 def test_typed_total_survives_a_site_change(monkeypatch):
     _configure_smartsheet(monkeypatch)
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=20).run()
-    app.button[0].click().run()
+    load_synthetic_quote(app)
 
     total = next(
         field
@@ -92,7 +93,7 @@ def test_unmapped_rrh_cost_code_blocks_generation(monkeypatch):
     # that has none yet.
     monkeypatch.delitem(config.SITE_COST_CODE_LETTERS, "st_marys")
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=20).run()
-    app.button[0].click().run()
+    load_synthetic_quote(app)
 
     site = next(field for field in app.selectbox if field.label == "Site *")
     site.set_value("St. Mary's").run()

@@ -9,6 +9,7 @@ from streamlit.testing.v1 import AppTest
 
 from app import expense_saved_work, workspace_saved_work as store, web_ui, expense_ui
 from app.receipt_analyzer import ReceiptAnalysis
+from synthetic_quote import load_synthetic_quote
 
 SCOPE = "a" * 32
 ENTRY = Path(__file__).resolve().parents[1] / "run_web.py"
@@ -52,7 +53,7 @@ def setup(monkeypatch, tmp_path):
 def test_purchase_save_continues_reopens_and_clear_preserves_other_user(tmp_path, monkeypatch):
     setup(monkeypatch, tmp_path)
     app = app_for().run()
-    next(b for b in app.button if b.label == "Load synthetic quote").click().run()
+    load_synthetic_quote(app)
     name = next(w for w in app.text_input if w.label == "Your name (Requester / Asset Manager) *")
     name.set_value("Synthetic Requester").run()
     next(b for b in app.button if b.label == "Save").click().run()
@@ -124,7 +125,7 @@ def test_first_purchase_save_survives_immediate_new_session_without_background_w
     setup(monkeypatch, tmp_path)
     app = app_for().run()
     assert not any(b.label == "Clear All" for b in app.button)
-    next(b for b in app.button if b.label == "Load synthetic quote").click().run()
+    load_synthetic_quote(app)
     next(w for w in app.text_input if w.label == "Your name (Requester / Asset Manager) *").set_value("First Save Requester").run()
     assert not store.inspect_head(SCOPE, "purchase").active
 
@@ -144,7 +145,7 @@ def test_first_purchase_save_survives_immediate_new_session_without_background_w
 def test_failed_first_save_keeps_edits_without_activating_recovery(tmp_path, monkeypatch):
     setup(monkeypatch, tmp_path)
     app = app_for().run()
-    next(b for b in app.button if b.label == "Load synthetic quote").click().run()
+    load_synthetic_quote(app)
     next(w for w in app.text_input if w.label == "Your name (Requester / Asset Manager) *").set_value("Preserve Requester").run()
 
     def refused(*args, **kwargs):

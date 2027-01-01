@@ -8,6 +8,7 @@ import app.web_ui as web_ui
 from app import form_pages
 from app import workspace_save_controls as save_controls
 from tests.test_web_ui_app import _configure_smartsheet
+from synthetic_quote import load_synthetic_quote
 
 ROOT = Path(__file__).parents[1]
 
@@ -38,7 +39,7 @@ def test_purchase_order_scope_opens_only_after_quote_is_ready(monkeypatch):
     _button(app, "Next").click().run()
     assert app.session_state["form_page_purchase"] == "quote"
 
-    _button(app, "Load synthetic quote", where=None).click().run()
+    load_synthetic_quote(app)
     assert not _button(app, "Next").disabled
     assert not app.selectbox(key="form_page_select_purchase_top").disabled
     assert any("Quote ready." in item.value for item in app.success)
@@ -61,7 +62,7 @@ def test_purchase_order_edits_survive_moving_between_pages(monkeypatch):
 
     monkeypatch.setattr(web_ui, "build_msapo_pdf", fake_msapo_pdf)
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=20).run()
-    _button(app, "Load synthetic quote", where=None).click().run()
+    load_synthetic_quote(app)
     assert not app.exception
     _button(app, "Next").click().run()
     assert app.session_state["form_page_purchase"] == "scope"

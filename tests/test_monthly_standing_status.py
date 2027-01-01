@@ -189,3 +189,60 @@ def test_headings_of_a_standing_pending_grid_carry_with_the_grid():
     plain = ResolvedBlock("work_orders", "This month", text=heading, references=(STANDING_REF,))
     following = new_month_draft(draft_with(plain, ResolvedBlock("mbcx_report", "This month")), NOVEMBER)
     assert not block(following, "work_orders").text
+
+
+NOTE_TABLE = (("October 2026 Synthetic Calls", "Column 2", "Column 3"),
+              ("WO #", "Finish Date", "Area"),
+              ("Synthetic call counts remain pending the new system.", "", ""))
+
+
+def test_pending_note_table_rolls_its_title_and_keeps_its_note():
+    from app.monthly_report_standing_status import pending_note_table
+    rolled = pending_note_table(NOTE_TABLE, OCTOBER, NOVEMBER)
+    assert rolled[0][0] == "November 2026 Synthetic Calls"
+    assert rolled[1:] == [NOTE_TABLE[1], NOTE_TABLE[2]]
+    # Real calls, a dated note or a note that no longer says pending are monthly work.
+    calls = NOTE_TABLE[:2] + (("WO-101", "2026-10-09", "Synthetic plant"),)
+    dated = NOTE_TABLE[:2] + (("Synthetic counts were pending on October 9.", "", ""),)
+    done = NOTE_TABLE[:2] + (("Synthetic counts are now available.", "", ""),)
+    for rows in (calls, dated, done):
+        assert pending_note_table(rows, OCTOBER, NOVEMBER) is None
+    # A blank row left by the row editor is kept and does not block the carry.
+    blank = NOTE_TABLE + (("", "", ""),)
+    assert pending_note_table(blank, OCTOBER, NOVEMBER)[3] == ("", "", "")
+    assert pending_note_table(NOTE_TABLE[:2] + (("", "", ""),), OCTOBER, NOVEMBER) is None
+
+
+def test_starting_report_import_carries_the_service_call_note(monkeypatch):
+    import app.monthly_report_start_import as start_import
+    monkeypatch.setattr(start_import, "cover_report_periods", lambda inspection: [(2026, 10)])
+    items = (
+        _item(1, "text", "maintenance", "", "Synthetic Client Calls"),
+        _item(2, "text", "maintenance", "", "Synthetic system change is underway; October 2026 counts are pending."),
+        _item(3, "text", "maintenance", "", "Synthetic follow-ups: a pump was checked on October 3."),
+        _item(4, "table", "maintenance", "service_calls", rows=NOTE_TABLE),
+    )
+    inspection = type("Inspection", (), {"items": items, "sha256": "synthetic"})()
+    plans = ({"key": "maintenance", "source_site_relation": "same", "source_sha256": "synthetic"},)
+    blocks = {b.key: b for b in imported_standing_blocks(inspection, plans, (), NOVEMBER)}
+    calls = blocks["service_calls"]
+    assert calls.text == ("Synthetic Client Calls\n\n"
+                          "Synthetic system change is underway; November 2026 counts are pending.")
+    table = calls.extra_tables[0]
+    assert table.columns[0] == "November 2026 Synthetic Calls"
+    assert table.rows == NOTE_TABLE[1:]
+    assert STANDING_REF in calls.references
+
+
+def test_new_month_carries_the_service_call_note():
+    sections = (SectionSpec("maintenance", "5", "Synthetic maintenance",
+                            (BlockSpec("service_calls", "table", columns=()),)),)
+    table = ReportTable(NOTE_TABLE[0], NOTE_TABLE[1:], "synthetic-calls")
+    prior = ReportDraft(synthetic_profiles()[0], OCTOBER, "Synthetic Editor", sections, (
+        ResolvedBlock("service_calls", "This month", text="Synthetic counts are pending for October 2026.",
+                      extra_tables=(table,), references=(STANDING_REF,)),))
+    following = new_month_draft(prior, NOVEMBER)
+    calls = block(following, "service_calls")
+    assert calls.text == "Synthetic counts are pending for November 2026."
+    assert calls.extra_tables[0].columns[0] == "November 2026 Synthetic Calls"
+    assert calls.extra_tables[0].rows == NOTE_TABLE[1:]

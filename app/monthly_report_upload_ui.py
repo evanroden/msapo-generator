@@ -926,7 +926,8 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
               "utility_analysis": "Monthly scorecards — utility results and charts",
               "improvements": "Monthly activity — vendor service reports and photos",
               "accounts_receivable_pdf": "Accounts Receivable — statement pages",
-              "training_summary": "Training — training progress report pages"}
+              "training_summary": "Training — training progress report pages",
+              "end_of_life": "Capital renewal — asset tracker pages before the Contract Asset List"}
     manual_key = key + "_manual_page_routes"
     manual = dict(st.session_state.get(manual_key, {}))
     route_controls = []
@@ -1322,7 +1323,8 @@ def _move_page_controls(source, page, prefix, field, block, destination, scope, 
                    "utility_analysis": "Monthly scorecards — utility results and charts",
                    "improvements": "Monthly activity — vendor service reports and photos",
                    "accounts_receivable_pdf": "Accounts Receivable — statement pages",
-                   "training_summary": "Training — training progress report pages"}
+                   "training_summary": "Training — training progress report pages",
+                   "end_of_life": "Capital renewal — asset tracker pages before the Contract Asset List"}
     move_options = tuple(name for name in sources.PAGE_DESTINATIONS if name != destination)
     p = prefix + "_" + source.id
     move_key = field(p + f"_move_to_{page}_" + context, move_options[0])

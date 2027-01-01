@@ -202,3 +202,25 @@ def test_reviewed_signed_result_survives_reopen_and_actual_word_pdf(tmp_path):
                                       input=image, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       check=True).stdout.decode() for image in rendered_images)
         assert "Chloride" in ocr and "175 mg/L" in ocr
+
+
+@pytest.mark.parametrize("rows", (
+    # A certificate grid: the result sits in a column under its heading.
+    ("Certificate of Legionella Analysis", "Sample Location", "Total", "Legionella", "CFU/mL",
+     "SYNTHETIC TOWER BASIN", "ND", "Condition of sample: Acceptable", "Test method: synthetic culture method",
+     "Comments: results are expressed in colony forming units per millilitre for this sample."),
+    # A dip-slide service grid with unit rows under each label.
+    ("Parameter", "Conductivity", "uS/cm", "Chlorides", "PPM", "Bacteria Plate Count", "1000",
+     "Summary and recommendations: very slight bacteria counts on both synthetic towers.",
+     "It is recommended that current treatment practices be maintained."),
+))
+def test_tabular_lab_results_are_offered_for_review_never_included(rows):
+    """#1780: a Legionella certificate and a dip-slide grid were never offered."""
+    raw = _pdf(*rows)
+    content = _ingest(raw)
+    source = content.source
+    assert source.classification == "Water treatment"
+    assert source.selected_pages == (1,)
+    assert not policy.page_allowed(source, 1, profile=PROFILE, destination="water_reports")
+    plan = automatic_water_upload(PROFILE, PERIOD, content, {})
+    assert not plan.pages and "visual review" in plan.exceptions[0]

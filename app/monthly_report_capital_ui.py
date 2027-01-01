@@ -9,7 +9,7 @@ import streamlit as st
 
 from app.monthly_report_asset_review import preserve_asset_reviews
 from app.monthly_report_capital_master import (
-    DETAIL_COLUMNS as DETAILS, MAIN_COLUMNS as MAIN, CapitalItem, approved_name, approved_row,
+    DETAIL_COLUMNS as DETAILS, MAIN_COLUMNS as MAIN, ROW_ID, CapitalItem, approved_name, approved_row,
     capital_report_block, known_items, load_capital_master, reviewed_item, said, save_capital_master, select_capital,
 )
 from app.monthly_report_content_policy import price_column, table_has_pricing
@@ -217,6 +217,9 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
         return _native_capital_items(
             draft, block, master, confirm_priority_changes=confirm_priority_changes)
     titles = titles or MAIN[:3]
+    if len({heading_name(title) for title in titles}) != len(titles):
+        raise ValueError("Two capital columns share one heading; rename one before "
+                         "approval so no fact is discarded.")
     if any(len(row) > len(titles) for row in block.rows) or table_has_pricing(titles, block.rows):
         raise ValueError("Review all capital columns and remove monetary content before approval.")
     if any(cell.strip() and _contact_column(title) for row in block.rows for title, cell in zip(titles, row)):
@@ -261,12 +264,133 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
     def part(*kinds):
         columns = [places[kind] for kind in kinds if kind in places]
         return lambda row: tuple("".join(row[column:column + 1]) for column in columns)
-    # The whole row first: equal recommendations of one facility keep their own
-    # date and source after a reorder. Then its words, whatever else was filled in.
-    views = (said, part("facility", "priority", "recommendation", "asset"),
+    # A shown Capital ID can name the row by its internal key, but it can
+    # also hold the item's own imported Capital ID fact: approved_row
+    # preserves that source value in the column instead of the key, and a
+    # lowercase or numeric source ID ("c-17", "17") reads just like a key.
+    # Resolve which of the two the column contains before treating the
+    # value as identity. A value that is an item's imported fact is a fact
+    # of whichever item the row's content identifies: exchanging two rows'
+    # Capital ID cells exchanges their facts, never their keys or source
+    # identities. So content is matched first, and the shown value names
+    # the row only where its content no longer matches an approved item
+    # (its words were edited beside an added row, say, which also disables
+    # the same-order fallback below; without the value the row would be
+    # rebuilt as new and its scope, override parent and source identity
+    # silently cleared).
+    id_place = next((place for place, title in enumerate(titles)
+                     if heading_name(title) == "capital id"), None)
+    shown_ids = [row[id_place].strip() if id_place is not None and id_place < len(row) else ""
+                 for row in rows]
+
+    def source_id(item):
+        """The item's own imported Capital ID fact, if it has one."""
+        return next((value.strip() for name, value in item.extra_fields
+                     if heading_name(name) == "capital id"), "")
+
+    def naming(site, capital_id):
+        """Occurrences at this facility the shown value could name, by fact or key."""
+        sources = [occ for occ in occurrences
+                   if occ.site_key == site.key and source_id(occ.item) == capital_id]
+        occurrence = next((occ for occ in occurrences
+                           if occ.site_key == site.key and occ.item.key == capital_id), None)
+        return sources, occurrence
+
+    # The whole row first: equal recommendations of one facility keep their
+    # own date and source after a reorder. Then the whole row apart from
+    # its Capital ID cell, so editing that fact alone still finds its item
+    # even where priority, recommendation and asset are alike. Then its
+    # words, whatever else was filled in.
+    def apart_from_id(row):
+        if id_place is None or id_place >= len(row):
+            return said(row)
+        return said((*row[:id_place], "", *row[id_place + 1:]))
+
+    views = (said, apart_from_id,
+             part("facility", "priority", "recommendation", "asset"),
              part("facility", "recommendation", "asset"))
-    found = known_items(rows, occurrences, [
-        (view, lambda chosen, view=view: view(written(chosen))) for view in views], detail_rows)
+    content = known_items(rows, occurrences, [
+        (view, lambda chosen, view=view: view(written(chosen))) for view in views],
+        detail_rows)
+
+    # The occurrence each shown value unambiguously names, if any, and
+    # whether it names it by that item's own source fact rather than its
+    # key. A contested value (one item's fact and another's key, or a fact
+    # repeated at this facility) names neither until content or the
+    # unclaimed-candidate pass below tells them apart. An ordinary fact
+    # ("C-17"), an ID no approved item holds, or one approved for another
+    # scope likewise names nothing here: content decides first, and only
+    # otherwise does the value name a genuinely new row or refuse as
+    # another scope's identity, where the candidate is built below.
+    named = []
+    for site, capital_id in zip(sites, shown_ids):
+        sources, occurrence = naming(site, capital_id) if capital_id else ([], None)
+        if len(sources) == 1 and occurrence in (None, sources[0]):
+            named.append((sources[0], True))
+        elif not sources and occurrence is not None and ROW_ID.fullmatch(capital_id):
+            named.append((occurrence, False))
+        else:
+            named.append((None, False))
+
+    found = [None] * len(rows)
+    fact_rows = set()  # Rows whose shown value is their item's source fact.
+    for position, chosen in enumerate(content):
+        if chosen is None:
+            continue
+        occurrence, by_fact = named[position]
+        if occurrence is None and any(
+                other != position and named[other][0] == chosen
+                and content[other] is None for other in range(len(rows))):
+            # This row repeats the words of an item another row names by
+            # its Capital ID while that row's own words were edited: the
+            # named row keeps the item, and this one is a new row beside it.
+            continue
+        # Where the content and the shown value name different items, the
+        # content is the row and the value is its Capital ID fact as
+        # reviewed, edited or exchanged with another row's; the candidate
+        # below still refuses the value where the column truly carries
+        # this item's internal key instead of a fact of its own.
+        found[position] = chosen
+        if by_fact and occurrence == chosen:
+            fact_rows.add(position)
+    claimed = set()
+    for position, (site, capital_id) in enumerate(zip(sites, shown_ids)):
+        occurrence, by_fact = named[position]
+        if found[position] is not None or occurrence is None:
+            continue
+        if occurrence in found or (site.key, capital_id) in claimed:
+            raise ValueError(
+                "Two capital rows claim the same Capital ID at one facility; "
+                "review their identities before approval.")
+        claimed.add((site.key, capital_id))
+        found[position] = occurrence
+        if by_fact:
+            fact_rows.add(position)
+    # A contested value left open above may still name exactly one
+    # occurrence content matching has not claimed for another row (its
+    # words were edited beside an added row, say). Resolve that one;
+    # anything still ambiguous is refused where the candidate is built.
+    while True:
+        progress = False
+        for position, (site, capital_id) in enumerate(zip(sites, shown_ids)):
+            if found[position] is not None or not capital_id:
+                continue
+            sources, occurrence = naming(site, capital_id)
+            if not sources:
+                continue
+            candidates = [occ for occ in (*sources, occurrence)
+                          if occ is not None and occ not in found]
+            claimants = [other for other, (other_site, other_id)
+                         in enumerate(zip(sites, shown_ids))
+                         if found[other] is None and other_site.key == site.key
+                         and other_id == capital_id]
+            if len(candidates) == 1 and len(claimants) == 1:
+                found[position] = candidates[0]
+                if candidates[0] in sources:
+                    fact_rows.add(position)
+                progress = True
+        if not progress:
+            break
     if refs and [site.key for site in sites] == [chosen.site_key for chosen in occurrences]:
         for site in profile.facilities:
             pending = [position for position, row_site in enumerate(sites)
@@ -288,6 +412,47 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
         details = detail_rows.get((site.title, old.key), {}) if old and detail_rows else None
         candidate = reviewed_item(titles, row, old or CapitalItem(
             _new_key(site.key, row, position), "", "", site_keys=(site.key,)), details)
+        capital_id = shown_ids[position]
+        if capital_id and position not in fact_rows:
+            if old is not None and source_id(old):
+                # The column carries this item's own imported fact, so the
+                # value is that fact as reviewed, edited or not; the item
+                # keeps its internal key and reviewed_item kept the fact.
+                pass
+            elif old is not None and capital_id == old.key:
+                # The ID names the row; it is not also a fact of the item.
+                candidate = replace(candidate, extra_fields=tuple(
+                    fact for fact in candidate.extra_fields
+                    if heading_name(fact[0]) != "capital id"))
+            elif not ROW_ID.fullmatch(capital_id):
+                pass  # An ordinary fact of its own, kept by reviewed_item.
+            elif old is not None:
+                # The column truly carries the internal key here.
+                if (any(item.key == capital_id for item in master.items)
+                        and not any(occ.site_key == site.key
+                                    and occ.item.key == capital_id
+                                    for occ in occurrences)):
+                    raise ValueError(
+                        "That Capital ID is approved for another facility scope; "
+                        "it cannot be reused or moved from this report.")
+                raise ValueError("Capital identity cannot be edited in the table.")
+            elif any(occ.site_key == site.key
+                     and capital_id in (occ.item.key, source_id(occ.item))
+                     for occ in occurrences):
+                raise ValueError(
+                    "Two capital rows claim the same Capital ID at one facility; "
+                    "review their identities before approval.")
+            elif any(item.key == capital_id for item in master.items):
+                raise ValueError(
+                    "That Capital ID is approved for another facility scope; "
+                    "it cannot be reused or moved from this report.")
+            else:
+                # An ID no approved item holds names a genuinely new row;
+                # it is not also a fact of the new item.
+                candidate = replace(
+                    candidate, key=capital_id,
+                    extra_fields=tuple(fact for fact in candidate.extra_fields
+                                       if heading_name(fact[0]) != "capital id"))
         if not candidate.priority.strip() or not candidate.recommendation.strip():
             raise ValueError("Every approved capital entry needs a priority and recommendation.")
         if old and old.site_keys and not set(old.site_keys) <= selected and candidate != old:

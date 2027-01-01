@@ -9,6 +9,7 @@ import pytest
 
 azure_user_scope = pytest.importorskip("app.azure_user_identity").azure_user_scope
 from app import workspace_saved_work as store
+from synthetic_quote import load_synthetic_quote
 
 TENANT = '11111111-1111-4111-8111-111111111111'
 A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -26,7 +27,7 @@ def test_sso_identity_controls_save_and_isolate_recovery(monkeypatch, tmp_path):
     monkeypatch.setattr(st, 'context', context)
     entry = Path(__file__).resolve().parents[1] / 'run_web.py'
     first = AppTest.from_file(entry, default_timeout=30).run()
-    next(b for b in first.button if b.label == 'Load synthetic quote').click().run()
+    load_synthetic_quote(first)
     next(w for w in first.text_input if w.label == 'Your name (Requester / Asset Manager) *').set_value('Alice Synthetic').run()
     next(b for b in first.button if b.label == 'Save').click().run()
     control = first.session_state['_workspace_save_control_purchase']

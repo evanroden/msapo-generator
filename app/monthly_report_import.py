@@ -952,7 +952,11 @@ def inspect_docx(path: Path) -> DocxInspection:
                                     content_slot = "activity_summary"
                                 elif "improvementhighlights" in compact_text:
                                     content_slot = "improvements"
-                            elif section == "capital" and "assetendofusefullifeschedule" in compact_text:
+                            elif section == "capital" and (
+                                    "assetendofusefullifeschedule" in compact_text
+                                    or "contractassetlist" in compact_text):
+                                # Asset tracker screenshots under this heading
+                                # belong with the list they precede (#1780).
                                 content_slot = "end_of_life"
                             if detected and detected != "unmatched":
                                 heading_fragments = []
@@ -1184,7 +1188,9 @@ def inspect_docx(path: Path) -> DocxInspection:
                                 added_id = add("image" if supported else "unsupported", part, position, text=caption,
                                     item_id=item_id,
                                     image_part=target if safe else "", relationship_id=rid,
-                                    suggested_slot=_suggest("image", text, section, heading=bool(detected), part=part) if supported else "",
+                                    suggested_slot=(content_slot if supported and section == "capital"
+                                                    and content_slot == "end_of_life" and not detected else
+                                                    _suggest("image", text, section, heading=bool(detected), part=part)) if supported else "",
                                     note="" if supported else "External, missing or unsupported image. Export this drawing as PNG/JPEG and replace it after review.",
                                     image_role=role if supported else "",
                                     **(metadata(target) if supported else {}))

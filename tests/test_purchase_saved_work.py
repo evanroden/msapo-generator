@@ -7,6 +7,7 @@ from app import purchase_saved_work as codec, workspace_saved_work as store
 from app.monthly_report_library import LibraryError
 from app.quote_analyzer import AIAssumption, QuoteAnalysis
 from app.workflow_state import PASTE_MODE, UPLOAD_MODE
+from synthetic_quote import load_synthetic_quote
 
 SCOPE = "a" * 32
 QUOTE = "Synthetic vendor quotation"
@@ -89,7 +90,7 @@ def test_real_purchase_editor_reopens_without_another_analysis(tmp_path, monkeyp
     monkeypatch.setattr(web_ui, "analyze_quote", lambda *_: pytest.fail("No reader call is authorized"))
     entry = Path(__file__).resolve().parents[1] / "run_web.py"
     app = AppTest.from_file(entry, default_timeout=30).run()
-    next(button for button in app.button if button.label == "Load synthetic quote").click().run()
+    load_synthetic_quote(app)
     requester = next(item for item in app.text_input if item.label == "Your name (Requester / Asset Manager) *")
     requester.set_value("Synthetic Requester").run()
     next(item for item in app.text_input if item.label == "Vendor quote number (optional)").set_value(

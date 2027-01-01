@@ -13,6 +13,7 @@ from pathlib import Path
 from streamlit.testing.v1 import AppTest
 
 from app.ui_highlight import _class_name, highlight_needed_fields
+from synthetic_quote import load_synthetic_quote
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,7 +52,7 @@ def test_helper_emits_nothing_for_an_empty_list():
 
 def test_purchase_order_highlights_the_requester_until_it_is_filled():
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=40).run()
-    app.button[0].click().run()          # byline -> synthetic sample
+    load_synthetic_quote(app)          # byline -> synthetic sample
 
     assert "st-key-po_needs_you" in _emitted_css(app), (
         "the requester is blank and required but nothing was highlighted"
@@ -71,7 +72,7 @@ def test_purchase_order_highlights_the_requester_until_it_is_filled():
 
 def test_purchase_warning_and_highlight_clear_after_a_required_value_is_refilled():
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=40).run()
-    app.button[0].click().run()
+    load_synthetic_quote(app)
     requester = next(
         field
         for field in app.text_input

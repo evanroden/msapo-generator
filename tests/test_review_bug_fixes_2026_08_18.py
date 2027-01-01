@@ -29,6 +29,7 @@ from app.eml_builder import build_eml
 from app.receipt_analyzer import _MAX_LINE_ITEMS, _line_items
 from app.smartsheet import preflight_attachments
 from app.smartsheet_store import SubmissionStore
+from synthetic_quote import load_synthetic_quote
 
 
 # --- 20: the retry must not sleep after its final attempt ------------------
@@ -628,7 +629,7 @@ def test_typing_the_optional_note_keeps_it_and_its_toggle_on_the_page():
         if value is not None:
             app.session_state[key] = value
     app.run()
-    app.button[0].click().run()
+    load_synthetic_quote(app)
 
     toggles = [t for t in app.toggle if "Additional Information" in t.label]
     assert len(toggles) == 1
