@@ -30,6 +30,7 @@ from streamlit.testing.v1 import AppTest
 from app.po_context import build_po_context
 from app.po_rules import PURCHASE_ROUTES, classify_po
 from app.smartsheet import AGREEMENT_TYPE_OPTIONS, OBJECT_ACCOUNT_OPTIONS
+from synthetic_quote import load_synthetic_quote
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,7 +41,7 @@ def _started_app() -> AppTest:
         if value is not None:
             app.session_state[key] = value
     app.run()
-    app.button[0].click().run()  # byline -> synthetic sample quote
+    load_synthetic_quote(app)  # byline -> synthetic sample quote
     return app
 
 

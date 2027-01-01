@@ -108,7 +108,7 @@ def test_ordinary_app_rejects_missing_identity_and_binds_verified_user(tmp_path,
     app = AppTest.from_file(entry, default_timeout=30).run()
     assert not app.exception
     assert app.session_state["_azure_authenticated_scope"] == azure_user_scope(headers(), TENANT)
-    assert any(button.label == "Load synthetic quote" for button in app.button)
+    assert app.title and app.title[0].value == "Purchase order"
 
     context.headers = headers(USER_B)
     app.run()

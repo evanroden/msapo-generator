@@ -12,6 +12,7 @@ from app.analysis_schema import AnalysisResponseError
 from app.api_retry import IncompleteResponseError, ModelUnavailableError
 from app.quote_analysis_feedback import failure_code, feedback
 from app.workflow_state import PASTE_MODE
+from synthetic_quote import build_analysis
 
 
 SENTINEL = "SPURIOUS_PAYLOAD_MARKER_NOT_FOR_DISPLAY"
@@ -61,7 +62,7 @@ def test_retry_keeps_the_same_source_and_redacts_failure(source, monkeypatch, tm
         calls.append(text)
         if len(calls) == 1:
             raise status_exception(429)
-        return web_ui._build_test_analysis()
+        return build_analysis()
 
     monkeypatch.setattr(web_ui, "analyze_quote", analyzer)
     text = "Synthetic pump inspection quote for a disposable local test. This contains no customer data."

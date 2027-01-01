@@ -17,6 +17,7 @@ from app.po_context import build_po_context
 from app.po_rules import MATERIALS_PURCHASE, classify_po, parse_amount
 from app.receipt_analyzer import ReceiptAnalysis, ReceiptLineItem
 from test_po_context import _state
+from synthetic_quote import load_synthetic_quote
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -183,7 +184,7 @@ def test_price_errors_are_correctable_before_render_and_survive_switches(
         lambda **kw: renders.append(kw) or b"%PDF-1.7\nsynthetic",
     )
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=20).run()
-    app.button[0].click().run()
+    load_synthetic_quote(app)
     _field(app, "Your name (Requester / Asset Manager) *").set_value(
         "Synthetic Reviewer"
     ).run()

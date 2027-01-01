@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import pymupdf as fitz
 import requests
@@ -97,7 +98,8 @@ def generated(**kwargs):
 
 web_ui.build_msapo_pdf = generated
 if not st.session_state.get("synthetic_browser_fixture_loaded"):
-    web_ui._load_test_into_state()
+    from synthetic_quote import seed_state
+    seed_state(st.session_state)
     raw = document("Synthetic original quote", 3)
     st.session_state["uploaded_file_bytes"] = raw
     st.session_state["uploaded_file_name"] = "Synthetic_Original_Quote.pdf"

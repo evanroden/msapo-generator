@@ -17,6 +17,7 @@ from test_expense_workspace_isolation import isolated_expenses, ACCOUNT, ACCOUNT
 from test_monthly_report_ui import monthly
 from test_reference_preview import pdf_bytes
 from test_web_ui_app import _configure_smartsheet
+from synthetic_quote import load_synthetic_quote
 
 
 @pytest.fixture
@@ -109,7 +110,7 @@ def test_populated_monthly_po_and_split_expenses_return_without_cross_workflow_l
     monthly_owner = monthly_preview["owner"]
 
     change_workflow(app, "Purchase order")
-    next(button for button in app.button if button.label == "Load synthetic quote").click().run()
+    load_synthetic_quote(app)
     # The canned sample uses a TXT placeholder. Supply an actual invented PDF
     # so source-view identity and page retention exercise the real viewer.
     original_quote = pdf_bytes(2)

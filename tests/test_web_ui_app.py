@@ -18,6 +18,7 @@ from app.expense_report import ExpensePackage, _IRS_BUSINESS_MILEAGE_RATES
 from app.quote_analyzer import QuoteAnalysis
 from app.receipt_analyzer import ReceiptAnalysis, ReceiptLineItem
 from tests.conftest import requires_libreoffice
+from synthetic_quote import load_synthetic_quote, build_analysis
 
 
 ROOT = Path(__file__).parents[1]
@@ -61,8 +62,7 @@ def test_synthetic_rrh_quick_path_generates_two_files_and_native_new_tab_link(
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=20).run()
 
     assert not app.exception
-    assert app.button[0].label == "Load synthetic quote"
-    app.button[0].click().run()
+    load_synthetic_quote(app)
     assert not app.exception
     assert [item.label for item in app.expander] == [
         "Review scope, inclusions, and exclusions",
@@ -99,7 +99,7 @@ def test_scope_draft_is_an_editable_text_field(monkeypatch):
     monkeypatch.setattr(web_ui, "build_msapo_pdf", fake_msapo_pdf)
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=20).run()
 
-    app.button[0].click().run()
+    load_synthetic_quote(app)
 
     assert not app.exception
     scope_fields = [
@@ -365,13 +365,15 @@ def test_ios_mail_share_embeds_the_pdf_and_message_for_web_share():
     assert "event.source !== window.parent" in source
 
 
-def test_explicit_synthetic_trigger_is_available_in_about_without_an_env_flag(monkeypatch):
+def test_about_has_no_synthetic_quote_button(monkeypatch):
+    """The hosted site has no test mode: no sample quote can replace a draft."""
     _configure_smartsheet(monkeypatch)
 
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=20).run()
 
     assert not app.exception
-    assert "Load synthetic quote" in {item.label for item in app.expander[-1].button}
+    assert not any("synthetic" in item.label.casefold() for item in app.button)
+    assert "Running code:" in " ".join(item.value for item in app.expander[-1].caption)
     assert app.title[0].value == "Purchase order"
     assert not any('<p class="brand-kicker">' in item.value for item in app.markdown)
 
@@ -1124,7 +1126,7 @@ def test_text_widgets_in_each_workflow_keep_values_after_rerun(monkeypatch, tmp_
     """Server-side edit persistence is a prerequisite for the native blur behavior."""
     _configure_smartsheet(monkeypatch)
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=20).run()
-    app.button[0].click().run()
+    load_synthetic_quote(app)
     purchase_field = next(
         field for field in app.text_input if field.label == "Your name (Requester / Asset Manager) *"
     )
@@ -1304,7 +1306,7 @@ def test_paged_quote_keeps_next_off_until_the_current_quote_is_ready(monkeypatch
         calls.append(text)
         if len(calls) == 2:
             raise RuntimeError("synthetic analysis failure")
-        return web_ui._build_test_analysis()
+        return build_analysis()
 
     monkeypatch.setattr(web_ui, "analyze_quote", analyzer)
     ui = AppTest.from_file(ROOT / "run_web.py", default_timeout=35).run()

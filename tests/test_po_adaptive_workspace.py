@@ -11,6 +11,7 @@ from app import memory, web_ui, smartsheet, receipt_jobs, expense_ui
 from app.contracts import RRH_CONTRACT
 from app.po_context import build_po_context
 from test_web_ui_app import _configure_smartsheet
+from synthetic_quote import load_synthetic_quote, build_analysis
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -56,7 +57,7 @@ def isolated_purchase(monkeypatch, tmp_path):
 def sample_app():
     app = AppTest.from_file(ROOT / "run_web.py", default_timeout=20).run()
     assert not app.exception
-    next(w for w in app.button if w.label == "Load synthetic quote").click().run()
+    load_synthetic_quote(app)
     assert not app.exception
     return app
 
@@ -146,11 +147,11 @@ def test_paste_reference_is_selected_snapshot_and_workflow_return_keeps_correcti
     shown = []
     monkeypatch.setattr(reference_preview, "render_reference", lambda **values: shown.append(values))
     # A deliberate new input exercises deterministic local analysis, never a network reader.
-    monkeypatch.setattr(web_ui, "analyze_quote", lambda text: web_ui._build_test_analysis())
+    monkeypatch.setattr(web_ui, "analyze_quote", lambda text: build_analysis())
     app = sample_app()
     identity = app.session_state["po_workspace_identity"]
     original = app.session_state["uploaded_file_bytes"]
-    quote = "  " + web_ui._build_test_analysis().scope_of_work + "\n"
+    quote = "  " + build_analysis().scope_of_work + "\n"
     next(w for w in app.radio if w.label == "Quote source").set_value(PASTE_MODE).run()
     next(w for w in app.text_area if w.label == "Paste the full vendor quote text").set_value(quote).run()
     assert not app.exception
@@ -172,7 +173,7 @@ def test_quote_number_comes_from_active_quote_and_edits_replace_generated_form(
         isolated_purchase, monkeypatch):
     from app.workflow_state import PASTE_MODE
     _, generated = isolated_purchase
-    monkeypatch.setattr(web_ui, "analyze_quote", lambda text: web_ui._build_test_analysis())
+    monkeypatch.setattr(web_ui, "analyze_quote", lambda text: build_analysis())
     app = sample_app()
     next(w for w in app.radio if w.label == "Quote source").set_value(PASTE_MODE).run()
     next(w for w in app.text_area if w.label == "Paste the full vendor quote text").set_value(
