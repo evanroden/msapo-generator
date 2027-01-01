@@ -39,6 +39,11 @@ def test_paged_navigation_waits_for_failed_save_and_does_not_replay(monkeypatch,
     assert any("Still on this page" in warning.value for warning in app.warning)
     assert prefix + "_editor_page_request" not in app.session_state.filtered_state
     assert any("data-epc-monthly-page-rejected=" in h.proto.body for h in app.get("html"))
+    # The finished render's picker names the page still open, not the
+    # rejected destination, so choosing that destination again can fire.
+    picker = next(field for field in app.selectbox
+                  if field.key.endswith("_editor_page_select_top"))
+    assert picker.value == "activity"
 
     # A later successful save does not perform the earlier rejected Next.
     monkeypatch.setattr(recovery, "save", original_save)

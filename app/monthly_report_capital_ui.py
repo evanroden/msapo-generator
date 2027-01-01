@@ -411,10 +411,47 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
         sites.append(_site(profile, row[0]))
         if not row[1].strip() or not row[2].strip():
             raise ValueError("Every approved capital entry needs a priority and recommendation.")
-    # Identity by content first: a row equal to an approved occurrence keeps that
-    # occurrence even after rows of one facility were reordered.
+    # A shown Capital ID is identity, not a new key: resolve it to the
+    # approved occurrence at this facility before rebuilding. An edited row
+    # no longer matches by content, and an added row beside it disables the
+    # same-order fallback below, so without this the row would overwrite the
+    # approved item under its own ID with its scope, override parent and
+    # source identity silently cleared.
     sources = [None] * len(block.rows)
+    id_place = next((place for place, title in order[1]
+                     if _further_kind(title) == "Capital ID"), None)
+    if id_place is not None:
+        approved_ids = {item.key for item in master.items}
+        for position, site in enumerate(sites):
+            original = original_rows[position]
+            capital_id = original[id_place].strip() if id_place < len(original) else ""
+            if not capital_id:
+                continue
+            if not ROW_ID.fullmatch(capital_id):
+                raise ValueError("The Capital ID column needs one stable row identity.")
+            occurrence = next((occ for occ in unused
+                               if occ.site_key == site.key
+                               and occ.item.key == capital_id), None)
+            if occurrence is not None:
+                sources[position] = occurrence
+                unused.remove(occurrence)
+            elif any(occ.site_key == site.key and occ.item.key == capital_id
+                     for occ in occurrences):
+                raise ValueError(
+                    "Two capital rows claim the same Capital ID at one facility; "
+                    "review their identities before approval.")
+            elif capital_id in approved_ids:
+                raise ValueError(
+                    "That Capital ID is approved for another facility scope; "
+                    "it cannot be reused or moved from this report.")
+            # An ID no approved item holds names a genuinely new row; the
+            # rebuild below keeps it as that row's key.
+    # Rows without a shown ID are identified by content: a row equal to an
+    # approved occurrence keeps that occurrence even after rows of one
+    # facility were reordered.
     for position, (row, site) in enumerate(zip(block.rows, sites)):
+        if sources[position] is not None:
+            continue
         # Every shown value counts, so equal recommendations of one facility
         # keep their own date and source after a reorder.
         exact = next((occ for occ in unused if occ.site_key == site.key and

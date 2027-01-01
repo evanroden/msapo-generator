@@ -33,6 +33,10 @@ def _request_key(prefix):
     return prefix + "_editor_page_request"
 
 
+def _rejected_key(prefix):
+    return prefix + "_editor_page_rejected"
+
+
 def available() -> bool:
     setting = os.environ.get(ENV, "").strip()
     if setting in {"0", "1"}:
@@ -88,11 +92,35 @@ def _request(prefix, target):
 
 
 def cancel_request(prefix):
-    """Retire this navigation attempt without hiding a failed save."""
+    """Retire this navigation attempt without hiding a failed save.
+
+    The picker already rendered naming the requested destination, and a
+    widget's value cannot be changed after it is instantiated, so restoring
+    the open page's selection takes a rerun: with the request retired,
+    render_navigation names the open page again before the picker is
+    created, and choosing the same destination afterwards is a change that
+    fires on_change. The caller emits rejection_notice after the rerun, in
+    the finished render, so the client guard releases on a marker that
+    stays painted. Never returns when a request was retired.
+    """
     if st.session_state.pop(_request_key(prefix), None) is None:
         return False
     from uuid import uuid4
-    st.html(f'<span hidden data-epc-monthly-page-rejected="{uuid4().hex}"></span>')
+    st.session_state[_rejected_key(prefix)] = uuid4().hex
+    st.rerun()
+    return True
+
+
+def rejection_notice(prefix):
+    """Paint the rejection marker once, after cancel_request's rerun.
+
+    True when a navigation attempt was retired, so the caller can warn in
+    the same finished render that releases the client guard.
+    """
+    nonce = st.session_state.pop(_rejected_key(prefix), None)
+    if nonce is None:
+        return False
+    st.html(f'<span hidden data-epc-monthly-page-rejected="{nonce}"></span>')
     return True
 
 
@@ -180,7 +208,8 @@ def render_navigation(draft, prefix: str, page: str, *, where: str) -> None:
     # (see finish), so this render still belongs to the old page. The
     # picker keeps naming the chosen page meanwhile: resetting it to the
     # old page showed the old name again for a moment while saving
-    # (#1529). A retired request (failed save) names the open page again.
+    # (#1529). A retired request (failed save) reruns, and this names the
+    # open page again in the finished render (see cancel_request).
     requested = st.session_state.get(_request_key(prefix))
     st.session_state[select_key] = requested if requested in keys else page
     with st.container(key="monthly_page_navigation_" + where, horizontal=True, width="content",

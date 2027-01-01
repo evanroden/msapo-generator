@@ -2920,11 +2920,16 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             # failed request is retired, so a later successful retry cannot
             # unexpectedly navigate away while the user is still editing.
             if recovery_failed:
-                if paged_editor.cancel_request(prefix):
-                    st.warning("Still on this page because the latest changes could not be saved. "
-                               "Resolve the save problem, then choose the next page again.")
+                # Reruns when a request is retired, restoring the picker's
+                # selection to this page; the notice below then paints in
+                # the finished render, whether or not the retry saved.
+                paged_editor.cancel_request(prefix)
             else:
                 paged_editor.finish(draft, prefix)
+            if paged_editor.rejection_notice(prefix):
+                st.warning("Still on this page because the latest changes could not be saved "
+                           "when you chose the next page. Resolve the save problem, then "
+                           "choose the next page again.")
             paged_editor.prepare_next(draft, assets, prefix, page)
         if show_review:
             if package and package.fingerprint != draft.fingerprint:
