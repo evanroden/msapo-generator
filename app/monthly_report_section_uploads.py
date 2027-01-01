@@ -16,6 +16,8 @@ SECTION_UPLOADS = {
     "accounts_receivable_pdf": ("Accounts Receivable statement", "Accounts Receivable statement PDF"),
     # A supplied training progress report prints as pages in Training (#1780).
     "training_summary": ("Training progress reports", "Training report files"),
+    # Asset tracker screenshot pages print before the Contract Asset List (#1780).
+    "end_of_life": ("Asset tracker pages", "Asset tracker files"),
 }
 CLASSIFICATION_DESTINATIONS = {
     "Vendor service": "improvements", "Water treatment": "water_reports",

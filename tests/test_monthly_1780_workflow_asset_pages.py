@@ -1,0 +1,145 @@
+"""#1780 items 7-8: outage workflows each own a page; asset tracker
+screenshot pages print before the Contract Asset List. Synthetic only."""
+from dataclasses import replace
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+
+import pymupdf
+from docx import Document
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Inches
+from PIL import Image
+
+from app import monthly_report_library as library
+from app import monthly_report_sources as sources
+from app.monthly_report_asset_review import approve_all_assets, refresh_asset_source_context
+from app.monthly_report_auto_page_routing import route_pages
+from app.monthly_report_content_policy import page_fingerprint
+from app.monthly_report_docx import assemble_docx
+from app.monthly_report_import import inspect_docx
+from app.monthly_report_model import (ReportDraft, ReportPeriod, ReportTable, ResolvedBlock,
+                                      known_sections, synthetic_profiles)
+from app.monthly_report_organization_page_policy import separate_current_diagrams
+from app.monthly_report_section_uploads import SECTION_UPLOADS, prepare_section_pages
+from app.monthly_report_start_import import analyze_starting_report, automatic_section_plans
+
+
+def _breaks(paragraph):
+    return bool(paragraph._p.xpath("./w:pPr/w:pageBreakBefore"))
+
+
+def test_each_outage_workflow_starts_its_own_page_after_the_chart():
+    document = Document()
+    chart = document.add_paragraph("Synthetic chart")
+    day_title = document.add_paragraph("Business-hours outage procedure")
+    day = document.add_paragraph("Synthetic daytime diagram")
+    night_title = document.add_paragraph("After-hours outage procedure")
+    night = document.add_paragraph("Synthetic after-hours diagram")
+    separate_current_diagrams(document.element.body, [chart._p], [day._p, night._p])
+    assert _breaks(day_title) and not _breaks(day)
+    assert _breaks(night_title) and not _breaks(night)
+
+
+def test_workflows_separate_without_a_chart_and_keep_existing_boundaries():
+    document = Document()
+    document.add_paragraph("Synthetic organization heading")
+    day = document.add_paragraph("Synthetic daytime diagram")
+    night = document.add_paragraph("Synthetic after-hours diagram")
+    separate_current_diagrams(document.element.body, [], [day._p, night._p])
+    assert not _breaks(day)  # first diagram may share the heading page
+    assert _breaks(night)
+
+    document = Document()
+    chart = document.add_paragraph("Synthetic chart")
+    day = document.add_paragraph("Synthetic daytime diagram")
+    day._p.get_or_add_pPr().append(OxmlElement("w:sectPr"))
+    night = document.add_paragraph("Synthetic after-hours diagram")
+    separate_current_diagrams(document.element.body, [chart._p], [day._p, night._p])
+    assert not _breaks(day) and not _breaks(night)
+
+
+def _png(color):
+    raw = BytesIO()
+    Image.new("RGB", (1600, 1000), color).save(raw, "PNG")
+    return raw.getvalue()
+
+
+def test_starting_report_asset_screenshots_route_before_the_asset_list(tmp_path):
+    profile = synthetic_profiles()[0]
+    document = Document()
+    document.add_paragraph(profile.facilities[0].title)
+    document.add_paragraph("Operations and Maintenance Monthly Review")
+    document.add_paragraph("October 2026")
+    document.add_heading("9. Priority Capital Renewal List", 1)
+    capital = document.add_table(rows=2, cols=3)
+    for cell, value in zip(capital.rows[0].cells,
+                           ["Equipment Description", "End of Useful Life", "Summary"]):
+        cell.text = value
+    for cell, value in zip(capital.rows[1].cells,
+                           ["Synthetic renewal item", "2030", "Synthetic note"]):
+        cell.text = value
+    document.add_paragraph("Contract Asset List")
+    document.add_picture(BytesIO(_png("blue")), width=Inches(6))
+    document.add_picture(BytesIO(_png("green")), width=Inches(6))
+    assets = document.add_table(rows=2, cols=4)
+    for cell, value in zip(assets.rows[0].cells,
+                           ["Campus", "Description", "Designation", "End of Useful Life"]):
+        cell.text = value
+    for cell, value in zip(assets.rows[1].cells,
+                           ["North Campus", "Synthetic pump", "P-1", "2031"]):
+        cell.text = value
+    path = tmp_path / "synthetic-starting.docx"
+    document.save(path)
+    inspection = inspect_docx(Path(path))
+    pictures = [item for item in inspection.items if item.kind == "image"]
+    assert [item.suggested_slot for item in pictures] == ["end_of_life", "end_of_life"]
+    analysis = analyze_starting_report(inspection, profile, ReportPeriod(2026, 11))
+    assert analysis.site_relation == "same"
+    plans = automatic_section_plans(inspection, analysis, profile=profile,
+                                    period=ReportPeriod(2026, 11))
+    plan = plans["capital"]
+    assert all(plan["destinations"][item.id] == "end_of_life" for item in pictures)
+    assert all(item.id in plan["selected"] for item in pictures)
+
+
+def _tracker_pdf():
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        for line, text in enumerate(("Asset Tracker", "Contract asset list",
+                                     "Synthetic pump P-1", "Status: Active")):
+            page.insert_text((50, 60 + 18 * line), text, fontsize=11)
+        return doc.tobytes()
+
+
+def test_uploaded_asset_tracker_pages_print_before_the_asset_list(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    profile = synthetic_profiles()[0]
+    content, _ = sources.ingest(profile, "asset-tracker.pdf", _tracker_pdf())
+    assert "end_of_life" in SECTION_UPLOADS and "end_of_life" in sources.PAGE_DESTINATIONS
+    source = replace(content.source, facility=profile.facilities[0].title,
+                     client_page_reviews=((1, page_fingerprint(content.source, 1)),))
+    content = replace(content, source=source)
+    decision, = route_pages((content,), profile)
+    assert (decision.section, decision.destination, decision.action) == (
+        "capital", "end_of_life", "ready")
+    block = prepare_section_pages(profile, (content,), "end_of_life", {})["end_of_life"]
+    assert len(block.asset_hashes) == 1
+    table = ReportTable(("Campus", "Description", "End of Useful Life"),
+                        ((profile.facilities[0].title, "Synthetic pump", "2031"),), "synthetic:assets")
+    block = approve_all_assets(refresh_asset_source_context(
+        replace(block, extra_tables=(table,)), (source,)))
+    section = next(s for s in known_sections() if s.key == "capital")
+    draft = ReportDraft(profile, ReportPeriod(2026, 11), "Synthetic Editor", (section,),
+                        (ResolvedBlock("capital_renewal", "This month"), block),
+                        sources=(source,))
+    library.save_snapshot(draft, expected_revision=0)
+    reopened = library.load_snapshot(profile.contract, profile.key, draft.period).draft
+    output = assemble_docx(reopened, acknowledged_fingerprint=reopened.fingerprint,
+                           asset_loader=lambda ref: library.read_asset(
+                               profile.contract, profile.key, ref))
+    body = list(Document(BytesIO(output)).element.body.iterchildren())
+    pictures = [i for i, node in enumerate(body) if node.findall(".//" + qn("w:drawing"))]
+    tables = [i for i, node in enumerate(body) if node.tag == qn("w:tbl")]
+    assert pictures and tables and pictures[-1] < tables[-1]

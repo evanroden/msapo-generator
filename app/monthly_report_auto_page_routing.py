@@ -39,6 +39,8 @@ _HEADINGS = (
         r"^(?:progress (?:photos?|images?)|site work photos?)\b", re.I)),
     ("proposals", None, re.compile(
         r"^(?:proposals?(?:\s+summary)?|quotation|quote(?:\s+summary)?|scope of work)\b", re.I)),
+    ("capital", "end_of_life", re.compile(
+        r"^(?:asset tracker|contract asset list|contract asset end of useful life schedule)\b", re.I)),
     ("capital", None, re.compile(
         r"^(?:capital (?:renewal|replacement|plan|projects?)|equipment replacement plan)\b", re.I)),
     ("training", "training_summary", re.compile(
@@ -64,7 +66,7 @@ _CLASSIFICATION = {
 }
 _PAGE_DESTINATIONS = frozenset({"vendor_reports", "water_reports", "mbcx_report",
                                 "utility_analysis", "improvements", "accounts_receivable_pdf",
-                                "training_summary"})
+                                "training_summary", "end_of_life"})
 _SECTION_LABELS = {
     "vendor_reports": "Maintenance",
     "water_reports": "Water treatment",
@@ -73,6 +75,7 @@ _SECTION_LABELS = {
     "improvements": "Monthly activity",
     "accounts_receivable_pdf": "Accounts Receivable",
     "training_summary": "Training",
+    "end_of_life": "Capital renewal",
 }
 
 
