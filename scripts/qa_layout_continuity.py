@@ -280,6 +280,9 @@ def journey(browser, engine, form, url):
             page.set_viewport_size({'width': width, 'height': height})
             continuity.idle(page)
             result[f'page_changes_{width}'] = page_changes.open_alone(page, steps.pages, steps.turns(page))
+        result['page_names'] = page_changes.names_are_readable(page, (
+            (1440, 900, True), (1024, 768, True), (960, 600, True), (768, 1024, True), (512, 320, True),
+            (390, 844, form != 'monthly')))
         assert not outside, f'The form asked for something outside itself: {outside}'
         assert not errors, errors
         return result

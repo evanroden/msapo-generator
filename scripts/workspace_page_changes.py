@@ -5,6 +5,8 @@ synthetic forms only. Nothing in this file stands for a real device.
 """
 from __future__ import annotations
 
+import re
+
 LOOK = """pages => {
   const shown = node => {
     const box = node.getBoundingClientRect();
@@ -48,6 +50,46 @@ CHANGED = """() => {
   return frames[frames.length - 1].name !== frames[0].name && performance.now() - changed > 700 &&
     document.querySelector('[data-testid="stApp"]')?.getAttribute('data-test-script-state') === 'notRunning';
 }"""
+
+
+# How much room the picker and its opened list leave for each page's whole name.
+NAMES = """() => {
+  const shown = node => node.getClientRects().length > 0;
+  const picker = [...document.querySelectorAll('input[role="combobox"]')].find(node =>
+    /^(Report|Form) page$/.test(node.getAttribute('aria-label')) && shown(node));
+  const style = getComputedStyle(picker), pen = document.createElement('canvas').getContext('2d');
+  pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  const room = picker.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  return [...document.querySelectorAll('[role="option"]')].filter(shown).map(option => {
+    const words = document.createRange(); words.selectNodeContents(option);
+    const name = option.innerText.trim();
+    return {name, needs: Math.ceil(pen.measureText(name).width), room: Math.floor(room),
+      listed: words.getBoundingClientRect().right <= option.getBoundingClientRect().right + 1};
+  });
+}"""
+
+
+def names_are_readable(page, sizes):
+    """Each page's whole name fits its picker, and always the opened list (#1529).
+
+    ``sizes`` names the widths and heights, and whether the closed picker is
+    asked too: a native text field cannot wrap the longest name on a phone.
+    """
+    seen = {}
+    for width, height, closed in sizes:
+        page.set_viewport_size({'width': width, 'height': height})
+        page.wait_for_function("""() => document.querySelector('[data-testid="stApp"]')
+            ?.getAttribute('data-test-script-state') === 'notRunning'""", timeout=60000)
+        picker = page.get_by_role('combobox', name=re.compile('^(Report|Form) page$')).first  # one above, one below
+        picker.click()
+        page.get_by_role('option').first.wait_for()
+        names = page.evaluate(NAMES)
+        page.keyboard.press('Escape')
+        cut = [name for name in names if not name['listed'] or (closed and name['needs'] > name['room'])]
+        assert names and not cut, f'Names cut off at {width}x{height}: {cut}'
+        seen[f'{width}x{height}'] = {'names': len(names), 'widest': max(name['needs'] for name in names),
+                                     'room': names[0]['room']}
+    return seen
 
 
 def judge(frames):
