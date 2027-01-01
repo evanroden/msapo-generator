@@ -264,8 +264,11 @@ def test_raster_only_proposal_canary_has_no_automatic_technical_or_image_route(
         assert [(span[0], content.source.page_texts[0][span[1]:span[2]])
                 for span in content.ocr_spans] == [(1, line) for line in lines]
     assert 1 in content.source.needs_vision
-    assert not suggested_pages(content.source)
+    # A page read by OCR goes in on its own, its prices covered in a vendor
+    # section; a page with no text read waits for the AI reader (#1780).
+    assert bool(suggested_pages(content.source)) == (ocr != "unavailable")
     assert not page_allowed(content.source, 1)
+    assert page_allowed(content.source, 1, destination="improvements") == (ocr != "unavailable")
     block = structured.native_update((content,), "activity_summary")
     assert not block.text
     assert sources.source_bytes(profile, content.source) == raw

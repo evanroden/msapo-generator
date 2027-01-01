@@ -1176,6 +1176,22 @@ def page_allowed(source, page, *, profile=None, destination=None, output_caption
 
 
 def suggested_pages(source):
+    """Pages that go into the report unless someone leaves them out (#1780).
+
+    Every page with read text does, prices included (a vendor's are covered,
+    ENFRA's own print as they are). Blank, signature-only and contract-terms
+    pages stay in the original only.
+    """
+    suggested = []
+    for number, text in enumerate(source.page_texts, 1):
+        kind, _ = source_page_status(source, number)
+        if (kind in {"technical", "review"} or kind == "pricing" and source.suffix == ".pdf") \
+                and text.strip() and not is_near_blank(text):
+            suggested.append(number)
+    return tuple(suggested)
+
+
+def _earlier_suggested_pages(source):
     suggested = []
     for number, text in enumerate(source.page_texts, 1):
         kind, _ = source_page_status(source, number)

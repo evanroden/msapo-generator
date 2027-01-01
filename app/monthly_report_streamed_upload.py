@@ -138,6 +138,19 @@ def ingest_uploaded_selection(profile, uploads, existing=(), *, on_progress=None
                 checkpoint_options = {'on_checkpoint': on_checkpoint} if on_checkpoint is not None else {}
                 contents, new_messages = sources.ingest_batch(
                     profile, ((filename, staged),), contents, **checkpoint_options)
+                # A PDF page with no text after OCR goes to the AI reader (#1780).
+                from app import monthly_report_page_ai_read as ai_read
+                filled = []
+                for content in contents:
+                    if content.source.sha256 not in before and ai_read.unread_pages(content):
+                        content, notes = ai_read.fill_unread_pages(profile, content)
+                        new_messages = (*new_messages, *(f"{content.source.filename}: {note}"
+                                                          for note in notes if "stays out" in note))
+                    filled.append(content)
+                if tuple(filled) != contents:
+                    contents = tuple(filled)
+                    if on_checkpoint is not None:
+                        on_checkpoint(contents)
                 for message in new_messages:
                     if message not in messages:
                         messages.append(message)

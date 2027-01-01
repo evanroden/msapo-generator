@@ -232,7 +232,9 @@ def financial_output_gate(*, text="", table_pricing=False, table=((), ()), sourc
                                          output_captions=output_captions)
         return FinancialDecision(allowed, "Existing scoped financial-page review." if allowed else
                                  "Remove or renew the existing financial-page review.")
-    unreadable = page in source.needs_vision or not page_text.strip()
+    # A page whose text was read (natively, by OCR or by the AI reader) goes
+    # in without a person's look; only a page with no text waits (#1780).
+    unreadable = not page_text.strip()
     from app.monthly_report_price_cover import covers_prices, keeps_prices
     # A vendor's prices print covered; ENFRA's own pages keep theirs (#1780).
     # Covering works on a PDF page whose text was read.
@@ -243,7 +245,8 @@ def financial_output_gate(*, text="", table_pricing=False, table=((), ()), sourc
                  or _contains_output_amount(dict(source.captions).get(page, ""), destination))):
         return FinancialDecision(False, OUTPUT_PRICE_BLOCK)
     status, _ = page_status(page_text, unreadable=page in source.needs_vision)
-    reviewed = dict(source.client_page_reviews).get(page) == page_fingerprint(source, page)
+    reviewed = (dict(source.client_page_reviews).get(page) == page_fingerprint(source, page)
+                or not unreadable)
     if not reviewed and unreadable:
         return FinancialDecision(False, OUTPUT_UNREADABLE_BLOCK)
     # Signature/legal/blank pages may be included only through a
