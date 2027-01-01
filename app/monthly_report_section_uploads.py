@@ -161,9 +161,12 @@ def automatic_section_upload(profile, period, content, blocks, destination):
 
 
 _PAGE_SITE_LABEL = re.compile(r"(?im)^[ \t]*(?:facility|site|building)[ \t]*[:=][ \t]*([^\r\n]{1,160})")
-_PAGE_DATE_LABEL = re.compile(
-    r"(?im)^[ \t]*(?:date|service date|report date|completed date|sample date|training date|"
-    r"date completed|completion date)[ \t]*[:=][ \t]*([^\r\n]{1,120})")
+# When the work was done; a page that names one is judged by it alone.
+_PAGE_EVENT_DATE = re.compile(
+    r"(?im)^[ \t]*(?:service date|completed date|sample date|training date|"
+    r"date completed|completion date|date of service)[ \t]*[:=][ \t]*([^\r\n]{1,120})")
+# A plain date or the date a report was issued, used only when no work date is given.
+_PAGE_OTHER_DATE = re.compile(r"(?im)^[ \t]*(?:date|report date)[ \t]*[:=][ \t]*([^\r\n]{1,120})")
 
 
 def _page_label_conflict(text, period, profile):
@@ -177,7 +180,7 @@ def _page_label_conflict(text, period, profile):
     if any(" ".join(value.casefold().split()) not in names for value in _PAGE_SITE_LABEL.findall(text)):
         return "its site label names a site outside this report, so it stays out."
     from app.monthly_report_sources import _date
-    for value in _PAGE_DATE_LABEL.findall(text):
+    for value in _PAGE_EVENT_DATE.findall(text) or _PAGE_OTHER_DATE.findall(text):
         when = _date(value)
         if when and when[:7] != period.key:
             return "its date is outside this report's month, so it stays out."

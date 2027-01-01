@@ -125,3 +125,26 @@ def test_a_covered_picture_shrunk_to_fit_still_counts_as_covered(monkeypatch, tm
     original = sources.covered_page_asset(PROFILE, content.source, 1)
     sources._remember_smaller_cover(PROFILE, content.source, 1, original, "smaller-synthetic.jpg")
     assert sources.covered_page_assets(PROFILE, content.source, 1) == {original, "smaller-synthetic.jpg"}
+
+
+def test_amounts_after_a_placeholder_in_a_price_column_are_covered():
+    pdf, page = _page([(300, 60, "Amount"), (300, 80, "100"), (300, 100, "-"), (300, 120, "200")])
+    with pdf:
+        boxes = cover_boxes(page, page.get_text())
+        assert _boxed(boxes, _word(page, "100")) and _boxed(boxes, _word(page, "200"))
+
+
+def test_a_report_issued_next_month_is_judged_by_its_service_date(monkeypatch, tmp_path):
+    issued = ("SYNTHETIC WATER TREATMENT", "Service date: 11/20/2026", "Report date: 12/02/2026",
+              "Chlorides: 175 mg/L")
+    content = _ingest(monkeypatch, tmp_path, _pdf(TECH, issued), classification="Water treatment")
+    assert automatic_water_upload(PROFILE, PERIOD, content, {}).pages == (1, 2)
+
+
+def test_a_priced_page_included_by_hand_counts_as_decided_in_a_covering_section(monkeypatch, tmp_path):
+    from app.monthly_report_content_policy import admit_read_pages
+    from app.monthly_report_upload_ui import _undecided_pages
+    priced = ("SYNTHETIC WATER TREATMENT", "Chemical service.", "Invoice amount: $1,250.00")
+    content = _ingest(monkeypatch, tmp_path, _pdf(priced), classification="Water treatment")
+    source = admit_read_pages(content.source)
+    assert _undecided_pages(content, source, "water_reports") == []

@@ -24,6 +24,7 @@ _MONEY_TOKEN = re.compile(
 _DIGIT = re.compile(r"\d")
 _UNIT = re.compile(r"^(?:psig?|°[fc]?|deg(?:rees)?|[fc]|gpm|cfm|kw|kwh|hp|ppm|ppb|%|amps?|volts?|vac|hz|"
                    r"rpm|ft|inches|lbs?|gal(?:lons?)?|tons?|mbh|btu|inwc|in\.?\s*wc)[.,;:)]?$", re.I)
+_PLACEHOLDER = re.compile(r"^(?:[-–—]+|n/?a|tbd|incl(?:uded|\.)?|none|nc|n/c|\*+)$", re.I)
 # Points between two rows of one table column; a wider gap ends the table.
 _TABLE_GAP = 36
 
@@ -114,18 +115,30 @@ def cover_boxes(page, page_text: str, ocr_lines=()):
             continue
         for wi in _price_indexes([word for _, word in words]):
             cover(li, wi)
-    # 2. Numbers printed under a price heading, down to the end of its table:
-    #    the first text or wide gap in that column ends it.
+    # 2. Numbers printed under a price heading. Anything shaped like money in
+    #    the column is covered; a plain number only until the table ends, at
+    #    the first wide gap or text that is not a placeholder ("-", "N/A").
     for left, right, top in _column_ranges(lines):
         below = sorted(((box[1], li, wi, box, word) for li, words in enumerate(lines)
                         for wi, (box, word) in enumerate(words)
                         if box[1] > top and left <= (box[0] + box[2]) / 2 <= right))
-        bottom = top
+        bottom, ended = top, False
         for y, li, wi, box, word in below:
-            if y - bottom > _TABLE_GAP or not _DIGIT.search(word):
-                break
-            cover(li, wi)
-            bottom = box[3]
+            words = [w for _, w in lines[li]]
+            if _money(word) and not _measured(words, wi):
+                cover(li, wi)
+                bottom = box[3]
+                continue
+            if ended or y - bottom > _TABLE_GAP:
+                ended = True
+                continue
+            if _PLACEHOLDER.match(word):
+                bottom = box[3]
+            elif _DIGIT.search(word):
+                cover(li, wi)
+                bottom = box[3]
+            else:
+                ended = True
     # A lone currency sign takes the amount printed after it, even when a
     # table puts the amount in the next cell or on the next line.
     for li, words in enumerate(lines):

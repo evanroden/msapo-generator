@@ -69,10 +69,12 @@ def _retry_section_upload(local_key, signature):
         st.session_state.pop(local_key + "_read", None)
 
 
-def _undecided_pages(content, source):
+def _undecided_pages(content, source, destination=None):
+    """Pages with no decision yet. A section's own rules count: a priced page is
+    decided where that section covers or keeps prices (#1780)."""
     exclusions = dict(source.client_page_exclusions)
     return [n for n in sources.image_numbers(content)
-            if not (n in source.selected_pages and page_allowed(source, n))
+            if not (n in source.selected_pages and page_allowed(source, n, destination=destination))
             and exclusions.get(n) != page_fingerprint(source, n)]
 
 
@@ -1413,7 +1415,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         notice.startswith("Automatic native-text screen included eligible Water pages")
         for notice in source.notices)
     compact = (auto_include and included_here
-               and (not _undecided_pages(content, source) or native_auto_screen)
+               and (not _undecided_pages(content, source, destination) or native_auto_screen)
                and all(page_allowed(source, n) for n in included_here)
                and not st.session_state.get(p + "_edit_page_reviews", False))
     from app.monthly_report_source_details import detail_problems
@@ -1443,7 +1445,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
         st.warning(notice)
     if folded := quiet_notes_caption(source, blocking_notices):
         st.caption(folded)
-    undecided = [n for n in _undecided_pages(content, source) if (source.id, n) not in existing]
+    undecided = [n for n in _undecided_pages(content, source, destination) if (source.id, n) not in existing]
     if auto_include:
         # Once all this source's decisions are complete, an included PDF is
         # already usable. Reopen full page review only when deliberately asked,
@@ -1612,7 +1614,7 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
                 else:
                     clicked.discard(page)
                 st.session_state[clicked_key] = tuple(sorted(clicked))
-            remaining = [n for n in _undecided_pages(content, source) if (source.id, n) not in existing]
+            remaining = [n for n in _undecided_pages(content, source, destination) if (source.id, n) not in existing]
             if auto_include and not remaining:
                 # An exact user-initiated completion receipt is consumed only
                 # after the corresponding pages merge into the report.
@@ -1966,9 +1968,10 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
                 content = by_id.get(identity)
                 matches = (content is not None
                            and content.source.fingerprint == request["fingerprint"]
-                           and all(pair in pending and page_allowed(content.source, pair[1])
+                           and all(pair in pending and page_allowed(content.source, pair[1],
+                                                                    destination=destination)
                                    for pair in expected)
-                           and not _undecided_pages(content, content.source))
+                           and not _undecided_pages(content, content.source, destination))
                 if not matches:
                     st.session_state.pop(request_key, None)
                     st.session_state.pop(failure_key, None)
