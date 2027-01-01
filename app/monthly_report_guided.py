@@ -45,6 +45,29 @@ def shared_writing_targets(draft) -> tuple[str, ...]:
     return tuple(key for key in SHARED_WRITING_TARGETS if key in included)
 
 
+
+def render_clean_start(prefix, period, snapshot, discard):
+    """Start this month again from a clean draft, keeping every saved version.
+
+    Re-importing a starting report merges into the open draft, so content
+    imported before a fix stays. A clean draft is rebuilt from last month
+    (or the site design) as if this month were new; saved versions remain in
+    the shared history and the next save becomes the newest one.
+    """
+    st.markdown("**Start a clean draft for this month**")
+    kept = (f"Saved versions 1 to {snapshot.revision} stay in the shared history and can still be opened. "
+            if snapshot else "")
+    st.caption("Opens " + period.label + " again as a new month, from last month's report or the site design. "
+               + kept + "Nothing is deleted. Save shared version makes the clean draft the newest version.")
+    confirm = st.checkbox("Start a clean draft and set this browser's unfinished changes aside",
+                          key=prefix + "_clean_start_confirm")
+    if st.button("Start a clean draft", key=prefix + "_clean_start_button", disabled=not confirm):
+        try:
+            discard(clean_start=True)
+        except (library.LibraryError, OSError):
+            st.error("The clean draft could not be started. Your current edits remain on this page.")
+
+
 def _activity_title(draft) -> str:
     return next((s.title for s in draft.sections if s.key == "activity" and s.included), "")
 
@@ -2074,6 +2097,10 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         # clean-up (#1642) must never clear a copy that is in use.
         from app import monthly_report_draft_expiry as draft_expiry
         draft_expiry.note_use(st.session_state, prefix, browser_token, contract, selected, period)
+    # A clean start (Report actions) opens this month as if nothing were
+    # saved yet. Every saved version stays in the shared history; the next
+    # save simply becomes the newest version.
+    clean_start = draft_key not in st.session_state and bool(st.session_state.pop(prefix + "_clean_start", False))
     if draft_key not in st.session_state or resume:
         if resume or completed_setup == selected:
             # A deliberate import/setup replaces the draft incarnation:
@@ -2152,7 +2179,19 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         preserve_saved_defaults = False
         recovered_work = False
         pending_import = imported and imported.period == period and (not snapshot or snapshot.revision == library.imported_snapshot_revision(contract, selected))
-        if active and not (resume or completed_setup == selected):
+        if clean_start:
+            from app.monthly_report_designs import pin
+            if prior_draft and prior_draft.period.key < period.key:
+                try:
+                    draft = start_report_month(prior_draft, period, profile=pin(profile, latest_master=True))
+                except WorkOrderRolloverError as exc:
+                    st.error(f"The previous work-order grid needs review before starting this month: {exc} Your saved reports are unchanged.")
+                    return
+                assets.update(prior_assets)
+                draft = _follow_contract_pictures(draft, assets)
+            else:
+                draft = _initial_draft(state, period, prepared, assets=assets)
+        elif active and not (resume or completed_setup == selected):
             draft = active.draft
             recovered_work = True
             preserve_saved_defaults = True
@@ -2188,8 +2227,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         draft = complete_guided_sections(replace(draft, prepared_by=current_actor))
         from app.monthly_report_designs import pin
         draft = replace(draft, profile=pin(draft.profile,
-            latest_master=not bool(snapshot) and not recovered_work,
-            preserve_legacy=bool(snapshot) or recovered_work))
+            latest_master=(clean_start or not bool(snapshot)) and not recovered_work,
+            preserve_legacy=(bool(snapshot) and not clean_start) or recovered_work))
         # Capacity adoption is standing-content resolution, not a saved
         # default: an included capacity block with no values of its own
         # shows the contract's reusable rows on every seeding path
@@ -2242,7 +2281,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
             # below reports this exact failure without adopting a newer head.
             recovery_ack_error = exc
 
-    def discard_unfinished_report():
+    def discard_unfinished_report(clean_start=False):
         # The same scoped discard and generation fence back both entry points.
         from app.monthly_report_output_ui import discard_current_session_pdf_preview
         discard_current_session_pdf_preview(prefix, _rich_text_scope(prefix))
@@ -2270,6 +2309,8 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
         # the recreated report's controls.
         st.session_state[prefix + "_rich_text_epoch"] = restart_epoch
         st.session_state[prefix + "_discard_input_suppress"] = True
+        if clean_start:
+            st.session_state[prefix + "_clean_start"] = True
         st.rerun()
 
     from app.monthly_report_corner_save import render as render_corner_save
@@ -2823,6 +2864,7 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
                 st.rerun()
             except (library.LibraryError, OSError):
                 st.error("Unfinished work could not be discarded. Your current edits remain on this page.")
+        render_clean_start(prefix, period, snapshot, discard_unfinished_report)
     from app.monthly_report_output_ui import take_retries
     output_retries = take_retries(prefix)
     package = st.session_state.get(prefix + "_package")
