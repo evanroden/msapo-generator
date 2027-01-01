@@ -220,10 +220,9 @@ def financial_output_gate(*, text="", table_pricing=False, table=((), ()), sourc
     if is_reference_incident(source):
         return FinancialDecision(False, "Keep the incident packet as reference only; add reviewed technical wording instead.")
     page_text = source.page_texts[page - 1]
-    if (not ar_upload and (source_has_payment_instructions(page_text)
-            or source_has_payment_instructions(dict(source.captions).get(page, "")))):
-        # This is checked before any older financial-page review: a receipt
-        # for a different policy cannot authorize a raw payment instruction.
+    if not ar_upload and source_has_payment_instructions(dict(source.captions).get(page, "")):
+        # A caption is the report's own text. The page itself may carry the
+        # vendor's payment block: it prints as the vendor sent it (#1780).
         return FinancialDecision(False, OUTPUT_PAYMENT_BLOCK)
     from app.monthly_report_mbcx_financial_pages import financial_page_allowed, has_financial_page_review
     if has_financial_page_review(source, page):

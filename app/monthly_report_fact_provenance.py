@@ -42,9 +42,19 @@ def page_digest(page_text: str) -> str:
     return sha256(page_text.encode("utf-8")).hexdigest()
 
 
-def verify_claim_qualifiers(text: str, quote: str) -> None:
-    """Prevent a concise reader summary from changing source epistemic status."""
-    if _NEGATION.search(quote) and not _NEGATION.search(text):
+def verify_claim_qualifiers(text: str, quote: str, *,
+                            explicit_exception: bool = False) -> None:
+    """Prevent a concise reader summary from changing source epistemic status.
+
+    A readings summary naming an explicit exception ("all within range
+    except conductivity at 2400 uS/cm") already accounts for the adverse
+    reading's negation, so it need not repeat "not" -- but only when
+    every negation in the evidence belongs to a result claim; an
+    unrelated negated finding still has to be kept (#1819).
+    """
+    if _NEGATION.search(quote) and not _NEGATION.search(text) and not (
+            explicit_exception
+            and _negation_only_in_result_claims(quote)):
         raise ValueError("A suggested fact lost source negation; no facts were accepted.")
     if _PLANNED.search(quote) and not _PLANNED.search(text):
         raise ValueError("A suggested fact lost scheduled/pending source status; no facts were accepted.")
@@ -170,7 +180,11 @@ def _shared_coordinated_auxiliary(text: str, match):
     for boundary in re.finditer(r"[;\n]|\.(?=\s|$)", text[:match.start()]):
         start = boundary.end()
     prefix = text[start:match.start()]
-    boundaries = list(_COORDINATION.finditer(prefix))
+    # Commas and "or" coordinate list items too: the middle verb of
+    # "will be inspected, cleaned and serviced" shares the auxiliary
+    # just as the last one does (#1819).
+    boundaries = list(re.finditer(
+        r"\b(?:and|but|yet|or)\b|&|,", prefix, re.I))
     if not boundaries or not _BARE_SEGMENT.match(prefix[boundaries[-1].end():]):
         return None
     before = prefix[:boundaries[-1].start()].rstrip(" ,")
@@ -187,7 +201,7 @@ def _shared_coordinated_auxiliary(text: str, match):
         lowered = word.casefold()
         if lowered in _AUXILIARY_CHAIN:
             chain.append(lowered)
-        elif word in {",", "&"} or lowered in {"and", "but", "yet"} \
+        elif word in {",", "&"} or lowered in {"and", "but", "yet", "or"} \
                 or _PARTICIPLE.match(word):
             continue  # earlier coordinated participles share the auxiliary
         else:
@@ -204,7 +218,7 @@ def _shared_coordinated_auxiliary(text: str, match):
     negated = bool({"not", "never", "unable", "can't", "cannot", "hasn't",
                     "haven't", "isn't", "aren't", "wasn't", "weren't",
                     "won't"} & set(chain)) \
-        and boundaries[-1].group().casefold() in {"and", "&"}
+        and boundaries[-1].group().casefold() in {"and", "&", ",", "or"}
     past = bool({"was", "were", "has", "have", "had"} & set(chain))
     return future, negated, past
 
@@ -300,6 +314,23 @@ _RESULT_CLAIMS = (
     (re.compile(r"\bpassed\b", re.I), True),
 )
 _EXCEPTION = re.compile(r"\bexcept(?:ion|ions)?\b", re.I)
+
+
+def has_summary_exception(text: str) -> bool:
+    """The summary names an exception (not an all-clear "no exceptions")."""
+    return bool(_EXCEPTION.search(text)) and not re.search(
+        r"\bno exceptions?\b", text, re.I)
+
+
+def _negation_only_in_result_claims(quote: str) -> bool:
+    """Every negated segment of the evidence is a reading result claim."""
+    for segment in re.split(
+            _CLAUSE_BOUNDARY.pattern + "|" + _COORDINATION.pattern,
+            quote, flags=re.I):
+        if _NEGATION.search(segment) and not any(
+                pattern.search(segment) for pattern, _ in _RESULT_CLAIMS):
+            return False
+    return True
 _UNIVERSAL = re.compile(r"\b(?:all|every|each)\b", re.I)
 _NUMBER_TOKEN = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?(?![\w.])")
 

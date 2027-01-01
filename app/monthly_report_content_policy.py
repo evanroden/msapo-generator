@@ -1245,10 +1245,12 @@ def _signed_ph_result(text):
 
 
 def page_status(text, *, unreadable=False):
-    """Proposals only; a readable page still needs a visual client-output check."""
-    if source_has_payment_instructions(text):
-        # Reuse the existing non-overridable raw-financial routing category.
-        return "pricing", "Contains bank or remittance details; use a separate technical excerpt"
+    """Proposals only; a readable page still needs a visual client-output check.
+
+    A vendor's own payment block (bank, account or routing lines) does not
+    hold a page back: the report prints the vendor's page as it came, as the
+    hand-made reports do (#1780, 1 January 2027). Prices still do.
+    """
     if contains_price(text):
         return "pricing", "Contains pricing — cannot be included in the client report"
     normalized = " ".join(text.casefold().split())

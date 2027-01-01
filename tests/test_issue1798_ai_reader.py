@@ -673,3 +673,88 @@ def test_reader_passage_private_clause_masked_work_kept():
     assert "Technician inspected the tower basin" in block.text
     assert "the fan did not start." in block.text
     assert "202-555-0176" not in block.text
+
+
+# Codex P2s (PR #1819): an explicit exception already accounts for the
+# adverse reading's negation, and a shared future auxiliary reaches
+# comma-separated middle verbs in a coordinated list.
+def test_explicit_exception_summary_keeps_siblings_in_reader_flow():
+    content = readings_content()
+    items = [
+        {"source": content.source.id, "page": 1, "row": [],
+         "text": "All readings were within range except conductivity at "
+                 "2400 uS/cm.",
+         "evidence": READINGS_EVIDENCE},
+        {"source": content.source.id, "page": 1, "row": [],
+         "text": "The cooling tower was inspected and found clean."},
+    ]
+    value = {"coverage": [{
+        "pages": [[content.source.id, 1]], "skipped": [], "status": "processed",
+        "items": items, "visual_pages": [], "reason": "",
+    }]}
+    block, _, processed, failed, _ = structured.reader_coverage_update(
+        (content,), "activity_summary", value)
+    assert processed == ((content.source.id, 1),) and not failed
+    assert "except conductivity at 2400 uS/cm" in block.text
+    assert "The cooling tower was inspected and found clean." in block.text
+
+
+def test_exception_does_not_waive_unrelated_negation():
+    # The exception accounts for the adverse reading only; a separate
+    # negated finding in the evidence still needs its negation kept.
+    page = ("Chlorine measured 1.2 ppm and was within range. "
+            "Conductivity measured 2400 uS/cm and was not within range. "
+            "The dosing pump did not start.")
+    content = SourceContent(source([page], classification="Vendor service"))
+    item = {"source": content.source.id, "page": 1, "row": [],
+            "text": "All readings were within range except conductivity "
+                    "at 2400 uS/cm.",
+            "evidence": [
+                "Chlorine measured 1.2 ppm and was within range.",
+                "Conductivity measured 2400 uS/cm and was not within range.",
+                "The dosing pump did not start."]}
+    with pytest.raises(ValueError):
+        structured.reader_update(
+            (content,), "activity_summary", {"items": [item]})
+
+
+def test_shared_future_auxiliary_reaches_comma_middle_verbs():
+    from types import SimpleNamespace
+
+    def fact(text):
+        return SimpleNamespace(text=text, quote=text)
+
+    facts = [fact("The cooling tower will be inspected and cleaned "
+                  "next visit."),
+             fact("The cooling tower will be serviced next visit.")]
+    # Faithful combination of the cited future work is not completed work.
+    verify_draft_outcomes(
+        "The cooling tower will be inspected, cleaned and serviced "
+        "next visit.", facts)
+    verify_completed_claims(
+        "The cooling tower will be inspected, cleaned and serviced "
+        "next visit.",
+        ["Chlorine measured 1.2 ppm and was within range."])
+    # The middle verb is future, so past-tense claims stay unsupported.
+    with pytest.raises(ValueError):
+        verify_completed_claims(
+            "The cooling tower was cleaned.",
+            ["The cooling tower will be inspected, cleaned and serviced "
+             "next visit."])
+    # A past-tense list still asserts every verb, middle included, so it
+    # supports the claim; a future list does not support a past list.
+    verify_completed_claims(
+        "The cooling tower was cleaned.",
+        ["The cooling tower was inspected, cleaned and serviced."])
+    with pytest.raises(ValueError):
+        verify_completed_claims(
+            "The cooling tower was inspected, cleaned and serviced.",
+            ["The cooling tower will be inspected, cleaned and serviced "
+             "next visit."])
+    verify_completed_claims(
+        "The cooling tower was cleaned.",
+        ["The cooling tower was inspected and cleaned."])
+    # Negation shares across the comma list the same way.
+    verify_completed_claims(
+        "The cooling tower was not inspected, cleaned or serviced.",
+        ["Chlorine measured 1.2 ppm and was within range."])
