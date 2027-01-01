@@ -14,7 +14,8 @@ from __future__ import annotations
 import calendar
 import re
 
-STANDING_STATUS_BLOCKS = frozenset({"work_orders", "utility_analysis", "mbcx_status"})
+# Section 5's service-call note and its "pending" table carry too (#1780).
+STANDING_STATUS_BLOCKS = frozenset({"work_orders", "utility_analysis", "mbcx_status", "service_calls"})
 
 _MONTHS = {name.casefold(): number for number, name in enumerate(calendar.month_name) if name}
 _MONTHS.update({name.casefold(): number for number, name in enumerate(calendar.month_abbr) if name})
@@ -96,6 +97,51 @@ def pending_table(rows) -> bool:
     return not any(re.search(r"\d", cell) or len(cell) > 40 for cell in labels)
 
 
+_PLACEHOLDER = re.compile(r"Column \d+")
+
+
+def pending_note_table(rows, source, target):
+    """A titled table whose only entries are a standing "pending" note.
+
+    The Service Calls table while the CMMS is set up: a title row naming the
+    month, a heading row, and rows that each hold one note saying the counts
+    are pending. Returns the rows with the title's month updated, or None.
+    """
+    rows = [tuple(str(cell or "").strip() for cell in row) for row in rows]
+    if len(rows) < 3 or source is None or target is None:
+        return None
+
+    def filled(row):
+        return [cell for cell in row if cell and not _PLACEHOLDER.fullmatch(cell)]
+
+    title = filled(rows[0])
+    if len(title) != 1 or standing_text(title[0], source, target) != _roll(title[0], source, target):
+        return None
+    heading = rows[1]
+    if len(filled(heading)) < 2 or any(len(cell) > 40 for cell in heading):
+        return None
+    notes = rows[2:]
+    for row in notes:
+        cells = filled(row)
+        if (len(cells) != 1 or not has_standing_marker(cells[0])
+                or standing_text(cells[0], source, target) != _roll(cells[0], source, target)):
+            return None
+    return [tuple(_roll(cell, source, target) for cell in row) for row in rows]
+
+
+def _standing_table(table, source, target):
+    """The table to carry, month updated, or None if it is monthly work."""
+    from dataclasses import replace
+    if not table.rows:
+        return None
+    if pending_table((table.columns, *table.rows)):
+        return table
+    rolled = pending_note_table((table.columns, *table.rows), source, target)
+    if rolled is None:
+        return None
+    return replace(table, columns=rolled[0], rows=tuple(rolled[1:]))
+
+
 def carry_standing_status(prior, result, source, target):
     """Keep last month's standing status wording and Pending grids, month updated.
 
@@ -115,8 +161,8 @@ def carry_standing_status(prior, result, source, target):
             continue
         # Only wording that still says something is pending is standing. An
         # edit that turned it into a monthly update starts fresh as usual.
-        old_tables = {index: table for index, table in enumerate(old.extra_tables)
-                      if table.rows and pending_table((table.columns, *table.rows))}
+        old_tables = {index: carried for index, table in enumerate(old.extra_tables)
+                      if (carried := _standing_table(table, source, target)) is not None}
         # Headings and lead-in wording of a standing Pending grid carry with
         # the grid; wording alone carries only while it still says pending.
         standing = has_standing_marker(old.text) or (bool(old_tables) and STANDING_REF in old.references)
@@ -132,7 +178,7 @@ def carry_standing_status(prior, result, source, target):
         tables = list(block.extra_tables)
         for index, table in old_tables.items():
             if index < len(tables) and not tables[index].rows:
-                tables[index] = replace(tables[index], rows=table.rows)
+                tables[index] = replace(tables[index], columns=table.columns, rows=table.rows)
             elif index >= len(tables):
                 tables.append(table)
         # The wording is updated for the new month, so it is not last
@@ -200,7 +246,7 @@ def imported_standing_blocks(inspection, plans, blocks, target, *, builtin=True)
                 kept.add(index)
             elif item.kind == "table":
                 table, _ = table_without_prices(item)
-                if table and pending_table((table.columns, *table.rows)):
+                if table and _standing_table(table, source, target) is not None:
                     kept.add(index)
         if not kept:
             continue
@@ -225,6 +271,7 @@ def imported_standing_blocks(inspection, plans, blocks, target, *, builtin=True)
                     refs.append(reference)
             else:
                 table, _ = table_without_prices(item)
+                table = _standing_table(table, source, target) if table else None
                 if not table:
                     continue
                 lines = [line.strip() for t in texts for line in t.splitlines() if line.strip()]
