@@ -323,6 +323,14 @@ def approved_row(titles, site_title, item):
     titles = titles or MAIN_COLUMNS[:3]
     facts = _facts(titles, item)
     row, shown = _fill(titles, _placed(titles, (site_title, item.priority, item.recommendation)), facts)
+    # A design that shows a Capital ID column names the row there, so an
+    # edited row still resolves to this item; the detail line below then
+    # need not repeat it.
+    id_place = next((place for place, title in enumerate(titles)
+                     if heading_name(title) == "capital id"), None)
+    if id_place is not None and not row[id_place]:
+        row = (*row[:id_place], item.key, *row[id_place + 1:])
+        return row, tuple(fact for index, fact in enumerate(facts) if index not in shown)
     return row, (("Capital ID", item.key), *(fact for index, fact in enumerate(facts) if index not in shown))
 
 

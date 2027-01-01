@@ -9,7 +9,7 @@ import streamlit as st
 
 from app.monthly_report_asset_review import preserve_asset_reviews
 from app.monthly_report_capital_master import (
-    DETAIL_COLUMNS as DETAILS, MAIN_COLUMNS as MAIN, CapitalItem, approved_name, approved_row,
+    DETAIL_COLUMNS as DETAILS, MAIN_COLUMNS as MAIN, ROW_ID, CapitalItem, approved_name, approved_row,
     capital_report_block, known_items, load_capital_master, reviewed_item, said, save_capital_master, select_capital,
 )
 from app.monthly_report_content_policy import price_column, table_has_pricing
@@ -217,6 +217,9 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
         return _native_capital_items(
             draft, block, master, confirm_priority_changes=confirm_priority_changes)
     titles = titles or MAIN[:3]
+    if len({heading_name(title) for title in titles}) != len(titles):
+        raise ValueError("Two capital columns share one heading; rename one before "
+                         "approval so no fact is discarded.")
     if any(len(row) > len(titles) for row in block.rows) or table_has_pricing(titles, block.rows):
         raise ValueError("Review all capital columns and remove monetary content before approval.")
     if any(cell.strip() and _contact_column(title) for row in block.rows for title, cell in zip(titles, row)):
@@ -261,12 +264,50 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
     def part(*kinds):
         columns = [places[kind] for kind in kinds if kind in places]
         return lambda row: tuple("".join(row[column:column + 1]) for column in columns)
+    # A shown Capital ID is identity, not a new key: resolve it to the
+    # approved occurrence at this facility before content matching. An
+    # edited row no longer matches by content, and an added row beside it
+    # disables the same-order fallback below, so without this the row would
+    # be rebuilt as new and its scope, override parent and source identity
+    # silently cleared.
+    id_place = next((place for place, title in enumerate(titles)
+                     if heading_name(title) == "capital id"), None)
+    shown_ids = [row[id_place].strip() if id_place is not None and id_place < len(row) else ""
+                 for row in rows]
+    found = [None] * len(rows)
+    claimed = set()
+    for position, (site, capital_id) in enumerate(zip(sites, shown_ids)):
+        if not capital_id:
+            continue
+        if not ROW_ID.fullmatch(capital_id):
+            # Not a row identity (an imported "C-17" fact of its own):
+            # it stays an ordinary field, as in every other design.
+            shown_ids[position] = ""
+            continue
+        occurrence = next((occ for occ in occurrences
+                           if occ.site_key == site.key and occ.item.key == capital_id), None)
+        if occurrence is None:
+            if any(item.key == capital_id for item in master.items):
+                raise ValueError(
+                    "That Capital ID is approved for another facility scope; "
+                    "it cannot be reused or moved from this report.")
+            continue  # An ID no approved item holds names a genuinely new row.
+        if (site.key, capital_id) in claimed:
+            raise ValueError(
+                "Two capital rows claim the same Capital ID at one facility; "
+                "review their identities before approval.")
+        claimed.add((site.key, capital_id))
+        found[position] = occurrence
     # The whole row first: equal recommendations of one facility keep their own
     # date and source after a reorder. Then its words, whatever else was filled in.
     views = (said, part("facility", "priority", "recommendation", "asset"),
              part("facility", "recommendation", "asset"))
-    found = known_items(rows, occurrences, [
+    open_rows = [position for position in range(len(rows)) if found[position] is None]
+    rest = known_items([rows[position] for position in open_rows],
+                       [occ for occ in occurrences if occ not in found], [
         (view, lambda chosen, view=view: view(written(chosen))) for view in views], detail_rows)
+    for position, chosen in zip(open_rows, rest):
+        found[position] = chosen
     if refs and [site.key for site in sites] == [chosen.site_key for chosen in occurrences]:
         for site in profile.facilities:
             pending = [position for position, row_site in enumerate(sites)
@@ -288,6 +329,14 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
         details = detail_rows.get((site.title, old.key), {}) if old and detail_rows else None
         candidate = reviewed_item(titles, row, old or CapitalItem(
             _new_key(site.key, row, position), "", "", site_keys=(site.key,)), details)
+        if shown_ids[position]:
+            if old is not None and shown_ids[position] != old.key:
+                raise ValueError("Capital identity cannot be edited in the table.")
+            # The ID names the row; it is not also a fact of the item.
+            candidate = replace(
+                candidate, key=shown_ids[position],
+                extra_fields=tuple(fact for fact in candidate.extra_fields
+                                   if heading_name(fact[0]) != "capital id"))
         if not candidate.priority.strip() or not candidate.recommendation.strip():
             raise ValueError("Every approved capital entry needs a priority and recommendation.")
         if old and old.site_keys and not set(old.site_keys) <= selected and candidate != old:

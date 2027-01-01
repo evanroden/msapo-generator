@@ -93,9 +93,10 @@ def _request(prefix, target):
 
 def cancel_request(prefix):
     """Retire this navigation attempt without hiding a failed save."""
-    if st.session_state.pop(_request_key(prefix), None) is not None:
-        st.session_state[_rejected_key(prefix)] = True
-        st.rerun()  # The picker still names the chosen page. Only a new run can set it back.
+    if st.session_state.pop(_request_key(prefix), None) is None:
+        return False
+    st.session_state[_rejected_key(prefix)] = True
+    st.rerun()  # The picker still names the chosen page. Only a new run can set it back.
 
 
 def explain_rejection(prefix, saved):

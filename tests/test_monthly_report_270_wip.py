@@ -1,0 +1,268 @@
+"""#270 work in progress: picker flash, coverage count, capital re-approval."""
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+
+def test_picker_keeps_the_chosen_name_while_the_page_is_saving(monkeypatch):
+    """#1529: choosing a page must not show the old name again while saving."""
+    from contextlib import nullcontext
+    from app import monthly_report_paged_editor as paged
+
+    fake_st = SimpleNamespace(
+        session_state={"r_editor_page_request": "water",
+                       "r_editor_page_select_top": "water"},
+        container=lambda **kw: nullcontext(),
+        button=lambda label, **kw: None,
+        selectbox=lambda *args, **kw: None,
+        empty=lambda: SimpleNamespace(markdown=lambda *a, **kw: None))
+    monkeypatch.setattr(paged, "st", fake_st)
+    draft = SimpleNamespace(sections=(
+        SimpleNamespace(key="activity", title="Activity"),
+        SimpleNamespace(key="water", title="Water")))
+    # The request is applied only after this page's edits are saved, so this
+    # render still belongs to Cover; the picker must already name Water.
+    paged.render_navigation(draft, "r", "cover", where="top")
+    assert fake_st.session_state["r_editor_page_select_top"] == "water"
+    # With no request pending the picker names the open page again, so a
+    # rejected request (failed save) returns it to the page still open.
+    fake_st.session_state.pop("r_editor_page_request")
+    paged.render_navigation(draft, "r", "cover", where="top")
+    assert fake_st.session_state["r_editor_page_select_top"] == "cover"
+    # A request for a page that no longer exists never reaches the picker.
+    fake_st.session_state["r_editor_page_request"] = "gone"
+    paged.render_navigation(draft, "r", "cover", where="top")
+    assert fake_st.session_state["r_editor_page_select_top"] == "cover"
+
+
+def test_rejected_navigation_restores_the_picker_selection(monkeypatch):
+    """A failed save must not leave the destination named above the open
+    page: choosing that same destination again would not fire on_change."""
+    from contextlib import nullcontext
+    from app import monthly_report_paged_editor as paged
+
+    class Rerun(Exception):
+        pass
+
+    def rerun():
+        raise Rerun
+
+    chosen, painted = {}, []
+    fake_st = SimpleNamespace(
+        session_state={"r_editor_page": "cover", "r_editor_page_request": "water",
+                       "r_editor_page_select_top": "water"},
+        container=lambda **kw: nullcontext(),
+        button=lambda label, **kw: None,
+        selectbox=lambda *args, **kw: chosen.update(kw),
+        empty=lambda: SimpleNamespace(markdown=lambda *a, **kw: None),
+        html=painted.append, rerun=rerun, warning=lambda *a, **kw: None)
+    monkeypatch.setattr(paged, "st", fake_st)
+    draft = SimpleNamespace(sections=(
+        SimpleNamespace(key="activity", title="Activity"),
+        SimpleNamespace(key="water", title="Water")))
+    paged.render_navigation(draft, "r", "cover", where="top")
+    assert fake_st.session_state["r_editor_page_select_top"] == "water"
+    # The save fails after the picker rendered naming Water. Cancelling
+    # reruns, because a widget's value cannot be changed once instantiated.
+    with pytest.raises(Rerun):
+        paged.cancel_request("r")
+    assert "r_editor_page_request" not in fake_st.session_state
+    # The finished render names the open page again, with the rejection
+    # marker painted once for the client guard to release on.
+    paged.render_navigation(draft, "r", "cover", where="top")
+    assert fake_st.session_state["r_editor_page_select_top"] == "cover"
+    paged.explain_rejection("r", saved=False)
+    assert "data-epc-monthly-page-rejected=" in painted[-1]
+    paged.explain_rejection("r", saved=False)
+    assert len(painted) == 1
+    # Choosing Water again is now a change from Cover, so on_change records
+    # a fresh request instead of being swallowed as no change.
+    fake_st.session_state["r_editor_page_select_top"] = "water"
+    chosen["on_change"](*chosen["args"])
+    assert fake_st.session_state["r_editor_page_request"] == "water"
+    # Cancelling with nothing requested neither reruns nor paints a notice.
+    fake_st.session_state.pop("r_editor_page_request")
+    assert paged.cancel_request("r") is False
+    paged.explain_rejection("r", saved=False)
+    assert len(painted) == 1
+
+
+def test_coverage_count_falls_in_the_same_render_as_the_review(monkeypatch, tmp_path):
+    """Sources: recording a review must move "issues need review" at once."""
+    from streamlit.testing.v1 import AppTest
+    from tests.test_monthly_report_extraction_coverage import fixture
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    draft, content = fixture(pages=("Unaccepted technical statement.",))
+    app = AppTest.from_string("""
+import streamlit as st
+from app.monthly_report_coverage_ui import render_coverage
+draft = st.session_state["test_draft"]
+source_content = st.session_state["test_content"]
+st.session_state["test_draft"] = render_coverage(
+    draft, (source_content,), "a11-native", {block.key: block for block in draft.blocks})
+""")
+    app.session_state["test_draft"] = draft
+    app.session_state["test_content"] = content
+    app.run()
+    assert not app.exception
+    assert any("1 issues need review" in x.value for x in app.caption)
+    next(b for b in app.button if b.label == "Review extraction coverage").click().run()
+    assert not app.exception
+    next(w for w in app.text_input
+         if w.label.startswith("Reason to exclude")).set_value(
+             "Not needed in this reporting month.").run()
+    assert not app.exception
+    next(b for b in app.button
+         if b.label == "Record intentional exclusion").click().run()
+    assert not app.exception
+    assert app.session_state["test_draft"].source_coverage_receipts
+    captions = [x.value for x in app.caption if x.value.startswith("All sources ·")]
+    assert len(captions) == 1 and "0 issues need review" in captions[0], captions
+
+
+def _capital_design(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from tests.test_monthly_report_capital_ui import PUMP, approve, draft, profile, titled
+    p = profile("Synthetic Contract A")
+    master = approve(p, (replace(PUMP, site_keys=("north",)),))
+    report = titled(draft(p), "Facility", "Priority", "Recommendation",
+                    "Asset", "Inspection date", "Source", "Condition")
+    return p, master, report
+
+
+def test_reapprove_from_a_design_with_further_columns(monkeypatch, tmp_path):
+    """Capital: Asset/Condition columns re-approve as the same approved list."""
+    from app.monthly_report_capital_ui import reviewed_capital_items, use_approved_capital
+    from app.monthly_report_model import ResolvedBlock
+    _p, master, report = _capital_design(monkeypatch, tmp_path)
+    block = use_approved_capital(
+        report, ResolvedBlock("capital_renewal", "This month"), master)
+    assert block.rows == (("Synthetic A North", "High", "Replace pump", "P-1",
+                           "2026-11-14", "Synthetic work order", "Worn"),)
+    assert reviewed_capital_items(report, block, master) == (master.items, ())
+
+
+def test_edited_further_columns_are_what_reapproval_saves(monkeypatch, tmp_path):
+    from app.monthly_report_capital_ui import reviewed_capital_items, use_approved_capital
+    from app.monthly_report_model import ResolvedBlock
+    _p, master, report = _capital_design(monkeypatch, tmp_path)
+    block = use_approved_capital(
+        report, ResolvedBlock("capital_renewal", "This month"), master)
+    edited = replace(block, rows=(("Synthetic A North", "High", "Replace pump",
+                                   "P-2", "2026-11-20", "Synthetic work order",
+                                   "Repaired"),))
+    items, removed = reviewed_capital_items(report, edited, master)
+    assert removed == ()
+    assert items == (replace(master.items[0], asset="P-2", extra_fields=(
+        ("Inspection date", "2026-11-20"), ("Source", "Synthetic work order"),
+        ("Condition", "Repaired"))),)
+    # Clearing a shown further column clears that fact, nothing else.
+    cleared = replace(block, rows=(("Synthetic A North", "High", "Replace pump",
+                                    "", "2026-11-14", "Synthetic work order", ""),))
+    items, removed = reviewed_capital_items(report, cleared, master)
+    assert removed == ()
+    assert items == (replace(master.items[0], asset="", extra_fields=(
+        ("Inspection date", "2026-11-14"), ("Source", "Synthetic work order"))),)
+
+
+def test_further_columns_without_a_source_identity_stay_fail_closed(monkeypatch, tmp_path):
+    # Readable headings alone do not verify a source table: only the
+    # approved list taken into this report re-approves from a design.
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_capital_master import load_capital_master
+    from app.monthly_report_capital_ui import reviewed_capital_items
+    from app.monthly_report_model import ResolvedBlock
+    from tests.test_monthly_report_capital_ui import draft, profile, titled
+    p = profile("Synthetic Contract A")
+    block = ResolvedBlock("capital_renewal", "This month", rows=(
+        ("Synthetic A North", "High", "Replace pump", "P-1", "Worn"),))
+    report = titled(draft(p, block), "Facility", "Priority", "Recommendation",
+                    "Asset", "Condition")
+    with pytest.raises(ValueError, match="source identity"):
+        reviewed_capital_items(report, block, load_capital_master(p.contract))
+
+
+def test_further_columns_still_refuse_money_and_duplicates(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_capital_master import CapitalItem
+    from app.monthly_report_capital_ui import reviewed_capital_items
+    from app.monthly_report_model import ResolvedBlock
+    from tests.test_monthly_report_capital_ui import approve, draft, profile, titled
+    p = profile("Synthetic Contract A")
+    master = approve(p, (CapitalItem("pump", "High", "Replace pump",
+                                     site_keys=("north",)),))
+    for titles, row in (
+            (("Facility", "Priority", "Recommendation", "Cost"),
+             ("Synthetic A North", "High", "Replace pump", "5000")),
+            (("Facility", "Priority", "Recommendation", "Asset", "Asset"),
+             ("Synthetic A North", "High", "Replace pump", "P-1", "P-2")),
+            (("Facility", "Priority", "Recommendation", "Condition", "Condition"),
+             ("Synthetic A North", "High", "Replace pump", "Worn", "Repaired"))):
+        block = ResolvedBlock("capital_renewal", "Library", rows=(row,),
+                              references=(master.reference,))
+        report = titled(draft(p, block), *titles)
+        with pytest.raises(ValueError):
+            reviewed_capital_items(report, block, master)
+
+
+def test_edited_capital_id_row_keeps_its_source_identity_beside_an_added_row(
+        monkeypatch, tmp_path):
+    """A shown Capital ID resolves to the approved item before rebuilding.
+
+    Editing its recommendation beside an added row defeats both the content
+    match and the same-order fallback; the imported source identity a later
+    import reconciles by must still survive re-approval.
+    """
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_capital_ui import reviewed_capital_items, use_approved_capital
+    from app.monthly_report_model import ResolvedBlock
+    from tests.test_monthly_report_capital_ui import PUMP, approve, draft, profile, titled
+    p = profile("Synthetic Contract A")
+    source = "docx:" + "a" * 64 + ":capital:r-0123456789abcdef0123-001"
+    imported = replace(PUMP, site_keys=("north",), target_date="2027-01-15",
+                       source_reference=source)
+    master = approve(p, (imported,))
+    report = titled(draft(p), "Facility", "Priority", "Recommendation", "Capital ID",
+                    "Asset", "Recorded status", "Status recorded month", "Target date",
+                    "Inspection date", "Source", "Condition")
+    block = use_approved_capital(
+        report, ResolvedBlock("capital_renewal", "This month"), master)
+    edited = ("Synthetic A North", "High", "Replace pump now", *block.rows[0][3:])
+    added = ("Synthetic A North", "Low", "Renew roof", "", "", "", "", "", "", "", "")
+    items, removed = reviewed_capital_items(
+        report, replace(block, rows=(edited, added)), master)
+    assert removed == ()
+    assert items[0] == replace(imported, recommendation="Replace pump now")
+    assert items[0].source_reference == source
+    assert [item.recommendation for item in items] == ["Replace pump now", "Renew roof"]
+
+
+def test_capital_id_from_another_facility_scope_is_refused(monkeypatch, tmp_path):
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_capital_master import CapitalItem
+    from app.monthly_report_capital_ui import reviewed_capital_items
+    from app.monthly_report_model import ResolvedBlock
+    from tests.test_monthly_report_capital_ui import approve, draft, profile, titled
+    both = profile("Synthetic Contract A", ("north", "south"))
+    master = approve(both, (
+        CapitalItem("pump", "High", "Replace pump", site_keys=("north",)),
+        CapitalItem("roof", "Low", "Renew roof", site_keys=("south",)),
+    ))
+    report = titled(draft(profile("Synthetic Contract A")),
+                    "Facility", "Priority", "Recommendation", "Capital ID", "Asset")
+    # The south item's ID in a north row cannot reuse or move that identity.
+    moved = ResolvedBlock(
+        "capital_renewal", "Library",
+        rows=(("Synthetic A North", "High", "Replace pump", "roof", "P-1"),),
+        references=(master.reference,))
+    with pytest.raises(ValueError, match="another facility scope"):
+        reviewed_capital_items(report, moved, master)
+    # Nor can two north rows claim the one approved north identity.
+    doubled = ResolvedBlock(
+        "capital_renewal", "Library",
+        rows=(("Synthetic A North", "High", "Replace pump", "pump", "P-1"),
+              ("Synthetic A North", "Low", "Replace pump later", "pump", "P-2")),
+        references=(master.reference,))
+    with pytest.raises(ValueError, match="same Capital ID"):
+        reviewed_capital_items(report, doubled, master)
