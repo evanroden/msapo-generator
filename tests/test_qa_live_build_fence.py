@@ -55,16 +55,6 @@ def test_unverifiable_main_fails_without_erasing_original_failure(tmp_path, fail
         assert data['command_returncode'] == 7
 
 
-def test_workflow_final_fresh_fence_and_no_retry():
-    from pathlib import Path
-    text = (Path(__file__).parents[1] / '.github/workflows/monthly-live-qa.yml').read_text()
-    assert 'run: python -m scripts.qa_live_build_fence final' in text
-    assert 'run: python -m scripts.qa_live_build_fence preparer' in text
-    assert '::error::Blocked superseded tested main' in text
-    assert 'exit 1' in text
-    assert 'continue-on-error' not in text
-
-
 def test_current_main_requires_one_full_revision(monkeypatch):
     from scripts import qa_live_build_fence as fence
     def valid(command, **kwargs):

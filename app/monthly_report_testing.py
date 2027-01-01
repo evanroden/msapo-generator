@@ -29,6 +29,15 @@ _ACTIVITY_SECONDS = 10 * 60
 _MEASURE_LIMIT = 20000
 
 
+# Set by the hosts themselves: Render, Azure Container Apps, Azure App Service.
+_HOSTED_MARKERS = ("RENDER", "CONTAINER_APP_NAME", "WEBSITE_SITE_NAME")
+
+
+def test_mode_available() -> bool:
+    """Deployed sites have no test mode (#1800); local and CI runs keep it."""
+    return not any(os.environ.get(name) for name in _HOSTED_MARKERS)
+
+
 def scope() -> str | None:
     return _SCOPE.get()
 
