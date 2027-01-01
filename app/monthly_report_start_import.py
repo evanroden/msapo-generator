@@ -322,7 +322,8 @@ def analyze_starting_report(inspection, profile, period, known_sites=(), *, conf
         if item.id in capital_captions:
             continue  # Not monthly narrative or undated work.
         if (item.section == "capital" and item.kind == "text"
-                and source_period and source_period < requested and not source_text_role(item)):
+                and source_period and source_period < requested and not source_text_role(item)
+                and not (slot == "end_of_life" and standing_asset_heading(item.text))):
             # The prior report can supply standing Capital tables. Its prose
             # is not fresh monthly work, even when it mentions the new month.
             prior_capital_notes.append(item.id)
@@ -817,6 +818,17 @@ def _fresh_automatic_workflow_pictures(path, inspection, plans, profile, period,
                 saved[slot].source_period if slot in saved else "")}
 
 
+def standing_asset_heading(text) -> bool:
+    """The covered-asset tables' own titles, which stay the same each month.
+
+    A caption with a count, a date or an item range describes one month's
+    list and stays with the earlier report (#1780).
+    """
+    text = " ".join(str(text or "").split())
+    return (0 < len(text) <= 120 and not re.search(r"[0-9.!?]\s*$|[0-9]", text)
+            and bool(re.match(r"contract\s+asset\s+(?:list|end\s+of\s+useful\s+life)", text, re.I)))
+
+
 def end_of_life_table(table) -> bool:
     """A covered-asset table: facility + asset + replacement timing, no recommendation."""
     roles = _heading_roles(table.columns)
@@ -910,7 +922,14 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
         if section.key == "capital":
             older_titles.update(analysis.prior_capital_captions)
         deferred_titles = {}
+        # The contract's covered-asset list can follow this month's training
+        # notes. From its title on, its title and tables are standing content
+        # that carries into the new month beside fresh training (#1780).
+        asset_list = False
         for item in section.items:
+            if (section.key in ("training", "issues") and item.kind == "text"
+                    and standing_asset_heading(item.text)):
+                asset_list = True
             slot = item.suggested_slot
             if native_design and slot.startswith("divider_"):
                 # Record the exact source image consumed by the native design.
@@ -1165,7 +1184,11 @@ def automatic_section_plans(inspection, analysis, *, preferred_logos=(), native_
             plan["destinations"][item.id] = slot
             if item.kind == "text":
                 plan["texts"][item.id] = item.text
-            if slot in MONTHLY_CARRYOVER_BLOCKS:
+            if (asset_list and slot in ("training_summary", "equipment_issues")
+                    and (item.kind == "table" or standing_asset_heading(item.text))):
+                plan["selected"].append(item.id)
+                plan.setdefault("standing_asset_list", []).append(item.id)
+            elif slot in MONTHLY_CARRYOVER_BLOCKS:
                 # Hard rule: monthly work belongs to the starting report's
                 # month and starts fresh. It is recorded so the card and
                 # summary can name it, but it is never selected to populate

@@ -40,9 +40,25 @@ def _campus_key(label, facilities):
     return match_site(label, facilities) if label else ""
 
 
-def _campus_column(columns):
+def _site_columns(columns):
+    """Site-like columns; a Building or Location beside a Campus is not a second site.
+
+    A contract asset list commonly prints "Campus" and "Building" side by
+    side. The campus names the site; the building is a place inside it
+    (#1780). Two campus-level columns stay ambiguous.
+    """
     matches = [index for index, title in enumerate(columns)
                if _SITE_COLUMN.fullmatch(re.sub(r"[^a-z0-9]", "", str(title).casefold()))]
+    if len(matches) > 1:
+        campus = [index for index in matches
+                  if not re.sub(r"[^a-z]", "", str(columns[index]).casefold()).startswith(("building", "location"))]
+        if len(campus) == 1:
+            return campus
+    return matches
+
+
+def _campus_column(columns):
+    matches = _site_columns(columns)
     return matches[0] if len(matches) == 1 else None
 
 
@@ -105,8 +121,7 @@ def asset_scope_issues(draft):
     facilities = _known_facilities(draft.profile)
 
     def ambiguous(rows, columns):
-        site_columns = [index for index, title in enumerate(columns)
-                        if _SITE_COLUMN.fullmatch(re.sub(r'[^a-z0-9]', '', str(title).casefold()))]
+        site_columns = _site_columns(columns)
         if len(site_columns) > 1 and rows:
             return True
         if site_columns:
@@ -117,6 +132,14 @@ def asset_scope_issues(draft):
                 label = str(row[index] or '').strip() if index < len(row) else ''
                 if _band_label(row) and index == 0 and not _CAMPUS_BAND.search(label):
                     continue  # A non-site category band is not an asset row.
+                if _band_label(row) and index != 0:
+                    # A campus band before the site column ("#, Description,
+                    # Campus") heads its rows; it is checked, not read as a row
+                    # with an empty site (#1780).
+                    band = str(row[0]).strip()
+                    if _CAMPUS_BAND.search(band) and not _campus_key(band, facilities):
+                        return True
+                    continue
                 if not label or not _campus_key(label, facilities):
                     return True
             return False
@@ -141,7 +164,9 @@ def _filter_row_indices(rows, columns, *, facilities, selected):
     if column is not None:
         kept = []
         for index, row in enumerate(rows):
-            key = _campus_key(row[column] if column < len(row) else "", facilities)
+            # A campus band before the site column names the rows below it.
+            label = row[0] if column and _band_label(row) else (row[column] if column < len(row) else "")
+            key = _campus_key(label, facilities)
             if key and key not in selected:
                 continue
             kept.append(index)

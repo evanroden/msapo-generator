@@ -165,6 +165,18 @@ def monthly_unsupported_item(item, section_key):
     return slot in MONTHLY_CARRYOVER_BLOCKS
 
 
+def _standing_asset_item(plan, item):
+    """The contract's covered-asset list beside the month's training notes.
+
+    Only its title and tables, as the plan marked them, carry (#1780). The
+    list is checked again here: a plan cannot mark other monthly work.
+    """
+    if item.id not in plan.get("standing_asset_list", ()):
+        return False
+    from app.monthly_report_start_import import standing_asset_heading
+    return item.kind == "table" or (item.kind == "text" and standing_asset_heading(item.text))
+
+
 def _retain_monthly_asset_schema(grouped, slot, item, plan):
     """Keep an empty covered-equipment appendix grid for this month (#1640).
 
@@ -300,7 +312,7 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
             monthly_dropped = True
             monthly_dropped_plans.add(plan["key"])
             for identity, slot in plan.get("destinations", {}).items():
-                if identity in items:
+                if identity in items and not _standing_asset_item(plan, items[identity]):
                     _retain_monthly_asset_schema(grouped, slot, items[identity], plan)
         if (plan.get("page_layout") or plan.get("auto_native_diagrams")) and not monthly_visual:
             # Monthly diagram pages never populate: monthly artwork starts
@@ -411,7 +423,7 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                 slot = _undecided_slot(plan, item, known)
             if slot not in known or item.kind == "unsupported":
                 raise ValueError("A section contains content that needs a replacement before it can be included.")
-            if slot in MONTHLY_CARRYOVER_BLOCKS:
+            if slot in MONTHLY_CARRYOVER_BLOCKS and not _standing_asset_item(plan, item):
                 # Hard rule: monthly work starts fresh. Starting-report
                 # monthly content never populates the new report, even if
                 # a plan selected it; it stays in the retained original.
@@ -468,7 +480,13 @@ def _build_section_import(path, inspection, plans, *, source_view=None, _operati
                         raise ValueError("Remove pricing from the section table before continuing.")
                     table = replace(table, reference=reference)
                     lines = [line.strip() for line in block.text.splitlines() if line.strip()]
-                    if lines and type(table) in (ReportTable, EmphasizedTable) and _builtin_design(profile):
+                    if lines and type(table) in (ReportTable, EmphasizedTable) and _standing_asset_item(plan, item):
+                        # The carried list keeps its title and follows this
+                        # month's training pages, as in the source (#1780).
+                        table = (replace(table, anchor=lines[-1], lead=lines[-1])
+                                 if isinstance(table, EmphasizedTable) else
+                                 AnchoredTable(table.columns, table.rows, table.reference, lines[-1], lines[-1]))
+                    elif lines and type(table) in (ReportTable, EmphasizedTable) and _builtin_design(profile):
                         # Remember the paragraph this table followed so the
                         # built-in design can keep the source's order.
                         if isinstance(table, EmphasizedTable):

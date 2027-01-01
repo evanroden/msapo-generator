@@ -339,6 +339,14 @@ def _plain_line(text: str) -> str:
     return " ".join(text.split())
 
 
+_PPR_AFTER_KEEP_NEXT = tuple("w:" + name for name in (
+    "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr", "suppressLineNumbers",
+    "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap", "overflowPunct", "topLinePunct",
+    "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd", "snapToGrid", "spacing", "ind",
+    "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc", "textDirection", "textAlignment",
+    "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr", "sectPr", "pPrChange"))
+
+
 def _follow_anchors(text_items, placed_tables) -> None:
     """Move each anchored table under the paragraph it followed in the source.
 
@@ -356,6 +364,12 @@ def _follow_anchors(text_items, placed_tables) -> None:
         if index is None:
             continue
         target = last.get(index, text_items[index])
+        if index not in last:
+            # The paragraph now introduces its table: keep the two together
+            # so a table's heading never ends a page on its own (#1780).
+            properties = text_items[index].get_or_add_pPr()
+            if properties.find(qn("w:keepNext")) is None:
+                properties.insert_element_before(OxmlElement("w:keepNext"), *_PPR_AFTER_KEEP_NEXT)
         for node in nodes:
             target.addnext(node)
             target = node

@@ -206,7 +206,8 @@ def test_uploaded_asset_pages_print_before_the_list_in_a_saved_design(tmp_path):
 
 def test_asset_list_after_training_carries_as_the_standing_list(tmp_path):
     """A covered-asset list that follows the training notes is the contract's
-    standing list, not training wording that starts fresh each month (#1780)."""
+    standing list: it carries filled, after fresh training (#1780)."""
+    from app.monthly_report_start_import import build_starting_import
     profile = synthetic_profiles()[0]
     document = Document()
     document.add_paragraph(profile.facilities[0].title)
@@ -218,27 +219,58 @@ def test_asset_list_after_training_carries_as_the_standing_list(tmp_path):
                                           ["Synthetic renewal item", "2030", "Synthetic note"])):
         for cell, value in zip(row.cells, values):
             cell.text = value
+    document.add_paragraph("Contract Asset End of Useful Life Schedule")
+    document.add_paragraph("Synthetic covered assets sorted by year; 1 of 1 is past its life as of October 2026.")
+    schedule = document.add_table(rows=2, cols=4)
+    for row, values in zip(schedule.rows, (["Facility", "Asset", "Designation", "End of Useful Life"],
+                                           [profile.facilities[0].title, "Synthetic boiler", "B-1", "1999"])):
+        for cell, value in zip(row.cells, values):
+            cell.text = value
     document.add_heading("11. Training Summary", 1)
     document.add_paragraph("Training provided")
     document.add_paragraph("A synthetic operator completed a synthetic course in October 2026.")
     document.add_paragraph("Contract Asset List was reviewed during synthetic operator training.")
     document.add_paragraph("Contract Asset List – Synthetic Exhibit, Covered Equipment")
-    assets = document.add_table(rows=2, cols=4)
-    for row, values in zip(assets.rows, (["#", "Description", "Campus", "Designation"],
-                                         ["1", "Synthetic pump", profile.facilities[0].title, "P-1"])):
+    assets = document.add_table(rows=2, cols=5)
+    for row, values in zip(assets.rows, (["#", "Description", "Campus", "Designation", "End of Useful Life"],
+                                         ["1", "Synthetic pump", profile.facilities[0].title, "P-1", "2031"])):
         for cell, value in zip(row.cells, values):
             cell.text = value
     path = tmp_path / "synthetic-starting.docx"
     document.save(path)
     inspection = inspect_docx(Path(path))
     table = next(item for item in inspection.items if item.kind == "table" and item.rows[0][0] == "#")
-    assert (table.section, table.suggested_slot) == ("capital", "end_of_life")
-    training = [item for item in inspection.items if item.kind == "text" and "synthetic course" in item.text]
-    assert training and training[0].section == "training"
-    prose = next(item for item in inspection.items if item.text.endswith("operator training."))
-    assert prose.section == "training"  # Prose that names the list is not its heading.
+    texts = {item.text: item.id for item in inspection.items if item.kind == "text"}
+    heading = texts["Contract Asset List – Synthetic Exhibit, Covered Equipment"]
     analysis = analyze_starting_report(inspection, profile, ReportPeriod(2026, 11))
     plans = automatic_section_plans(inspection, analysis, profile=profile, period=ReportPeriod(2026, 11))
-    assert plans["capital"]["destinations"][table.id] == "end_of_life"
-    assert table.id in plans["capital"]["selected"]
-    assert table.id not in plans["training"]["destinations"]
+    training = plans["training"]
+    assert training["approved"]
+    assert {table.id, heading} <= set(training["selected"])
+    # Training prose, including prose that names the list, still starts fresh.
+    for prose in ("A synthetic operator completed a synthetic course in October 2026.",
+                  "Contract Asset List was reviewed during synthetic operator training."):
+        assert texts[prose] not in training["selected"]
+    # The covered-asset schedule keeps its standing title; a caption holding
+    # a month's count stays with the earlier report.
+    title = texts["Contract Asset End of Useful Life Schedule"]
+    assert plans["capital"]["destinations"][title] == "end_of_life" and title in plans["capital"]["selected"]
+    caption = next(i for t, i in texts.items() if t.startswith("Synthetic covered assets"))
+    assert caption not in plans["capital"]["selected"]
+    mapped, _ = build_starting_import(path, inspection, (p for p in plans.values() if p["approved"]),
+                                      profile=profile, period=ReportPeriod(2026, 11))
+    block = next(b for b in mapped.blocks if b.key == "training_summary")
+    assert [t.rows for t in block.extra_tables] == [(("1", "Synthetic pump", profile.facilities[0].title,
+                                                      "P-1", "2031"),)]
+    assert block.text == "Contract Asset List – Synthetic Exhibit, Covered Equipment"
+    assert block.extra_tables[0].lead == block.text  # It follows this month's training pages.
+
+
+def test_a_table_moved_under_its_heading_keeps_with_it():
+    from app.monthly_report_docx import _follow_anchors
+    document = Document()
+    heading = document.add_paragraph("Synthetic list title")
+    table = document.add_table(rows=1, cols=1)
+    _follow_anchors([heading._p], [(("Synthetic list title", [table._tbl]), None)])
+    assert heading._p.pPr.find(qn("w:keepNext")) is not None
+    assert heading._p.getnext() is table._tbl
