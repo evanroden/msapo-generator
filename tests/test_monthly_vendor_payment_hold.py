@@ -1,4 +1,4 @@
-"""Synthetic payment-detail holds across Monthly page and output boundaries."""
+"""Synthetic payment details: typed output is held, a vendor's own page prints (#1780)."""
 from dataclasses import replace
 from hashlib import sha256
 
@@ -69,8 +69,9 @@ def reviewed_page(text=PAYMENT):
     'Synthetic service performed.\nChecking account: 000000000',
     'Synthetic service performed.\nSavings account number: 000000000',
 ])
-def test_readable_payment_details_are_a_hard_output_hold(text):
-    assert page_status(text)[0] == 'pricing'
+def test_readable_payment_details_hold_typed_output_but_not_the_vendor_page(text):
+    # The vendor's own page prints as it came, payment block included (#1780).
+    assert page_status(text)[0] == 'technical'
     assert not financial_output_gate(text=text, destination='activity_summary').allowed
     assert not financial_output_gate(output_captions=(text,), destination='improvements').allowed
 
@@ -98,26 +99,23 @@ def test_ordinary_technical_identifiers_do_not_become_payment_details(text):
                                   'Work\tBank account number\nSynthetic service\t000000000',
                                   'Synthetic service performed.\nBank\nAccount\nNumber\n000000000',
                                   'Synthetic service performed.\nPayment Instructions:\nAccount\nNumber\n000000000'])
-def test_reviewed_payment_page_cannot_reach_any_client_output(text):
+def test_reviewed_vendor_page_with_payment_block_prints_whole(text):
+    from io import BytesIO
+    from docx import Document
+
     draft, source, image = reviewed_page(text)
     decision = financial_output_gate(source=source, page=1, profile=draft.profile,
                                      destination='improvements')
-    assert not decision.allowed
-    # Section previews tolerate ordinary incomplete review; this is a hard
-    # content hold and must still prevent the actual page from being assembled.
-    assert any(check.code == 'pricing' and check.blocking for check in preflight(draft))
+    assert decision.allowed
+    assert not any(check.code in {'pricing', 'client_source_page'} and check.blocking
+                   for check in preflight(draft))
     loader = lambda reference: image
-    with pytest.raises(ValueError):
-        section_preview_docx(draft, 'activity', asset_loader=loader)
-    with pytest.raises(ValueError):
-        preview_report(draft, asset_loader=loader)
-    with pytest.raises(ValueError):
-        assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
-    with pytest.raises(ValueError):
-        generate_report(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
+    assert section_preview_docx(draft, 'activity', asset_loader=loader)
+    word = assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
+    assert len(Document(BytesIO(word)).inline_shapes) == 1
 
 
-def test_uploaded_pdf_with_split_bank_label_is_held_after_exact_extraction(monkeypatch, tmp_path):
+def test_uploaded_pdf_with_split_bank_label_prints_after_exact_extraction(monkeypatch, tmp_path):
     from app import monthly_report_sources as sources
 
     monkeypatch.setenv('EPC_DATA_DIR', str(tmp_path))
@@ -133,17 +131,16 @@ def test_uploaded_pdf_with_split_bank_label_is_held_after_exact_extraction(monke
     source = replace(source, client_page_reviews=((1, fingerprint),),
                      client_page_include_overrides=((1, fingerprint),))
     assert sources.source_bytes(profile, source) == raw
-    assert page_status(source.page_texts[0])[0] == 'pricing'
-    assert not financial_output_gate(source=source, page=1, profile=profile,
-                                     destination='improvements').allowed
+    assert page_status(source.page_texts[0])[0] == 'technical'
+    assert financial_output_gate(source=source, page=1, profile=profile,
+                                 destination='improvements').allowed
 
 
-def test_direct_client_ar_exception_stays_confined_to_its_own_destination():
+def test_payment_page_prints_in_accounts_receivable_and_activity():
     draft, source, _ = reviewed_page()
-    assert financial_output_gate(source=source, page=1, profile=draft.profile,
-                                 destination='accounts_receivable_pdf').allowed
-    assert not financial_output_gate(source=source, page=1, profile=draft.profile,
-                                     destination='improvements').allowed
+    for destination in ('accounts_receivable_pdf', 'improvements'):
+        assert financial_output_gate(source=source, page=1, profile=draft.profile,
+                                     destination=destination).allowed
 
 
 def test_legacy_financial_review_cannot_authorize_raw_payment_details():
@@ -220,7 +217,7 @@ def test_utility_account_column_does_not_create_a_payment_hold():
                                               (('000000000', '80 psi'),))
 
 
-def test_vendor_packet_holds_payment_page_but_keeps_technical_neighbor():
+def test_vendor_packet_keeps_its_payment_page_with_its_technical_neighbor():
     from app.monthly_report_auto_page_routing import route_pages
     from app.monthly_report_sources import SourceContent
 
@@ -234,8 +231,8 @@ def test_vendor_packet_holds_payment_page_but_keeps_technical_neighbor():
                      client_page_include_overrides=((2, page_fingerprint(source, 2)),))
     first, second = route_pages((SourceContent(source),), profile)
     assert (first.action, first.destination) == ('ready', 'improvements')
-    assert (second.action, second.destination) == ('blocked', None)
-    assert not financial_output_gate(source=source, page=2, profile=profile,
+    assert (second.action, second.destination) == ('ready', 'improvements')
+    assert financial_output_gate(source=source, page=2, profile=profile,
                                      destination='improvements').allowed
 
 

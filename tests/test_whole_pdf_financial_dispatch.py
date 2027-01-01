@@ -40,9 +40,9 @@ def test_real_financial_opt_in_stays_visible_and_suppresses_generic_shortcut(mon
     assert not original[0].client_page_reviews
 
 
+# A vendor's payment block no longer keeps a page out (#1780); prices still do.
 @pytest.mark.parametrize("blocked_page", [
     "ENFRA client report revenue $500.",
-    "Bank account: 123456789, routing number: 987654321",
 ])
 def test_default_batch_excludes_financial_or_payment_page(monkeypatch, tmp_path, blocked_page):
     from app import monthly_report_sources as sources

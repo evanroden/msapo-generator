@@ -45,9 +45,9 @@ VALUES = ("Synthetic National Bank", ROUTING, ACCOUNT, "Synthetic Vendor LLC")
     f"Card No.: {CARD.replace(' ', '-')}",
     "Paid by Visa ending in 0000",
 ])
-def test_printed_remittance_forms_are_held_and_leave_the_reader_text(block):
+def test_printed_remittance_forms_leave_typed_output_and_the_reader_text(block):
     text = f"{TECH}\n{block}\nBearing replaced."
-    assert page_status(text)[0] == "pricing"
+    assert page_status(text)[0] == "technical"  # the vendor page prints (#1780)
     assert not financial_output_gate(text=text, destination="activity_summary").allowed
     assert not financial_output_gate(output_captions=(block,), destination="improvements").allowed
     projected = technical_source_text(text, allow_contact=True)
@@ -113,18 +113,18 @@ def test_bare_routing_heading_beside_a_bank_label_is_held(beside):
 
 
 @pytest.mark.parametrize("line_break", ["\r", "\r\n", "\f", "\u2028"])
-def test_uploaded_text_file_is_held_whatever_its_line_breaks(monkeypatch, tmp_path, line_break):
+def test_uploaded_text_file_leaves_the_reader_whatever_its_line_breaks(monkeypatch, tmp_path, line_break):
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     lines = ("Vendor service report", TECH, "Payment details:", f"Account number: {ACCOUNT}", "Bearing replaced.")
     content, _ = sources.ingest(synthetic_profiles()[0], "synthetic-vendor.txt", line_break.join(lines).encode())
     text, = content.source.page_texts
-    assert ACCOUNT in text and page_status(text)[0] == "pricing"
+    assert ACCOUNT in text and page_status(text)[0] == "technical"
     projected = technical_source_text(text)
     assert "0000" not in projected
     assert TECH in projected and "Bearing replaced." in projected
 
 
-def test_uploaded_two_column_remittance_block_is_held(monkeypatch, tmp_path):
+def test_uploaded_two_column_remittance_block_prints_but_leaves_the_reader(monkeypatch, tmp_path):
     # Extraction returns every label first and every value after them.
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
     profile = synthetic_profiles()[0]
@@ -141,15 +141,13 @@ def test_uploaded_two_column_remittance_block_is_held(monkeypatch, tmp_path):
     source = replace(content.source, facility=profile.facilities[0].title, selected_pages=(1,))
     receipt = (1, page_fingerprint(source, 1))
     source = replace(source, client_page_reviews=(receipt,), client_page_include_overrides=(receipt,))
-    assert not financial_output_gate(source=source, page=1, profile=profile,
-                                     destination="improvements").allowed
+    assert financial_output_gate(source=source, page=1, profile=profile,
+                                 destination="improvements").allowed
     # The value cannot be tied to its own label, so no line reaches a reader.
     assert technical_source_text(extracted) == ""
     draft, _, _ = reviewed_page(extracted)
-    with pytest.raises(ValueError):
-        section_preview_docx(draft, "activity", asset_loader=lambda _: image)
-    with pytest.raises(ValueError):
-        assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=lambda _: image)
+    assert section_preview_docx(draft, "activity", asset_loader=lambda _: image)
+    assert assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=lambda _: image)
 
 
 @pytest.mark.parametrize("fields", [

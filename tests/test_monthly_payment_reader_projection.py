@@ -51,15 +51,15 @@ def test_unrelated_technical_account_is_not_treated_as_payment():
     assert SECRET in technical_source_text(text)
 
 
-def test_banking_table_is_held_before_source_export_or_reader():
+def test_banking_table_is_held_from_the_reader_but_its_page_prints():
     from app.monthly_report_content_policy import page_allowed, page_fingerprint, page_status
     text = 'Work\tBank account number\n' + TECH + '\t123-45-6789'
     assert source_has_payment_instructions(text)
-    assert page_status(text)[0] == 'pricing'
+    assert page_status(text)[0] == 'technical'
     assert technical_source_text(text) == ''
     original = source(text)
     reviewed = replace(original, selected_pages=(1,), client_page_reviews=((1, page_fingerprint(original, 1)),))
-    assert not page_allowed(reviewed, 1)
+    assert page_allowed(reviewed, 1)
     with pytest.raises(ValueError, match='No readable text'):
         ai.extraction_request(original, (1,))
 
