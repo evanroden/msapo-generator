@@ -714,8 +714,12 @@ def new_month_draft(draft: ReportDraft, period: ReportPeriod, *, profile=None, f
                 # strands the binding when indices shift or no other
                 # block references the evidence.
                 receipts, source_ids = carried_appendix_receipts(prior, slots)
+                # A carried covered-asset list keeps its standing title (#1780).
+                from app.monthly_report_start_import import standing_asset_heading
+                titles = [preserved_tables[index].anchor for index in sorted(bound_tables)
+                          if standing_asset_heading(getattr(preserved_tables[index], "anchor", ""))]
                 rolled = replace(
-                    rolled, text="\n\n".join(bound_notes),
+                    rolled, text="\n\n".join(dict.fromkeys((*bound_notes, *titles))),
                     references=tuple(dict.fromkeys(
                         (*rolled.references, *source_ids, *receipts))),
                     extra_tables=tuple(tables))

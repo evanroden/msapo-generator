@@ -339,6 +339,14 @@ def _plain_line(text: str) -> str:
     return " ".join(text.split())
 
 
+_PPR_AFTER_KEEP_NEXT = tuple("w:" + name for name in (
+    "keepLines", "pageBreakBefore", "framePr", "widowControl", "numPr", "suppressLineNumbers",
+    "pBdr", "shd", "tabs", "suppressAutoHyphens", "kinsoku", "wordWrap", "overflowPunct", "topLinePunct",
+    "autoSpaceDE", "autoSpaceDN", "bidi", "adjustRightInd", "snapToGrid", "spacing", "ind",
+    "contextualSpacing", "mirrorIndents", "suppressOverlap", "jc", "textDirection", "textAlignment",
+    "textboxTightWrap", "outlineLvl", "divId", "cnfStyle", "rPr", "sectPr", "pPrChange"))
+
+
 def _follow_anchors(text_items, placed_tables) -> None:
     """Move each anchored table under the paragraph it followed in the source.
 
@@ -356,6 +364,12 @@ def _follow_anchors(text_items, placed_tables) -> None:
         if index is None:
             continue
         target = last.get(index, text_items[index])
+        if index not in last:
+            # The paragraph now introduces its table: keep the two together
+            # so a table's heading never ends a page on its own (#1780).
+            properties = text_items[index].get_or_add_pPr()
+            if properties.find(qn("w:keepNext")) is None:
+                properties.insert_element_before(OxmlElement("w:keepNext"), *_PPR_AFTER_KEEP_NEXT)
         for node in nodes:
             target.addnext(node)
             target = node
@@ -373,7 +387,9 @@ def _after_pictures(text_items, picture_items, placed_tables) -> None:
         return
     texts = [_plain_line("".join(node.xpath(".//w:t/text()"))) if node.tag == qn("w:p") else None
              for node in text_items]
-    for (anchor, nodes), table in placed_tables:
+    # Last group first: each moves to just after the pictures, so groups
+    # with different titles keep their source order (#1780).
+    for (anchor, nodes), table in reversed(placed_tables):
         lead = _plain_line(getattr(table, "lead", ""))
         if not lead or not nodes or lead not in texts:
             continue
@@ -381,7 +397,12 @@ def _after_pictures(text_items, picture_items, placed_tables) -> None:
         if start.getparent() is None or nodes[-1].getparent() is None:
             continue
         body = list(start.getparent())
-        first, last = body.index(start), body.index(nodes[-1])
+        # Tables sharing one lead (a list split across Word tables) move
+        # together, so no fragment is left before the pictures (#1780).
+        ends = [other[-1] for (_, other), shared in placed_tables
+                if other and _plain_line(getattr(shared, "lead", "")) == lead
+                and other[-1].getparent() is start.getparent()]
+        first, last = body.index(start), max(body.index(node) for node in (nodes[-1], *ends))
         if body.index(picture_items[0]) < first or last < first:
             continue  # already after the pictures, or not where it was placed
         target = picture_items[-1]

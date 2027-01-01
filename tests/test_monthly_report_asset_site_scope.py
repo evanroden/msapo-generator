@@ -398,3 +398,86 @@ def test_asset_scope_review_is_limited_to_included_content(sites):
         CAMPUS_COLUMN.rows[1], ('North Campus', 'Unattributed spare', '')))
     approved = replace(draft, blocks=(replace(block, extra_tables=(corrected,)),))
     assert not any(item.code == 'asset_site_scope' for item in preflight(approved))
+
+
+CAMPUS_AND_BUILDING = ReportTable(("#", "Description", "Campus", "Building", "End of Useful Life"), (
+    ("NORTH CAMPUS", "", "", "", ""),
+    ("1", "Synthetic pump", "North Campus", "Central Plant", "2031"),
+    ("SOUTH CAMPUS", "", "", "", ""),
+    ("2", "Synthetic chiller", "South Campus", "Central Plant", "2030"),
+))
+
+
+def test_a_building_column_beside_the_campus_is_not_a_second_site(sites):
+    """#1780: a contract asset list with Campus and Building blocked Create."""
+    from app.monthly_report_checks import preflight
+    draft = draft_for([NORTH], asset_block(extra_tables=(CAMPUS_AND_BUILDING,)))
+    assert not any(item.code == "asset_site_scope" for item in preflight(draft))
+    rows = table_text(scope_asset_tables_to_report(draft).blocks[0].extra_tables[0])
+    assert rows == [("NORTH CAMPUS", "", "", "", ""),
+                    ("1", "Synthetic pump", "North Campus", "Central Plant", "2031")]
+    unknown = replace(CAMPUS_AND_BUILDING, rows=(*CAMPUS_AND_BUILDING.rows,
+                                                 ("MYSTERY CAMPUS", "", "", "", "")))
+    assert any(item.code == "asset_site_scope" and item.blocking
+               for item in preflight(draft_for([NORTH], asset_block(extra_tables=(unknown,)))))
+
+
+def test_the_carried_asset_list_beside_training_shows_only_the_report_site(sites):
+    """#1780: the list after Training carries; it must not show other campuses."""
+    from app.monthly_report_checks import preflight
+    training = SectionSpec("training", "11", "Training Summary", (BlockSpec("training_summary", "rich_text"),))
+    block = ResolvedBlock("training_summary", "Last month", text="Contract Asset List",
+                          extra_tables=(CAMPUS_AND_BUILDING,))
+    profile = ReportProfile(CONTRACT, "synthetic-asset-scope", "Synthetic asset scope report", (NORTH,))
+    draft = ReportDraft(profile, ReportPeriod(2026, 11), "Synthetic reviewer", (training,), (block,))
+    assert not any(item.code == "asset_site_scope" for item in preflight(draft))
+    rows = table_text(scope_asset_tables_to_report(draft).blocks[0].extra_tables[0])
+    assert rows == [("NORTH CAMPUS", "", "", "", ""),
+                    ("1", "Synthetic pump", "North Campus", "Central Plant", "2031")]
+
+
+def test_a_carried_designation_list_grouped_under_campus_bands_is_scoped(sites):
+    training = SectionSpec("training", "11", "Training Summary", (BlockSpec("training_summary", "rich_text"),))
+    table = ReportTable(("Description", "Designation", "End of Useful Life"), (
+        ("NORTH CAMPUS", "", ""), ("Synthetic pump", "P-1", "2031"),
+        ("SOUTH CAMPUS", "", ""), ("Synthetic chiller", "CH-1", "2030")))
+    block = ResolvedBlock("training_summary", "Last month", text="Contract Asset List", extra_tables=(table,))
+    profile = ReportProfile(CONTRACT, "synthetic-asset-scope", "Synthetic asset scope report", (NORTH,))
+    draft = ReportDraft(profile, ReportPeriod(2026, 11), "Synthetic reviewer", (training,), (block,))
+    rows = table_text(scope_asset_tables_to_report(draft).blocks[0].extra_tables[0])
+    assert rows == [("NORTH CAMPUS", "", ""), ("Synthetic pump", "P-1", "2031")]
+
+
+def test_a_category_band_beside_the_campus_column_neither_blocks_nor_leaks(sites):
+    from app.monthly_report_checks import preflight
+    training = SectionSpec("training", "11", "Training Summary", (BlockSpec("training_summary", "rich_text"),))
+    table = ReportTable(("Description", "Campus", "Designation", "End of Useful Life"), (
+        ("NEW EQUIPMENT", "", "", ""), ("Synthetic pump", "North Campus", "P-1", "2031"),
+        ("EXISTING EQUIPMENT", "", "", ""), ("Synthetic chiller", "South Campus", "CH-1", "2030")))
+    block = ResolvedBlock("training_summary", "Last month", text="Contract Asset List", extra_tables=(table,))
+    profile = ReportProfile(CONTRACT, "synthetic-asset-scope", "Synthetic asset scope report", (NORTH,))
+    draft = ReportDraft(profile, ReportPeriod(2026, 11), "Synthetic reviewer", (training,), (block,))
+    assert not any(item.code == "asset_site_scope" for item in preflight(draft))
+    rows = table_text(scope_asset_tables_to_report(draft).blocks[0].extra_tables[0])
+    assert rows == [("NEW EQUIPMENT", "", "", ""), ("Synthetic pump", "North Campus", "P-1", "2031")]
+
+
+def test_every_carried_asset_schema_beside_training_is_scoped(sites):
+    training = SectionSpec("training", "11", "Training Summary", (BlockSpec("training_summary", "rich_text"),))
+    block = ResolvedBlock("training_summary", "Last month", text="Contract Asset List",
+                          extra_tables=(CAMPUS_COLUMN,))
+    profile = ReportProfile(CONTRACT, "synthetic-asset-scope", "Synthetic asset scope report", (NORTH,))
+    draft = ReportDraft(profile, ReportPeriod(2026, 11), "Synthetic reviewer", (training,), (block,))
+    assert not any("South" in row[0] for row in table_text(
+        scope_asset_tables_to_report(draft).blocks[0].extra_tables[0]))
+
+
+def test_a_training_roster_with_designation_and_location_is_not_an_asset_list(sites):
+    from app.monthly_report_checks import preflight
+    training = SectionSpec("training", "11", "Training Summary", (BlockSpec("training_summary", "rich_text"),))
+    roster = ReportTable(("Participant", "Designation", "Location", "Course"),
+                         (("Synthetic operator", "Lead", "Conference Room", "Synthetic course"),))
+    block = ResolvedBlock("training_summary", "This month", extra_tables=(roster,))
+    profile = ReportProfile(CONTRACT, "synthetic-asset-scope", "Synthetic asset scope report", (NORTH,))
+    draft = ReportDraft(profile, ReportPeriod(2026, 11), "Synthetic reviewer", (training,), (block,))
+    assert not any(item.code == "asset_site_scope" for item in preflight(draft))

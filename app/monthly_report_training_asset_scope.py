@@ -25,14 +25,43 @@ def _name(value):
     return ' '.join(re.findall(r'[a-z0-9]+', str(value).casefold()))
 
 
+# A contract asset list gives each item's end of useful life. A designation
+# alone is also a staff job title, so it is no evidence on its own.
+_ASSET_LIST_FIELDS = frozenset({'end of useful life', 'expected end of useful life',
+                                'estimated end of useful life'})
+
+
 def _site_columns(columns):
-    from app.monthly_report_asset_site_scope import _SITE_COLUMN
-    return tuple(index for index, title in enumerate(columns)
-                 if _SITE_COLUMN.fullmatch(re.sub(r'[^a-z0-9]', '', str(title).casefold())))
+    from app.monthly_report_asset_site_scope import _site_columns as site_columns
+    return tuple(site_columns(columns))
 
 
 def _asset_table(columns):
-    return any(_name(title) in _ASSET_IDS for title in columns)
+    if any(_name(title) in _ASSET_IDS for title in columns):
+        return True
+    # The contract's covered-asset list carried beside Training (#1780). Its
+    # rows name their site in a column or under campus band rows; a list
+    # with neither is this report's own and stays untouched (_band_sites).
+    if any(_name(title) in _ASSET_LIST_FIELDS for title in columns):
+        return True
+    # Any asset schedule the capital checks recognize (an asset and its life
+    # year) is scoped the same way wherever it is carried.
+    from app.monthly_report_capital_replacement import _columns
+    return bool(_columns(columns, ('asset', 'year')))
+
+
+def _row_site_label(row, columns, site):
+    """A campus band before the site column names the rows below it."""
+    if site and _band_label(row, columns):
+        return str(row[0]).strip()
+    return row[site]
+
+
+def _category_band(row, columns, site, facilities):
+    """A band such as NEW EQUIPMENT beside a site column names no campus."""
+    from app.monthly_report_asset_site_scope import _CAMPUS_BAND, _campus_key
+    label = _band_label(row, columns) if site else ''
+    return bool(label) and not _campus_key(label, facilities) and not _CAMPUS_BAND.search(label)
 
 
 def _groups(tables):
@@ -111,7 +140,9 @@ def _bad_group(group, facilities):
         for row in table.rows:
             if not any(str(cell or '').strip() for cell in row):
                 continue
-            if len(row) != len(columns) or not _campus_key(row[site], facilities):
+            if _category_band(row, columns, site, facilities):
+                continue
+            if len(row) != len(columns) or not _campus_key(_row_site_label(row, columns, site), facilities):
                 return True
     return False
 
@@ -166,9 +197,17 @@ def scope_training_asset_tables(draft):
                 continue
             if positions:
                 site = positions[0]
-                row_sites = tuple(
-                    _campus_key(row[site], facilities) if len(row) == len(columns) else None
-                    for table in group for row in table.rows)
+                rows = [row for table in group for row in table.rows]
+                sites = [_campus_key(_row_site_label(row, columns, site), facilities)
+                         if len(row) == len(columns) else None for row in rows]
+                # A category band goes with the campus of the rows it heads.
+                following = None
+                for index in reversed(range(len(rows))):
+                    if _category_band(rows[index], columns, site, facilities):
+                        sites[index] = following
+                    elif any(str(cell or '').strip() for cell in rows[index]):
+                        following = sites[index]
+                row_sites = tuple(sites)
             else:
                 row_sites = _band_sites(group, facilities)
                 if row_sites is None:
