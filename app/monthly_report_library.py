@@ -11,6 +11,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
+import errno
 import hashlib
 import json
 import os
@@ -1429,7 +1430,19 @@ def restore_profile(contract: str, key: str, revision: int, *, expected_revision
     return save_profile(profile, expected_revision=expected_revision, actor=actor, confirmed=confirmed)
 
 
-def save_snapshot(draft: ReportDraft, *, expected_revision: int, open_issues: tuple[str, ...] = (),
+def save_snapshot(draft: ReportDraft, **details) -> SavedReport:
+    """Save a shared version, reclaiming leftovers once if the disk is full."""
+    try:
+        return _save_snapshot(draft, **details)
+    except OSError as exc:
+        if exc.errno != errno.ENOSPC:
+            raise
+        from app.monthly_report_entry_pending import reclaim_disk_space
+        reclaim_disk_space()
+        return _save_snapshot(draft, **details)
+
+
+def _save_snapshot(draft: ReportDraft, *, expected_revision: int, open_issues: tuple[str, ...] = (),
                   pending_proposals: tuple[str, ...] = (), assets: tuple[tuple[str, bytes], ...] = (),
                   entered_editor: str = "") -> SavedReport:
     from app.monthly_report_cover_recovery import validate_cover_occurrence
