@@ -72,7 +72,8 @@ def render(profile, period, prompt=None) -> None:
             try:
                 with st.spinner("Reading supporting files…"):
                     contents, messages, receipts = ingest_uploaded_selection(
-                        profile, upload, contents, on_checkpoint=checkpoint)
+                        profile, upload, contents, on_checkpoint=checkpoint,
+                        readable=frozenset(content.source.id for content in contents))
             except RuntimeError:
                 contents = st.session_state.get(scope + "_contents", contents)
                 st.session_state[scope + "_read_error"] = True
@@ -97,7 +98,7 @@ def render(profile, period, prompt=None) -> None:
         receipt_messages = {receipt[2] for receipt in receipts}
         for message in messages:
             if (message not in receipt_messages
-                    and not message.startswith(("Duplicate skipped:", "Saved source restored:"))):
+                    and not message.startswith(("Duplicate skipped:", "Saved source restored:", "Read again:"))):
                 st.warning(upload_notice(message))
         email_notices = email_reading_notices(contents)
         for notice in email_notices:

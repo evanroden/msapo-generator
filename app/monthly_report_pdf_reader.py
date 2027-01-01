@@ -20,6 +20,7 @@ import time
 import pymupdf as fitz
 from app.extracted_text import normalize_extracted_text
 from app.image_open import open_image
+from app.local_ocr import run_tesseract
 
 # Keep long originals admitted; expensive local OCR is separately bounded.
 MAX_LOCAL_OCR_PAGES = 20
@@ -58,6 +59,22 @@ _OCR_NOTE_PATTERN = re.compile(
 def is_page_note(note: str) -> bool:
     """Whether this is a note of read_page's own, given without its "Page N: "."""
     return note in _FIXED_NOTES or _OCR_NOTE_PATTERN.fullmatch(note) is not None
+
+
+def _pages_noted(notices, *reasons) -> frozenset[int]:
+    notes = {_unread_note(reason) for reason in reasons}
+    return frozenset(int(page.removeprefix("Page ")) for page, _, note in (text.partition(": ") for text in notices)
+                     if note in notes)
+
+
+def unread_pages(notices) -> frozenset[int]:
+    """The pages of this file that could not be read, for whatever reason."""
+    return _pages_noted(notices, *_UNREAD_REASONS)
+
+
+def ran_out_of_time(notices) -> bool:
+    """Whether a page of this file stayed unread because reading it took too long or failed."""
+    return bool(_pages_noted(notices, "time", "failed"))
 
 
 @dataclass(frozen=True)
@@ -166,11 +183,7 @@ def _column_text(page, native: str) -> tuple[str, bool]:
 
 def _ocr_image(png: bytes, *, timeout: float) -> str:
     """Tesseract TSV permits per-line source offsets, boxes and confidence."""
-    result = subprocess.run(
-        ["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "6", "tsv"],
-        input=png, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        timeout=max(1.0, timeout), check=False,
-    )
+    result = run_tesseract(png, "--psm", "6", "tsv", timeout=max(1.0, timeout))
     if result.returncode != 0:
         raise RuntimeError("Local OCR could not decode the page image.")
     return result.stdout.decode("utf-8", errors="replace")

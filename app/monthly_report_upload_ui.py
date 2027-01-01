@@ -529,6 +529,21 @@ def _remaining_image_budget(profile, attached_blocks, scope_draft, accepted):
     return max(0, MAX_PREPARED_IMAGES_BYTES - used)
 
 
+def _use_new_reading(before, contents):
+    """A file's own form may have been drawn further up this page, before some of its pages were read again."""
+    forms = st.session_state.get("_monthly_source_detail_forms")
+    if isinstance(forms, dict):
+        forms.update({content.source.id: content.source for content in contents
+                      if content.source.id in forms and before.get(content.source.id) != content.source})
+
+
+def _show_upload_messages(messages):
+    """What a selection still needs; a scan that now has its text is not a warning."""
+    from app.monthly_report_streamed_upload import upload_notice
+    for message in messages:
+        (st.success if str(message).startswith("Read again:") else st.warning)(upload_notice(message))
+
+
 def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, field, *, retain_accepted=False,
                    attached_blocks=None, included_source_ids=(), show_intake=True, selected_source_id=None,
                    visible=True, scope_draft=None, shown_source_page=None, section_page_owners=()):
@@ -558,7 +573,9 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                                  accept_multiple_files=True, key=upload_key, **evidence_upload_options())
         if st.button("Read monthly files", disabled=not upload, key=prefix + "_read_sources"):
             before = {content.source.sha256 for content in contents}
+            from app.monthly_report_read_again import readable_again
             from app.monthly_report_streamed_upload import ingest_uploaded_selection
+            readable = readable_again(contents, attached_blocks) if attached_blocks is not None else frozenset()
             with st.status("Processing selected source files…", expanded=True) as status:
                 progress_text = st.empty()
                 progress_bar = st.progress(0.0)
@@ -575,7 +592,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
 
                 contents, messages, receipts = ingest_uploaded_selection(
                     profile, upload, contents, on_progress=on_progress,
-                    on_checkpoint=checkpoint)
+                    on_checkpoint=checkpoint, readable=readable)
                 # Every read page of a new file goes in with no step for a
                 # person (#1780); another site's or month's pages stay out.
                 from app.monthly_report_content_policy import admit_read_pages
@@ -640,10 +657,10 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     # Messages unrelated to the already displayed file receipt (for example,
     # a previously saved original that is now unavailable) still need review.
     receipt_messages = {receipt[2] for receipt in st.session_state.get(key + "_upload_receipts", ())}
-    from app.monthly_report_streamed_upload import email_reading_notices, upload_notice
-    for message in st.session_state.get(key + "_messages", ()):
-        if message not in receipt_messages and not message.startswith(("Duplicate skipped:", "Saved source restored:")):
-            st.warning(upload_notice(message))
+    from app.monthly_report_streamed_upload import email_reading_notices
+    _show_upload_messages(message for message in st.session_state.get(key + "_messages", ())
+                          if message not in receipt_messages
+                          and not message.startswith(("Duplicate skipped:", "Saved source restored:")))
     for notice in email_reading_notices(contents):
         st.warning(notice)
     if contents and st.session_state.get(month_notice_key):
@@ -835,32 +852,27 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
             if advance.button("Next page needing review", key=p + "_next_page", disabled=not any(n != page for n in left)):
                 action = "next"
             if action:
-                chosen = set(source.selected_pages)
-                exclusions = dict(source.client_page_exclusions)
                 if action == "keep":
+                    chosen = {*source.selected_pages, page}
+                    exclusions = dict(source.client_page_exclusions)
                     if page not in dict(source.captions):
                         # Include confirms the caption shown, including one
                         # inherited from the attached page; record it so the
                         # page review and its attached occurrence agree.
                         source = replace(source, captions=tuple(sorted({**dict(source.captions), page: caption}.items())))
                         fingerprint = page_fingerprint(source, page)
-                    chosen.add(page)
                     reviews[page] = fingerprint
                     exclusions.pop(page, None)
                     if overridable:
                         overrides = dict(source.client_page_include_overrides)
                         overrides[page] = fingerprint
                         source = replace(source, client_page_include_overrides=tuple(sorted(overrides.items())))
+                    source = replace(source, selected_pages=tuple(sorted(chosen)),
+                                     client_page_reviews=tuple(sorted(reviews.items())),
+                                     client_page_exclusions=tuple(sorted(exclusions.items())))
                 elif action == "omit":
-                    chosen.discard(page)
-                    reviews.pop(page, None)
-                    exclusions[page] = page_fingerprint(source, page)
-                    overrides = dict(source.client_page_include_overrides)
-                    if overrides.pop(page, None) is not None:
-                        source = replace(source, client_page_include_overrides=tuple(sorted(overrides.items())))
-                source = replace(source, selected_pages=tuple(sorted(chosen)),
-                                 client_page_reviews=tuple(sorted(reviews.items())),
-                                 client_page_exclusions=tuple(sorted(exclusions.items())))
+                    from app.monthly_report_page_controls import leave_pages_out
+                    source = leave_pages_out(source, (page,))
                 if not retain_accepted and action in {"keep", "omit"}:
                     st.session_state[decision_key] = {
                         "source": source.id, "fingerprint": source.fingerprint, "page": page,
@@ -924,7 +936,7 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     # one section; review, omissions and actual existing ownership still win.
     from app.monthly_report_auto_page_routing import batch_destinations, route_pages
     from app.monthly_report_section_uploads import included_pages
-    from collections import defaultdict
+    from collections import Counter, defaultdict
     destinations = []
     defaults = {"Vendor service": "improvements", "Water treatment": "water_reports",
                 "MBCx": "mbcx_report", "Utility results": "utility_analysis",
@@ -1069,6 +1081,24 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                    " No pages or tables from this selection have been added."))
         if accepted:
             st.caption("Adding replaces the last added pages and tables in this detailed layout. Other report content and original files stay unchanged.")
+    # A page that is still to be checked does not hold back the checked ones. The
+    # detailed editor accepts its whole selection at once, so there it still does.
+    actions = {(choice.source_id, choice.page): choice.action for choice in choices}
+    checked = [entry for entry in destinations if actions[entry[0], entry[2]] != "review"]
+    waiting = Counter(entry[0] for entry in destinations) - Counter(entry[0] for entry in checked)
+    blank_key = key + "_blank_references"
+    with st.container():  # always there, so a note that comes or goes never moves the forms below
+        _blank_reference_notice(st.session_state.pop(blank_key, ()))
+        if not retain_accepted and (
+                blocks or any(actions[entry[0], entry[2]] == "ready" for entry in checked)):
+            given = {content.source.id: content.source for content in contents}
+            # With something new to add, a page the report holds as the file gives it stays as it is.
+            destinations = [entry for entry in checked if actions[entry[0], entry[2]] != "retained"
+                            or not _as_included((attached_blocks or {}).get(entry[1]), given[entry[0]], entry[2])]
+            if waiting:
+                st.caption("Only checked pages are added. Still to check: " + ", ".join(
+                    f"{count} page{'s' if count != 1 else ''} of {given[identity].filename}"
+                    for identity, count in waiting.items()) + ".")
     # The guided editor commits additions into its canonical draft once. The
     # retained detailed editor reconstructs its draft on every native action,
     # so it keeps a source/mapping-bound accepted selection for that consumer.
@@ -1097,7 +1127,9 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
                                                  tuple(content.source for content in contents))
                 st.session_state[pending_key] = False
                 st.session_state.pop(failure_key, None)
-            _blank_reference_notice(blank_references)
+                _blank_reference_notice(blank_references)
+            else:  # the caller draws this page again once the pages are in the report
+                st.session_state[blank_key] = tuple(blank_references)
             return tuple(c.source for c in contents), blocks, specs
         except (ValueError, OSError) as exc:
             if retain_accepted:
@@ -1108,6 +1140,14 @@ def render_uploads(profile: ReportProfile, period: ReportPeriod, prefix: str, fi
     if accepted:
         return tuple(accepted[3]), dict(accepted[1]), dict(accepted[2])
     return tuple(c.source for c in contents), {}, {}
+
+
+def _as_included(block, source, number):
+    """The report holds this page once, under the caption its file gives it."""
+    from app.monthly_report_page_controls import page_asset_index
+    index = page_asset_index(block, source.id, number)
+    return (index is not None and block.asset_captions[index:index + 1]
+            == (dict(source.captions).get(number, f"{source.filename} · page/item {number}"),))
 
 
 def _blank_reference_notice(refs):
@@ -1541,24 +1581,20 @@ def _render_section_page_review(profile, content, prefix, field, blocks, *, peri
             # decision receipt; a navigation-only visit does not do this.
             if page not in dict(source.captions):
                 source = replace(source, captions=tuple(sorted({**dict(source.captions), page: caption}.items())))
-            selected = set(source.selected_pages)
-            reviews, exclusions = dict(source.client_page_reviews), dict(source.client_page_exclusions)
-            overrides = dict(source.client_page_include_overrides)
             if action == "keep":
-                selected.add(page)
+                reviews, exclusions = dict(source.client_page_reviews), dict(source.client_page_exclusions)
+                overrides = dict(source.client_page_include_overrides)
                 reviews[page] = page_fingerprint(source, page)
                 exclusions.pop(page, None)
                 if overridable:
                     overrides[page] = page_fingerprint(source, page)
+                source = replace(source, selected_pages=tuple(sorted({*source.selected_pages, page})),
+                                 client_page_reviews=tuple(sorted(reviews.items())),
+                                 client_page_exclusions=tuple(sorted(exclusions.items())),
+                                 client_page_include_overrides=tuple(sorted(overrides.items())))
             else:
-                selected.discard(page)
-                reviews.pop(page, None)
-                exclusions[page] = page_fingerprint(source, page)
-                overrides.pop(page, None)
-            source = replace(source, selected_pages=tuple(sorted(selected)),
-                             client_page_reviews=tuple(sorted(reviews.items())),
-                             client_page_exclusions=tuple(sorted(exclusions.items())),
-                             client_page_include_overrides=tuple(sorted(overrides.items())))
+                from app.monthly_report_page_controls import leave_pages_out
+                source = leave_pages_out(source, (page,))
             if auto_include:
                 # Track actual Include clicks in the current review sequence.
                 # A page removed from the report may still be selected in its
@@ -1677,8 +1713,9 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
         picked = tuple((name, stream) for name, stream, _ in identified)
         signature = _signature([(name, digest) for name, _, digest in identified])
         if picked and st.session_state.get(local_key + "_read") != signature:
-            before = {c.source.id for c in contents}
+            before = {c.source.id: c.source for c in contents}
             owners = source_destinations(contents, bindings, blocks)
+            from app.monthly_report_read_again import readable_again
             from app.monthly_report_streamed_upload import ingest_uploaded_selection
 
             def checkpoint(updated):
@@ -1692,8 +1729,9 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
                 contents, messages, _ = ingest_uploaded_selection(
                     profile, (stream for _, stream in picked), contents,
                     expected_hashes=(digest for _, _, digest in identified),
-                    on_checkpoint=checkpoint)
+                    on_checkpoint=checkpoint, readable=readable_again(contents, blocks))
             messages = list(messages)
+            _use_new_reading(before, contents)
             fresh_ids = tuple(c.source.id for c in contents if c.source.id not in before)
             for content in contents:
                 if content.source.id not in before:
@@ -1740,9 +1778,8 @@ def render_section_uploads(profile: ReportProfile, period: ReportPeriod, prefix:
             if st.button("Use in " + title, key=local_key + "_use_saved"):
                 bindings[chosen] = destination
                 st.session_state[key + "_section_routes"] = bindings
-    from app.monthly_report_streamed_upload import email_reading_notices, upload_notice
-    for message in st.session_state.get(local_key + "_messages", ()):
-        st.warning(upload_notice(message))
+    from app.monthly_report_streamed_upload import email_reading_notices
+    _show_upload_messages(st.session_state.get(local_key + "_messages", ()))
     scoped = section_contents(contents, destination, bindings, blocks)
     for notice in email_reading_notices(scoped):
         st.warning(notice)
@@ -2104,12 +2141,8 @@ def render_workorder_metrics(profile, period, prefix, contents, blocks, *, addit
         current_source = next(c.source for c in contents if c.source.id == report.source_id)
         confirmed = True
         if report.needs_site_confirmation:
-            from app.monthly_report_source_details import facility_choice
-            from app.monthly_report_source_scope import reviewed_scope
-            scope_review = reviewed_scope(current_source, profile)
-            confirmed = (bool(scope_review and scope_review["kind"] == "sites") or
-                         (not current_source.scope_review and
-                          facility_choice(current_source, profile) in {site.key for site in profile.facilities}))
+            from app.monthly_report_source_scope import recorded_sites
+            confirmed = bool(recorded_sites(current_source, profile))
             if not confirmed:
                 st.caption("Choose this file's sites in Source details before inserting its totals.")
         action_scope = _rich_text_scope(prefix)
@@ -2481,11 +2514,15 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
     # an old completed read must never apply in the same render that replaces
     # its source with different bytes.
     if picked and st.session_state.get(local_key + "_read") != signature:
+        from app.monthly_report_read_again import readable_again
         from app.monthly_report_streamed_upload import ingest_uploaded_selection
+        before = {content.source.id: content.source for content in contents}
         contents, messages, receipts = ingest_uploaded_selection(
             profile, (stream for _, stream in picked), contents,
             expected_hashes=(digest for _, _, digest in identified),
-            on_checkpoint=lambda updated: st.session_state.__setitem__(evidence_key, updated))
+            on_checkpoint=lambda updated: st.session_state.__setitem__(evidence_key, updated),
+            readable=readable_again(contents, blocks))
+        _use_new_reading(before, contents)
         # An old reader result cannot use the earlier digest when a chooser
         # stream changed between identification and staging in this render.
         picked_ids.difference_update(
@@ -2657,9 +2694,8 @@ def render_structured_uploads(profile, period, prefix, field, destination, *, bl
                 st.session_state.pop(local_key + "_error", None)
             except (ValueError, OSError, RuntimeError) as exc:
                 st.session_state[local_key + "_error"] = str(exc)
-    from app.monthly_report_streamed_upload import email_reading_notices, upload_notice
-    for message in st.session_state.get(local_key + "_messages", ()):
-        st.warning(upload_notice(message))
+    from app.monthly_report_streamed_upload import email_reading_notices
+    _show_upload_messages(st.session_state.get(local_key + "_messages", ()))
     notice_contents = contents if managed else (content for content in contents if content.source.id in picked_ids)
     for notice in email_reading_notices(notice_contents):
         st.warning(notice)

@@ -55,11 +55,30 @@ def revision(source):
                    financial_source_review=None, financial_page_reviews=()).fingerprint
 
 
-def _site_revision(source):
-    # A site's explicit decision is independent of optional descriptive labels.
-    # Keep contribution_receipt's existing revision above: changing a source
-    # identity used by accepted work-order rows still needs factual review.
-    return revision(replace(source, vendor="", work_order=""))
+# What a person or the tool notes about a file without touching its identity, dates or content. None of it
+# changes which sites the file covers, so none of it asks for the sites again. Facts do when they name
+# a site the file is not recorded for.
+_DESCRIPTIVE = {"classification": "", "confidence": "", "vendor": "", "work_order": "", "tags": (), "notices": (),
+                "facts": (), "client_page_include_overrides": ()}
+SCOPE_VERSION = 3
+
+
+def _site_revision(source, version=SCOPE_VERSION):
+    """What a file's recorded sites are bound to, by the version of the record.
+
+    Keep contribution_receipt's existing revision above: changing a source
+    identity used by accepted work-order rows still needs factual review.
+    """
+    if version == 1:
+        return revision(source)
+    return revision(replace(source, **(_DESCRIPTIVE if version == SCOPE_VERSION else {"vendor": "", "work_order": ""})))
+
+
+def _other_fact_sites(source, profile, sites):
+    """The site names in a file's accepted facts that stand for none of these sites."""
+    own = {name.strip().casefold() for site in profile.facilities if site.key in sites
+           for name in (site.key, site.title, *site.aliases)}
+    return {fact.facility.strip().casefold() for fact in source.facts} - own - {""}
 
 
 def source_review(source):
@@ -69,21 +88,44 @@ def source_review(source):
 def reviewed_scope(source, profile):
     record = source_review(source)
     version = record.get("version")
-    if (version not in (1, 2) or record.get("source") != source.id
+    if (version not in (1, 2, SCOPE_VERSION) or record.get("source") != source.id
             or record.get("sha256") != source.sha256
             or record.get("contract") != profile.contract):
         return None
-    expected = _site_revision(source) if version == 2 else revision(source)
-    if record.get("revision") != expected:
+    if record.get("revision") != _site_revision(source, version):
         return None
-    sites = record.get("facilities")
-    if not isinstance(sites, list) or any(not isinstance(key, str) for key in sites):
+    sites, known = record.get("facilities"), record.get("fact_sites", [])
+    if any(not isinstance(names, list) or any(not isinstance(name, str) for name in names) for names in (sites, known)):
         return None
+    if version == SCOPE_VERSION and _other_fact_sites(source, profile, sites) - set(known):
+        return None  # A fact accepted since this decision names another site.
     if record.get("kind") == "sites" and sites and set(sites) <= {site.key for site in profile.facilities}:
         return record
     if record.get("kind") == "contract_artwork" and not sites:
         return record
     return None
+
+
+def recorded_sites(source, profile):
+    """Keys of this report's sites a file is recorded for: one, several, or none while that is open."""
+    if source.scope_review:
+        return tuple((reviewed_scope(source, profile) or {}).get("facilities", ()))
+    name = source.facility.strip().casefold()
+    matches = [site.key for site in profile.facilities if name and name in {
+        value.strip().casefold() for value in (site.key, site.title, *site.aliases)}]
+    return tuple(matches) if len(matches) == 1 else ()
+
+
+def sites_text(source, profile):
+    """The sites a file is recorded for, in words."""
+    scope = reviewed_scope(source, profile)
+    if scope:
+        if scope["kind"] == "contract_artwork":
+            return "Shared contract artwork"
+        return ", ".join(site.title for site in profile.facilities if site.key in scope["facilities"])
+    if source.scope_review:
+        return "Scope needs review" + (" · source facility: " + source.facility if source.facility else "")
+    return source.facility or "Site not established"
 
 
 _PAGE_SITE_LABEL = re.compile(
@@ -140,29 +182,48 @@ def correct_scope(source, profile, facilities=(), *, contract_artwork=False, art
             raise ValueError("Contract-wide scope is only available for this source's shared report artwork.")
     elif not selected or set(selected) - {site.key for site in profile.facilities}:
         raise ValueError("Choose the exact selected sites covered by this source.")
-    record = {"version": 2, "source": source.id, "sha256": source.sha256,
+    record = {"version": SCOPE_VERSION, "source": source.id, "sha256": source.sha256,
               "revision": _site_revision(source), "contract": profile.contract,
               "kind": "contract_artwork" if contract_artwork else "sites",
               "facilities": list(selected)}
-    return replace(source, scope_review=_encode(record))
+    return replace(source, scope_review=_encode(_with_fact_sites(record, source, profile)))
+
+
+def _with_fact_sites(record, source, profile):
+    """Note the other sites this file's facts named when its own sites were decided."""
+    known = sorted(_other_fact_sites(source, profile, record["facilities"]))
+    return {**record, "fact_sites": known} if known else record
 
 
 def preserve_descriptive_scope(previous, updated, profile):
-    """Carry a valid legacy site decision through a delivered vendor/job edit.
+    """Carry a valid older site decision through an edit of the file's descriptive details.
 
-    Browsing leaves historical records untouched. The old full revision must
-    validate before its descriptive edit, and every actual scope determinant
-    must still match afterwards. A stale or replaced receipt is never renewed.
+    Browsing leaves historical records untouched. The record must validate by
+    its own, wider revision before the edit, and everything that decides the
+    sites must still match afterwards. A stale or replaced receipt is never renewed.
     """
-    if (previous.scope_review != updated.scope_review
-            or (previous.vendor, previous.work_order) == (updated.vendor, updated.work_order)
+    if (not previous.scope_review or previous.scope_review != updated.scope_review
+            or all(getattr(previous, name) == getattr(updated, name) for name in _DESCRIPTIVE)
             or _site_revision(previous) != _site_revision(updated)):
         return updated
     record = reviewed_scope(previous, profile)
-    if not record or record["version"] != 1:
+    if not record or record["version"] == SCOPE_VERSION:
         return updated
-    return replace(updated, scope_review=_encode({**record, "version": 2,
-                                                  "revision": _site_revision(updated)}))
+    return _renewed(record, previous, updated, profile)
+
+
+def _renewed(record, previous, updated, profile):
+    return replace(updated, scope_review=_encode(_with_fact_sites(
+        {**record, "version": SCOPE_VERSION, "revision": _site_revision(updated)}, previous, profile)))
+
+
+def keep_sites(previous, updated, profile):
+    """Carry the sites a person chose for a file to the same original once more of its pages are read.
+
+    Each page that names a site of its own is still checked by that name.
+    """
+    record = reviewed_scope(previous, profile)
+    return _renewed(record, previous, updated, profile) if record else updated
 
 
 def is_artwork_key(key):
@@ -391,6 +452,12 @@ def contribution_receipt(reference, profile, period, key, *, text="", columns=()
             (not prior_cites_source or source is not None and _covered_use(
                 ("text", key, prior_block.text, prior_block.references), source, profile, period)))
     return USE_PREFIX + _encode(record)
+
+
+def accepted_sources(references):
+    """Files among these references with a recorded acceptance, which holds for one reading of the file."""
+    records = (_decode(reference[len(USE_PREFIX):]) for reference in references if reference.startswith(USE_PREFIX))
+    return {_source_id(record.get("reference")) for record in records} - {None}
 
 
 INCIDENT_EXCERPT_STALE = ("A reviewed incident passage or its source changed. "

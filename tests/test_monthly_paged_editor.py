@@ -327,7 +327,9 @@ def test_pager_picker_width_expands_at_200_percent_zoom_and_respects_editor_widt
 
     Owner decision 2026-12-29 (#1529): at phone widths (<=560px) the
     picker takes its own full row under Back/Next, so it spans the whole
-    row (viewport minus the 16px body margins) instead of sharing it.
+    row (viewport minus the 16px body margins) instead of sharing it. A form
+    made as narrow by an open sidebar, zoom or a fold does the same. With the
+    preview beside it the bar spans both columns, whatever the editor's width.
     """
     import pytest
 
@@ -336,10 +338,12 @@ def test_pager_picker_width_expands_at_200_percent_zoom_and_respects_editor_widt
     html = (
         f'<style>{css}</style>'
         '<div class="st-key-epc_workspace_monthly" id="ws">'
-        '  <div class="st-key-monthly_page_navigation_top" style="display:flex;gap:8px;align-items:center">'
-        '    <button id="back">Back</button>'
-        '    <div class="st-key-syn_editor_page_select_top" id="sel" style="width:210px">Picker</div>'
-        '    <button id="next">Next</button>'
+        '  <div data-testid="stLayoutWrapper" style="width:fit-content">'
+        '  <div class="st-key-monthly_page_navigation_top" style="display:flex;gap:16px;align-items:center;width:fit-content;max-width:100%">'
+        '    <button id="back" style="width:55px;height:40px">Back</button>'
+        '    <div class="st-key-syn_editor_page_select_top" id="sel" style="width:210px;height:40px">Picker</div>'
+        '    <button id="next" style="width:53px;height:40px">Next</button>'
+        '  </div>'
         '  </div>'
         '</div>'
     )
@@ -349,30 +353,45 @@ def test_pager_picker_width_expands_at_200_percent_zoom_and_respects_editor_widt
                 browser = engine.launch(headless=True)
             except playwright.Error as error:
                 pytest.skip(str(error).splitlines()[0])
-            for viewport, editor_width, expected, own_row in (
-                ({'width': 512, 'height': 320}, None, 496, True),   # 1024x640 at 200% zoom: full row
-                ({'width': 1280, 'height': 800}, None, 360, False),  # Desktop
-                ({'width': 390, 'height': 844}, None, 374, True),   # Phone: full row
-                ({'width': 900, 'height': 700}, '420px', 248, False),  # Confined / split pane
+            for viewport, mode, editor_width, expected, own_row in (
+                ({'width': 512, 'height': 320}, 'compact', '496px', 496, True),   # 1024x640 at 200% zoom: full row
+                ({'width': 390, 'height': 844}, 'compact', '374px', 374, True),   # Phone: full row
+                ({'width': 1280, 'height': 800}, None, None, 416, False),  # Desktop, before it is measured
+                ({'width': 1280, 'height': 800}, 'wide', '452px', 416, False),  # Desktop with the preview beside it
+                ({'width': 768, 'height': 1024}, 'wide', '404px', 416, False),  # Tablet with the preview beside it
+                ({'width': 900, 'height': 700}, 'compact', '440px', 440, True),  # Narrowed by an open sidebar
+                ({'width': 1114, 'height': 705}, 'book', '530px', 530, True),  # The left half of a fold
+                ({'width': 1114, 'height': 705}, 'book', '580px', 416, False),
             ):
                 with browser.new_page(viewport=viewport) as page:
                     page.set_content(html)
-                    if editor_width:
-                        page.locator('#ws').evaluate('(n, w) => n.style.setProperty("--epc-editor-width", w)', editor_width)
+                    page.locator('#ws').evaluate("""(node, [mode, width]) => {
+                        if (mode) node.dataset.epcMode = mode;
+                        if (width) node.style.setProperty('--epc-editor-width', width);
+                    }""", [mode, editor_width])
+                    case = (engine.name, viewport, mode, editor_width)
                     picker = page.locator('#sel').bounding_box()
                     width = round(picker['width'])
-                    assert abs(width - expected) <= 2, (engine.name, viewport, editor_width, width, expected)
+                    assert abs(width - expected) <= 2, (case, width, expected)
                     back = page.locator('#back').bounding_box()
+                    after = page.locator('#next').bounding_box()
+                    assert after['y'] == back['y'], (case, back, after)
                     if own_row:
                         # Separate row below Back/Next, spanning the row.
-                        assert picker['y'] >= back['y'] + back['height'], (
-                            engine.name, viewport, picker, back)
-                        assert abs(picker['x'] - back['x']) <= 2, (
-                            engine.name, viewport, picker, back)
+                        assert picker['y'] >= back['y'] + back['height'], (case, picker, back)
+                        assert abs(picker['x'] - back['x']) <= 2, (case, picker, back)
                     else:
-                        assert abs(picker['y'] - back['y']) <= 2, (
-                            engine.name, viewport, picker, back)
+                        assert abs(picker['y'] - back['y']) <= 2, (case, picker, back)
+                        assert back['x'] < picker['x'] < after['x'], (case, back, picker, after)
             browser.close()
+
+
+def test_space_beside_a_narrow_forms_bar_lets_clicks_through():
+    """Its wrapper spans the form so the form's width can be asked; only the bar takes presses."""
+    css = (ROOT / 'app' / 'workspace_initial.css').read_text(encoding='utf-8')
+    wrapper = css[css.index('container-type:inline-size'):]
+    assert 'pointer-events:none;' in wrapper[:wrapper.index('}')]
+    assert '.st-key-epc_workspace_monthly .st-key-monthly_page_navigation_top {pointer-events:auto;}' in css
 
 
 def test_paged_pager_height_counts_toward_preview_clearance():

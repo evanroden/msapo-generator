@@ -105,6 +105,40 @@ def test_changed_caption_cannot_reuse_a_prepared_batch_or_partially_change_repor
     assert next(b for b in current_draft(app).blocks if b.key == "improvements").asset_captions == ("Changed review caption",)
 
 
+def test_checked_pages_are_added_while_other_pages_still_wait(monkeypatch, tmp_path):
+    """One page that is still to be checked held back every checked one (#1780, point 19)."""
+    from app.monthly_report_section_uploads import page_identity
+    app, _ = app_with_library(monkeypatch, tmp_path)
+    upload(monkeypatch, "synthetic.pdf", pdf_bytes(3))
+    app.run()
+    app.run()  # Upload performs the free native read.
+    select(app, "Classification").set_value("Vendor service").run()
+
+    def added():
+        block = next(b for b in current_draft(app).blocks if b.key == "improvements")
+        return tuple(page_identity(ref)[1] for ref in block.references)
+
+    def waiting():
+        return [c.value for c in app.caption if c.value.startswith("Only checked pages are added")]
+
+    # Nothing is checked yet, so there is nothing to add and the press says why.
+    assert not waiting()
+    button(app, "Add selected pages and tables to report").click().run()
+    assert any("Check page 1" in e.value for e in app.error) and not added()
+    for number, left in ((1, "2 pages"), (2, "1 page")):
+        button(app, "Include page").click().run()
+        assert waiting() == [f"Only checked pages are added. Still to check: {left} of synthetic.pdf."]
+        button(app, "Add selected pages and tables to report").click().run()
+        assert not app.exception and not any("Check page" in e.value for e in app.error)
+        assert added() == tuple(range(1, number + 1))
+        source, = current_draft(app).sources
+        assert source.selected_pages == (1, 2, 3) and [page for page, _ in source.client_page_reviews] == [*range(1, number + 1)]
+    button(app, "Include page").click().run()
+    assert not waiting()
+    button(app, "Add selected pages and tables to report").click().run()
+    assert added() == (1, 2, 3) and not app.exception and not any("Check page" in e.value for e in app.error)
+
+
 def test_cmms_mapping_applies_real_schema_and_invalidates_on_change(monkeypatch, tmp_path):
     app, _ = app_with_library(monkeypatch, tmp_path)
     upload(monkeypatch, "synthetic.csv", b"Work order,Finished,Facility,Type\n001,2026-09-02,Demo North,PM\n")

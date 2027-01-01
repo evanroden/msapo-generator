@@ -39,6 +39,17 @@ class SourceManagerStatus:
     summary: str = ""
 
 
+def _left_out_altogether(draft, source, content):
+    """Whether a person left the whole file out of this report. Its type, site and date then no longer matter."""
+    from app.monthly_report_extraction_coverage import rest_left_out
+    from app.monthly_report_source_rows import left_out_pages
+    from app.monthly_report_source_scope import source_uses
+    pages = sources.image_numbers(content)
+    by_page = source.suffix == ".pdf" or source.suffix in sources.ocr.SUPPORTED_IMAGE_SUFFIXES
+    return (set(pages) <= set(left_out_pages(source)) and bool(pages if by_page else rest_left_out(draft, source))
+            and not source_uses(draft, source.id))
+
+
 def source_manager_status(draft, contents, *, unavailable=(), pending=False):
     """Describe current source tasks without changing their acceptance state.
 
@@ -156,6 +167,8 @@ def source_manager_status(draft, contents, *, unavailable=(), pending=False):
                 return result("Restore the original source file within its size limit.")
         except (ValueError, OSError):
             return result("Restore the original source file.")
+        if _left_out_altogether(draft, source, content):
+            return result(summary="Left out")
         from app.monthly_report_source_readiness import gating_reading_notices
         if gating_reading_notices(draft.profile, source):
             return result("Resolve the source reading notices.")

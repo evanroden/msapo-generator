@@ -115,9 +115,9 @@ def automatic_section_upload(profile, period, content, blocks, destination):
     The original file is never changed.
     """
     from app.monthly_report_auto_page_routing import route_pages
+    from app.monthly_report_source_scope import preserve_descriptive_scope, recorded_sites
     from app.monthly_report_model import ReportPeriod
-    from app.monthly_report_source_details import facility_choice, source_month
-    from app.monthly_report_source_scope import reviewed_scope
+    from app.monthly_report_source_details import source_month
 
     source = content.source
     label = SECTION_UPLOADS.get(destination, ("this section",))[0]
@@ -127,14 +127,14 @@ def automatic_section_upload(profile, period, content, blocks, destination):
         return AutomaticWaterUpload(content, (), ())
     if blocks.get(destination) is not None and blocks[destination].source == "Omit":
         return AutomaticWaterUpload(content, (), (f"{label} is left out of this report; its pages were not changed.",))
-    site = facility_choice(source, profile)
-    if (source_month(source) != (period.year, period.month)
-            or site not in {facility.key for facility in profile.facilities}
-            or source.scope_review and reviewed_scope(source, profile) is None):
+    from app.monthly_report_source_details import establish_sites
+    source = establish_sites(source, profile)
+    content = replace(content, source=source)
+    if source_month(source) != (period.year, period.month) or not recorded_sites(source, profile):
         return AutomaticWaterUpload(content, (), (
             "Confirm the file's date and site for this report before its pages go in.",))
     from app.monthly_report_content_policy import admit_read_pages
-    source = admit_read_pages(source)
+    source = preserve_descriptive_scope(source, admit_read_pages(source), profile)
     content = replace(content, source=source)
     routes = route_pages((content,), profile, period=period, overrides={source.id: destination},
                          owned=included_pages(blocks))

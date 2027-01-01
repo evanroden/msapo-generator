@@ -1,5 +1,6 @@
 """One source/page identity for report-only page edits; no storage writes."""
 from dataclasses import replace
+import re
 
 from app.monthly_report_asset_review import (
     approve_asset, asset_context, pending_asset_indexes, preserve_asset_reviews, refresh_asset_source_context,
@@ -114,6 +115,61 @@ def apply_omitted_section_request(contents, blocks, request, *, scope="", profil
     return {block.key: preserve_asset_reviews(block, included)}
 
 
+def leave_pages_out(source, numbers):
+    """Record that these original pages stay out of the report; the saved file itself is unchanged."""
+    def without(pairs):
+        return {number: receipt for number, receipt in pairs if number not in numbers}
+    return replace(source, selected_pages=tuple(n for n in source.selected_pages if n not in numbers),
+                   client_page_reviews=tuple(sorted(without(source.client_page_reviews).items())),
+                   client_page_include_overrides=tuple(sorted(without(source.client_page_include_overrides).items())),
+                   client_page_exclusions=tuple(sorted({**without(source.client_page_exclusions), **{
+                       number: page_fingerprint(source, number) for number in numbers}}.items())))
+
+
+def take_pages_back(source, numbers, ticked=()):
+    """These pages were left out and are undecided again. The ticked ones are offered for the report again."""
+    return replace(source, selected_pages=tuple(sorted({*source.selected_pages, *ticked})),
+                   client_page_exclusions=tuple((number, receipt) for number, receipt in source.client_page_exclusions
+                                                if number not in numbers))
+
+
+def _arranged(block, order, **changes):
+    """The same pages in another order; every review stays with its own page."""
+    from app.monthly_report_asset_instances import reindex_asset_instances, with_asset_instances
+    updated = replace(block, asset_hashes=tuple(block.asset_hashes[n] for n in order),
+                      asset_captions=tuple(block.asset_captions[n] if n < len(block.asset_captions) else "" for n in order),
+                      reviewed_fingerprint="", client_reviewed_fingerprint="", **changes)
+    return preserve_asset_reviews(block, with_asset_instances(updated, reindex_asset_instances(block, order)))
+
+
+def _is_certificate(source):
+    """A file that is a certificate itself: its name says so, or a title on its first page."""
+    opening = [line for line in (source.page_texts or ("",))[0].splitlines() if line.strip()][:6]
+    return bool(re.search(r"(?i)(?<![a-z])(?:certificates?|certs?|coa)(?![a-z])", source.filename)
+                or re.search(r"(?im)\bcertificates? of (?:analysis|calibration|testing|treatment|compliance|conformance|conformity)\b"
+                             r"|^[^\d\n:]{0,60}\bcertificate\s*$", "\n".join(opening)))
+
+
+def certificates_last(before, block, sources):
+    """Put Water pages that were just added ahead of a separate certificate, which closes the section.
+
+    Pages the report already had keep their order, and so does an order a person chose.
+    """
+    from app.monthly_report_asset_instances import asset_instances, has_custom_source_page_order, source_page_identity
+    if block.key != "water_reports" or block.manual_page_order or has_custom_source_page_order(block):
+        return block
+    certificates = {source.id for source in sources if _is_certificate(source)}
+    items = asset_instances(block)
+    had = {item.key for item in asset_instances(before)} if before is not None else set()
+    closing = {n for n, item in enumerate(items)
+               if (page := source_page_identity(item)) is not None and page[0] in certificates}
+    start = len(items)
+    while start and (start - 1 in closing or items[start - 1].key not in had):
+        start -= 1
+    order = (*range(start), *sorted(range(start, len(items)), key=closing.__contains__))
+    return block if order == tuple(range(len(items))) else _arranged(block, order)
+
+
 def revise_included_page(block, source, number, action, *, caption=None, all_sources=(), profile=None):
     """Return an atomic draft/source change without changing the original bytes."""
     index = page_asset_index(block, source.id, number)
@@ -129,12 +185,7 @@ def revise_included_page(block, source, number, action, *, caption=None, all_sou
                                              caption=caption, all_sources=all_sources,
                                              profile=profile)
     if action == "omit":
-        reviews, exclusions = dict(source.client_page_reviews), dict(source.client_page_exclusions)
-        reviews.pop(number, None)
-        exclusions[number] = page_fingerprint(source, number)
-        revised = replace(source, selected_pages=tuple(n for n in source.selected_pages if n != number),
-                          client_page_reviews=tuple(sorted(reviews.items())),
-                          client_page_exclusions=tuple(sorted(exclusions.items())))
+        revised = leave_pages_out(source, (number,))
         removed = remove_saved_picture(block, index)
         from app.monthly_report_section_uploads import included_pages, SOURCE_ROUTE_PREFIX, SECTION_UPLOADS
         if block.key in SECTION_UPLOADS:
@@ -151,15 +202,10 @@ def revise_included_page(block, source, number, action, *, caption=None, all_sou
             return block, source
         order = list(range(len(block.asset_hashes)))
         order[index], order[other] = order[other], order[index]
-        from app.monthly_report_asset_instances import ordered_source_pages, reindex_asset_instances, with_asset_instances
-        instances = reindex_asset_instances(block, order)
-        updated = replace(block, asset_hashes=tuple(block.asset_hashes[n] for n in order),
-                          asset_captions=tuple(block.asset_captions[n] if n < len(block.asset_captions) else "" for n in order),
-                          manual_page_order=(ordered_source_pages(instances)
-                                             if block.key == "water_reports" else block.manual_page_order),
-                          reviewed_fingerprint="", client_reviewed_fingerprint="")
-        updated = with_asset_instances(updated, instances)
-        return preserve_asset_reviews(block, updated), source
+        from app.monthly_report_asset_instances import ordered_source_pages, reindex_asset_instances
+        return _arranged(block, order, manual_page_order=(
+            ordered_source_pages(reindex_asset_instances(block, order))
+            if block.key == "water_reports" else block.manual_page_order)), source
     if action not in {"caption", "review"}:
         raise ValueError("Unknown report-page action. No pages were changed.")
     page_caption = caption if caption is not None else included_page_caption(block, source, number)
@@ -302,7 +348,7 @@ def _move_included_page(contents, blocks, content, block, number, destination, c
     incoming = next((b for b in prepared if b.key == destination), None)
     if incoming is None:
         raise ValueError(f"Page {number} could not be prepared for that section. No pages were changed.")
-    merged = merge_blocks(target, incoming)
+    merged = certificates_last(target, merge_blocks(target, incoming), tuple(c.source for c in contents))
     if target is not None and target.source == "Omit":
         # An empty left-out slot receives the page as retained content; the
         # move never switches a deliberately omitted section back on.

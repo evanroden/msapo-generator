@@ -319,20 +319,40 @@ def consistent_month(dates):
     return next(iter(months)) if dates and len(months) == 1 else None
 
 
-def establish_from_body(source, profile, period):
+def establish_sites(source, profile, *, tables=()):
+    """Record the sites a file's own labels name, while none is recorded.
+
+    One site, or several when the file names no other place. A pre-ticked
+    correction suggestion is not scope evidence: this takes the same native
+    evidence as intake, never filenames/body mentions. A spreadsheet names
+    its sites in the rows of its ``tables``.
+    """
+    when = source_date(source.service_date)
+    if source.scope_review or facility_choice(source, profile) or source.service_date and when is None:
+        return source
+    from app.monthly_report_source_scope import MULTIPLE_FACILITIES
+    from app.monthly_report_sources import named_report_sites
+    named = named_report_sites(source, profile, tables=tables)
+    if not named:
+        return source
+    return correct_source_details(source, profile, when, named[0] if len(named) == 1 else MULTIPLE_FACILITIES,
+                                  chosen_facilities=named)
+
+
+def establish_from_body(source, profile, period, *, tables=()):
     """Fill exact, blank details without treating the chosen month as evidence.
 
     Date: only a single explicit labeled service date fills the field. Month:
     when every date the body carries (labeled service dates, or unlabeled dates
     when no service label exists) falls inside the report month, the source is
     of this month, so month evidence is established without inventing a day.
-    Rows keep their own dates; nothing here picks one date for the file."""
+    Rows keep their own dates; nothing here picks one date for the file.
+    Sites: see ``establish_sites``."""
     if source.scope_review:
         # Dates bind existing site/contribution receipts. An automatic date
         # update must neither discard nor renew a saved scope decision.
         return source
     when = source_date(source.service_date)
-    current_site = facility_choice(source, profile)
     new_date = when
     new_month = None
     if when is None and not source.service_date:
@@ -355,25 +375,9 @@ def establish_from_body(source, profile, period):
                 # Fully written labeled dates are the source's own evidence even
                 # when they say the file is not of this report month.
                 new_month = consistent_month(labeled_values)
-    site_key = current_site
-    if not current_site:
-        # A pre-ticked correction suggestion is not scope evidence. Use
-        # the same native evidence as intake, never filenames/body mentions.
-        from app.monthly_report_sources import _native_site_evidence
-        native = _native_site_evidence(source, profile)
-        matched = facility_choice(replace(source, facility=native), profile) if native else ""
-        site_key = matched if matched != KEEP_FACILITY else ""
-    if new_date == when and new_month is None and site_key == current_site:
-        return source
-    if site_key == current_site:
-        if new_date:
-            return replace(source, service_date=new_date.isoformat())
-        if new_month:
-            return replace(source, service_month=f"{new_month[0]:04d}-{new_month[1]:02d}")
-        return source
-    if source.service_date and when is None:
-        return source
-    updated = correct_source_details(source, profile, new_date, site_key)
-    if new_month and not new_date:
-        updated = replace(updated, service_month=f"{new_month[0]:04d}-{new_month[1]:02d}")
-    return updated
+    if new_date != when:
+        source = replace(source, service_date=new_date.isoformat())
+    elif new_month:
+        source = replace(source, service_month=f"{new_month[0]:04d}-{new_month[1]:02d}")
+    # Last: the record of a file's sites is bound to its dates.
+    return establish_sites(source, profile, tables=tables)

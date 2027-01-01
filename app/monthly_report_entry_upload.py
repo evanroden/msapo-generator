@@ -21,7 +21,9 @@ from app import monthly_report_entry_pending as pending
 from app import monthly_report_library as library
 from app.monthly_report_import_ui import _stage, _DirectoryHandle
 from app.monthly_report_upload_guidance import starting_upload_options
-from app.monthly_report_start_import import source_sites, mentioned_periods
+from app.monthly_report_start_import import (
+    GENERAL_SITE_WORDS, _words, authoritative_cover_lines, cover_group, cover_site_names, mentioned_periods,
+)
 from app.monthly_report_start_ui import site_choices
 from app.monthly_report_starting_errors import starting_docx_failure_notice
 
@@ -76,14 +78,40 @@ def entry_surface_needed(last_profile, browser_token) -> bool:
             or bool(st.session_state.get("report_entry_failed_digest")))
 
 
+# Site names made only of such words ("Hospital", "Rehab") exist in one
+# account's list, but stand on the cover of any other account's report too.
+_PLAIN_WORDS = GENERAL_SITE_WORDS | {
+    "administration", "arts", "care", "embrace", "main", "oncology", "plaza", "rehab",
+    "residency", "specialty", "valley", "north", "south", "east", "west",
+}
+
+
 def inferred_contracts(inspection, contracts):
-    """Only unique known cover-site membership may suggest an account."""
-    matches = []
+    """Accounts this cover names through their sites; the page suggests only a single one.
+
+    A site's name has to identify its account. The longest name wins, because
+    one account's site "Hospital" is part of most other sites' names, and a
+    name of plain words alone counts only beside its account's own name. The
+    account's own name decides when the cover names no site at all.
+    """
+    cover = " " + _words("\n".join(authoritative_cover_lines(inspection))) + " "
+    named = {}
     for contract in contracts:
-        options = site_choices(contract, library.list_profiles(contract))
-        if source_sites(inspection, options):
-            matches.append(contract)
-    return tuple(matches)
+        profiles = library.list_profiles(contract)
+        named[contract] = {term for _, term in cover_site_names(inspection, site_choices(contract, profiles))}
+        group = cover_group(inspection, contract, profiles)
+        if group is not None:
+            named[contract].add(_words(group.title))
+
+    def identifies(contract, term):
+        if set(term.split()) <= _PLAIN_WORDS and " " + _words(contract) + " " not in cover:
+            return False
+        return not any(term != longer and " " + term + " " in " " + longer + " "
+                       for other, terms in named.items() if other != contract for longer in terms)
+
+    return (tuple(contract for contract in contracts if any(identifies(contract, term) for term in named[contract]))
+            or tuple(contract for contract in contracts
+                     if " " in _words(contract) and " " + _words(contract) + " " in cover))
 
 
 def _retire_stage(stage):

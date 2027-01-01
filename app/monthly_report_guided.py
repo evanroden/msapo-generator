@@ -411,6 +411,7 @@ def _forget_block_widgets(prefix, keys):
 
 def _apply_prepared(draft, blocks, additions, incoming_specs, prefix):
     """Apply one reviewed batch atomically; leave the draft intact on conflict."""
+    from app.monthly_report_page_controls import certificates_last
     from app.monthly_report_setup import merge_report_block
     specs = {b.key: b for s in draft.sections for b in s.blocks}
     proposed = dict(blocks)
@@ -419,7 +420,8 @@ def _apply_prepared(draft, blocks, additions, incoming_specs, prefix):
             incoming = incoming_specs.get(key, specs.get(key))
             if block.rows and blocks.get(key) and blocks[key].rows and specs.get(key) != incoming:
                 raise ValueError("The existing table has different columns. Match the uploaded table headings to the current section and try again; nothing was replaced.")
-            proposed[key] = merge_report_block(blocks.get(key), block, specs.get(key), incoming, profile=draft.profile)
+            proposed[key] = certificates_last(blocks.get(key), merge_report_block(
+                blocks.get(key), block, specs.get(key), incoming, profile=draft.profile), draft.sources)
     except ValueError as exc:
         st.error(str(exc))
         st.caption("Nothing was added. Your current draft is retained; correct the source and try again.")
@@ -1959,9 +1961,9 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     suggested_sites = ()
     if entry_stage:
         from app.monthly_report_start_ui import site_choices
-        from app.monthly_report_start_import import source_sites
-        suggested_sites = tuple(s.key for s in source_sites(
-            entry_stage[2], site_choices(contract, profiles)))
+        from app.monthly_report_start_import import cover_sites
+        suggested_sites = tuple(s.key for s in cover_sites(
+            entry_stage[2], contract, site_choices(contract, profiles), profiles))
     # Previous reports for this contract suggest the site set even without an
     # entry upload, and a starting report that lands after site selection
     # re-suggests from its own detected sites (recorded by section setup).
@@ -2438,13 +2440,15 @@ def _render_guided_workflow(browser_token, browser_timezone, field, move):
     # in or out of the viewport must not change the report fingerprint.
     if setup_pages.enabled(prefix):
         from app.monthly_report_source_details import establish_from_body
-        normalized = tuple(establish_from_body(source, draft.profile, draft.period)
+        contents = st.session_state.get(prefix + "_evidence", ())
+        tables = {content.source.id: content.tables for content in contents}
+        normalized = tuple(establish_from_body(source, draft.profile, draft.period, tables=tables.get(source.id, ()))
                            for source in draft.sources)
         if normalized != draft.sources:
             draft = replace(draft, sources=normalized)
-        contents = st.session_state.get(prefix + "_evidence", ())
         normalized_contents = tuple(
-            replace(content, source=establish_from_body(content.source, draft.profile, draft.period))
+            replace(content, source=establish_from_body(
+                content.source, draft.profile, draft.period, tables=content.tables))
             for content in contents)
         if normalized_contents != contents:
             st.session_state[prefix + "_evidence"] = normalized_contents

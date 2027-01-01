@@ -3,6 +3,10 @@ from hashlib import sha256
 from io import BytesIO
 import csv
 import io
+import json
+import os
+from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -13,7 +17,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 from app import monthly_report_pdf_reader as reader
 from app import monthly_report_sources as sources
+from app import monthly_report_workflow_picture_reader as pictures
 from app.monthly_report_model import synthetic_profiles
+from app.monthly_report_source_recovery import restore_sources
 
 
 def synthetic_image(text="PUMP PX-72 NOT STARTED"):
@@ -138,6 +144,82 @@ def test_tesseract_timeout_retains_valid_batch_sibling_and_original(tmp_path, mo
     scan = accepted[0]
     assert any("local OCR failed" in n for n in scan.source.notices)
     assert sources.source_bytes(profile, scan.source) == raw
+
+
+@pytest.mark.parametrize("already", (None, "4"))
+def test_every_reader_lets_tesseract_use_one_thread(tmp_path, monkeypatch, already):
+    """Its four threads wait for each other in busy loops: on a shared processor no page was finished in time."""
+    program = tmp_path / "tesseract"
+    program.write_text("#!/bin/sh\ncat > /dev/null\necho \"threads: $OMP_THREAD_LIMIT\"\n")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")  # What the server's image sets; Tesseract does not follow it.
+    monkeypatch.delenv("OMP_THREAD_LIMIT", raising=False)
+    if already:
+        monkeypatch.setenv("OMP_THREAD_LIMIT", already)
+    assert reader._ocr_image(synthetic_image(), timeout=10) == "threads: 1\n"
+    assert pictures._words(synthetic_image()) == "threads: 1\n"
+    starts = [path.name for path in Path(reader.__file__).parent.glob("*.py")
+              if re.search(r"""\[\s*["']tesseract["']""", path.read_text(encoding="utf-8"))]
+    assert starts == ["local_ocr.py"], "Start Tesseract with app.local_ocr.run_tesseract."
+
+
+def scanned_page():
+    with fitz.open() as pdf:
+        page = pdf.new_page()
+        page.insert_image(page.rect, stream=synthetic_image())
+        return pdf.tobytes()
+
+
+def as_read_before(profile, source):
+    """The stored reading as the app kept it before it gave Tesseract one thread."""
+    path = sources._path(profile, source.sha256, ".json")
+    record = json.loads(path.read_text())
+    assert record.pop("local_ocr_policy") == 1
+    path.write_text(json.dumps(record))
+
+
+def test_a_scan_that_ran_out_of_time_is_read_once_more_when_it_is_added_again(tmp_path, monkeypatch):
+    profile, raw, reads = fixture_profile(tmp_path, monkeypatch), scanned_page(), []
+    monkeypatch.setattr(reader.shutil, "which", lambda _: "/usr/bin/tesseract")
+
+    def slow(data, *, timeout):
+        reads.append("slow")
+        raise subprocess.TimeoutExpired("tesseract", timeout)
+
+    def quick(data, *, timeout):
+        reads.append("quick")
+        return mock_tsv()
+
+    def add():
+        (content,), messages = sources.ingest_batch(profile, (("scan.pdf", raw),))
+        assert not messages
+        return content.source
+
+    monkeypatch.setattr(reader, "_ocr_image", slow)
+    unread = add()
+    assert any("local OCR failed" in note for note in unread.notices) and unread.page_texts == ("",)
+    assert add() == unread and reads == ["slow"], "This reader had its turn: the same file is not read again."
+    as_read_before(profile, unread)
+    monkeypatch.setattr(reader, "_ocr_image", quick)
+    (restored,), missing = restore_sources(profile, (unread,))
+    assert restored.source == unread and not missing and reads == ["slow"], "A saved report opens without a new reading."
+    read = add()
+    assert read.page_texts == ("PUMP PX-72 NOT STARTED",) and reads == ["slow", "quick"]
+    assert add() == read and reads == ["slow", "quick"]
+
+
+@pytest.mark.parametrize("text, words", (("", ("",)), (None, ("PUMP PX-72 NOT STARTED",))))
+def test_other_stored_scans_are_not_read_again(tmp_path, monkeypatch, text, words):
+    profile, raw = fixture_profile(tmp_path, monkeypatch), scanned_page()
+    monkeypatch.setattr(reader.shutil, "which", lambda _: "/usr/bin/tesseract")
+    monkeypatch.setattr(reader, "_ocr_image", lambda data, *, timeout: mock_tsv() if text is None else text)
+    (first,), _ = sources.ingest_batch(profile, (("scan.pdf", raw),))
+    assert first.source.page_texts == words
+    as_read_before(profile, first.source)
+    monkeypatch.setattr(reader, "_ocr_image", lambda data, *, timeout: pytest.fail("The stored reading is complete."))
+    (again,), _ = sources.ingest_batch(profile, (("scan.pdf", raw),))
+    assert again == first
 
 
 def test_side_by_side_columns_stay_separate_and_pending(tmp_path, monkeypatch):

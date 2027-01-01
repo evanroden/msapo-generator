@@ -85,7 +85,6 @@ def test_first_use_upload_suggestions_are_visible_and_editable_without_a_click(
 
     from app import monthly_report_entry_upload as entry
     from app import monthly_report_section_ui as sections
-    from app import monthly_report_start_import as imports
     from app import monthly_report_start_ui as start
     from app import monthly_report_library as library
     from app.contracts import RRH_CONTRACT
@@ -94,8 +93,8 @@ def test_first_use_upload_suggestions_are_visible_and_editable_without_a_click(
     assert sites
     monkeypatch.setattr(entry, "entry_surface_needed", lambda *args: True)
     monkeypatch.setattr(entry, "render_first_upload", lambda *args: (
-        None, (None, None, SimpleNamespace(sha256="f" * 64)), (RRH_CONTRACT,)))
-    monkeypatch.setattr(imports, "source_sites", lambda *args: sites[:1])
+        None, (None, None, SimpleNamespace(sha256="f" * 64, cover_title_candidates=(sites[0].title,))),
+        (RRH_CONTRACT,)))
     # This test is about setup's presentation. Import confirmation and
     # source-scope guards are covered through the real review in other tests.
     monkeypatch.setattr(sections, "render_section_setup", lambda *a, **kw: False)

@@ -574,7 +574,7 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
         primary_outside = bool(primary and primary.strip().casefold().replace("’", "'") not in
                                {name.replace("’", "'") for name in names})
         foreign_included = bool(facility and facility not in names and source.id in included_sources)
-        from app.monthly_report_source_scope import included_scope_valid, mapped_cmms_scope_problem
+        from app.monthly_report_source_scope import included_scope_valid, mapped_cmms_scope_problem, reviewed_scope
         cmms_problem = mapped_cmms_scope_problem(draft, source) if source.id in included_sources else ""
         unknown_included = ((not facility or source.scope_review) and source.id in included_sources
                             and not included_scope_valid(draft, source))
@@ -616,7 +616,8 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
             else:
                 checks.append(ReportCheck("source_date_unknown", f"Confirm the reporting date for {source.filename}; no date has been established.", False, source.id,(source_target(draft,source),)))
         if ((not facility or facility not in names) and not foreign_included and not unknown_included
-                and not (source.id in included_sources and included_scope_valid(draft, source))):
+                and not (source.id in included_sources and included_scope_valid(draft, source))
+                and reviewed_scope(source, draft.profile) is None):  # Several sites leave `facility` empty.
             checks.append(ReportCheck("source_facility", f"Check uploaded source facility: {source.filename} ({source.facility or 'not established'}).", False, source.id,(source_target(draft,source),)))
     from app.monthly_report_layout_checks import layout_checks
     checks.extend(layout_checks(draft))
