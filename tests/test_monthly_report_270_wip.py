@@ -381,3 +381,95 @@ def test_internal_capital_id_edit_is_refused_and_unknown_id_names_a_new_row(
     assert items[0] == master.items[0]
     assert items[1].key == "new-1"
     assert all(name != "Capital ID" for name, _value in items[1].extra_fields)
+
+
+def _swapped_source_capital_id_design(monkeypatch, tmp_path, roof_changes=None):
+    """Pump/roof at one facility, each showing its own imported Capital ID fact."""
+    monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
+    from app.monthly_report_capital_master import CapitalItem
+    from app.monthly_report_capital_ui import use_approved_capital
+    from app.monthly_report_model import ResolvedBlock
+    from tests.test_monthly_report_capital_ui import PUMP, approve, draft, profile, titled
+    p = profile("Synthetic Contract A")
+    pump = replace(PUMP, site_keys=("north",),
+                   extra_fields=(*PUMP.extra_fields, ("Capital ID", "c-17")),
+                   source_reference="docx:" + "c" * 64 + ":capital:r-pump-001")
+    roof = CapitalItem(
+        "roof", "Low", "Renew roof", asset="R-1", site_keys=("north",),
+        extra_fields=(("Condition", "Sound"), ("Capital ID", "c-18")),
+        source_reference="docx:" + "d" * 64 + ":capital:r-roof-001")
+    if roof_changes:
+        roof = replace(roof, **roof_changes)
+    master = approve(p, (pump, roof))
+    report = titled(draft(p), "Facility", "Priority", "Recommendation",
+                    "Capital ID", "Asset", "Condition")
+    block = use_approved_capital(
+        report, ResolvedBlock("capital_renewal", "This month"), master)
+    assert [row[3] for row in block.rows] == ["c-17", "c-18"]
+    return master, report, block
+
+
+def _with_capital_id(item, capital_id):
+    return replace(item, extra_fields=tuple(
+        (name, capital_id if name == "Capital ID" else value)
+        for name, value in item.extra_fields))
+
+
+def test_swapped_imported_capital_id_facts_do_not_swap_identities(monkeypatch, tmp_path):
+    """Exchanging only the Capital ID cells exchanges the facts, not the items.
+
+    The pump row keeps pump's key and source_reference with fact c-18, and
+    the roof row keeps roof's with fact c-17; unchanged rows still re-approve
+    as the same approved list.
+    """
+    from app.monthly_report_capital_ui import reviewed_capital_items
+    master, report, block = _swapped_source_capital_id_design(monkeypatch, tmp_path)
+    assert reviewed_capital_items(report, block, master) == (master.items, ())
+    swapped = replace(block, rows=tuple(
+        (*row[:3], other[3], *row[4:])
+        for row, other in zip(block.rows, reversed(block.rows))))
+    items, removed = reviewed_capital_items(report, swapped, master)
+    assert removed == ()
+    assert items == (_with_capital_id(master.items[0], "c-18"),
+                     _with_capital_id(master.items[1], "c-17"))
+    assert [(item.key, item.source_reference) for item in items] == [
+        (item.key, item.source_reference) for item in master.items]
+
+
+def test_swapped_capital_id_facts_follow_the_rest_of_the_row(monkeypatch, tmp_path):
+    """Rows alike in priority/recommendation/asset are told apart by Condition."""
+    from app.monthly_report_capital_ui import reviewed_capital_items
+    master, report, block = _swapped_source_capital_id_design(
+        monkeypatch, tmp_path,
+        roof_changes={"priority": "High", "recommendation": "Replace pump",
+                      "asset": "P-1"})
+    assert reviewed_capital_items(report, block, master) == (master.items, ())
+    swapped = replace(block, rows=tuple(
+        (*row[:3], other[3], *row[4:])
+        for row, other in zip(block.rows, reversed(block.rows))))
+    items, removed = reviewed_capital_items(report, swapped, master)
+    assert removed == ()
+    assert items == (_with_capital_id(master.items[0], "c-18"),
+                     _with_capital_id(master.items[1], "c-17"))
+
+
+def test_added_duplicate_row_does_not_steal_an_edited_rows_identity(
+        monkeypatch, tmp_path):
+    """Content matching must not take pump from the row its Capital ID names.
+
+    The edited pump row keeps pump's identity by its shown fact; the added
+    row repeating pump's old words is a new item, not pump itself.
+    """
+    from app.monthly_report_capital_ui import reviewed_capital_items
+    master, report, block = _swapped_source_capital_id_design(monkeypatch, tmp_path)
+    edited = (block.rows[0][0], block.rows[0][1], "Replace pump now",
+              *block.rows[0][3:])
+    added = (*block.rows[0][:3], "", *block.rows[0][4:])
+    items, removed = reviewed_capital_items(
+        report, replace(block, rows=(edited, block.rows[1], added)), master)
+    assert removed == ()
+    assert items[0] == replace(master.items[0], recommendation="Replace pump now")
+    assert items[1] == master.items[1]
+    assert items[2].key not in {item.key for item in master.items}
+    assert items[2].recommendation == "Replace pump"
+    assert items[2].source_reference == ""

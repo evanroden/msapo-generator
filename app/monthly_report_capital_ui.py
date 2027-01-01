@@ -269,12 +269,15 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
     # preserves that source value in the column instead of the key, and a
     # lowercase or numeric source ID ("c-17", "17") reads just like a key.
     # Resolve which of the two the column contains before treating the
-    # value as identity. Either way the value resolves to its approved
-    # occurrence at this facility before content matching: an edited row
-    # no longer matches by content, and an added row beside it disables
-    # the same-order fallback below, so without this the row would be
+    # value as identity. A value that is an item's imported fact is a fact
+    # of whichever item the row's content identifies: exchanging two rows'
+    # Capital ID cells exchanges their facts, never their keys or source
+    # identities. So content is matched first, and the shown value names
+    # the row only where its content no longer matches an approved item
+    # (its words were edited beside an added row, say, which also disables
+    # the same-order fallback below; without the value the row would be
     # rebuilt as new and its scope, override parent and source identity
-    # silently cleared.
+    # silently cleared).
     id_place = next((place for place, title in enumerate(titles)
                      if heading_name(title) == "capital id"), None)
     shown_ids = [row[id_place].strip() if id_place is not None and id_place < len(row) else ""
@@ -293,47 +296,76 @@ def reviewed_capital_items(draft, block, master, *, confirm_priority_changes=Fal
                            if occ.site_key == site.key and occ.item.key == capital_id), None)
         return sources, occurrence
 
+    # The whole row first: equal recommendations of one facility keep their
+    # own date and source after a reorder. Then the whole row apart from
+    # its Capital ID cell, so editing that fact alone still finds its item
+    # even where priority, recommendation and asset are alike. Then its
+    # words, whatever else was filled in.
+    def apart_from_id(row):
+        if id_place is None or id_place >= len(row):
+            return said(row)
+        return said((*row[:id_place], "", *row[id_place + 1:]))
+
+    views = (said, apart_from_id,
+             part("facility", "priority", "recommendation", "asset"),
+             part("facility", "recommendation", "asset"))
+    content = known_items(rows, occurrences, [
+        (view, lambda chosen, view=view: view(written(chosen))) for view in views],
+        detail_rows)
+
+    # The occurrence each shown value unambiguously names, if any, and
+    # whether it names it by that item's own source fact rather than its
+    # key. A contested value (one item's fact and another's key, or a fact
+    # repeated at this facility) names neither until content or the
+    # unclaimed-candidate pass below tells them apart. An ordinary fact
+    # ("C-17"), an ID no approved item holds, or one approved for another
+    # scope likewise names nothing here: content decides first, and only
+    # otherwise does the value name a genuinely new row or refuse as
+    # another scope's identity, where the candidate is built below.
+    named = []
+    for site, capital_id in zip(sites, shown_ids):
+        sources, occurrence = naming(site, capital_id) if capital_id else ([], None)
+        if len(sources) == 1 and occurrence in (None, sources[0]):
+            named.append((sources[0], True))
+        elif not sources and occurrence is not None and ROW_ID.fullmatch(capital_id):
+            named.append((occurrence, False))
+        else:
+            named.append((None, False))
+
     found = [None] * len(rows)
     fact_rows = set()  # Rows whose shown value is their item's source fact.
+    for position, chosen in enumerate(content):
+        if chosen is None:
+            continue
+        occurrence, by_fact = named[position]
+        if occurrence is None and any(
+                other != position and named[other][0] == chosen
+                and content[other] is None for other in range(len(rows))):
+            # This row repeats the words of an item another row names by
+            # its Capital ID while that row's own words were edited: the
+            # named row keeps the item, and this one is a new row beside it.
+            continue
+        # Where the content and the shown value name different items, the
+        # content is the row and the value is its Capital ID fact as
+        # reviewed, edited or exchanged with another row's; the candidate
+        # below still refuses the value where the column truly carries
+        # this item's internal key instead of a fact of its own.
+        found[position] = chosen
+        if by_fact and occurrence == chosen:
+            fact_rows.add(position)
     claimed = set()
     for position, (site, capital_id) in enumerate(zip(sites, shown_ids)):
-        if not capital_id:
+        occurrence, by_fact = named[position]
+        if found[position] is not None or occurrence is None:
             continue
-        sources, occurrence = naming(site, capital_id)
-        if len(sources) == 1 and occurrence in (None, sources[0]):
-            # This item's own source fact fills the column; the value names
-            # the item for resolution, but stays a fact of it, not its key.
-            occurrence = sources[0]
-            fact_rows.add(position)
-        elif sources:
-            # The value is one item's source fact and another's key, or a
-            # fact repeated at this facility: only the row's own content
-            # can tell which item it is, so leave it to matching below.
-            continue
-        elif not ROW_ID.fullmatch(capital_id) or occurrence is None:
-            # An ordinary fact ("C-17"), an ID no approved item holds, or
-            # one approved for another scope. Content matching decides
-            # first: a row matching an item with its own source fact has
-            # edited that fact, and only otherwise does the value name a
-            # genuinely new row or refuse as another scope's identity,
-            # where the candidate is built below.
-            continue
-        if (site.key, capital_id) in claimed:
+        if occurrence in found or (site.key, capital_id) in claimed:
             raise ValueError(
                 "Two capital rows claim the same Capital ID at one facility; "
                 "review their identities before approval.")
         claimed.add((site.key, capital_id))
         found[position] = occurrence
-    # The whole row first: equal recommendations of one facility keep their own
-    # date and source after a reorder. Then its words, whatever else was filled in.
-    views = (said, part("facility", "priority", "recommendation", "asset"),
-             part("facility", "recommendation", "asset"))
-    open_rows = [position for position in range(len(rows)) if found[position] is None]
-    rest = known_items([rows[position] for position in open_rows],
-                       [occ for occ in occurrences if occ not in found], [
-        (view, lambda chosen, view=view: view(written(chosen))) for view in views], detail_rows)
-    for position, chosen in zip(open_rows, rest):
-        found[position] = chosen
+        if by_fact:
+            fact_rows.add(position)
     # A contested value left open above may still name exactly one
     # occurrence content matching has not claimed for another row (its
     # words were edited beside an added row, say). Resolve that one;
