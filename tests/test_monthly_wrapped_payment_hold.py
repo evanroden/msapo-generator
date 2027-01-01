@@ -18,10 +18,10 @@ TECH = "Synthetic pump inspected at 80 psi."
     "IBAN: XY00 TEST 1234 5678\n90AB 1234",
     "IBAN: XY00 TEST\n1234567890",
 ])
-def test_wrapped_iban_is_held_and_removed_from_the_reader(field):
+def test_wrapped_iban_is_held_from_typed_output_and_removed_from_the_reader(field):
     text = TECH + "\n" + field + "\nSynthetic maintenance complete."
     assert source_has_payment_instructions(text)
-    assert page_status(text)[0] == "pricing"
+    assert page_status(text)[0] == "technical"  # the vendor page prints (#1780)
     assert not financial_output_gate(text=text, destination="activity_summary").allowed
     assert not financial_output_gate(output_captions=(field,), destination="improvements").allowed
     for allow_contact in (False, True):
@@ -116,27 +116,21 @@ def test_reader_request_and_fact_acceptance_do_not_receive_the_wrapped_field():
         ai.normalize_facts(value, source, (1,), synthetic_profiles()[0], ReportPeriod(2026, 9))
 
 
-def test_reviewed_wrapped_bank_page_cannot_enter_previews_or_downloads():
+def test_reviewed_wrapped_bank_page_prints_in_previews_and_downloads():
     from app.monthly_report_checks import preflight
-    from app.monthly_report_docx import assemble_docx, generate_report
-    from app.monthly_report_preview import preview_report, section_preview_docx
+    from app.monthly_report_docx import assemble_docx
+    from app.monthly_report_preview import section_preview_docx
 
     draft, source, image = reviewed_page(TECH + "\nIBAN: XY00 TEST\n1234 5678 90")
-    assert not financial_output_gate(source=source, page=1, profile=draft.profile,
-                                     destination="improvements").allowed
-    assert any(check.code == "pricing" and check.blocking for check in preflight(draft))
+    assert financial_output_gate(source=source, page=1, profile=draft.profile,
+                                 destination="improvements").allowed
+    assert not any(check.code == "pricing" and check.blocking for check in preflight(draft))
     loader = lambda reference: image
-    with pytest.raises(ValueError):
-        section_preview_docx(draft, "activity", asset_loader=loader)
-    with pytest.raises(ValueError):
-        preview_report(draft, asset_loader=loader)
-    with pytest.raises(ValueError):
-        assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
-    with pytest.raises(ValueError):
-        generate_report(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
+    assert section_preview_docx(draft, "activity", asset_loader=loader)
+    assert assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
 
 
-def test_uploaded_pdf_with_wrapped_bank_field_keeps_its_original_and_is_held(tmp_path, monkeypatch):
+def test_uploaded_pdf_with_wrapped_bank_field_keeps_its_original_and_can_print(tmp_path, monkeypatch):
     from app import monthly_report_sources as sources
     from app.monthly_report_model import synthetic_profiles
 
@@ -149,6 +143,5 @@ def test_uploaded_pdf_with_wrapped_bank_field_keeps_its_original_and_is_held(tmp
         original = pdf.tobytes()
     content, _ = sources.ingest(profile, "synthetic-vendor.pdf", original)
     assert sources.source_bytes(profile, content.source) == original
-    assert page_status(content.source.page_texts[0])[0] == "pricing"
-    assert not financial_output_gate(source=content.source, page=1, profile=profile,
-                                     destination="improvements").allowed
+    assert page_status(content.source.page_texts[0])[0] == "technical"
+    assert 1 in content.source.selected_pages

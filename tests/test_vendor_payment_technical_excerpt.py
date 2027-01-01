@@ -51,8 +51,9 @@ def test_bounded_payment_page_suggests_only_exact_native_technical_block(monkeyp
     assert sources.source_bytes(PROFILE, source) == raw
     from app.monthly_report_financial_policy import financial_output_gate
     reviewed = replace(source, client_page_reviews=((1, page_fingerprint(source, 1)),))
-    assert not financial_output_gate(source=reviewed, page=1, profile=PROFILE,
-                                     destination="improvements").allowed
+    # The whole vendor page may print too, payment block included (#1780).
+    assert financial_output_gate(source=reviewed, page=1, profile=PROFILE,
+                                 destination="improvements").allowed
 
 
 def test_nonfinancial_word_with_swift_prefix_remains_eligible(monkeypatch, tmp_path):

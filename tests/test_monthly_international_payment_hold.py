@@ -1,4 +1,4 @@
-"""Synthetic international bank identifiers cannot reach client output or a reader."""
+"""Synthetic international bank identifiers stay out of typed output and the reader; a vendor page prints (#1780)."""
 from dataclasses import replace
 
 import pymupdf
@@ -27,10 +27,10 @@ BIC = "ABCDXY12XXX"
     ("BIC:\n" + BIC, BIC),
     ("SWIFT/BIC:\t\n" + BIC, BIC),
 ])
-def test_labeled_bank_identifiers_are_held_from_output_and_reader(field, secret):
+def test_labeled_bank_identifiers_are_held_from_typed_output_and_reader(field, secret):
     text = TECH + "\n" + field
     assert source_has_payment_instructions(text)
-    assert page_status(text)[0] == "pricing"
+    assert page_status(text)[0] == "technical"  # the vendor's page itself prints (#1780)
     assert not financial_output_gate(text=text, destination="activity_summary").allowed
     assert not financial_output_gate(output_captions=(field,), destination="improvements").allowed
     for allow_contact in (False, True):
@@ -42,7 +42,7 @@ def test_labeled_bank_identifiers_are_held_from_output_and_reader(field, secret)
 def test_banking_table_is_held_by_its_own_column(heading, secret):
     text = "Work\t" + heading + "\n" + TECH + "\t" + secret
     assert source_has_payment_instructions(text)
-    assert page_status(text)[0] == "pricing"
+    assert page_status(text)[0] == "technical"
     assert technical_source_text(text) == ""
 
 
@@ -108,24 +108,18 @@ def test_ordinary_technical_text_is_not_treated_as_a_bank_identifier(text):
 
 
 @pytest.mark.parametrize("field", ["IBAN: " + IBAN, "SWIFT/BIC: " + BIC])
-def test_explicitly_reviewed_page_still_cannot_enter_word_or_pdf(field):
+def test_reviewed_vendor_page_with_bank_identifier_prints(field):
     from app.monthly_report_checks import preflight
-    from app.monthly_report_docx import assemble_docx, generate_report
-    from app.monthly_report_preview import preview_report, section_preview_docx
+    from app.monthly_report_docx import assemble_docx
+    from app.monthly_report_preview import section_preview_docx
 
     draft, source, image = reviewed_page(TECH + "\n" + field)
-    assert not financial_output_gate(source=source, page=1, profile=draft.profile,
-                                     destination="improvements").allowed
-    assert any(check.code == "pricing" and check.blocking for check in preflight(draft))
+    assert financial_output_gate(source=source, page=1, profile=draft.profile,
+                                 destination="improvements").allowed
+    assert not any(check.code == "pricing" and check.blocking for check in preflight(draft))
     loader = lambda reference: image
-    with pytest.raises(ValueError):
-        section_preview_docx(draft, "activity", asset_loader=loader)
-    with pytest.raises(ValueError):
-        preview_report(draft, asset_loader=loader)
-    with pytest.raises(ValueError):
-        assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
-    with pytest.raises(ValueError):
-        generate_report(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
+    assert section_preview_docx(draft, "activity", asset_loader=loader)
+    assert assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
 
 
 @pytest.mark.parametrize("heading, secret", [("IBAN", IBAN), ("SWIFT/BIC", BIC)])
@@ -153,7 +147,7 @@ def test_labeled_bank_table_cannot_enter_client_word_or_preview(heading, secret,
         assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint)
 
 
-def test_uploaded_pdf_keeps_original_and_cannot_override_iban_hold(monkeypatch, tmp_path):
+def test_uploaded_pdf_with_iban_keeps_original_and_prints(monkeypatch, tmp_path):
     from app import monthly_report_sources as sources
 
     monkeypatch.setenv("EPC_DATA_DIR", str(tmp_path))
@@ -169,6 +163,6 @@ def test_uploaded_pdf_keeps_original_and_cannot_override_iban_hold(monkeypatch, 
     source = replace(source, client_page_reviews=((1, fingerprint),),
                      client_page_include_overrides=((1, fingerprint),))
     assert sources.source_bytes(profile, source) == original
-    assert page_status(source.page_texts[0])[0] == "pricing"
-    assert not financial_output_gate(source=source, page=1, profile=profile,
-                                     destination="improvements").allowed
+    assert page_status(source.page_texts[0])[0] == "technical"
+    assert financial_output_gate(source=source, page=1, profile=profile,
+                                 destination="improvements").allowed

@@ -95,9 +95,9 @@ def test_new_suggestions_never_relax_the_deliberate_gate_in_vendor_slot(reading)
 
 
 @pytest.mark.parametrize("rows,kind", (
-    (("pH: 7.4", "Bank account: 000000000"), "pricing"),
+    (("pH: 7.4", "Price: $125.00"), "pricing"),
     (("pH: 7.4", "Warranty disclaimer. Governing law applies."), "legal"),
-    (("Chlorides: 175 mg/L", "Bank account: 000000000"), "pricing"),
+    (("Chlorides: 175 mg/L", "Price: $125.00"), "pricing"),
     (("ORP: 310 mV", "Warranty disclaimer. Governing law applies."), "legal"),
 ))
 def test_valid_signed_measurement_cannot_weaken_financial_or_legal_gate(rows, kind):
