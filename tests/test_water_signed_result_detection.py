@@ -46,7 +46,9 @@ def test_signature_only_and_phone_number_do_not_become_a_lab_result(phone_text):
         assert suggested_pages(source) == ()
     result = 'Laboratory sample\npH: 7.4\nSigned by: Synthetic Reviewer'
     assert page_status(result, unreadable=True)[0] == 'review'
-    assert page_status(result + '\nBank account: 000000000')[0] == 'pricing'
+    assert page_status(result + '\nPrice: $125.00')[0] == 'pricing'
+    # A vendor's payment block no longer holds the page (#1780).
+    assert page_status(result + '\nBank account: 000000000')[0] == 'review'
 
 
 @pytest.mark.parametrize('reading', ['Conductivity: 1200 uS/cm', 'Chlorides: 175 mg/L'])
