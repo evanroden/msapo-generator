@@ -159,7 +159,9 @@ def test_reviewed_ar_statement_stays_in_its_section_in_actual_word_and_pdf(pair)
                      client_page_reviews=((1, page_fingerprint(scoped, 1)),))
     content = replace(content, source=source)
     assert financial_output_gate(source=source, page=1, destination='accounts_receivable_pdf').allowed
-    assert not financial_output_gate(source=source, page=1, destination='water_reports').allowed
+    from app.monthly_report_price_cover import needs_cover
+    # Elsewhere the statement's amounts would print covered (#1780).
+    assert needs_cover(source, 1, 'water_reports') and not needs_cover(source, 1, 'accounts_receivable_pdf')
     block, = sources.prepare_pages(draft.profile, (content,), ((source.id, 'accounts_receivable_pdf'),))
     block = approve_all_assets(block)
     section = next(section for section in draft.sections if section.key == successor.AR)

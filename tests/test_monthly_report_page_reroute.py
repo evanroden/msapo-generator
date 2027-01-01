@@ -140,8 +140,8 @@ def test_no_implicit_move_on_reimport_or_batch_add(monkeypatch, tmp_path):
     assert len(merged["water_reports"].asset_hashes) == 1
 
 
+# A priced page moves with its prices covered (#1780), so it is not listed here.
 @pytest.mark.parametrize("gated_text", [
-    "Invoice total $500.00 for the completed service visit.",
     "Terms and conditions apply. Limitation of liability and governing law follow.",
     "Signed by J. Doe. Date 2026-09-16.",
     "Site: Demo South\nWater treatment results for September 2026.",

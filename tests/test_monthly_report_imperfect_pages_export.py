@@ -55,11 +55,17 @@ def test_actual_imperfect_pdf_review_filters_and_idempotence(tmp_path, monkeypat
         # Upload alone cannot authorize client-facing page inclusion.
         with pytest.raises(ValueError, match="Check page 1"):
             prepare_section_pages(profile, (vendor,), "improvements", {})
+        from app.monthly_report_content_policy import page_status
         for n in (2, 3, 4, 5):
-            # Even a forged review receipt cannot authorize blank, legal,
-            # signature-only or pricing material.
+            # Even a forged review receipt cannot authorize blank, legal or
+            # signature-only material. A priced page prints with its prices
+            # covered (#1780).
             blocked = _mark_reviewed(vendor, (n,))
             assert not page_allowed(blocked.source, n)
+            if page_status(vendor.source.page_texts[n - 1])[0] == "pricing":
+                covered = prepare_section_pages(profile, (blocked,), "improvements", {})["improvements"]
+                assert covered.asset_hashes == (sources.covered_page_asset(profile, blocked.source, n),)
+                continue
             with pytest.raises(ValueError, match="Check page"):
                 prepare_section_pages(profile, (blocked,), "improvements", {})
 
