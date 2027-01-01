@@ -249,3 +249,75 @@ def test_an_uploaded_file_stays_left_out_while_work_goes_on(monkeypatch, tmp_pat
         else:
             assert rest_left_out(draft, source)
         app.run()
+
+
+def word_with_pictures():
+    from docx import Document
+    from docx.shared import Inches
+    from PIL import Image
+    document = Document()
+    for shade in (40, 120, 200):
+        document.add_paragraph(f"Synthetic note {shade} about the circulating pump.")
+        picture = BytesIO()
+        Image.new("RGB", (300, 200), (shade, 90, 90)).save(picture, "PNG")
+        picture.seek(0)
+        document.add_picture(picture, width=Inches(3))
+    raw = BytesIO()
+    document.save(raw)
+    return "synthetic-photos.docx", raw.getvalue()
+
+
+def test_undo_brings_back_the_pictures_that_the_press_left_out(monkeypatch, tmp_path):
+    """A picture left out before stays out, and a picture offered for the report is offered again."""
+    from app.monthly_report_page_controls import leave_pages_out
+    draft, content = stored(monkeypatch, tmp_path, word_with_pictures())
+    first, second, third = sources.image_numbers(content)
+    source = leave_pages_out(replace(content.source, selected_pages=(second,)), (first,))
+    content, draft = replace(content, source=source), replace(draft, sources=(source,))
+    app = panel(draft, content)
+    asked = total(app)
+    assert said(app, source.filename) == [f"{source.filename} · 3 passages and 2 pictures not in this report."]
+    button(app, "Leave out").click().run()
+    left_out, = app.session_state["draft"].sources
+    assert [number for number, _ in left_out.client_page_exclusions] == [first, second, third] and not left_out.selected_pages
+    assert total(app) == 0 and not app.exception
+    app.run()
+    button(app, "Undo").click().run()
+    assert app.session_state["draft"] == draft and app.session_state["panel_evidence"][0].source == source
+    assert total(app) == asked and not app.exception
+
+
+def test_pictures_left_out_one_by_one_stay_out_when_the_text_is_taken_back(monkeypatch, tmp_path):
+    from app.monthly_report_page_controls import leave_pages_out
+    draft, content = stored(monkeypatch, tmp_path, word_with_pictures())
+    source = leave_pages_out(content.source, sources.image_numbers(content))
+    content, draft = replace(content, source=source), replace(draft, sources=(source,))
+    app = panel(draft, content)
+    assert said(app, source.filename) == [f"{source.filename} · 3 passages not in this report."]
+    button(app, "Leave out").click().run()
+    app.run()
+    button(app, "Undo").click().run()
+    assert app.session_state["draft"] == draft and not app.exception
+
+
+def test_a_picture_the_report_took_after_the_press_stays_there(monkeypatch, tmp_path):
+    draft, content = stored(monkeypatch, tmp_path, word_with_pictures())
+    first, second, third = sources.image_numbers(content)
+    app = panel(draft, content)
+    button(app, "Leave out").click().run()
+    decided = app.session_state["draft"]
+    source, = decided.sources
+    taken = replace(source, selected_pages=(second,), client_page_reviews=((second, page_fingerprint(source, second)),),
+                    client_page_exclusions=tuple(item for item in source.client_page_exclusions if item[0] != second))
+    app = panel(replace(decided, sources=(taken,)), replace(content, source=taken))
+    button(app, "Undo").click().run()
+    after, = app.session_state["draft"].sources
+    assert after == replace(taken, client_page_exclusions=()) and not app.exception
+
+
+def test_a_decision_about_very_many_pictures_still_fits_a_saved_report(monkeypatch, tmp_path):
+    draft, content = stored(monkeypatch, tmp_path, word_with_pictures())
+    for many in (3, 2000):
+        decided = leave_rest_out(draft, content.source, before={"left_out": list(range(1, many)), "ticked": []})
+        assert draft_from_dict(asdict(decided)) == decided and rest_left_out(decided, content.source)
+        assert leave_rest_out(decided, content.source, undo=True) == draft

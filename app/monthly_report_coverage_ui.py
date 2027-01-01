@@ -60,7 +60,6 @@ def render_coverage(draft, contents, prefix, blocks):
 
 def _leave_files_out(draft, known, ledgers, prefix):
     """One line for each file that holds more than this report shows, and one press that leaves all of it out."""
-    from app.monthly_report_page_controls import leave_pages_out
     from app.monthly_report_section_uploads import included_pages
 
     decided, attached = draft, included_pages({block.key: block for block in draft.blocks})
@@ -68,27 +67,50 @@ def _leave_files_out(draft, known, ledgers, prefix):
         content = known.get(source.id)
         if content is None:
             continue
-        undo = not ledger.by_page and rest_left_out(draft, source)
-        pages = () if undo else _undecided_pages(draft, source, content, attached)
-        held = "" if undo else _held(draft, ledger, content, pages)
-        if not undo and not held:
+        left_out = None if ledger.by_page else rest_left_out(draft, source)
+        pages = () if left_out else _undecided_pages(draft, source, content, attached)
+        held = "" if left_out else _held(draft, ledger, content, pages)
+        if not left_out and not held:
             continue
         line, press = st.columns([3, 1], vertical_alignment="center")
-        line.write(source.filename + " · " + ("Everything not in this report is left out." if undo
+        line.write(source.filename + " · " + ("Everything not in this report is left out." if left_out
                                               else held + " not in this report."))
-        if not press.button("Undo" if undo else "Leave out", key=prefix + "_coverage_rest_" + source.id,
-                            help=None if undo else "What is already in the report stays there. The original file is kept."):
+        if not press.button("Undo" if left_out else "Leave out", key=prefix + "_coverage_rest_" + source.id,
+                            help=None if left_out else "What is already in the report stays there. The original file is kept."):
             continue
         try:
-            if not ledger.by_page:
-                decided = leave_rest_out(decided, source, undo=undo)
+            decided = (_take_back(decided, source, content, left_out) if left_out else
+                       _leave_out(decided, source, pages, by_page=ledger.by_page))
         except ValueError as exc:
             st.warning(str(exc))
-            continue
-        if pages:
-            decided = replace(decided, sources=tuple(
-                leave_pages_out(item, pages) if item.id == source.id else item for item in decided.sources))
     return decided
+
+
+def _with_source(draft, source):
+    return replace(draft, sources=tuple(source if item.id == source.id else item for item in draft.sources))
+
+
+def _leave_out(draft, source, pages, *, by_page):
+    """Leave out what a file holds beyond the report; a file without pages of its own also gets a line for its text."""
+    from app.monthly_report_page_controls import leave_pages_out
+    from app.monthly_report_source_rows import left_out_pages
+
+    if not by_page:
+        left_out = sorted(left_out_pages(source))
+        draft = leave_rest_out(draft, source, before={
+            "left_out": left_out, "ticked": sorted(set(pages) & set(source.selected_pages))} if pages or left_out else None)
+    return _with_source(draft, leave_pages_out(source, pages)) if pages else draft
+
+
+def _take_back(draft, source, content, left_out):
+    """The file asks again, with its pictures as they were before the press."""
+    from app.monthly_report_page_controls import take_pages_back
+    from app.monthly_report_source_rows import left_out_pages
+    from app.monthly_report_sources import image_numbers
+
+    draft, before = leave_rest_out(draft, source, undo=True), left_out.get("before", {})
+    pictures = set(image_numbers(content)) & left_out_pages(source) - set(before.get("left_out", ()))
+    return _with_source(draft, take_pages_back(source, pictures, pictures & set(before.get("ticked", ())))) if pictures else draft
 
 
 def _undecided_pages(draft, source, content, attached):

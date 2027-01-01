@@ -14,6 +14,7 @@ import json
 STATES = frozenset({"applied", "review", "excluded", "blocked"})
 RECEIPT_VERSION = 2
 MAX_RECEIPTS = 2500
+MAX_RECEIPT_TEXT = 1500
 
 
 @dataclass(frozen=True)
@@ -168,26 +169,52 @@ def exclude_from_coverage(draft, item, reason, *, content=None):
     return replace(draft, source_coverage_receipts=(*kept, record))
 
 
-def _rest_receipt(draft, source):
-    """The line that leaves the rest of a file out: for this report, its month and this reading of the file."""
-    return json.dumps({"version": 3, "source": source.id, "rest": _digest((
+def _rest_of(draft, source):
+    """What the rest of a file is left out of: this report, its month and this reading of the file."""
+    return {"version": 3, "source": source.id, "rest": _digest((
         draft.profile.contract, draft.profile.key, sorted(site.key for site in draft.profile.facilities),
-        draft.period.key, source.sha256, source.page_texts))}, sort_keys=True, separators=(",", ":"))
+        draft.period.key, source.sha256, source.page_texts))}
+
+
+def _rest_records(draft, source):
+    """The stored decisions about the rest of a file that still hold, by their own line."""
+    lines = [line for line in draft.source_coverage_receipts if '"rest":' in line and source.id in line]
+    expected = _rest_of(draft, source) if lines else {}
+    records = {}
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and {name: record.get(name) for name in expected} == expected:
+            records[line] = record
+    return records
 
 
 def rest_left_out(draft, source):
-    """Whether a person decided that what this report does not show of a file stays out of it."""
-    return (any('"rest":' in receipt and source.id in receipt for receipt in draft.source_coverage_receipts)
-            and _rest_receipt(draft, source) in draft.source_coverage_receipts)
+    """The decision that what this report does not show of a file stays out of it, or None."""
+    return next(iter(_rest_records(draft, source).values()), None)
 
 
-def leave_rest_out(draft, source, *, undo=False):
-    """Record that decision, or take it back. Neither the original nor a section of the report changes."""
-    receipt = _rest_receipt(draft, source)
-    kept = tuple(known for known in draft.source_coverage_receipts if known != receipt)
-    if not undo and len(kept) >= MAX_RECEIPTS:
+def leave_rest_out(draft, source, *, before=None, undo=False):
+    """Record that decision, or take it back. Neither the original nor a section of the report changes.
+
+    `before` says how the file's pictures stood, so that taking it back can restore that.
+    """
+    known = _rest_records(draft, source)
+    kept = tuple(line for line in draft.source_coverage_receipts if line not in known)
+    if undo:
+        return replace(draft, source_coverage_receipts=kept)
+    if len(kept) >= MAX_RECEIPTS:
         raise ValueError("Coverage receipt limit reached; resolve older entries.")
-    return replace(draft, source_coverage_receipts=kept if undo else (*kept, receipt))
+    record = _rest_of(draft, source)
+
+    def line(**more):
+        return json.dumps({**record, **more}, sort_keys=True, separators=(",", ":"))
+
+    full = line(before=before) if before else line()
+    # A saved report takes no longer line. Then the decision still counts, and only how the pictures stood is lost.
+    return replace(draft, source_coverage_receipts=(*kept, full if len(full) <= MAX_RECEIPT_TEXT else line()))
 
 
 def source_coverage(draft, source, content=None, *, byte_count=None, include_word_rows=True):

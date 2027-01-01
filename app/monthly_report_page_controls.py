@@ -126,6 +126,13 @@ def leave_pages_out(source, numbers):
                        number: page_fingerprint(source, number) for number in numbers}}.items())))
 
 
+def take_pages_back(source, numbers, ticked=()):
+    """These pages were left out and are undecided again. The ticked ones are offered for the report again."""
+    return replace(source, selected_pages=tuple(sorted({*source.selected_pages, *ticked})),
+                   client_page_exclusions=tuple((number, receipt) for number, receipt in source.client_page_exclusions
+                                                if number not in numbers))
+
+
 def _arranged(block, order, **changes):
     """The same pages in another order; every review stays with its own page."""
     from app.monthly_report_asset_instances import reindex_asset_instances, with_asset_instances
