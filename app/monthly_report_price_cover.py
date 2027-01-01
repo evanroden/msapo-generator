@@ -1,0 +1,166 @@
+"""Cover a vendor's prices on a printed source page (#1780, 1 January 2027).
+
+A vendor page that shows prices goes into the report with every price
+covered by a solid box, with no step for the person. ENFRA's own pages
+(the maintenance section's in-house work and the Accounts Receivable
+statement) print as they are.
+
+The box is painted into the print raster, so the report holds no text
+under it: a printed source page is a picture, never a text layer. A page
+is covered only when every price the page's text shows can be placed on
+the page. When one cannot, the page is not printed at all.
+"""
+from __future__ import annotations
+
+import re
+
+# ENFRA's own work and what is billed to the client keep their amounts.
+KEEP_PRICE_DESTINATIONS = frozenset({"vendor_reports", "accounts_receivable_pdf"})
+
+_CURRENCY = re.compile(r"^(?:[$€£¥]|USD|CAD|EUR|GBP)$", re.I)
+_MONEY_TOKEN = re.compile(
+    r"[$€£¥]|^\(?-?\d{1,3}(?:,\d{3})+(?:\.\d+)?\)?[.,;:]?$|^\(?-?\d+\.\d{2}\)?[.,;:]?$")
+_DIGIT = re.compile(r"\d")
+
+
+def keeps_prices(destination) -> bool:
+    return destination in KEEP_PRICE_DESTINATIONS
+
+
+def covers_prices(destination) -> bool:
+    """A vendor's source page in this section prints with its prices covered."""
+    from app.monthly_report_sources import PAGE_DESTINATIONS
+    return destination in PAGE_DESTINATIONS and not keeps_prices(destination)
+
+
+def needs_cover(source, page, destination) -> bool:
+    """This page prints here only as its picture with the prices covered."""
+    from app.monthly_report_mbcx_financial_pages import has_financial_page_review
+    return (covers_prices(destination) and 1 <= page <= len(source.page_texts)
+            and page_has_price(source.page_texts[page - 1])
+            and not has_financial_page_review(source, page))
+
+
+def uncovered_price_assets(profile, source, page, block, reference):
+    """Indexes of this page's pictures in `block` that are not its covered picture."""
+    if not needs_cover(source, page, block.key):
+        return ()
+    from app.monthly_report_asset_review import asset_context
+    from app.monthly_report_sources import covered_page_asset
+    expected = covered_page_asset(profile, source, page)
+    return tuple(index for index, asset in enumerate(block.asset_hashes)
+                 if reference in asset_context(block, index) and asset != expected)
+
+
+def page_has_price(text: str) -> bool:
+    from app.monthly_report_content_policy import contains_price
+    return contains_price(text)
+
+
+def _lines(page):
+    """Native words grouped into printed lines, in reading order."""
+    grouped = {}
+    for x0, y0, x1, y1, word, block, line, _ in page.get_text("words"):
+        grouped.setdefault((block, line), []).append(((x0, y0, x1, y1), word))
+    return list(grouped.values())
+
+
+def _money(word):
+    return bool(_MONEY_TOKEN.search(word))
+
+
+def _column_ranges(lines):
+    """Horizontal extent of each price heading ("Unit Price", "Amount")."""
+    from app.monthly_report_content_policy import price_column
+    ranges = []
+    for words in lines:
+        for index, (box, word) in enumerate(words):
+            end = box
+            if index + 1 < len(words):
+                pair = word + " " + words[index + 1][1]
+                if price_column(pair) and not _DIGIT.search(pair):
+                    end = words[index + 1][0]
+                    ranges.append((box[0] - 6, end[2] + 6, box[3]))
+                    continue
+            if price_column(word) and not _DIGIT.search(word):
+                ranges.append((box[0] - 6, end[2] + 6, box[3]))
+    return ranges
+
+
+def cover_boxes(page, page_text: str, ocr_lines=()):
+    """Page boxes that hide every price on the page, or None if one can't be placed.
+
+    `ocr_lines` holds (text, box) for lines read from a picture on the page.
+    """
+    from app.monthly_report_content_policy import contains_price
+    if not contains_price(page_text):
+        return ()
+    lines = _lines(page)
+    covered = set()
+
+    def cover(line_index, word_index):
+        covered.add((line_index, word_index))
+
+    # 1. Each line that reads as a price: its money-shaped numbers, or every
+    #    number in it when none is shaped like money ("Invoice total 500").
+    for li, words in enumerate(lines):
+        text = " ".join(word for _, word in words)
+        if not contains_price(text):
+            continue
+        money = [wi for wi, (_, word) in enumerate(words) if _money(word)]
+        for wi in money or [wi for wi, (_, word) in enumerate(words) if _DIGIT.search(word)]:
+            cover(li, wi)
+    # 2. Numbers printed under a price heading in a table.
+    for left, right, top in _column_ranges(lines):
+        for li, words in enumerate(lines):
+            for wi, (box, word) in enumerate(words):
+                middle = (box[0] + box[2]) / 2
+                if box[1] > top and left <= middle <= right and _DIGIT.search(word):
+                    cover(li, wi)
+    # A lone currency sign takes the amount printed after it.
+    for li, words in enumerate(lines):
+        for wi, (_, word) in enumerate(words):
+            if _CURRENCY.match(word) and wi + 1 < len(words):
+                cover(li, wi)
+                cover(li, wi + 1)
+    picture_boxes = [box for text, box in ocr_lines
+                     if contains_price(text) or any(_money(word) for word in text.split())]
+    picture_left = [text for text, box in ocr_lines if box not in picture_boxes]
+
+    def remaining():
+        kept = [" ".join(word for wi, (_, word) in enumerate(words) if (li, wi) not in covered)
+                for li, words in enumerate(lines)]
+        return "\n".join((*kept, *picture_left))
+
+    if contains_price(remaining()):
+        # 3. Still priced: every money-shaped number on the page.
+        for li, words in enumerate(lines):
+            for wi, (_, word) in enumerate(words):
+                if _money(word):
+                    cover(li, wi)
+    if contains_price(remaining()):
+        return None
+    # Every price the page's full text shows must have been found on the page.
+    found = "\n".join(" ".join(word for _, word in words) for words in lines)
+    if not contains_price("\n".join((found, *(text for text, _ in ocr_lines)))):
+        return None
+    boxes = [lines[li][wi][0] for li, wi in sorted(covered)]
+    boxes.extend(picture_boxes)
+    return tuple(_padded(box) for box in boxes)
+
+
+def _padded(box, pad=1.5):
+    x0, y0, x1, y1 = box
+    return (x0 - pad, y0 - pad, x1 + pad, y1 + pad)
+
+
+def paint_boxes(pixmap, boxes, matrix):
+    """Fill each page box with solid black in the raster itself.
+
+    `matrix` maps unrotated page points onto the raster, rotation included.
+    """
+    import pymupdf as fitz
+    for box in boxes:
+        rect = (fitz.Rect(box) * matrix).irect & pixmap.irect
+        if not rect.is_empty:
+            pixmap.set_rect(rect, (0,) * pixmap.n)

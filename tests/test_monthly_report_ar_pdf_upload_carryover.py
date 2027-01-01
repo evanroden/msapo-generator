@@ -50,8 +50,10 @@ def reviewed_statement(monkeypatch, tmp_path, pages=2):
 def test_gate_allows_reviewed_priced_page_only_for_ar_upload(monkeypatch, tmp_path):
     _, content = reviewed_statement(monkeypatch, tmp_path)
     source = content.source
+    from app.monthly_report_price_cover import needs_cover
     assert financial_output_gate(source=source, page=1, destination=AR_PDF).allowed
-    assert not financial_output_gate(source=source, page=1, destination="water_reports").allowed
+    # Elsewhere the same page prints only with its prices covered (#1780).
+    assert not needs_cover(source, 1, AR_PDF) and needs_cover(source, 1, "water_reports")
     unreviewed = replace(source, client_page_reviews=())
     assert not financial_output_gate(source=unreviewed, page=1, destination=AR_PDF).allowed
 
@@ -71,8 +73,10 @@ def test_prepare_pages_includes_priced_pages_for_ar_upload_only(monkeypatch, tmp
     prepared = sources.prepare_pages(profile, (content,), ((content.source.id, AR_PDF),))
     assert len(prepared) == 1 and prepared[0].key == AR_PDF
     assert len(prepared[0].asset_hashes) == 2
-    with pytest.raises(ValueError, match="Check page 1"):
-        sources.prepare_pages(profile, (content,), ((content.source.id, "water_reports"),))
+    # In a vendor section the pages print, with the amounts covered (#1780).
+    covered, = sources.prepare_pages(profile, (content,), ((content.source.id, "water_reports"),))
+    assert len(covered.asset_hashes) == 2
+    assert not set(covered.asset_hashes) & set(prepared[0].asset_hashes)
 
 
 def _draft_with_statement(profile, content):

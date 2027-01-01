@@ -232,11 +232,16 @@ def financial_output_gate(*, text="", table_pricing=False, table=((), ()), sourc
                                          output_captions=output_captions)
         return FinancialDecision(allowed, "Existing scoped financial-page review." if allowed else
                                  "Remove or renew the existing financial-page review.")
+    unreadable = page in source.needs_vision or not page_text.strip()
+    from app.monthly_report_price_cover import covers_prices, keeps_prices
+    # A vendor's prices print covered; ENFRA's own pages keep theirs (#1780).
+    # Covering works on a PDF page whose text was read.
+    prices_print = (keeps_prices(destination)
+                    or covers_prices(destination) and source.suffix == ".pdf" and not unreadable)
     if (not ar_upload
-            and (_contains_output_amount(page_text, destination)
+            and (not prices_print and _contains_output_amount(page_text, destination)
                  or _contains_output_amount(dict(source.captions).get(page, ""), destination))):
         return FinancialDecision(False, OUTPUT_PRICE_BLOCK)
-    unreadable = page in source.needs_vision or not page_text.strip()
     status, _ = page_status(page_text, unreadable=page in source.needs_vision)
     reviewed = dict(source.client_page_reviews).get(page) == page_fingerprint(source, page)
     if not reviewed and unreadable:
@@ -249,6 +254,6 @@ def financial_output_gate(*, text="", table_pricing=False, table=((), ()), sourc
     # deliberate-include receipt.
     allowed = reviewed and (status not in ("pricing", "legal", "blank", "signature")
                             or page_include_overridden(source, page)
-                            or (ar_upload and status == "pricing"))
+                            or ((ar_upload or prices_print) and status == "pricing"))
     return FinancialDecision(allowed, "Current non-financial page review." if allowed else
                              "Remove or review the source page before including it.")

@@ -82,8 +82,12 @@ def _scan_jpeg(image):
     return ReportImage(data, "jpg", picture.width, picture.height)
 
 
-def print_page_image(page, *, max_pixels: int):
-    """Rasterize one PyMuPDF page for print; lossless unless it is a scan."""
+def print_page_image(page, *, max_pixels: int, cover=()):
+    """Rasterize one PyMuPDF page for print; lossless unless it is a scan.
+
+    `cover` holds page boxes (unrotated page points) to fill with solid black
+    in the raster, as for a vendor's prices (#1780).
+    """
     from app.monthly_report_docx import normalize_report_image
 
     width_points, height_points = page.rect.width, page.rect.height
@@ -93,7 +97,12 @@ def print_page_image(page, *, max_pixels: int):
     admitted = width_points * height_points * (ADMISSION_DPI / 72) ** 2
     if admitted > max_pixels or width_points * height_points * (dpi / 72) ** 2 > max_pixels:
         raise ValueError("This PDF page is too large to rasterize safely.")
-    png = page.get_pixmap(dpi=dpi, alpha=False).tobytes("png")
+    pixmap = page.get_pixmap(dpi=dpi, alpha=False)
+    if cover:
+        import pymupdf as fitz
+        from app.monthly_report_price_cover import paint_boxes
+        paint_boxes(pixmap, cover, page.rotation_matrix * fitz.Matrix(dpi / 72, dpi / 72))
+    png = pixmap.tobytes("png")
     image = normalize_report_image(png, ".png", line_art=True, dpi=PRINT_PAGE_DPI,
                                    frame=PRINT_FRAME, exact_gray=True)
     return _scan_jpeg(image) if is_scanned_page(page) else image

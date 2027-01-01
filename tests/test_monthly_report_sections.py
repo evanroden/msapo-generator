@@ -170,8 +170,9 @@ def test_pdf_defaults_exclude_prices_legal_blank_and_signature_pages(tmp_path, m
     assert content.source.selected_pages == (1,)
     source = replace(content.source, selected_pages=(2,))
     source = replace(source, client_page_reviews=((2, page_fingerprint(source, 2)),))
-    with pytest.raises(ValueError, match='Prices'):
-        sources.prepare_pages(profile, (replace(content, source=source),), ((source.id, 'vendor_reports'),))
+    # ENFRA's own maintenance pages print their prices as they are (#1780).
+    kept, = sources.prepare_pages(profile, (replace(content, source=source),), ((source.id, 'vendor_reports'),))
+    assert len(kept.asset_hashes) == 1
     source = replace(content.source, selected_pages=(1,))
     source = replace(source, client_page_reviews=((1, page_fingerprint(source, 1)),))
     prepared = sources.prepare_pages(profile, (replace(content, source=source),), ((source.id, 'vendor_reports'),))

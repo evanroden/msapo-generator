@@ -19,7 +19,7 @@ from app.monthly_report_preview import preview_report, section_preview_docx
 CANARY = "Invoice total: $12,345.67"
 
 
-def source_picture(profile, *, raster_only, canary=CANARY, block_key="vendor_reports"):
+def source_picture(profile, *, raster_only, canary=CANARY, block_key="improvements"):
     # Construct a PDF with a real visible monetary canary. The raster variant
     # contains the same pixels but deliberately has no extractable text.
     with fitz.open() as pdf:
@@ -75,7 +75,7 @@ def test_monetary_canary_blocked_before_word_pdf_and_previews(route):
     # A monetary block must occur before the image is assembled or PDF
     # conversion is attempted. The loader supplies only synthetic bytes.
     loader = lambda ref: image
-    match = "pricing|non-financial"
+    match = "pricing|non-financial|prices that are not covered"
     with pytest.raises(ValueError, match=match):
         assemble_docx(draft, acknowledged_fingerprint=draft.fingerprint, asset_loader=loader)
     with pytest.raises(ValueError, match=match):

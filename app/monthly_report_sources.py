@@ -1994,8 +1994,21 @@ def _open_large_pdf(profile, source):
 
 
 @traced("optional_visual_read")
-def page_image(profile: ReportProfile, content: SourceContent, number: int, *, preview: bool = False, _pdf_image=None):
+def page_image(profile: ReportProfile, content: SourceContent, number: int, *, preview: bool = False, _pdf_image=None,
+               cover_prices: bool = False):
+    """One page as a report picture.
+
+    With `cover_prices`, a PDF page whose text shows prices prints with every
+    price covered in the raster (#1780); a page whose prices cannot all be
+    placed raises instead of printing them.
+    """
     source = content.source
+    from app.monthly_report_price_cover import page_has_price
+    cover_prices = (cover_prices and not preview and source.suffix == ".pdf"
+                    and 1 <= number <= len(source.page_texts)
+                    and page_has_price(source.page_texts[number - 1]))
+    if cover_prices:
+        _pdf_image = None  # a worker's raster is never covered
     active = _PAGE_READS.get()
     if active is not None:
         # Cached assets also require an authenticated original at the end of
@@ -2008,7 +2021,7 @@ def page_image(profile: ReportProfile, content: SourceContent, number: int, *, p
     # Older DOCX previews were incorrectly prepared at print resolution.
     # Keep those assets intact and give the corrected derivative its own key.
     purpose = ("preview-docx-v2" if preview and source.suffix == ".docx" else "preview" if preview
-               else PRINT_CACHE_PURPOSE)
+               else COVERED_PURPOSE if cover_prices else PRINT_CACHE_PURPOSE)
     cache = directory / f"{number}-{purpose}.json"
     if cache.exists():
         # Disposable page rasters can be lost or damaged independently of the
@@ -2065,8 +2078,17 @@ def page_image(profile: ReportProfile, content: SourceContent, number: int, *, p
                         png = page.get_pixmap(dpi=dpi, alpha=False).tobytes("png")
                     result = normalize_report_image(png, ".png", line_art=True, dpi=dpi)
                 else:
+                    boxes = ()
+                    if cover_prices:
+                        from app.monthly_report_price_cover import cover_boxes
+                        text = source.page_texts[number - 1]
+                        lines = tuple((text[start:end], box) for page_number, start, end, _, box
+                                      in content.ocr_spans if page_number == number)
+                        boxes = cover_boxes(page, text, lines)
+                        if boxes is None:
+                            raise ValueError(PRICES_NOT_COVERED.format(number=number, filename=source.filename))
                     with span("raster"):
-                        result = print_page_image(page, max_pixels=ocr._MAX_PIXELS_PER_FRAME)
+                        result = print_page_image(page, max_pixels=ocr._MAX_PIXELS_PER_FRAME, cover=boxes)
     elif source.suffix in ocr.SUPPORTED_IMAGE_SUFFIXES:
         # A multi-frame original can be named .jpg/.jpeg. Preserve that source
         # suffix and hash, but address the verified MPO frame by its item index.
@@ -2103,6 +2125,24 @@ def page_image(profile: ReportProfile, content: SourceContent, number: int, *, p
     return result
 
 
+COVERED_PURPOSE = PRINT_CACHE_PURPOSE + "-prices-covered-v1"
+
+
+def covered_page_asset(profile: ReportProfile, source: ReportSource, number: int) -> str | None:
+    """The picture that page_image made of this page with its prices covered."""
+    try:
+        directory = _path(profile, source.sha256, source.suffix).parent / "prepared" / source.sha256
+        saved = library._read(directory / f"{number}-{COVERED_PURPOSE}.json")
+    except Exception:  # a missing or damaged record proves nothing was covered
+        return None
+    reference = saved.get("asset") if isinstance(saved, dict) else None
+    return reference if isinstance(reference, str) else None
+
+
+PRICES_NOT_COVERED = ("Page {number} of {filename} shows prices that could not all be found on the page "
+                      "to cover, so it was left out.")
+
+
 def source_reference(source: ReportSource, number: int) -> str:
     return f"{source.id}:{number}:{source.fingerprint}"
 
@@ -2125,11 +2165,20 @@ def _prepared_page_images(profile, planned):
     """
     from app.monthly_report_parallel_pages import MIN_PDF_BYTES, RASTER_SLOT, eligible, parallel_pages
 
+    from app.monthly_report_price_cover import covers_prices, page_has_price
+
+    from app.monthly_report_mbcx_financial_pages import has_financial_page_review
+
+    def cover(content, slot, number):
+        # A reviewed MBCx financial page prints its reviewed amounts.
+        return (covers_prices(slot) and page_has_price(content.source.page_texts[number - 1])
+                and not has_financial_page_review(content.source, number))
+
     for _, records in groupby(planned, key=lambda item: item[0].source.id):
         items = tuple(records)
         content = items[0][0]
         source = content.source
-        if source.suffix == ".pdf":
+        if source.suffix == ".pdf" and not any(cover(*item) for item in items):
             path = _existing_original_path(profile, source.sha256, source.suffix)
             prepared = _path(profile, source.sha256, source.suffix).parent / "prepared" / source.sha256
             cold = sum(not (prepared / f"{number}-{PRINT_CACHE_PURPOSE}.json").is_file()
@@ -2155,7 +2204,8 @@ def _prepared_page_images(profile, planned):
                     RASTER_SLOT.release()
                 continue
         for record_content, slot, number in items:
-            yield record_content, slot, number, page_image(profile, record_content, number)
+            yield record_content, slot, number, page_image(
+                profile, record_content, number, cover_prices=cover(record_content, slot, number))
 
 
 def _visually_blank_pdf_raster(normalized):

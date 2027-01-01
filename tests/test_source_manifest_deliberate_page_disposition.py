@@ -55,14 +55,13 @@ def test_manifest_reports_scope_of_exactly_and_deliberately_included_page(monkey
     assert _page_record(replace(draft, sources=(stale,)), replace(item, source=stale)).status != "extracted"
 
 
-def test_manifest_does_not_change_the_pricing_exclusion(monkeypatch, tmp_path):
+def test_manifest_does_not_make_pricing_an_override(monkeypatch, tmp_path):
+    from app.monthly_report_content_policy import page_include_overridden
     item, ordinary, proof = _fixture(monkeypatch, tmp_path, "Synthetic price: $1,200", "pricing")
     attempted = replace(ordinary, client_page_include_overrides=((1, proof),))
-    rejected = replace(item, source=attempted)
-    with pytest.raises(ValueError, match="Check page 1"):
-        prepare_section_pages(PROFILE, (rejected,), "improvements", {}, period=PERIOD)
+    assert not page_include_overridden(attempted, 1)
     draft = ReportDraft(PROFILE, PERIOD, "Synthetic Reviewer", (SECTION,), (), sources=(attempted,))
-    assert _page_record(draft, rejected).status == "excluded"
+    assert _page_record(draft, replace(item, source=attempted)).status == "excluded"
 
 
 @pytest.mark.parametrize("case", ("revoked", "excluded", "duplicate-contradiction", "duplicate-identical"))

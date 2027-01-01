@@ -355,6 +355,16 @@ def preflight(draft: ReportDraft, estimated_bytes: int = 0) -> tuple[ReportCheck
                         decision = financial_output_gate(
                             source=source, page=page, profile=draft.profile,
                             destination=block.key, output_captions=page_captions)
+                        from app.monthly_report_price_cover import uncovered_price_assets
+                        uncovered = uncovered_price_assets(draft.profile, source, page, block, reference)
+                        if decision.allowed and uncovered:
+                            # A vendor's priced page prints only as the picture
+                            # with its prices covered (#1780).
+                            checks.append(ReportCheck("pricing",
+                                f"Page {page} of {source.filename} shows prices that are not covered in this picture. "
+                                "Remove the page and add it again so its prices are covered.",
+                                True, block.key, tuple(picture_target(draft, block, n, source=source, page=page)
+                                                       for n in uncovered)))
                         from app.monthly_report_source_scope import page_site_conflicts
                         if 1 <= page <= len(source.page_texts) and page_site_conflicts(
                                 source.page_texts[page - 1], draft.profile):
